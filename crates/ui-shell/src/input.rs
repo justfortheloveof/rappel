@@ -7,7 +7,7 @@
 //! required by the window shell.
 
 use eframe::egui::{self, Event, Key as EguiKey, Modifiers as EguiModifiers};
-use rappel_core::{Key as CoreKey, KeyContext, Keyboard, Modifiers as CoreModifiers};
+use rappel_core::{Key as CoreKey, KeyCommand, KeyContext, Keyboard, Modifiers as CoreModifiers};
 
 /// A key the view surrenders to core policy instead of the filter widget.
 struct CommandKey {
@@ -77,12 +77,17 @@ fn command_keys() -> [CommandKey; 9] {
     ]
 }
 
-pub(crate) fn classify(ctx: &egui::Context, keyboard: &mut Keyboard, has_highlight: bool) {
+pub(crate) fn classify(
+    ctx: &egui::Context,
+    keyboard: &mut Keyboard,
+    has_highlight: bool,
+) -> Vec<KeyCommand> {
     let context = KeyContext {
         has_highlight,
         // No selected filter text until clipboard keys are wired.
         selected_bytes: 0,
     };
+    let mut commands = Vec::new();
 
     for command_key in command_keys() {
         let (modifiers, key) = command_key.egui;
@@ -97,9 +102,10 @@ pub(crate) fn classify(ctx: &egui::Context, keyboard: &mut Keyboard, has_highlig
         });
         if consumed {
             let (key, modifiers) = command_key.core;
-            let _ = keyboard.handle(key, modifiers, context);
+            commands.push(keyboard.handle(key, modifiers, context));
         }
     }
+    commands
 }
 
 fn discard_companion_text(input: &mut egui::InputState, character: char) {

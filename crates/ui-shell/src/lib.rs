@@ -5,6 +5,7 @@
 
 mod format;
 mod input;
+mod layout;
 mod view;
 
 use std::sync::mpsc;
@@ -13,13 +14,42 @@ use std::time::Instant;
 use eframe::egui;
 use egui_extras::{Size, StripBuilder};
 use rappel_core::{
-    Filter, Focus, History, Keyboard, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT,
-    MIN_WINDOW_WIDTH, RecencyTime, Settings, SettingsStore,
+    AppAction, ClipboardWrite, Filter, Focus, History, KeyCommand, Keyboard, MAX_WINDOW_HEIGHT,
+    MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, RecencyTime, Selection, Settings,
+    SettingsStore,
 };
+
+use crate::layout::{COLLAPSE_ZONE, MIN_PANE_WIDTH};
+use crate::view::{LeftPaneView, PaneEvent, PaneGesture};
 
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x78, 0x50, 0xef);
 const FILTER_ROW_HEIGHT: f32 = 36.0;
 const GEAR_SIZE: f32 = 22.0;
+
+/// A write the later OS adapter must perform, with the core's guard policy.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingWrite {
+    pub text: String,
+    pub recency: RecencyTime,
+    pub kind: ClipboardWrite,
+}
+
+/// Which grip is being dragged, so it can stay visually active.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum DragState {
+    #[default]
+    None,
+    Divider,
+    Grip,
+}
+
+/// The identity of the highlight, not just its rank: a new top hit at rank 0
+/// still needs both panes to reset their scroll.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct HighlightSnapshot {
+    rank: Option<usize>,
+    entry: Option<usize>,
+}
 
 /// A cloneable, cross-thread wake-up handle for adapters that change state.
 ///
@@ -52,6 +82,12 @@ pub struct UiShell {
     frames_seen: u8,
     repaint_tx: mpsc::Sender<()>,
     repaint_rx: mpsc::Receiver<()>,
+    pending_write: Option<PendingWrite>,
+    right_collapsed: bool,
+    drag: DragState,
+    previous_highlight: HighlightSnapshot,
+    scroll_left: bool,
+    scroll_right_top: bool,
 }
 
 impl UiShell {
@@ -74,11 +110,17 @@ impl UiShell {
             frames_seen: 0,
             repaint_tx,
             repaint_rx,
+            pending_write: None,
+            right_collapsed: false,
+            drag: DragState::None,
+            previous_highlight: HighlightSnapshot::default(),
+            scroll_left: false,
+            scroll_right_top: false,
         }
     }
 
-    /// Wires settings persistence so a window resize is saved with the rest
-    /// of the settings, in the core's single TOML file.
+    /// Wires settings persistence so window and pane changes are saved with
+    /// the rest of the settings, in the core's single TOML file.
     pub fn with_store(history: History, settings: Settings, store: SettingsStore) -> Self {
         let mut shell = Self::new(history, settings);
         shell.store = Some(store);
@@ -91,6 +133,11 @@ impl UiShell {
 
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    /// The guarded write staged by Enter or a double click, for the OS adapter.
+    pub fn take_pending_write(&mut self) -> Option<PendingWrite> {
+        self.pending_write.take()
     }
 
     /// Handle for a non-UI thread to wake the window when an event arrives.
@@ -149,6 +196,160 @@ impl UiShell {
         }
         self.settings = settings;
     }
+
+    fn save_settings(&self) {
+        if let Some(store) = &self.store
+            && let Err(error) = store.save(&self.settings)
+        {
+            eprintln!("could not persist settings: {error}");
+        }
+    }
+
+    /// Visible left-pane rows, used as the core's paging step.
+    fn page_size(&self, ctx: &egui::Context) -> usize {
+        let row_height = ctx.style_of(ctx.theme()).spacing.interact_size.y.max(1.0);
+        let available = ctx.viewport_rect().height() - FILTER_ROW_HEIGHT - 20.0;
+        ((available / row_height).floor() as usize).max(1)
+    }
+
+    fn apply_action(&mut self, ctx: &egui::Context, action: AppAction) {
+        match action {
+            AppAction::MoveHighlight(navigation) => {
+                let page_size = self.page_size(ctx);
+                self.filter.move_highlight(navigation, page_size);
+            }
+            AppAction::ToggleFilterMode => self.filter.toggle_mode(),
+            AppAction::Select => {
+                if self.commit_highlighted() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            AppAction::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            // Focus is already moved by the core classifier and applied below;
+            // settings and clipboard keys belong to later tickets.
+            _ => {}
+        }
+    }
+
+    /// The one Selection path for Enter and double click.
+    fn commit_highlighted(&mut self) -> bool {
+        let Some(result) = self.filter.highlighted().cloned() else {
+            return false;
+        };
+        let selection = Selection::new(result.entry_index(), self.now());
+        let Ok(promotion) = self.history.select(selection) else {
+            return false;
+        };
+        let kind = AppAction::Select
+            .clipboard_write_kind()
+            .expect("Select is always guarded");
+        self.pending_write = Some(PendingWrite {
+            text: promotion.text,
+            recency: promotion.recency,
+            kind,
+        });
+        true
+    }
+
+    fn highlight_snapshot(&self) -> HighlightSnapshot {
+        HighlightSnapshot {
+            rank: self.filter.highlight(),
+            entry: self.filter.highlighted().map(|result| result.entry_index()),
+        }
+    }
+
+    fn handle_pane_event(&mut self, ctx: &egui::Context, event: PaneEvent, area: egui::Rect) {
+        match event {
+            PaneEvent::EntryClicked(rank) => self.filter.set_highlight(rank),
+            PaneEvent::EntryDoubleClicked(rank) => {
+                self.filter.set_highlight(rank);
+                if self.commit_highlighted() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            PaneEvent::CycleMetadata => {
+                self.settings.left_pane_metadata = next_metadata(self.settings.left_pane_metadata);
+                self.save_settings();
+            }
+            PaneEvent::ToggleRightPane => self.toggle_right_pane(area),
+        }
+    }
+
+    fn toggle_right_pane(&mut self, area: egui::Rect) {
+        let visible = layout::pane_layout(
+            area.width(),
+            self.settings.left_pane_percent,
+            self.right_collapsed,
+        )
+        .right_visible;
+        if visible {
+            self.right_collapsed = true;
+            return;
+        }
+        self.right_collapsed = false;
+        let widest =
+            layout::percent_from_width((area.width() - MIN_PANE_WIDTH).max(0.0), area.width());
+        if self.settings.left_pane_percent > widest {
+            self.settings.left_pane_percent = widest;
+            self.save_settings();
+        }
+    }
+
+    fn handle_gesture(&mut self, gesture: PaneGesture, area: egui::Rect) {
+        match gesture {
+            PaneGesture::DividerDoubleClick => self.right_collapsed = true,
+            PaneGesture::DividerDragStart => self.drag = DragState::Divider,
+            PaneGesture::DividerDrag(pointer_x) => {
+                self.drag = DragState::Divider;
+                self.drag_divider(pointer_x, area);
+            }
+            PaneGesture::DividerDragEnd => {
+                self.drag = DragState::None;
+                self.save_settings();
+            }
+            PaneGesture::GripDoubleClick => self.right_collapsed = false,
+            PaneGesture::GripDragStart => self.drag = DragState::Grip,
+            PaneGesture::GripDrag(pointer_x) => {
+                self.drag = DragState::Grip;
+                self.drag_grip(pointer_x, area);
+            }
+            PaneGesture::GripDragEnd => {
+                self.drag = DragState::None;
+                self.save_settings();
+            }
+            PaneGesture::None => {}
+        }
+    }
+
+    fn drag_divider(&mut self, pointer_x: f32, area: egui::Rect) {
+        let candidate = pointer_x - area.left();
+        if candidate >= area.width() - COLLAPSE_ZONE || candidate > area.width() - MIN_PANE_WIDTH {
+            // The width remembered for re-expansion is the last valid one.
+            self.right_collapsed = true;
+            return;
+        }
+        self.right_collapsed = false;
+        self.settings.left_pane_percent = layout::percent_from_width(area.width(), candidate);
+    }
+
+    fn drag_grip(&mut self, pointer_x: f32, area: egui::Rect) {
+        let candidate = pointer_x - area.left();
+        if candidate > area.width() - MIN_PANE_WIDTH {
+            return;
+        }
+        self.right_collapsed = false;
+        self.settings.left_pane_percent = layout::percent_from_width(area.width(), candidate);
+    }
+}
+
+fn next_metadata(current: rappel_core::LeftPaneMetadata) -> rappel_core::LeftPaneMetadata {
+    use rappel_core::LeftPaneMetadata::{Age, Both, CharCount, None};
+    match current {
+        None => Age,
+        Age => CharCount,
+        CharCount => Both,
+        Both => None,
+    }
 }
 
 impl eframe::App for UiShell {
@@ -160,7 +361,12 @@ impl eframe::App for UiShell {
         self.sync_window_size(ctx);
 
         let has_highlight = self.filter.highlight().is_some();
-        input::classify(ctx, &mut self.keyboard, has_highlight);
+        for command in input::classify(ctx, &mut self.keyboard, has_highlight) {
+            if let KeyCommand::Action(action) = command {
+                self.apply_action(ctx, action);
+            }
+        }
+
         let focus = self.keyboard.focus();
         if self.applied_focus != Some(focus) {
             let id = match focus {
@@ -170,41 +376,180 @@ impl eframe::App for UiShell {
             ctx.memory_mut(|memory| memory.request_focus(id));
             self.applied_focus = Some(focus);
         }
+
+        let snapshot = self.highlight_snapshot();
+        if snapshot != self.previous_highlight {
+            self.scroll_left = true;
+            self.scroll_right_top = true;
+            self.previous_highlight = snapshot;
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let filter_id = self.filter_id;
-        let gear_id = self.gear_id;
-        let metadata = self.settings.left_pane_metadata;
-        let percent = self.settings.left_pane_percent;
         let now = self.now();
-        let query = &mut self.query;
-        let filter = &self.filter;
-        let history = &self.history;
+        let mut events = Vec::new();
+        let mut gesture = PaneGesture::None;
+        let mut area = egui::Rect::ZERO;
 
         egui::CentralPanel::default_margins().show(ui, |ui| {
             StripBuilder::new(ui)
                 .size(Size::exact(FILTER_ROW_HEIGHT))
                 .size(Size::remainder())
                 .vertical(|mut strip| {
-                    strip.cell(|ui| view::filter_row(ui, query, filter_id, gear_id));
                     strip.cell(|ui| {
-                        let area = ui.available_rect_before_wrap();
-                        let left_width = (area.width() * f32::from(percent) / 100.0).floor();
-                        let right_width = (area.width() - left_width).max(0.0);
+                        view::filter_row(ui, &mut self.query, self.filter_id, self.gear_id)
+                    });
+                    strip.cell(|ui| {
+                        area = ui.available_rect_before_wrap();
+                        let layout = layout::pane_layout(
+                            area.width(),
+                            self.settings.left_pane_percent,
+                            self.right_collapsed,
+                        );
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        StripBuilder::new(ui)
-                            .size(Size::exact(left_width))
-                            .size(Size::exact(right_width))
-                            .horizontal(|mut strip| {
-                                strip.cell(|ui| {
-                                    view::left_pane(ui, filter, history, now, metadata);
-                                });
-                                strip.cell(|ui| view::right_pane(ui, filter, history, now));
+                        let mut builder = StripBuilder::new(ui).size(Size::exact(layout.left));
+                        if layout.right_visible {
+                            builder = builder.size(Size::exact(layout.right));
+                        }
+                        builder.horizontal(|mut strip| {
+                            strip.cell(|ui| {
+                                events.extend(view::left_pane(
+                                    ui,
+                                    &self.filter,
+                                    &self.history,
+                                    now,
+                                    LeftPaneView {
+                                        metadata: self.settings.left_pane_metadata,
+                                        show_right_pill: !layout.right_visible,
+                                        right_visible: layout.right_visible,
+                                        scroll_to_highlight: self.scroll_left,
+                                    },
+                                ));
                             });
-                        view::draw_divider(ui, area, left_width);
+                            if layout.right_visible {
+                                strip.cell(|ui| {
+                                    events.extend(view::right_pane(
+                                        ui,
+                                        &self.filter,
+                                        &self.history,
+                                        now,
+                                        self.scroll_right_top,
+                                    ));
+                                });
+                            }
+                        });
+                        gesture = view::pane_grip(ui, area, layout, self.drag);
                     });
                 });
         });
+
+        for event in events {
+            self.handle_pane_event(ui.ctx(), event, area);
+        }
+        self.handle_gesture(gesture, area);
+        self.scroll_left = false;
+        self.scroll_right_top = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use rappel_core::{Capture, ClipboardWrite};
+
+    use eframe::egui::{Rect, pos2, vec2};
+    use rappel_core::LeftPaneMetadata;
+
+    use super::{DragState, RecencyTime, Settings, UiShell, next_metadata};
+
+    #[test]
+    fn selection_stages_one_guarded_write_and_promotes_once() {
+        let mut history = rappel_core::History::new();
+        history.capture(Capture::new(
+            "alpha",
+            RecencyTime::new(Duration::from_secs(1)),
+        ));
+        history.capture(Capture::new(
+            "beta",
+            RecencyTime::new(Duration::from_secs(2)),
+        ));
+        let mut shell = UiShell::new(history, Settings::default());
+        shell.filter.set_highlight(0);
+
+        assert!(shell.commit_highlighted());
+        let write = shell
+            .take_pending_write()
+            .expect("selection stages a write");
+        assert_eq!(write.text, "beta");
+        assert_eq!(write.kind, ClipboardWrite::Guarded);
+        assert_eq!(shell.history().entries()[0].text(), "beta");
+        assert_eq!(shell.history().len(), 2);
+        assert!(shell.take_pending_write().is_none());
+    }
+
+    #[test]
+    fn selection_is_inert_without_a_highlight() {
+        let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
+        assert!(!shell.commit_highlighted());
+        assert!(shell.take_pending_write().is_none());
+    }
+
+    fn window_area() -> Rect {
+        Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))
+    }
+
+    #[test]
+    fn dragging_into_the_edge_zone_collapses_without_storing_that_width() {
+        let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
+        shell.drag_divider(780.0, window_area());
+        assert!(shell.right_collapsed);
+        assert_eq!(shell.settings().left_pane_percent, 34);
+    }
+
+    #[test]
+    fn dragging_left_restores_and_stores_the_new_width() {
+        let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
+        shell.right_collapsed = true;
+        shell.drag_grip(400.0, window_area());
+        assert!(!shell.right_collapsed);
+        assert_eq!(shell.settings().left_pane_percent, 50);
+    }
+
+    #[test]
+    fn the_pill_switches_between_collapse_and_the_remembered_width() {
+        let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
+        let area = window_area();
+        shell.toggle_right_pane(area);
+        assert!(shell.right_collapsed);
+        shell.toggle_right_pane(area);
+        assert!(!shell.right_collapsed);
+        assert_eq!(shell.settings().left_pane_percent, 34);
+    }
+
+    #[test]
+    fn metadata_pill_cycles_through_all_four_states() {
+        assert_eq!(next_metadata(LeftPaneMetadata::None), LeftPaneMetadata::Age);
+        assert_eq!(
+            next_metadata(LeftPaneMetadata::Age),
+            LeftPaneMetadata::CharCount
+        );
+        assert_eq!(
+            next_metadata(LeftPaneMetadata::CharCount),
+            LeftPaneMetadata::Both
+        );
+        assert_eq!(
+            next_metadata(LeftPaneMetadata::Both),
+            LeftPaneMetadata::None
+        );
+    }
+
+    #[test]
+    fn drag_state_tracks_which_grip_is_active() {
+        let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
+        shell.handle_gesture(super::PaneGesture::DividerDragStart, window_area());
+        assert_eq!(shell.drag, DragState::Divider);
+        shell.handle_gesture(super::PaneGesture::DividerDragEnd, window_area());
+        assert_eq!(shell.drag, DragState::None);
     }
 }

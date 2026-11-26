@@ -1,16 +1,47 @@
 //! Rendering of the normal view. Widgets read core values and hold no policy.
 
-use eframe::egui::{self, Color32, Id, Rect, Sense, Stroke, StrokeKind, Vec2};
-use rappel_core::{Entry, Filter, FilterResult, History, LeftPaneMetadata, RecencyTime};
+use eframe::egui::{
+    self, Align, Align2, Color32, FontId, Id, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
+    WidgetText, text::LayoutJob,
+};
+use rappel_core::{
+    Entry, Filter, FilterResult, History, LeftPaneMetadata, MatchRange, RecencyTime,
+};
 
-use crate::format::{age, char_count};
-use crate::{ACCENT, FILTER_ROW_HEIGHT, GEAR_SIZE};
+use crate::format::{age, bold_segments, char_count};
+use crate::layout::PaneLayout;
+use crate::{ACCENT, DragState, FILTER_ROW_HEIGHT, GEAR_SIZE};
 
 const EMPTY_LEFT: &str = "No matches";
 const EMPTY_RIGHT: &str = "No entry selected";
+const PANE_HEADER_HEIGHT: f32 = 20.0;
+const PILL_HEIGHT: f32 = 18.0;
 
 /// The only place the mode's name appears; it is not a live mode indicator.
 pub(crate) const FILTER_PLACEHOLDER: &str = "Filter… (fuzzy)";
+
+/// A widget-only intent; core policy is applied by the shell.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum PaneEvent {
+    EntryClicked(usize),
+    EntryDoubleClicked(usize),
+    CycleMetadata,
+    ToggleRightPane,
+}
+
+/// A gesture on the divider or the edge grip, with pointer x in window space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PaneGesture {
+    None,
+    DividerDoubleClick,
+    DividerDragStart,
+    DividerDrag(f32),
+    DividerDragEnd,
+    GripDoubleClick,
+    GripDragStart,
+    GripDrag(f32),
+    GripDragEnd,
+}
 
 pub(crate) fn filter_row(ui: &mut egui::Ui, query: &mut String, filter_id: Id, gear_id: Id) {
     ui.horizontal(|ui| {
@@ -84,16 +115,49 @@ fn gear(ui: &mut egui::Ui, id: Id) {
     }
 }
 
+/// Presentation inputs that change how the left pane is drawn this frame.
+pub(crate) struct LeftPaneView {
+    pub metadata: LeftPaneMetadata,
+    pub show_right_pill: bool,
+    pub right_visible: bool,
+    pub scroll_to_highlight: bool,
+}
+
 pub(crate) fn left_pane(
     ui: &mut egui::Ui,
     filter: &Filter,
     history: &History,
     now: RecencyTime,
-    metadata: LeftPaneMetadata,
-) {
+    view: LeftPaneView,
+) -> Vec<PaneEvent> {
+    let LeftPaneView {
+        metadata,
+        show_right_pill,
+        right_visible,
+        scroll_to_highlight,
+    } = view;
+    let mut events = Vec::new();
+    ui.set_height(PANE_HEADER_HEIGHT);
+    ui.horizontal(|ui| {
+        if pill(ui, ui.scope_id().with("metadata"), metadata_label(metadata)) {
+            events.push(PaneEvent::CycleMetadata);
+        }
+        if show_right_pill {
+            let space = ui.available_width() - pill_width(right_pill_label(right_visible));
+            ui.add_space(space.max(0.0));
+            if pill(
+                ui,
+                ui.scope_id().with("right_pane_pill"),
+                right_pill_label(right_visible),
+            ) {
+                events.push(PaneEvent::ToggleRightPane);
+            }
+        }
+    });
+
     if filter.results().is_empty() {
         ui.label(EMPTY_LEFT);
-        return;
+        return events;
     }
 
     let row_height = ui.spacing().interact_size.y;
@@ -102,65 +166,119 @@ pub(crate) fn left_pane(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             for (rank, result) in filter.results().iter().enumerate() {
-                let (rect, _) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), row_height),
-                    Sense::hover(),
+                let entry = &history.entries()[result.entry_index()];
+                let label = left_label(ui, filter, result, entry, now, metadata);
+                let response = ui.add_sized(
+                    [ui.available_width(), row_height],
+                    egui::Label::new(label).truncate().sense(Sense::click()),
                 );
                 if filter.highlight() == Some(rank) {
-                    ui.painter().rect_filled(rect, 3.0, accent_fill());
+                    ui.painter().rect_filled(response.rect, 3.0, accent_fill());
                 }
-                let entry = &history.entries()[result.entry_index()];
-                ui.put(
-                    rect,
-                    egui::Label::new(left_label(filter, result, entry, now, metadata)).truncate(),
-                );
+                if response.double_clicked() {
+                    events.push(PaneEvent::EntryDoubleClicked(rank));
+                } else if response.clicked() {
+                    events.push(PaneEvent::EntryClicked(rank));
+                }
+                // `None` aligns means the smallest move that reveals the row.
+                if scroll_to_highlight && filter.highlight() == Some(rank) {
+                    response.scroll_to_me(None);
+                }
             }
         });
+    events
 }
 
 fn left_label(
+    ui: &egui::Ui,
     filter: &Filter,
     result: &FilterResult,
     entry: &Entry,
     now: RecencyTime,
     metadata: LeftPaneMetadata,
-) -> String {
-    let text = single_line(filter.text(result));
-    let show_age = matches!(metadata, LeftPaneMetadata::Age | LeftPaneMetadata::Both);
-    let show_count = matches!(
-        metadata,
-        LeftPaneMetadata::CharCount | LeftPaneMetadata::Both
-    );
-    if !show_age && !show_count {
-        return text;
+) -> WidgetText {
+    let mut job = LayoutJob::default();
+    let details = metadata_details(metadata, entry, now);
+    if !details.is_empty() {
+        append_text(&mut job, format!("[{details}] "), false, ui.style());
     }
-    let mut details = Vec::new();
-    if show_age {
-        details.push(age(elapsed(now, entry)));
+    for (text, bold) in bold_segments(filter.text(result), filter.positions(result)) {
+        append_text(&mut job, single_line(&text), bold, ui.style());
     }
-    if show_count {
-        details.push(format!("{} chars", char_count(entry.text())));
-    }
-    format!("[{}] {text}", details.join(" · "))
+    WidgetText::LayoutJob(job.into())
 }
 
-pub(crate) fn right_pane(ui: &mut egui::Ui, filter: &Filter, history: &History, now: RecencyTime) {
+fn metadata_details(metadata: LeftPaneMetadata, entry: &Entry, now: RecencyTime) -> String {
+    let mut details = Vec::new();
+    if matches!(metadata, LeftPaneMetadata::Age | LeftPaneMetadata::Both) {
+        details.push(age(elapsed(now, entry)));
+    }
+    if matches!(
+        metadata,
+        LeftPaneMetadata::CharCount | LeftPaneMetadata::Both
+    ) {
+        details.push(format!("{} chars", char_count(entry.text())));
+    }
+    details.join(" · ")
+}
+
+pub(crate) fn right_pane(
+    ui: &mut egui::Ui,
+    filter: &Filter,
+    history: &History,
+    now: RecencyTime,
+    scroll_to_top: bool,
+) -> Vec<PaneEvent> {
+    let mut events = Vec::new();
+    ui.set_height(PANE_HEADER_HEIGHT);
+    ui.horizontal(|ui| {
+        if let Some(result) = filter.highlighted() {
+            let entry = &history.entries()[result.entry_index()];
+            ui.label(format!(
+                "{} · {} chars",
+                age(elapsed(now, entry)),
+                char_count(entry.text())
+            ));
+        }
+        let label = right_pill_label(true);
+        ui.add_space((ui.available_width() - pill_width(label)).max(0.0));
+        if pill(ui, ui.scope_id().with("right_pane_pill"), label) {
+            events.push(PaneEvent::ToggleRightPane);
+        }
+    });
+
     let Some(result) = filter.highlighted() else {
         ui.label(EMPTY_RIGHT);
-        return;
+        return events;
     };
-    let entry = &history.entries()[result.entry_index()];
-    ui.label(format!(
-        "{} · {} chars",
-        age(elapsed(now, entry)),
-        char_count(entry.text())
-    ));
-    egui::ScrollArea::vertical()
+    let mut area = egui::ScrollArea::vertical()
         .id_salt("right_pane")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.add(egui::Label::new(filter.text(result)).wrap());
-        });
+        .auto_shrink([false, false]);
+    if scroll_to_top {
+        area = area.vertical_scroll_offset(0.0);
+    }
+    area.show(ui, |ui| {
+        let text = rich_text(ui, filter.text(result), filter.positions(result));
+        ui.add(egui::Label::new(text).wrap());
+    });
+    events
+}
+
+fn rich_text(ui: &egui::Ui, text: &str, positions: &[MatchRange]) -> WidgetText {
+    let mut job = LayoutJob::default();
+    for (segment, bold) in bold_segments(text, positions) {
+        append_text(&mut job, segment, bold, ui.style());
+    }
+    WidgetText::LayoutJob(job.into())
+}
+
+fn append_text(job: &mut LayoutJob, text: String, bold: bool, style: &egui::Style) {
+    let rich = if bold {
+        RichText::new(text).strong()
+    } else {
+        RichText::new(text)
+    };
+    rich.append_to(job, style, egui::FontSelection::Default, Align::TOP);
 }
 
 fn elapsed(now: RecencyTime, entry: &Entry) -> std::time::Duration {
@@ -171,16 +289,67 @@ fn single_line(text: &str) -> String {
     text.replace(['\r', '\n'], " ")
 }
 
-/// Paints over the cell boundary; the strip itself reserves no width for it.
-pub(crate) fn draw_divider(ui: &mut egui::Ui, area: Rect, left_width: f32) {
-    let x = area.left() + left_width;
-    let rect = Rect::from_x_y_ranges(
-        (x - 4.0)..=(x + 4.0),
-        (area.center().y - 18.0)..=(area.center().y + 18.0),
+fn metadata_label(metadata: LeftPaneMetadata) -> &'static str {
+    match metadata {
+        LeftPaneMetadata::None => "None",
+        LeftPaneMetadata::Age => "Age",
+        LeftPaneMetadata::CharCount => "Char Count",
+        LeftPaneMetadata::Both => "Both",
+    }
+}
+
+fn right_pill_label(visible: bool) -> &'static str {
+    if visible { "Visible" } else { "Hidden" }
+}
+
+/// A compact accent pill; it is not a widget and takes no keyboard focus.
+fn pill(ui: &mut egui::Ui, id: Id, label: &str) -> bool {
+    let rect = Rect::from_min_size(ui.cursor().min, Vec2::new(pill_width(label), PILL_HEIGHT));
+    let response = ui.interact(rect, id, Sense::click());
+    ui.advance_cursor_after_rect(rect);
+    let radius = PILL_HEIGHT / 2.0;
+    let fill = if response.hovered() {
+        accent_fill()
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, radius, fill);
+    ui.painter()
+        .rect_stroke(rect, radius, Stroke::new(1.0, ACCENT), StrokeKind::Middle);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(11.0),
+        ACCENT,
     );
-    let hovered = ui
-        .interact(rect, ui.scope_id().with("divider"), Sense::hover())
-        .hovered();
+    response.clicked()
+}
+
+fn pill_width(label: &str) -> f32 {
+    label.chars().count() as f32 * 6.5 + 14.0
+}
+
+/// Paints the divider (or the edge grip) and reports its gesture.
+pub(crate) fn pane_grip(
+    ui: &mut egui::Ui,
+    area: Rect,
+    layout: PaneLayout,
+    drag: DragState,
+) -> PaneGesture {
+    if layout.right_visible {
+        divider(ui, area, layout.left, drag)
+    } else {
+        edge_grip(ui, area, drag)
+    }
+}
+
+fn divider(ui: &mut egui::Ui, area: Rect, left_width: f32, drag: DragState) -> PaneGesture {
+    let x = area.left() + left_width;
+    let rect = Rect::from_x_y_ranges((x - 4.0)..=(x + 4.0), area.top()..=area.bottom());
+    let response = ui.interact(rect, ui.scope_id().with("divider"), Sense::click_and_drag());
+    let active = drag == DragState::Divider;
+    let hovered = response.hovered() || active;
     let stroke = if hovered {
         Stroke::new(2.0, ACCENT)
     } else {
@@ -200,6 +369,72 @@ pub(crate) fn draw_divider(ui: &mut egui::Ui, area: Rect, left_width: f32) {
             ui.visuals().widgets.noninteractive.bg_fill
         },
     );
+    gesture(
+        &response,
+        PaneGesture::DividerDoubleClick,
+        PaneGesture::DividerDragStart,
+        PaneGesture::DividerDrag,
+        PaneGesture::DividerDragEnd,
+        ui,
+        area,
+    )
+}
+
+fn edge_grip(ui: &mut egui::Ui, area: Rect, drag: DragState) -> PaneGesture {
+    let x = area.right();
+    let rect = Rect::from_x_y_ranges((x - 6.0)..=x, area.top()..=area.bottom());
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with("edge_grip"),
+        Sense::click_and_drag(),
+    );
+    let active = drag == DragState::Grip;
+    let hovered = response.hovered() || active;
+    let grip = Rect::from_center_size(egui::pos2(x - 3.0, area.center().y), Vec2::new(6.0, 26.0));
+    ui.painter().rect_filled(
+        grip,
+        3.0,
+        if hovered {
+            accent_fill()
+        } else {
+            ui.visuals().widgets.noninteractive.bg_fill
+        },
+    );
+    gesture(
+        &response,
+        PaneGesture::GripDoubleClick,
+        PaneGesture::GripDragStart,
+        PaneGesture::GripDrag,
+        PaneGesture::GripDragEnd,
+        ui,
+        area,
+    )
+}
+
+fn gesture(
+    response: &egui::Response,
+    double_click: PaneGesture,
+    start: PaneGesture,
+    drag: fn(f32) -> PaneGesture,
+    end: PaneGesture,
+    ui: &egui::Ui,
+    area: Rect,
+) -> PaneGesture {
+    if response.double_clicked() {
+        double_click
+    } else if response.drag_started() {
+        start
+    } else if response.dragged() {
+        let pointer_x = ui
+            .ctx()
+            .input(|input| input.pointer.latest_pos().map(|position| position.x))
+            .unwrap_or(area.right());
+        drag(pointer_x)
+    } else if response.drag_stopped() {
+        end
+    } else {
+        PaneGesture::None
+    }
 }
 
 fn accent_fill() -> Color32 {
