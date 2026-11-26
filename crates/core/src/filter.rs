@@ -9,6 +9,7 @@ use nucleo_matcher::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::commands::Navigation;
 use crate::{FilterMode, History};
 
 /// A byte range into a result's CRLF-normalised text, for bold rendering.
@@ -222,6 +223,26 @@ impl Filter {
             0 => None,
             len => Some(index.min(len - 1)),
         };
+    }
+
+    /// Moves the highlight by one step or one viewport of `page_size` results.
+    ///
+    /// Clamps at both ends without wrapping and leaves the query and its
+    /// results untouched. With no highlight or no results this is a no-op.
+    pub fn move_highlight(&mut self, navigation: Navigation, page_size: usize) {
+        let Some(current) = self.highlight else {
+            return;
+        };
+        if self.results.is_empty() {
+            return;
+        }
+        let last = self.results.len() - 1;
+        self.highlight = Some(match navigation {
+            Navigation::Previous => current.saturating_sub(1),
+            Navigation::Next => current.saturating_add(1).min(last),
+            Navigation::PageUp => current.saturating_sub(page_size),
+            Navigation::PageDown => current.saturating_add(page_size).min(last),
+        });
     }
 
     pub fn results(&self) -> &[FilterResult] {

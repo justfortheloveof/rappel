@@ -9,7 +9,10 @@ mod filter;
 mod history;
 mod settings;
 
-pub use commands::{AppAction, FocusDirection, Key, KeyCommand, Modifiers, Navigation, classify};
+pub use commands::{
+    AppAction, ClipboardWrite, Focus, FocusDirection, Key, KeyCommand, KeyContext, Keyboard,
+    Modifiers, Navigation,
+};
 pub use filter::{Filter, FilterResult, MatchRange};
 pub use history::{
     Capture, Duplicate, Entry, History, HistoryLimits, Promotion, RecencyTime, Selection,

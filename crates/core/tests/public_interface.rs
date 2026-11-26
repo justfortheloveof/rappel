@@ -2,8 +2,8 @@ use std::time::{Duration, Instant};
 
 use rappel_core::{
     AppAction, Capture, Entry, Filter, FilterMode, FocusDirection, History, HistoryLimits, Hotkey,
-    Key, KeyCommand, LeftPaneMetadata, MatchRange, Modifiers, Navigation, Promotion, RecencyTime,
-    Selection, Settings, SettingsError, SizeBudget, classify,
+    Key, KeyCommand, KeyContext, Keyboard, LeftPaneMetadata, MatchRange, Modifiers, Navigation,
+    Promotion, RecencyTime, Selection, Settings, SettingsError, SizeBudget,
 };
 
 fn at(seconds: u64) -> RecencyTime {
@@ -215,26 +215,27 @@ fn settings_validation_rejects_each_out_of_range_knob() {
 
 #[test]
 fn classified_keys_become_actions_ignored_keys_or_filter_edits() {
+    let mut keyboard = Keyboard::new();
+    let context = KeyContext {
+        has_highlight: true,
+        selected_bytes: 3,
+    };
     let none = Modifiers::default();
     assert_eq!(
-        classify(Key::Enter, none),
+        keyboard.handle(Key::Enter, none, context),
         KeyCommand::Action(AppAction::Select)
     );
     assert_eq!(
-        classify(Key::Escape, none),
+        keyboard.handle(Key::Escape, none, context),
         KeyCommand::Action(AppAction::Close)
     );
     assert_eq!(
-        classify(Key::Up, none),
+        keyboard.handle(Key::Up, none, context),
         KeyCommand::Action(AppAction::MoveHighlight(Navigation::Previous))
     );
     assert_eq!(
-        classify(Key::PageDown, none),
+        keyboard.handle(Key::PageDown, none, context),
         KeyCommand::Action(AppAction::MoveHighlight(Navigation::PageDown))
-    );
-    assert_eq!(
-        classify(Key::Tab, none),
-        KeyCommand::Action(AppAction::CycleFocus(FocusDirection::Forward))
     );
 
     let ctrl = Modifiers {
@@ -242,26 +243,42 @@ fn classified_keys_become_actions_ignored_keys_or_filter_edits() {
         ..Modifiers::default()
     };
     assert_eq!(
-        classify(Key::Char('f'), ctrl),
+        keyboard.handle(Key::Char('f'), ctrl, context),
         KeyCommand::Action(AppAction::ToggleFilterMode)
     );
     assert_eq!(
-        classify(Key::Char('c'), ctrl),
-        KeyCommand::Action(AppAction::CopySelection)
+        keyboard.handle(Key::Char('c'), ctrl, context),
+        KeyCommand::Action(AppAction::CopyText)
     );
-    assert_eq!(classify(Key::Char('w'), ctrl), KeyCommand::Ignored);
+    assert_eq!(
+        keyboard.handle(Key::Char('w'), ctrl, context),
+        KeyCommand::Ignored
+    );
 
+    keyboard.focus_filter();
     let shift = Modifiers {
         shift: true,
         ..Modifiers::default()
     };
     assert_eq!(
-        classify(Key::Tab, shift),
+        keyboard.handle(Key::Tab, shift, context),
         KeyCommand::Action(AppAction::CycleFocus(FocusDirection::Backward))
     );
+    keyboard.focus_filter();
+    assert_eq!(
+        keyboard.handle(Key::Tab, none, context),
+        KeyCommand::Action(AppAction::CycleFocus(FocusDirection::Forward))
+    );
 
-    assert_eq!(classify(Key::Char('a'), none), KeyCommand::FilterEdit);
-    assert_eq!(classify(Key::Function(4), none), KeyCommand::Ignored);
+    keyboard.focus_filter();
+    assert_eq!(
+        keyboard.handle(Key::Char('a'), none, context),
+        KeyCommand::FilterEdit
+    );
+    assert_eq!(
+        keyboard.handle(Key::Function(4), none, context),
+        KeyCommand::Ignored
+    );
 }
 
 #[test]
