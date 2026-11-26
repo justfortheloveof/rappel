@@ -20,6 +20,10 @@ run = "cargo test --workspace --all-targets"
 description = "Check that all workspace crates compile"
 run = "cargo check --workspace --all-targets"
 
+[tasks.build-windows-release]
+description = "Build the Windows release binary with the GNU cross target (needs the rustup target and a mingw-w64 linker)"
+run = "cargo build -p rappel --release --target x86_64-pc-windows-gnu"
+
 [tasks.lint]
 description = "Lint all Rust code with clippy"
 run = "cargo clippy --workspace --all-targets"
