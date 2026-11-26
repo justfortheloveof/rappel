@@ -10,7 +10,8 @@ mod settings;
 
 pub use commands::{AppAction, FocusDirection, Key, KeyCommand, Modifiers, Navigation, classify};
 pub use history::{
-    Capture, Duplicate, Entry, History, Promotion, RecencyTime, Selection, SelectionError,
+    Capture, Duplicate, Entry, History, HistoryLimits, Promotion, RecencyTime, Selection,
+    SelectionError,
 };
 pub use settings::{
     FilterMode, Hotkey, LeftPaneMetadata, MAX_LEFT_PANE_PERCENT, MAX_WINDOW_HEIGHT,

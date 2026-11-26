@@ -2,6 +2,10 @@
 
 use std::time::Duration;
 
+use crate::settings::{Settings, SizeBudget};
+
+const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
+
 /// A caller-supplied time that orders entries and determines their age.
 ///
 /// The core never reads the system clock, so callers choose the value and
@@ -16,6 +20,24 @@ impl RecencyTime {
 
     pub const fn get(self) -> Duration {
         self.0
+    }
+}
+
+/// Core policy bounding history by entry count, text bytes and rolling age.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HistoryLimits {
+    pub max_entries: usize,
+    pub size_budget: SizeBudget,
+    pub age_window: Duration,
+}
+
+impl From<&Settings> for HistoryLimits {
+    fn from(settings: &Settings) -> Self {
+        Self {
+            max_entries: settings.max_entries as usize,
+            size_budget: settings.size_budget,
+            age_window: Duration::from_secs(u64::from(settings.age_window_days) * SECONDS_PER_DAY),
+        }
     }
 }
 
@@ -95,16 +117,33 @@ pub enum Duplicate {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SelectionError;
 
+/// Whether an entry's age has reached the window at the supplied time.
+fn is_expired(recency: RecencyTime, now: RecencyTime, window: Duration) -> bool {
+    now.get().saturating_sub(recency.get()) >= window
+}
+
 /// The ordered set of entries available to the user, newest first.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct History {
     entries: Vec<Entry>,
+    limits: HistoryLimits,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl History {
     pub fn new() -> Self {
+        Self::with_limits(HistoryLimits::from(&Settings::default()))
+    }
+
+    pub fn with_limits(limits: HistoryLimits) -> Self {
         Self {
             entries: Vec::new(),
+            limits,
         }
     }
 
@@ -115,6 +154,44 @@ impl History {
         }
         self.entries
             .insert(0, Entry::new(capture.text, capture.recency));
+        self.enforce(capture.recency);
+    }
+
+    /// Replaces the limits applied on the next capture or window open.
+    pub fn set_limits(&mut self, limits: HistoryLimits) {
+        self.limits = limits;
+    }
+
+    /// Enforces the current limits when the window opens at a caller-supplied time.
+    pub fn open_window(&mut self, now: RecencyTime) {
+        self.enforce(now);
+    }
+
+    /// Removes oldest entries until count, text bytes and age fit.
+    fn enforce(&mut self, now: RecencyTime) {
+        let mut bytes: usize = self.entries.iter().map(Entry::byte_len).sum();
+        while let Some(index) = self.eviction_index(now, bytes) {
+            bytes -= self.entries[index].byte_len();
+            self.entries.remove(index);
+        }
+    }
+
+    /// The oldest entry breaking any limit; expiry also applies to the only entry.
+    fn eviction_index(&self, now: RecencyTime, bytes: usize) -> Option<usize> {
+        let expired = self
+            .entries
+            .iter()
+            .rposition(|entry| is_expired(entry.recency(), now, self.limits.age_window));
+        if expired.is_some() {
+            return expired;
+        }
+
+        let over_count = self.entries.len() > self.limits.max_entries;
+        let over_bytes = bytes > self.limits.size_budget.bytes() as usize;
+        if self.entries.len() > 1 && (over_count || over_bytes) {
+            return Some(self.entries.len() - 1);
+        }
+        None
     }
 
     /// Moves the selected entry to the newest position and refreshes its recency.

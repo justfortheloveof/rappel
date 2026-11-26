@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use rappel_core::{
-    AppAction, Capture, Entry, FilterMode, FocusDirection, History, Hotkey, Key, KeyCommand,
-    LeftPaneMetadata, Modifiers, Navigation, Promotion, RecencyTime, Selection, Settings,
-    SettingsError, SizeBudget, classify,
+    AppAction, Capture, Entry, FilterMode, FocusDirection, History, HistoryLimits, Hotkey, Key,
+    KeyCommand, LeftPaneMetadata, Modifiers, Navigation, Promotion, RecencyTime, Selection,
+    Settings, SettingsError, SizeBudget, classify,
 };
 
 fn at(seconds: u64) -> RecencyTime {
@@ -16,6 +16,16 @@ fn texts(history: &History) -> Vec<&str> {
 
 fn recencies(history: &History) -> Vec<RecencyTime> {
     history.entries().iter().map(Entry::recency).collect()
+}
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn limits(max_entries: usize, size_budget: u64, age_window: Duration) -> HistoryLimits {
+    HistoryLimits {
+        max_entries,
+        size_budget: SizeBudget::new(size_budget),
+        age_window,
+    }
 }
 
 #[test]
@@ -244,4 +254,177 @@ fn classified_keys_become_actions_ignored_keys_or_filter_edits() {
 
     assert_eq!(classify(Key::Char('a'), none), KeyCommand::FilterEdit);
     assert_eq!(classify(Key::Function(4), none), KeyCommand::Ignored);
+}
+
+#[test]
+fn history_limits_derive_from_settings_with_age_window_in_days() {
+    let settings = Settings {
+        max_entries: 7,
+        size_budget: SizeBudget::new(64),
+        age_window_days: 2,
+        ..Settings::default()
+    };
+
+    assert_eq!(HistoryLimits::from(&settings), limits(7, 64, 2 * DAY));
+}
+
+#[test]
+fn capture_evicts_oldest_entries_down_to_configured_count() {
+    let mut history = History::with_limits(limits(2, 1_000, DAY));
+    history.capture(Capture::new("alpha", at(1)));
+    history.capture(Capture::new("beta", at(2)));
+    history.capture(Capture::new("gamma", at(3)));
+
+    assert_eq!(texts(&history), ["gamma", "beta"]);
+}
+
+#[test]
+fn budget_counts_ascii_text_bytes_and_ignores_metadata() {
+    let mut history = History::with_limits(limits(10, 9, DAY));
+    history.capture(Capture::new("aaa", at(1)));
+    history.capture(Capture::new("bbb", at(2)));
+    history.capture(Capture::new("ccc", at(3)));
+    assert_eq!(texts(&history), ["ccc", "bbb", "aaa"]);
+
+    history.capture(Capture::new("dddd", at(4)));
+    assert_eq!(texts(&history), ["dddd", "ccc"]);
+}
+
+#[test]
+fn budget_counts_one_thousand_ascii_characters_as_one_thousand_bytes() {
+    let mut history = History::with_limits(limits(10, 1_000, DAY));
+    history.capture(Capture::new("a".repeat(1_000), at(1)));
+    assert_eq!(history.len(), 1);
+
+    history.capture(Capture::new("b", at(2)));
+    assert_eq!(texts(&history), ["b"]);
+}
+
+#[test]
+fn budget_counts_an_emoji_as_four_bytes_not_two_utf16_units() {
+    let mut history = History::with_limits(limits(10, 3, DAY));
+    history.capture(Capture::new("😀", at(1)));
+    assert_eq!(history.len(), 1);
+    assert_eq!(history.entries()[0].text(), "😀");
+
+    history.capture(Capture::new("x", at(2)));
+    assert_eq!(texts(&history), ["x"]);
+}
+
+#[test]
+fn oversized_capture_is_kept_whole_as_the_only_entry() {
+    let mut history = History::with_limits(limits(10, 10, DAY));
+    history.capture(Capture::new("small", at(1)));
+    history.capture(Capture::new("x".repeat(40), at(2)));
+    assert_eq!(history.len(), 1);
+    assert_eq!(history.entries()[0].text(), "x".repeat(40));
+
+    history.capture(Capture::new("y".repeat(40), at(3)));
+    assert_eq!(history.len(), 1);
+    assert_eq!(history.entries()[0].text(), "y".repeat(40));
+}
+
+#[test]
+fn entry_expires_when_age_reaches_window_and_younger_survives() {
+    let mut history = History::with_limits(limits(10, 1_000, DAY));
+    history.capture(Capture::new("boundary", at(100)));
+
+    history.open_window(at(100 + DAY.as_secs() - 1));
+    assert_eq!(texts(&history), ["boundary"]);
+
+    history.open_window(at(100 + DAY.as_secs()));
+    assert!(history.is_empty());
+}
+
+#[test]
+fn expired_only_entry_leaves_empty_history_on_window_open() {
+    let mut history = History::with_limits(limits(10, 1_000, DAY));
+    history.capture(Capture::new("solo", at(0)));
+
+    history.open_window(at(DAY.as_secs()));
+    assert!(history.is_empty());
+
+    history.capture(Capture::new("fresh", at(DAY.as_secs())));
+    assert_eq!(texts(&history), ["fresh"]);
+}
+
+#[test]
+fn expired_entries_are_dropped_on_next_capture_after_idling() {
+    let mut history = History::with_limits(limits(10, 1_000, DAY));
+    history.capture(Capture::new("stale", at(0)));
+    history.capture(Capture::new("fresh", at(DAY.as_secs())));
+
+    assert_eq!(texts(&history), ["fresh"]);
+}
+
+#[test]
+fn changed_limits_apply_on_next_window_open_and_next_capture() {
+    let mut history = History::with_limits(limits(10, 1_000, DAY));
+    history.capture(Capture::new("alpha", at(1)));
+    history.capture(Capture::new("beta", at(2)));
+
+    history.set_limits(limits(1, 1_000, DAY));
+    assert_eq!(texts(&history), ["beta", "alpha"]);
+
+    history.open_window(at(3));
+    assert_eq!(texts(&history), ["beta"]);
+
+    history.set_limits(limits(3, 1_000, DAY));
+    history.capture(Capture::new("gamma", at(4)));
+    assert_eq!(texts(&history), ["gamma", "beta"]);
+}
+
+#[test]
+fn eviction_removes_oldest_when_all_limits_are_exceeded() {
+    let mut history = History::with_limits(limits(1, 3, DAY));
+    history.capture(Capture::new("a", at(0)));
+    history.capture(Capture::new("bb", at(1)));
+    history.capture(Capture::new("ccc", at(2)));
+
+    assert_eq!(texts(&history), ["ccc"]);
+
+    history.open_window(at(DAY.as_secs() + 2));
+    assert!(history.is_empty());
+}
+
+#[test]
+fn an_expired_oldest_entry_is_dropped_on_capture_even_while_count_and_bytes_fit() {
+    let mut history = History::with_limits(limits(3, 4, DAY));
+    history.capture(Capture::new("aaaa", at(0)));
+
+    history.capture(Capture::new("b", at(DAY.as_secs())));
+    assert_eq!(texts(&history), ["b"]);
+
+    history.capture(Capture::new("c", at(DAY.as_secs() + 1)));
+    assert_eq!(texts(&history), ["c", "b"]);
+}
+
+#[test]
+fn pinned_capture_examples_hold_under_configured_limits() {
+    let mut distinct = History::with_limits(limits(10, 1_000, DAY));
+    distinct.capture(Capture::new("alpha", at(1)));
+    distinct.capture(Capture::new("beta", at(2)));
+    distinct.capture(Capture::new("alpha", at(3)));
+    assert_eq!(texts(&distinct), ["alpha", "beta", "alpha"]);
+
+    let mut collapsed = History::with_limits(limits(10, 1_000, DAY));
+    collapsed.capture(Capture::new("alpha", at(1)));
+    collapsed.capture(Capture::new("alpha", at(2)));
+    assert_eq!(texts(&collapsed), ["alpha"]);
+
+    collapsed.capture(Capture::new("alpha ", at(3)));
+    assert_eq!(texts(&collapsed), ["alpha ", "alpha"]);
+}
+
+#[test]
+fn history_starts_empty_and_is_not_shared_between_instances() {
+    let configured = limits(10, 1_000, DAY);
+    let first = History::with_limits(configured);
+    assert!(first.is_empty());
+    assert!(History::new().is_empty());
+
+    let mut used = History::with_limits(configured);
+    used.capture(Capture::new("alpha", at(1)));
+    assert_eq!(texts(&used), ["alpha"]);
+    assert!(History::with_limits(configured).is_empty());
 }
