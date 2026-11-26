@@ -1,0 +1,43 @@
+[tools]
+rust = "stable"
+
+[settings]
+jobs = 1
+
+[tasks.fmt]
+description = "Format all Rust code"
+run = "cargo fmt --all"
+
+[tasks.fmt-check]
+description = "Verify all Rust code is formatted"
+run = "cargo fmt --all -- --check"
+
+[tasks.test]
+description = "Run the full Rust test suite"
+run = "cargo test --workspace --all-targets"
+
+[tasks.check]
+description = "Check that all workspace crates compile"
+run = "cargo check --workspace --all-targets"
+
+[tasks.lint]
+description = "Lint all Rust code with clippy"
+run = "cargo clippy --workspace --all-targets"
+
+[tasks.pre-commit]
+description = "Verify formatting and tests before committing"
+depends = ["fmt-check", "test"]
+
+[tasks.hooks-install]
+description = "Install the version-controlled pre-commit hook for this clone"
+skip_if = '[ "$(git config --local core.hooksPath || true)" = ".githooks" ] && [ -x .githooks/pre-commit ]'
+run = """
+current=$(git config --local core.hooksPath || true)
+if [ -n "$current" ] && [ "$current" != ".githooks" ]; then
+  echo "core.hooksPath is already '$current'; unset it before installing" >&2
+  exit 1
+fi
+chmod +x .githooks/pre-commit
+git config --local core.hooksPath .githooks
+echo "Pre-commit hook installed"
+"""
