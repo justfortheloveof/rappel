@@ -50,7 +50,12 @@ pub(crate) struct GestureKinds {
     pub drag_end: PaneGesture,
 }
 
-pub(crate) fn filter_row(ui: &mut egui::Ui, query: &mut String, filter_id: Id, gear_id: Id) {
+pub(crate) fn filter_row(
+    ui: &mut egui::Ui,
+    query: &mut String,
+    filter_id: Id,
+    gear_id: Id,
+) -> bool {
     ui.horizontal(|ui| {
         let spacing = ui.spacing().item_spacing.x;
         let width = (ui.available_width() - GEAR_SIZE - spacing).max(0.0);
@@ -78,12 +83,13 @@ pub(crate) fn filter_row(ui: &mut egui::Ui, query: &mut String, filter_id: Id, g
                     escape: true,
                 }),
         );
-        gear(ui, gear_id);
-    });
+        gear(ui, gear_id)
+    })
+    .inner
 }
 
 /// A borderless monochrome outline gear with a translucent accent hover fill.
-fn gear(ui: &mut egui::Ui, id: Id) {
+fn gear(ui: &mut egui::Ui, id: Id) -> bool {
     let allocation = ui.allocate_rect(
         Rect::from_center_size(
             ui.cursor().min + Vec2::splat(GEAR_SIZE / 2.0),
@@ -120,6 +126,7 @@ fn gear(ui: &mut egui::Ui, id: Id) {
             StrokeKind::Middle,
         );
     }
+    response.clicked()
 }
 
 /// Presentation inputs that change how the left pane is drawn this frame.
@@ -298,7 +305,7 @@ fn single_line(text: &str) -> String {
     text.replace(['\r', '\n'], " ")
 }
 
-fn metadata_label(metadata: LeftPaneMetadata) -> &'static str {
+pub(crate) fn metadata_label(metadata: LeftPaneMetadata) -> &'static str {
     match metadata {
         LeftPaneMetadata::None => "None",
         LeftPaneMetadata::Age => "Age",
@@ -320,18 +327,34 @@ fn right_pill(ui: &mut egui::Ui, id: Id, visible: bool) -> bool {
 
 /// A compact accent pill; it is not a widget and takes no keyboard focus.
 fn pill(ui: &mut egui::Ui, id: Id, label: &str) -> bool {
-    let rect = Rect::from_min_size(ui.cursor().min, Vec2::new(pill_width(label), PILL_HEIGHT));
+    pill_widget(ui, id, label, PILL_HEIGHT, false).clicked()
+}
+
+/// One accent pill shape shared with the settings form's segmented selectors.
+pub(crate) fn pill_widget(
+    ui: &mut egui::Ui,
+    id: Id,
+    label: &str,
+    height: f32,
+    selected: bool,
+) -> egui::Response {
+    let rect = Rect::from_min_size(ui.cursor().min, Vec2::new(pill_width(label), height));
     let response = ui.interact(rect, id, Sense::click());
     ui.advance_cursor_after_rect(rect);
-    let radius = PILL_HEIGHT / 2.0;
-    let fill = if response.hovered() {
+    let radius = height / 2.0;
+    let fill = if selected || response.hovered() {
         accent_fill()
     } else {
         Color32::TRANSPARENT
     };
+    let stroke = if response.has_focus() {
+        Stroke::new(2.0, ACCENT)
+    } else {
+        Stroke::new(1.0, ACCENT)
+    };
     ui.painter().rect_filled(rect, radius, fill);
     ui.painter()
-        .rect_stroke(rect, radius, Stroke::new(1.0, ACCENT), StrokeKind::Middle);
+        .rect_stroke(rect, radius, stroke, StrokeKind::Middle);
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
@@ -339,10 +362,10 @@ fn pill(ui: &mut egui::Ui, id: Id, label: &str) -> bool {
         FontId::proportional(11.0),
         ACCENT,
     );
-    response.clicked()
+    response
 }
 
-fn pill_width(label: &str) -> f32 {
+pub(crate) fn pill_width(label: &str) -> f32 {
     label.chars().count() as f32 * 6.5 + 14.0
 }
 
@@ -460,6 +483,6 @@ fn gesture(
     }
 }
 
-fn accent_fill() -> Color32 {
+pub(crate) fn accent_fill() -> Color32 {
     Color32::from_rgba_unmultiplied(0x78, 0x50, 0xef, 64)
 }

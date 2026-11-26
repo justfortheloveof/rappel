@@ -1,0 +1,430 @@
+//! Rendering of the full-window settings view. Widgets only report intents;
+//! core values, validation and persistence belong to the shell.
+
+use eframe::egui::{
+    self, Align2, Color32, Event, FontId, Id, InputState, Key as EguiKey,
+    Modifiers as EguiModifiers, RichText, Sense, Stroke, StrokeKind, Vec2,
+};
+use rappel_core::{FilterMode, HotkeyField, LeftPaneMetadata, Settings};
+
+use crate::ACCENT;
+use crate::settings_form::{NumberField, SettingsForm};
+use crate::view::{accent_fill, metadata_label, pill_widget};
+
+const CAPTURE_PLACEHOLDER: &str = "Press a key combination…";
+const NUMBER_FIELD_WIDTH: f32 = 92.0;
+
+/// An intent reported by a settings widget; never a state change itself.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SettingsEvent {
+    Done,
+    RestoreDefaults,
+    Number(NumberField),
+    Metadata(LeftPaneMetadata),
+    RightPane(bool),
+    FilterMode(FilterMode),
+    StartCapture,
+}
+
+/// Everything the view needs for one frame, grouped to keep render calls short.
+pub(crate) struct SettingsView<'a> {
+    pub form: &'a mut SettingsForm,
+    pub settings: &'a Settings,
+    pub hotkey_field: &'a HotkeyField,
+    pub capturing: bool,
+    pub right_visible: bool,
+}
+
+pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEvent> {
+    let mut events = Vec::new();
+    egui::ScrollArea::vertical()
+        .id_salt("rappel_settings_form")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.label(RichText::new("Global hotkey").strong());
+            hotkey_field(ui, view.hotkey_field, view.capturing, &mut events);
+
+            ui.add_space(10.0);
+            ui.label(RichText::new("Layout & window").strong());
+            if let Some(metadata) = pill_selector(
+                ui,
+                Id::unique("rappel_settings_metadata"),
+                &[
+                    (
+                        LeftPaneMetadata::None,
+                        metadata_label(LeftPaneMetadata::None),
+                    ),
+                    (LeftPaneMetadata::Age, metadata_label(LeftPaneMetadata::Age)),
+                    (
+                        LeftPaneMetadata::CharCount,
+                        metadata_label(LeftPaneMetadata::CharCount),
+                    ),
+                    (
+                        LeftPaneMetadata::Both,
+                        metadata_label(LeftPaneMetadata::Both),
+                    ),
+                ],
+                view.settings.left_pane_metadata,
+            ) {
+                events.push(SettingsEvent::Metadata(metadata));
+            }
+            number(
+                ui,
+                view.form,
+                NumberField::LeftPanePercent,
+                "%",
+                &mut events,
+            );
+            if let Some(visible) = pill_selector(
+                ui,
+                Id::unique("rappel_settings_right_pane"),
+                &[(true, "Visible"), (false, "Hidden")],
+                view.right_visible,
+            ) {
+                events.push(SettingsEvent::RightPane(visible));
+            }
+            ui.label("Window size");
+            number(ui, view.form, NumberField::WindowWidth, "px", &mut events);
+            number(ui, view.form, NumberField::WindowHeight, "px", &mut events);
+
+            ui.add_space(10.0);
+            ui.label(RichText::new("History limits").strong());
+            number(ui, view.form, NumberField::MaxEntries, "", &mut events);
+            number(
+                ui,
+                view.form,
+                NumberField::SizeBudgetMib,
+                "MiB",
+                &mut events,
+            );
+            number(
+                ui,
+                view.form,
+                NumberField::AgeWindowDays,
+                "days",
+                &mut events,
+            );
+
+            ui.add_space(10.0);
+            ui.label(RichText::new("Filtering").strong());
+            if let Some(mode) = pill_selector(
+                ui,
+                Id::unique("rappel_settings_filter_mode"),
+                &[
+                    (FilterMode::Fuzzy, "Fuzzy"),
+                    (FilterMode::Substring, "Substring"),
+                ],
+                view.settings.filter_mode,
+            ) {
+                events.push(SettingsEvent::FilterMode(mode));
+            }
+
+            ui.add_space(10.0);
+            if outlined_button(ui, Id::unique("rappel_settings_done"), "Done").clicked() {
+                events.push(SettingsEvent::Done);
+            }
+            ui.add_space(6.0);
+            if outlined_button(
+                ui,
+                Id::unique("rappel_settings_defaults"),
+                "Restore defaults",
+            )
+            .clicked()
+            {
+                events.push(SettingsEvent::RestoreDefaults);
+            }
+        });
+    events
+}
+
+fn hotkey_field(
+    ui: &mut egui::Ui,
+    field: &HotkeyField,
+    capturing: bool,
+    events: &mut Vec<SettingsEvent>,
+) {
+    let rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 28.0));
+    let response = ui.interact(rect, Id::unique("rappel_settings_hotkey"), Sense::click());
+    ui.advance_cursor_after_rect(rect);
+    let outline = capturing || response.has_focus();
+    let stroke = if outline {
+        Stroke::new(2.0, ACCENT)
+    } else {
+        ui.visuals().widgets.inactive.bg_stroke
+    };
+    ui.painter()
+        .rect_filled(rect, 4.0, ui.visuals().widgets.inactive.weak_bg_fill);
+    ui.painter()
+        .rect_stroke(rect.expand(1.0), 4.0, stroke, StrokeKind::Middle);
+
+    let font = FontId::proportional(13.0);
+    let saved = field.displayed();
+    let text = if capturing || saved.is_empty() {
+        CAPTURE_PLACEHOLDER
+    } else {
+        saved
+    };
+    let text_color = if capturing || saved.is_empty() {
+        ui.visuals().weak_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    let required = field.is_required() && !capturing;
+    let left = rect.left_center() + Vec2::new(if required { 24.0 } else { 8.0 }, 0.0);
+    ui.painter()
+        .text(left, Align2::LEFT_CENTER, text, font.clone(), text_color);
+    if required {
+        ui.painter().text(
+            rect.left_center() + Vec2::new(8.0, 0.0),
+            Align2::LEFT_CENTER,
+            "!",
+            font.clone(),
+            Color32::RED,
+        );
+        ui.painter().text(
+            rect.right_center() - Vec2::new(8.0, 0.0),
+            Align2::RIGHT_CENTER,
+            "Required",
+            font,
+            Color32::RED,
+        );
+    }
+    if response.clicked() {
+        events.push(SettingsEvent::StartCapture);
+    }
+}
+
+fn number(
+    ui: &mut egui::Ui,
+    form: &mut SettingsForm,
+    field: NumberField,
+    unit: &str,
+    events: &mut Vec<SettingsEvent>,
+) {
+    ui.label(label_for(field));
+    let response = ui.add(
+        egui::DragValue::new(form.draft_mut(field))
+            .speed(0.0)
+            .suffix(unit)
+            .min_size(Vec2::new(NUMBER_FIELD_WIDTH, 0.0)),
+    );
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect.expand(1.0),
+            3.0,
+            Stroke::new(2.0, ACCENT),
+            StrokeKind::Middle,
+        );
+    }
+    if response.changed() {
+        events.push(SettingsEvent::Number(field));
+    }
+    if let Some(message) = form.validation_message(field) {
+        ui.label(RichText::new(message).size(11.0).color(Color32::RED));
+    }
+}
+
+fn label_for(field: NumberField) -> &'static str {
+    match field {
+        NumberField::LeftPanePercent => "Left-pane width (%)",
+        NumberField::WindowWidth => "Window width",
+        NumberField::WindowHeight => "Window height",
+        NumberField::MaxEntries => "Maximum entry count",
+        NumberField::SizeBudgetMib => "Total history size budget (MiB)",
+        NumberField::AgeWindowDays => "Age window (days)",
+    }
+}
+
+fn pill_selector<T: Copy + Eq>(
+    ui: &mut egui::Ui,
+    id: Id,
+    options: &[(T, &'static str)],
+    selected: T,
+) -> Option<T> {
+    let mut picked = None;
+    ui.horizontal(|ui| {
+        for (value, label) in options {
+            let response = choice_pill(ui, id.with(label), label, *value == selected);
+            if response.clicked() {
+                picked = Some(*value);
+            }
+        }
+    });
+    picked
+}
+
+fn choice_pill(ui: &mut egui::Ui, id: Id, label: &str, selected: bool) -> egui::Response {
+    pill_widget(ui, id, label, 20.0, selected)
+}
+
+fn outlined_button(ui: &mut egui::Ui, id: Id, label: &str) -> egui::Response {
+    let rect = egui::Rect::from_min_size(
+        ui.cursor().min,
+        Vec2::new(label.chars().count() as f32 * 7.0 + 20.0, 24.0),
+    );
+    let response = ui.interact(rect, id, Sense::click());
+    ui.advance_cursor_after_rect(rect);
+    let fill = if response.hovered() {
+        accent_fill()
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, 4.0, fill);
+    ui.painter()
+        .rect_stroke(rect, 4.0, Stroke::new(1.0, ACCENT), StrokeKind::Middle);
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            4.0,
+            Stroke::new(2.0, ACCENT),
+            StrokeKind::Middle,
+        );
+    }
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(12.0),
+        ACCENT,
+    );
+    response
+}
+
+/// A key press while capturing, reduced to the combo text or a cancellation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum CaptureOutcome {
+    None,
+    Cancelled,
+    Captured(String),
+}
+
+pub(crate) fn take_capture_key(input: &mut InputState) -> CaptureOutcome {
+    let mut outcome = CaptureOutcome::None;
+    input.events.retain(|event| match event {
+        Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } => {
+            if *key == EguiKey::Escape {
+                outcome = CaptureOutcome::Cancelled;
+            } else if let Some(combo) = hotkey_combo(*key, *modifiers) {
+                outcome = CaptureOutcome::Captured(combo);
+            }
+            false
+        }
+        Event::Text(_) => false,
+        _ => true,
+    });
+    outcome
+}
+
+fn hotkey_combo(key: EguiKey, modifiers: EguiModifiers) -> Option<String> {
+    if matches!(
+        key,
+        EguiKey::ShiftLeft
+            | EguiKey::ShiftRight
+            | EguiKey::ControlLeft
+            | EguiKey::ControlRight
+            | EguiKey::AltLeft
+            | EguiKey::AltRight
+            | EguiKey::SuperLeft
+            | EguiKey::SuperRight
+            | EguiKey::Escape
+    ) {
+        return None;
+    }
+    let base = match key {
+        EguiKey::Backtick => "backquote".to_owned(),
+        _ => key.name().to_ascii_lowercase(),
+    };
+    let mut parts = Vec::new();
+    if modifiers.ctrl {
+        parts.push("ctrl".to_owned());
+    }
+    if modifiers.alt {
+        parts.push("alt".to_owned());
+    }
+    if modifiers.shift {
+        parts.push("shift".to_owned());
+    }
+    parts.push(base);
+    Some(parts.join("+"))
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{Event, InputState, Key, Modifiers, pos2};
+
+    use super::{CaptureOutcome, hotkey_combo, take_capture_key};
+
+    fn key_event(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn a_backtick_with_alt_becomes_the_shipped_hotkey_text() {
+        let modifiers = Modifiers {
+            alt: true,
+            ..Modifiers::NONE
+        };
+        assert_eq!(
+            hotkey_combo(Key::Backtick, modifiers),
+            Some("alt+backquote".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_letter_keeps_its_modifiers_in_a_stable_order() {
+        let modifiers = Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::NONE
+        };
+        assert_eq!(
+            hotkey_combo(Key::K, modifiers),
+            Some("ctrl+shift+k".to_owned())
+        );
+    }
+
+    #[test]
+    fn modifier_keys_alone_do_not_finish_capture() {
+        assert_eq!(hotkey_combo(Key::AltLeft, Modifiers::NONE), None);
+        assert_eq!(hotkey_combo(Key::ShiftRight, Modifiers::NONE), None);
+        assert_eq!(hotkey_combo(Key::Escape, Modifiers::NONE), None);
+    }
+
+    #[test]
+    fn a_captured_key_drops_its_companion_text_but_not_pointer_events() {
+        let mut input = InputState::default();
+        input.events.push(Event::Text("k".to_owned()));
+        input.events.push(Event::PointerMoved(pos2(1.0, 2.0)));
+        input.events.push(key_event(
+            Key::K,
+            Modifiers {
+                ctrl: true,
+                ..Modifiers::NONE
+            },
+        ));
+        assert_eq!(
+            take_capture_key(&mut input),
+            CaptureOutcome::Captured("ctrl+k".to_owned())
+        );
+        assert_eq!(input.events, vec![Event::PointerMoved(pos2(1.0, 2.0))]);
+    }
+
+    #[test]
+    fn escape_cancels_capture() {
+        let mut input = InputState::default();
+        input.events.push(key_event(Key::Escape, Modifiers::NONE));
+        assert_eq!(take_capture_key(&mut input), CaptureOutcome::Cancelled);
+        assert!(input.events.is_empty());
+    }
+}

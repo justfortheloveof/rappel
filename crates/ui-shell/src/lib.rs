@@ -6,6 +6,8 @@
 mod format;
 mod input;
 mod layout;
+mod settings_form;
+mod settings_view;
 mod view;
 
 use std::sync::mpsc;
@@ -14,12 +16,14 @@ use std::time::Instant;
 use eframe::egui;
 use egui_extras::{Size, StripBuilder};
 use rappel_core::{
-    AppAction, ClipboardWrite, Filter, Focus, History, KeyCommand, Keyboard, MAX_WINDOW_HEIGHT,
-    MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, RecencyTime, Selection, Settings,
-    SettingsStore,
+    AppAction, ClipboardWrite, Filter, FilterMode, Focus, History, HistoryLimits, Hotkey,
+    HotkeyField, HotkeyRegistration, KeyCommand, Keyboard, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH,
+    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, RecencyTime, Selection, Settings, SettingsStore,
 };
 
 use crate::layout::{COLLAPSE_ZONE, MIN_PANE_WIDTH};
+use crate::settings_form::{NumberField, SettingsForm};
+use crate::settings_view::{CaptureOutcome, SettingsEvent, SettingsView, take_capture_key};
 use crate::view::{LeftPaneView, PaneEvent, PaneGesture};
 
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x78, 0x50, 0xef);
@@ -48,6 +52,42 @@ pub struct PendingWrite {
     pub text: String,
     pub recency: RecencyTime,
     pub kind: ClipboardWrite,
+}
+
+/// A hotkey change the OS adapter must apply: unregister, then register.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HotkeyChange {
+    pub previous: Hotkey,
+    pub current: Hotkey,
+}
+
+/// Which whole-window view is currently on screen.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Screen {
+    #[default]
+    Normal,
+    Settings,
+}
+
+/// A viewport resize requested from settings, held until the native size catches up.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PendingWindowSize {
+    width: u32,
+    height: u32,
+    frames_left: u8,
+}
+
+impl PendingWindowSize {
+    /// Frames to wait for the viewport command before giving up.
+    const WAIT_FRAMES: u8 = 60;
+
+    fn new(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            frames_left: Self::WAIT_FRAMES,
+        }
+    }
 }
 
 /// Which grip is being dragged, so it can stay visually active.
@@ -105,6 +145,7 @@ pub struct UiShell {
     gear_id: egui::Id,
     applied_focus: Option<Focus>,
     window_size_baseline: Option<(u32, u32)>,
+    pending_window_size: Option<PendingWindowSize>,
     frames_seen: u8,
     repaint_tx: mpsc::Sender<()>,
     repaint_rx: mpsc::Receiver<()>,
@@ -114,6 +155,12 @@ pub struct UiShell {
     previous_highlight: HighlightSnapshot,
     scroll_left: bool,
     scroll_right_top: bool,
+    screen: Screen,
+    settings_form: SettingsForm,
+    hotkey_field: HotkeyField,
+    capturing_hotkey: bool,
+    pending_hotkey_change: Option<HotkeyChange>,
+    history_changed: bool,
 }
 
 impl UiShell {
@@ -121,6 +168,8 @@ impl UiShell {
         let mut filter = Filter::new(settings.filter_mode);
         filter.set_history(&history);
         let (repaint_tx, repaint_rx) = mpsc::channel();
+        let hotkey_field = HotkeyField::new(settings.hotkey.clone());
+        let settings_form = SettingsForm::from_settings(&settings);
         Self {
             history,
             settings,
@@ -133,6 +182,7 @@ impl UiShell {
             gear_id: egui::Id::unique("rappel_gear"),
             applied_focus: None,
             window_size_baseline: None,
+            pending_window_size: None,
             frames_seen: 0,
             repaint_tx,
             repaint_rx,
@@ -142,6 +192,12 @@ impl UiShell {
             previous_highlight: HighlightSnapshot::default(),
             scroll_left: false,
             scroll_right_top: false,
+            screen: Screen::Normal,
+            settings_form,
+            hotkey_field,
+            capturing_hotkey: false,
+            pending_hotkey_change: None,
+            history_changed: false,
         }
     }
 
@@ -171,6 +227,189 @@ impl UiShell {
         RepaintSignal {
             sender: self.repaint_tx.clone(),
         }
+    }
+
+    /// A hotkey change for the OS adapter to unregister and re-register.
+    pub fn take_hotkey_change(&mut self) -> Option<HotkeyChange> {
+        self.pending_hotkey_change.take()
+    }
+
+    /// Reports how registering the saved hotkey went. A failure opens settings
+    /// with a required, empty field while keeping the saved combo for retry.
+    pub fn report_hotkey_registration(&mut self, registration: HotkeyRegistration) {
+        self.hotkey_field.set_registration(registration);
+        if registration == HotkeyRegistration::Failed {
+            self.open_settings();
+        }
+    }
+
+    /// The registered hotkey leaves settings for the normal view.
+    pub fn hotkey_pressed(&mut self) {
+        self.close_settings();
+    }
+
+    fn settings_open(&self) -> bool {
+        self.screen == Screen::Settings
+    }
+
+    fn open_settings(&mut self) {
+        if self.settings_open() {
+            return;
+        }
+        self.screen = Screen::Settings;
+        self.capturing_hotkey = false;
+        self.settings_form = SettingsForm::from_settings(&self.settings);
+    }
+
+    /// Returns to the normal view without touching the query or highlight.
+    /// A filter-mode or limit change is applied only at this boundary.
+    fn close_settings(&mut self) {
+        if !self.settings_open() {
+            return;
+        }
+        self.screen = Screen::Normal;
+        self.capturing_hotkey = false;
+        self.keyboard.focus_filter();
+        self.applied_focus = None;
+        if self.filter.mode() != self.settings.filter_mode {
+            self.filter.set_mode(self.settings.filter_mode);
+        }
+        if self.history_changed {
+            self.history.open_window(self.now());
+            self.filter.set_history(&self.history);
+            self.history_changed = false;
+        }
+    }
+
+    fn start_capture(&mut self) {
+        if self.settings_open() {
+            self.capturing_hotkey = true;
+        }
+    }
+
+    fn cancel_capture(&mut self) {
+        self.capturing_hotkey = false;
+    }
+
+    fn finish_capture(&mut self, combo: impl Into<String>) {
+        if !self.capturing_hotkey {
+            return;
+        }
+        let previous = self.hotkey_field.saved().clone();
+        if self.hotkey_field.rebind(combo).is_err() {
+            self.capturing_hotkey = false;
+            return;
+        }
+        let current = self.hotkey_field.saved().clone();
+        self.hotkey_field
+            .set_registration(HotkeyRegistration::Registered);
+        self.settings.hotkey = current.clone();
+        self.pending_hotkey_change = Some(HotkeyChange { previous, current });
+        self.capturing_hotkey = false;
+        self.save_settings();
+    }
+
+    fn handle_settings_keys(&mut self, ctx: &egui::Context) {
+        if self.capturing_hotkey {
+            match ctx.input_mut(take_capture_key) {
+                CaptureOutcome::Captured(combo) => self.finish_capture(combo),
+                CaptureOutcome::Cancelled => self.cancel_capture(),
+                CaptureOutcome::None => {}
+            }
+            return;
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.close_settings();
+        }
+    }
+
+    fn handle_settings_event(&mut self, ctx: &egui::Context, event: SettingsEvent) {
+        match event {
+            SettingsEvent::Done => self.close_settings(),
+            SettingsEvent::RestoreDefaults => self.restore_defaults(ctx),
+            SettingsEvent::Number(field) => self.apply_number(field, ctx),
+            SettingsEvent::Metadata(metadata) => {
+                self.settings.left_pane_metadata = metadata;
+                self.save_settings();
+            }
+            SettingsEvent::RightPane(visible) => self.set_right_pane_visible(visible),
+            SettingsEvent::FilterMode(mode) => self.apply_filter_mode(mode),
+            SettingsEvent::StartCapture => self.start_capture(),
+        }
+    }
+
+    fn apply_number(&mut self, field: NumberField, ctx: &egui::Context) {
+        if !self.settings_form.try_apply(field, &mut self.settings) {
+            return;
+        }
+        match field {
+            NumberField::MaxEntries | NumberField::SizeBudgetMib | NumberField::AgeWindowDays => {
+                self.history.set_limits(HistoryLimits::from(&self.settings));
+                self.history_changed = true;
+            }
+            NumberField::WindowWidth | NumberField::WindowHeight => self.apply_window_size(ctx),
+            NumberField::LeftPanePercent => {}
+        }
+        self.save_settings();
+    }
+
+    fn apply_filter_mode(&mut self, mode: FilterMode) {
+        self.settings.filter_mode = mode;
+        self.save_settings();
+    }
+
+    fn set_right_pane_visible(&mut self, visible: bool) {
+        let area = self.settings_area();
+        if layout::pane_layout(
+            area.width(),
+            self.settings.left_pane_percent,
+            self.right_collapsed,
+        )
+        .right_visible
+            == visible
+        {
+            return;
+        }
+        self.toggle_right_pane(area);
+        self.save_settings();
+    }
+
+    fn restore_defaults(&mut self, ctx: &egui::Context) {
+        let previous = self.hotkey_field.saved().clone();
+        self.settings = Settings::default();
+        self.right_collapsed = false;
+        self.capturing_hotkey = false;
+        self.hotkey_field = HotkeyField::new(self.settings.hotkey.clone());
+        self.settings_form = SettingsForm::from_settings(&self.settings);
+        self.history.set_limits(HistoryLimits::from(&self.settings));
+        self.history_changed = true;
+        self.pending_hotkey_change = Some(HotkeyChange {
+            previous,
+            current: self.settings.hotkey.clone(),
+        });
+        self.save_settings();
+        self.apply_window_size(ctx);
+    }
+
+    fn apply_window_size(&mut self, ctx: &egui::Context) {
+        let width = self.settings.window_width;
+        let height = self.settings.window_height;
+        self.window_size_baseline = Some((width, height));
+        self.pending_window_size = Some(PendingWindowSize::new(width, height));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+            width as f32,
+            height as f32,
+        )));
+    }
+
+    fn settings_area(&self) -> egui::Rect {
+        egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(
+                self.settings.window_width as f32,
+                self.settings.window_height as f32,
+            ),
+        )
     }
 
     fn now(&self) -> RecencyTime {
@@ -203,6 +442,19 @@ impl UiShell {
         }
         let width = (size.x.round() as u32).clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH);
         let height = (size.y.round() as u32).clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT);
+        if let Some(expected) = self.pending_window_size {
+            // Wait for the viewport command to land before treating the old
+            // native size as a user resize; give up after a bounded wait.
+            if (width, height) == (expected.width, expected.height) || expected.frames_left <= 1 {
+                self.pending_window_size = None;
+            } else {
+                self.pending_window_size = Some(PendingWindowSize {
+                    frames_left: expected.frames_left - 1,
+                    ..expected
+                });
+            }
+            return;
+        }
         let Some(saved) = self.window_size_baseline else {
             self.window_size_baseline = Some((width, height));
             return;
@@ -247,8 +499,8 @@ impl UiShell {
             AppAction::ToggleFilterMode => self.filter.toggle_mode(),
             AppAction::Select => self.select_and_close(ctx),
             AppAction::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            // Focus is already moved by the core classifier and applied below;
-            // settings and clipboard keys belong to later tickets.
+            AppAction::OpenSettings => self.open_settings(),
+            // Focus is already moved by the core classifier and applied below.
             _ => {}
         }
     }
@@ -381,23 +633,27 @@ impl eframe::App for UiShell {
             ctx.request_repaint();
         }
         self.sync_query();
-        self.sync_window_size(ctx);
+        if self.settings_open() {
+            self.handle_settings_keys(ctx);
+        } else {
+            self.sync_window_size(ctx);
 
-        let has_highlight = self.filter.highlight().is_some();
-        for command in input::classify(ctx, &mut self.keyboard, has_highlight) {
-            if let KeyCommand::Action(action) = command {
-                self.apply_action(ctx, action);
+            let has_highlight = self.filter.highlight().is_some();
+            for command in input::classify(ctx, &mut self.keyboard, has_highlight) {
+                if let KeyCommand::Action(action) = command {
+                    self.apply_action(ctx, action);
+                }
             }
-        }
 
-        let focus = self.keyboard.focus();
-        if self.applied_focus != Some(focus) {
-            let id = match focus {
-                Focus::Filter => self.filter_id,
-                Focus::Gear => self.gear_id,
-            };
-            ctx.memory_mut(|memory| memory.request_focus(id));
-            self.applied_focus = Some(focus);
+            let focus = self.keyboard.focus();
+            if self.applied_focus != Some(focus) {
+                let id = match focus {
+                    Focus::Filter => self.filter_id,
+                    Focus::Gear => self.gear_id,
+                };
+                ctx.memory_mut(|memory| memory.request_focus(id));
+                self.applied_focus = Some(focus);
+            }
         }
 
         let snapshot = self.highlight_snapshot();
@@ -409,9 +665,44 @@ impl eframe::App for UiShell {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.settings_open() {
+            let area = self.settings_area();
+            let right_visible = layout::pane_layout(
+                area.width(),
+                self.settings.left_pane_percent,
+                self.right_collapsed,
+            )
+            .right_visible;
+            let response = egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .inner_margin(8.0)
+                        .fill(ui.visuals().panel_fill),
+                )
+                .show(ui, |ui| {
+                    settings_view::show(
+                        ui,
+                        SettingsView {
+                            form: &mut self.settings_form,
+                            settings: &self.settings,
+                            hotkey_field: &self.hotkey_field,
+                            capturing: self.capturing_hotkey,
+                            right_visible,
+                        },
+                    )
+                });
+            for event in response.inner {
+                self.handle_settings_event(ui.ctx(), event);
+            }
+            self.scroll_left = false;
+            self.scroll_right_top = false;
+            return;
+        }
+
         let now = self.now();
         let mut events = Vec::new();
         let mut gesture: Option<PaneGesture> = None;
+        let mut gear_clicked = false;
         let mut area = egui::Rect::ZERO;
 
         egui::CentralPanel::default_margins().show(ui, |ui| {
@@ -420,7 +711,8 @@ impl eframe::App for UiShell {
                 .size(Size::remainder())
                 .vertical(|mut strip| {
                     strip.cell(|ui| {
-                        view::filter_row(ui, &mut self.query, self.filter_id, self.gear_id)
+                        gear_clicked =
+                            view::filter_row(ui, &mut self.query, self.filter_id, self.gear_id);
                     });
                     strip.cell(|ui| {
                         area = ui.available_rect_before_wrap();
@@ -470,6 +762,9 @@ impl eframe::App for UiShell {
             self.handle_pane_event(ui.ctx(), event, area);
         }
         self.handle_gesture(gesture, area);
+        if gear_clicked {
+            self.open_settings();
+        }
         self.scroll_left = false;
         self.scroll_right_top = false;
     }
@@ -482,22 +777,14 @@ mod tests {
     use rappel_core::{Capture, ClipboardWrite};
 
     use eframe::egui::{Rect, pos2, vec2};
-    use rappel_core::LeftPaneMetadata;
+    use rappel_core::{AppAction, FilterMode, Focus, Hotkey, HotkeyRegistration, LeftPaneMetadata};
 
-    use super::{DragState, RecencyTime, Settings, UiShell, next_metadata};
+    use super::settings_form::NumberField;
+    use super::{DragState, HotkeyChange, RecencyTime, Settings, UiShell, next_metadata};
 
     #[test]
     fn selection_stages_one_guarded_write_and_promotes_once() {
-        let mut history = rappel_core::History::new();
-        history.capture(Capture::new(
-            "alpha",
-            RecencyTime::new(Duration::from_secs(1)),
-        ));
-        history.capture(Capture::new(
-            "beta",
-            RecencyTime::new(Duration::from_secs(2)),
-        ));
-        let mut shell = UiShell::new(history, Settings::default());
+        let mut shell = shell_with_two_entries();
         shell.filter.set_highlight(0);
 
         assert!(shell.commit_highlighted());
@@ -581,5 +868,200 @@ mod tests {
         assert_eq!(shell.drag, DragState::Divider);
         shell.handle_gesture(Some(super::PaneGesture::DividerDragEnd), window_area());
         assert_eq!(shell.drag, DragState::None);
+    }
+
+    fn shell_with_two_entries() -> UiShell {
+        let mut history = rappel_core::History::new();
+        history.capture(Capture::new(
+            "alpha",
+            RecencyTime::new(Duration::from_secs(1)),
+        ));
+        history.capture(Capture::new(
+            "beta",
+            RecencyTime::new(Duration::from_secs(2)),
+        ));
+        UiShell::new(history, Settings::default())
+    }
+
+    #[test]
+    fn closing_settings_restores_filter_focus_without_touching_query_or_highlight() {
+        let mut shell = shell_with_two_entries();
+        shell.query = "a".to_owned();
+        shell.sync_query();
+        shell.filter.set_highlight(1);
+        let selected = shell.filter.highlighted().unwrap().entry_index();
+
+        shell.open_settings();
+        assert!(shell.settings_open());
+        shell.close_settings();
+
+        assert!(!shell.settings_open());
+        assert_eq!(shell.query, "a");
+        assert_eq!(shell.filter.query(), "a");
+        assert_eq!(shell.filter.highlight(), Some(1));
+        assert_eq!(shell.filter.highlighted().unwrap().entry_index(), selected);
+        assert_eq!(shell.keyboard.focus(), Focus::Filter);
+        assert_eq!(shell.applied_focus, None);
+    }
+
+    #[test]
+    fn gear_action_hotkey_and_done_all_leave_settings() {
+        let mut shell = shell_with_two_entries();
+        let ctx = eframe::egui::Context::default();
+        shell.apply_action(&ctx, AppAction::OpenSettings);
+        assert!(shell.settings_open());
+        shell.hotkey_pressed();
+        assert!(!shell.settings_open());
+
+        shell.open_settings();
+        shell.close_settings();
+        assert!(!shell.settings_open());
+    }
+
+    #[test]
+    fn escape_cancels_capture_without_closing_settings() {
+        let mut shell = shell_with_two_entries();
+        shell.open_settings();
+        shell.start_capture();
+        assert!(shell.capturing_hotkey);
+
+        shell.cancel_capture();
+
+        assert!(!shell.capturing_hotkey);
+        assert!(shell.settings_open());
+    }
+
+    #[test]
+    fn rebinding_saves_the_combo_and_queues_it_for_the_os_adapter() {
+        let mut shell = shell_with_two_entries();
+        shell.open_settings();
+        shell.start_capture();
+
+        shell.finish_capture("ctrl+k");
+
+        assert_eq!(shell.settings().hotkey.as_str(), "ctrl+k");
+        assert_eq!(shell.hotkey_field.saved().as_str(), "ctrl+k");
+        assert_eq!(shell.hotkey_field.displayed(), "ctrl+k");
+        assert!(!shell.capturing_hotkey);
+        assert_eq!(
+            shell.take_hotkey_change(),
+            Some(HotkeyChange {
+                previous: Hotkey::default(),
+                current: Hotkey::new("ctrl+k"),
+            })
+        );
+        assert!(shell.take_hotkey_change().is_none());
+    }
+
+    #[test]
+    fn a_failed_registration_requires_a_rebind_without_deleting_the_saved_combo() {
+        let mut shell = shell_with_two_entries();
+        shell.report_hotkey_registration(HotkeyRegistration::Failed);
+
+        assert!(shell.settings_open());
+        assert!(shell.hotkey_field.is_required());
+        assert_eq!(shell.hotkey_field.displayed(), "");
+        assert_eq!(shell.hotkey_field.saved(), &Hotkey::default());
+
+        shell.report_hotkey_registration(HotkeyRegistration::Registered);
+        assert!(!shell.hotkey_field.is_required());
+    }
+
+    #[test]
+    fn restore_defaults_resets_every_knob_and_derived_state() {
+        let settings = Settings {
+            max_entries: 7,
+            left_pane_percent: 90,
+            filter_mode: FilterMode::Substring,
+            hotkey: Hotkey::new("ctrl+k"),
+            ..Settings::default()
+        };
+        let mut shell = UiShell::new(rappel_core::History::new(), settings);
+        shell.right_collapsed = true;
+        shell.open_settings();
+
+        shell.restore_defaults(&eframe::egui::Context::default());
+
+        assert_eq!(shell.settings(), &Settings::default());
+        assert!(!shell.right_collapsed);
+        assert_eq!(shell.hotkey_field.displayed(), Hotkey::DEFAULT_TEXT);
+        assert_eq!(shell.settings_form.draft(NumberField::MaxEntries), 1000);
+        assert_eq!(shell.settings_form.draft(NumberField::LeftPanePercent), 34);
+        assert_eq!(
+            shell.take_hotkey_change().unwrap().previous.as_str(),
+            "ctrl+k"
+        );
+    }
+
+    #[test]
+    fn an_out_of_range_number_is_neither_applied_nor_persisted() {
+        let mut shell = shell_with_two_entries();
+        let ctx = eframe::egui::Context::default();
+        shell.open_settings();
+
+        shell.settings_form.set_draft(NumberField::WindowWidth, 100);
+        shell.apply_number(NumberField::WindowWidth, &ctx);
+        assert_eq!(shell.settings().window_width, 800);
+        assert!(
+            shell
+                .settings_form
+                .validation_message(NumberField::WindowWidth)
+                .is_some()
+        );
+
+        shell.settings_form.set_draft(NumberField::WindowWidth, 900);
+        shell.apply_number(NumberField::WindowWidth, &ctx);
+        assert_eq!(shell.settings().window_width, 900);
+        assert!(
+            shell
+                .settings_form
+                .validation_message(NumberField::WindowWidth)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn changing_filter_mode_in_settings_only_refilters_on_return() {
+        let mut shell = shell_with_two_entries();
+        shell.query = "a".to_owned();
+        shell.sync_query();
+        shell.filter.set_highlight(1);
+
+        shell.open_settings();
+        shell.apply_filter_mode(FilterMode::Substring);
+
+        assert_eq!(shell.filter.mode(), FilterMode::Fuzzy);
+        assert_eq!(shell.filter.highlight(), Some(1));
+
+        shell.close_settings();
+        assert_eq!(shell.filter.mode(), FilterMode::Substring);
+        assert_eq!(shell.filter.query(), "a");
+        assert_eq!(shell.filter.highlight(), Some(0));
+    }
+
+    #[test]
+    fn the_right_pane_pill_hides_and_restores_the_remembered_width() {
+        let mut shell = shell_with_two_entries();
+        shell.set_right_pane_visible(false);
+        assert!(shell.right_collapsed);
+        assert_eq!(shell.settings().left_pane_percent, 34);
+
+        shell.set_right_pane_visible(true);
+        assert!(!shell.right_collapsed);
+        assert_eq!(shell.settings().left_pane_percent, 34);
+    }
+
+    #[test]
+    fn a_tighter_entry_limit_is_enforced_when_settings_close() {
+        let mut shell = shell_with_two_entries();
+        let ctx = eframe::egui::Context::default();
+        shell.open_settings();
+        shell.settings_form.set_draft(NumberField::MaxEntries, 1);
+
+        shell.apply_number(NumberField::MaxEntries, &ctx);
+        assert_eq!(shell.history().len(), 2);
+        shell.close_settings();
+
+        assert_eq!(shell.history().len(), 1);
     }
 }
