@@ -1923,6 +1923,7 @@ dependencies = [
  "eframe",
  "rappel-core",
  "rappel-ui-shell",
+ "rappel-windows-shell",
 ]
 
 [[package]]

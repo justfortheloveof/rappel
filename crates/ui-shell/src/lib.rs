@@ -16,7 +16,7 @@ use std::time::Instant;
 use eframe::egui;
 use egui_extras::{Size, StripBuilder};
 use rappel_core::{
-    AppAction, ClipboardWrite, Filter, FilterMode, Focus, History, HistoryLimits, Hotkey,
+    AppAction, Capture, ClipboardWrite, Filter, FilterMode, Focus, History, HistoryLimits, Hotkey,
     HotkeyField, HotkeyRegistration, KeyCommand, Keyboard, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH,
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, RecencyTime, Selection, Settings, SettingsStore,
 };
@@ -161,10 +161,18 @@ pub struct UiShell {
     capturing_hotkey: bool,
     pending_hotkey_change: Option<HotkeyChange>,
     history_changed: bool,
+    hidden_requested: bool,
 }
 
 impl UiShell {
+    /// A shell for callers without an adapter; selections start from now.
     pub fn new(history: History, settings: Settings) -> Self {
+        Self::with_origin(history, settings, Instant::now())
+    }
+
+    /// Shares one recency origin with the clipboard adapter's captures. The
+    /// origin is fixed at construction so it cannot be set too late.
+    pub fn with_origin(history: History, settings: Settings, origin: Instant) -> Self {
         let mut filter = Filter::new(settings.filter_mode);
         filter.set_history(&history);
         let (repaint_tx, repaint_rx) = mpsc::channel();
@@ -177,7 +185,7 @@ impl UiShell {
             filter,
             keyboard: Keyboard::new(),
             query: String::new(),
-            started: Instant::now(),
+            started: origin,
             filter_id: egui::Id::unique("rappel_filter"),
             gear_id: egui::Id::unique("rappel_gear"),
             applied_focus: None,
@@ -198,13 +206,20 @@ impl UiShell {
             capturing_hotkey: false,
             pending_hotkey_change: None,
             history_changed: false,
+            hidden_requested: false,
         }
     }
 
     /// Wires settings persistence so window and pane changes are saved with
-    /// the rest of the settings, in the core's single TOML file.
-    pub fn with_store(history: History, settings: Settings, store: SettingsStore) -> Self {
-        let mut shell = Self::new(history, settings);
+    /// the rest of the settings, in the core's single TOML file. `origin` is
+    /// shared with the clipboard adapter so one timeline orders every entry.
+    pub fn with_store(
+        history: History,
+        settings: Settings,
+        store: SettingsStore,
+        origin: Instant,
+    ) -> Self {
+        let mut shell = Self::with_origin(history, settings, origin);
         shell.store = Some(store);
         shell
     }
@@ -215,6 +230,13 @@ impl UiShell {
 
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    /// Applies a Capture from the clipboard adapter through core policy and
+    /// refreshes the filter so the new entry is visible on the next frame.
+    pub fn accept_capture(&mut self, capture: Capture) {
+        self.history.capture(capture);
+        self.filter.set_history(&self.history);
     }
 
     /// The guarded write staged by Enter or a double click, for the OS adapter.
@@ -243,9 +265,29 @@ impl UiShell {
         }
     }
 
-    /// The registered hotkey leaves settings for the normal view.
-    pub fn hotkey_pressed(&mut self) {
+    /// The registered hotkey summons the window, leaves settings and enforces
+    /// limits for this opening, then restores focus to the filter.
+    pub fn hotkey_pressed(&mut self, ctx: &egui::Context) {
         self.close_settings();
+        self.keyboard.focus_filter();
+        self.applied_focus = None;
+        self.history.open_window(self.now());
+        self.filter.set_history(&self.history);
+        self.history_changed = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+    }
+
+    /// A Close action hides the window instead of ending the process: the app
+    /// stays resident so the global hotkey can summon it again.
+    fn hide_window(&mut self, ctx: &egui::Context) {
+        self.hidden_requested = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+    }
+
+    /// Takes the hide request raised by a Close action, if any. The composition
+    /// root uses it to keep polling adapters while the window is hidden.
+    pub fn take_hidden_request(&mut self) -> bool {
+        std::mem::take(&mut self.hidden_requested)
     }
 
     fn settings_open(&self) -> bool {
@@ -498,7 +540,7 @@ impl UiShell {
             }
             AppAction::ToggleFilterMode => self.filter.toggle_mode(),
             AppAction::Select => self.select_and_close(ctx),
-            AppAction::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            AppAction::Close => self.hide_window(ctx),
             AppAction::OpenSettings => self.open_settings(),
             // Focus is already moved by the core classifier and applied below.
             _ => {}
@@ -508,7 +550,7 @@ impl UiShell {
     /// Commits the highlighted entry and closes the window on success.
     fn select_and_close(&mut self, ctx: &egui::Context) {
         if self.commit_highlighted() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.hide_window(ctx);
         }
     }
 
@@ -772,7 +814,7 @@ impl eframe::App for UiShell {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use rappel_core::{Capture, ClipboardWrite};
 
@@ -803,6 +845,55 @@ mod tests {
         let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
         assert!(!shell.commit_highlighted());
         assert!(shell.take_pending_write().is_none());
+    }
+
+    #[test]
+    fn a_capture_from_the_adapter_reaches_history_and_the_filter() {
+        let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
+        shell.query = "needle".to_owned();
+        shell.sync_query();
+        assert!(shell.filter.results().is_empty());
+
+        shell.accept_capture(Capture::new(
+            "a needle here",
+            RecencyTime::new(Duration::from_secs(1)),
+        ));
+
+        assert_eq!(shell.history().len(), 1);
+        assert_eq!(shell.history().entries()[0].text(), "a needle here");
+        assert_eq!(shell.filter.results().len(), 1);
+    }
+
+    #[test]
+    fn a_shared_recency_origin_dates_selections_from_that_origin() {
+        let origin = Instant::now() - Duration::from_secs(10);
+        let mut shell =
+            UiShell::with_origin(rappel_core::History::new(), Settings::default(), origin);
+        shell.accept_capture(Capture::new(
+            "alpha",
+            RecencyTime::new(Duration::from_secs(1)),
+        ));
+        shell.accept_capture(Capture::new(
+            "beta",
+            RecencyTime::new(Duration::from_secs(2)),
+        ));
+        shell.filter.set_highlight(0);
+
+        assert!(shell.commit_highlighted());
+
+        assert!(shell.history().entries()[0].recency().get() >= Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_close_action_requests_a_hide_once() {
+        let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
+        let ctx = eframe::egui::Context::default();
+        assert!(!shell.take_hidden_request());
+
+        shell.apply_action(&ctx, AppAction::Close);
+
+        assert!(shell.take_hidden_request());
+        assert!(!shell.take_hidden_request());
     }
 
     fn window_area() -> Rect {
@@ -910,7 +1001,7 @@ mod tests {
         let ctx = eframe::egui::Context::default();
         shell.apply_action(&ctx, AppAction::OpenSettings);
         assert!(shell.settings_open());
-        shell.hotkey_pressed();
+        shell.hotkey_pressed(&ctx);
         assert!(!shell.settings_open());
 
         shell.open_settings();
