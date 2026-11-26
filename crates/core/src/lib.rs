@@ -5,10 +5,12 @@
 //! is visible from this crate.
 
 mod commands;
+mod filter;
 mod history;
 mod settings;
 
 pub use commands::{AppAction, FocusDirection, Key, KeyCommand, Modifiers, Navigation, classify};
+pub use filter::{Filter, FilterResult, MatchRange};
 pub use history::{
     Capture, Duplicate, Entry, History, HistoryLimits, Promotion, RecencyTime, Selection,
     SelectionError,

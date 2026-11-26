@@ -1,9 +1,9 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rappel_core::{
-    AppAction, Capture, Entry, FilterMode, FocusDirection, History, HistoryLimits, Hotkey, Key,
-    KeyCommand, LeftPaneMetadata, Modifiers, Navigation, Promotion, RecencyTime, Selection,
-    Settings, SettingsError, SizeBudget, classify,
+    AppAction, Capture, Entry, Filter, FilterMode, FocusDirection, History, HistoryLimits, Hotkey,
+    Key, KeyCommand, LeftPaneMetadata, MatchRange, Modifiers, Navigation, Promotion, RecencyTime,
+    Selection, Settings, SettingsError, SizeBudget, classify,
 };
 
 fn at(seconds: u64) -> RecencyTime {
@@ -16,6 +16,14 @@ fn texts(history: &History) -> Vec<&str> {
 
 fn recencies(history: &History) -> Vec<RecencyTime> {
     history.entries().iter().map(Entry::recency).collect()
+}
+
+fn filter_texts(filter: &Filter) -> Vec<&str> {
+    filter
+        .results()
+        .iter()
+        .map(|result| filter.text(result))
+        .collect()
 }
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -414,6 +422,285 @@ fn pinned_capture_examples_hold_under_configured_limits() {
 
     collapsed.capture(Capture::new("alpha ", at(3)));
     assert_eq!(texts(&collapsed), ["alpha ", "alpha"]);
+}
+
+#[test]
+fn fuzzy_filter_keeps_subsequence_matches_and_breaks_score_ties_by_recency() {
+    let mut history = History::new();
+    history.capture(Capture::new("ab1", at(1)));
+    history.capture(Capture::new("ab2", at(2)));
+    history.capture(Capture::new("ab3", at(3)));
+    history.capture(Capture::new("xyz", at(4)));
+
+    let mut filter = Filter::new(FilterMode::Fuzzy);
+    filter.set_history(&history);
+    filter.set_query("ab");
+
+    let texts = filter_texts(&filter);
+    assert_eq!(texts, ["ab3", "ab2", "ab1"]);
+}
+
+#[test]
+fn substring_filter_keeps_case_folded_contiguous_matches_in_recency_order() {
+    let mut history = History::new();
+    history.capture(Capture::new("AbX", at(1)));
+    history.capture(Capture::new("zzabzz", at(2)));
+    history.capture(Capture::new("AB", at(3)));
+    history.capture(Capture::new("axby", at(4)));
+
+    let mut filter = Filter::new(FilterMode::Substring);
+    filter.set_history(&history);
+    filter.set_query("ab");
+
+    let texts = filter_texts(&filter);
+    assert_eq!(texts, ["AB", "zzabzz", "AbX"]);
+}
+
+#[test]
+fn empty_or_whitespace_query_shows_the_whole_history_in_recency_order() {
+    let mut history = History::new();
+    history.capture(Capture::new("alpha", at(1)));
+    history.capture(Capture::new("beta", at(2)));
+    history.capture(Capture::new("gamma", at(3)));
+
+    let mut filter = Filter::new(FilterMode::Fuzzy);
+    filter.set_history(&history);
+    filter.set_query(" \t ");
+
+    let texts = filter_texts(&filter);
+    assert_eq!(texts, ["gamma", "beta", "alpha"]);
+    assert!(
+        filter
+            .results()
+            .iter()
+            .all(|result| filter.positions(result).is_empty())
+    );
+}
+
+#[test]
+fn substring_positions_mark_the_contiguous_match() {
+    let mut history = History::new();
+    history.capture(Capture::new("foo AB bar", at(1)));
+
+    let mut filter = Filter::new(FilterMode::Substring);
+    filter.set_history(&history);
+    filter.set_query("ab");
+
+    let result = &filter.results()[0];
+    assert_eq!(filter.positions(result), &[MatchRange { start: 4, end: 6 }]);
+}
+
+#[test]
+fn fuzzy_query_is_one_literal_needle_with_significant_spaces() {
+    let mut history = History::new();
+    history.capture(Capture::new("bar foo", at(1)));
+    history.capture(Capture::new("foobar", at(2)));
+    history.capture(Capture::new("foo bar", at(3)));
+
+    let mut filter = Filter::new(FilterMode::Fuzzy);
+    filter.set_history(&history);
+    filter.set_query("foo bar");
+
+    let texts = filter_texts(&filter);
+    assert_eq!(texts, ["foo bar"]);
+}
+
+#[test]
+fn a_non_ascii_query_with_spaces_is_still_one_literal_needle() {
+    let mut history = History::new();
+    history.capture(Capture::new("au café lait", at(1)));
+    history.capture(Capture::new("café au lait", at(2)));
+
+    let mut filter = Filter::new(FilterMode::Fuzzy);
+    filter.set_history(&history);
+    filter.set_query("café au");
+
+    let texts = filter_texts(&filter);
+    assert_eq!(texts, ["café au lait"]);
+}
+
+#[test]
+fn fuzzy_filter_ranks_by_score_before_recency() {
+    let mut history = History::new();
+    history.capture(Capture::new("zzab", at(1)));
+    history.capture(Capture::new("ab", at(2)));
+
+    let mut filter = Filter::new(FilterMode::Fuzzy);
+    filter.set_history(&history);
+    filter.set_query("ab");
+
+    let texts = filter_texts(&filter);
+    assert_eq!(texts, ["ab", "zzab"]);
+}
+
+#[test]
+fn both_modes_ignore_case_even_when_the_query_has_capitals() {
+    let mut history = History::new();
+    history.capture(Capture::new("Foo Bar", at(1)));
+    history.capture(Capture::new("foo BAR", at(2)));
+
+    let mut fuzzy = Filter::new(FilterMode::Fuzzy);
+    fuzzy.set_history(&history);
+    fuzzy.set_query("fOO bAr");
+    let fuzzy_texts = filter_texts(&fuzzy);
+    assert_eq!(fuzzy_texts, ["foo BAR", "Foo Bar"]);
+
+    let mut substring = Filter::new(FilterMode::Substring);
+    substring.set_history(&history);
+    substring.set_query("fOO bAr");
+    let substring_texts = filter_texts(&substring);
+    assert_eq!(substring_texts, ["foo BAR", "Foo Bar"]);
+}
+
+#[test]
+fn matching_does_not_apply_smart_unicode_normalisation() {
+    let mut history = History::new();
+    history.capture(Capture::new("e\u{301}", at(1)));
+    history.capture(Capture::new("\u{e9}", at(2)));
+
+    let mut filter = Filter::new(FilterMode::Fuzzy);
+    filter.set_history(&history);
+    filter.set_query("\u{e9}");
+
+    let texts = filter_texts(&filter);
+    assert_eq!(texts, ["\u{e9}"]);
+}
+
+#[test]
+fn match_positions_cover_whole_graphemes_in_crlf_normalised_text() {
+    let mut history = History::new();
+    history.capture(Capture::new("foo\r\nbar😀baz", at(1)));
+
+    let mut filter = Filter::new(FilterMode::Fuzzy);
+    filter.set_history(&history);
+
+    filter.set_query("bar");
+    let result = &filter.results()[0];
+    assert_eq!(filter.text(result), "foo\nbar😀baz");
+    assert_eq!(filter.positions(result), &[MatchRange { start: 4, end: 7 }]);
+
+    filter.set_query("😀");
+    let result = &filter.results()[0];
+    assert_eq!(
+        filter.positions(result),
+        &[MatchRange { start: 7, end: 11 }]
+    );
+}
+
+#[test]
+fn a_match_on_a_decomposed_character_bolds_the_whole_grapheme() {
+    let mut history = History::new();
+    history.capture(Capture::new("e\u{301}clair", at(1)));
+
+    let mut filter = Filter::new(FilterMode::Fuzzy);
+    filter.set_history(&history);
+    filter.set_query("e");
+
+    let result = &filter.results()[0];
+    assert_eq!(filter.positions(result), &[MatchRange { start: 0, end: 3 }]);
+}
+
+#[test]
+fn fuzzy_positions_map_byte_offsets_when_nucleo_indexes_raw_utf8() {
+    // Every grapheme of "e\u{301}clair" starts with an ASCII codepoint, so
+    // nucleo 0.3.1 indexes the raw UTF-8 bytes rather than graphemes: 'a' is
+    // byte 5, not grapheme ordinal 5 (which would be 'r').
+    let mut history = History::new();
+    history.capture(Capture::new("e\u{301}clair", at(1)));
+
+    let mut filter = Filter::new(FilterMode::Fuzzy);
+    filter.set_history(&history);
+    filter.set_query("a");
+
+    let result = &filter.results()[0];
+    assert_eq!(filter.positions(result), &[MatchRange { start: 5, end: 6 }]);
+}
+
+#[test]
+fn toggling_mode_preserves_the_query_and_reruns_the_search_from_scratch() {
+    let mut history = History::new();
+    history.capture(Capture::new("ab", at(1)));
+    history.capture(Capture::new("zzab", at(2)));
+
+    let mut filter = Filter::new(FilterMode::Fuzzy);
+    filter.set_history(&history);
+    filter.set_query("ab");
+    let texts = filter_texts(&filter);
+    assert_eq!(texts, ["ab", "zzab"]);
+
+    filter.toggle_mode();
+    assert_eq!(filter.mode(), FilterMode::Substring);
+    assert_eq!(filter.query(), "ab");
+    let texts = filter_texts(&filter);
+    assert_eq!(texts, ["zzab", "ab"]);
+
+    filter.toggle_mode();
+    assert_eq!(filter.mode(), FilterMode::Fuzzy);
+    let texts = filter_texts(&filter);
+    assert_eq!(texts, ["ab", "zzab"]);
+}
+
+#[test]
+fn query_edits_and_mode_toggles_reset_the_highlight_and_navigation_clamps() {
+    let mut history = History::new();
+    history.capture(Capture::new("ab1", at(1)));
+    history.capture(Capture::new("ab2", at(2)));
+
+    let mut filter = Filter::new(FilterMode::Fuzzy);
+    filter.set_history(&history);
+    filter.set_query("ab");
+    assert_eq!(filter.highlight(), Some(0));
+    assert_eq!(
+        filter.highlighted().map(|result| filter.text(result)),
+        Some("ab2")
+    );
+
+    filter.set_highlight(1);
+    assert_eq!(filter.highlight(), Some(1));
+    filter.set_highlight(99);
+    assert_eq!(filter.highlight(), Some(1));
+
+    filter.set_query("ab");
+    assert_eq!(filter.highlight(), Some(0));
+    filter.set_highlight(1);
+    filter.toggle_mode();
+    assert_eq!(filter.highlight(), Some(0));
+
+    filter.set_query("absent");
+    assert!(filter.results().is_empty());
+    assert_eq!(filter.highlight(), None);
+    assert!(filter.highlighted().is_none());
+    filter.set_highlight(5);
+    assert_eq!(filter.highlight(), None);
+}
+
+#[test]
+fn a_large_history_filters_within_a_generous_frame_budget() {
+    let mut history = History::with_limits(limits(2_000, 1_000_000, DAY));
+    for index in 0..1_000 {
+        history.capture(Capture::new(
+            format!("entry {index:04} alpha beta gamma filler text for the haystack"),
+            at(index + 1),
+        ));
+    }
+
+    let mut filter = Filter::new(FilterMode::Fuzzy);
+    filter.set_history(&history);
+    let started = Instant::now();
+    filter.set_query("alpha gamma");
+    let elapsed = started.elapsed();
+
+    assert_eq!(filter.results().len(), 1_000);
+    // `match_list` blocks the calling thread, so its cost must stay small
+    // enough for a typical history to fit a frame. This budget test runs
+    // 1,000 entries — ten times the default cap — with a generous 500 ms
+    // ceiling (0.5 ms per entry at the ceiling). The bound is loose because
+    // debug builds and CI vary, but it still catches an accidental quadratic
+    // or alloc-per-entry regression.
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "matching 1,000 entries took {elapsed:?}"
+    );
 }
 
 #[test]
