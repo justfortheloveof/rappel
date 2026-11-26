@@ -8,3 +8,7 @@ path = "src/lib.rs"
 
 [dependencies]
 rappel-core = { path = "../core" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+arboard = { version = "3.7.0", default-features = false }
+clipboard-win = { version = "5.4.3", features = ["monitor"] }
