@@ -8,3 +8,9 @@ path = "src/lib.rs"
 
 [dependencies]
 rappel-core = { path = "../core" }
+eframe = { version = "0.37.0", default-features = false, features = [
+    "glow",
+    "default_fonts",
+    "clipboard",
+] }
+egui_extras = { version = "0.37.0", default-features = false }

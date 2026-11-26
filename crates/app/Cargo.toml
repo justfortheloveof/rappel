@@ -1,0 +1,19 @@
+[package]
+name = "rappel"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "rappel"
+path = "src/main.rs"
+
+[dependencies]
+rappel-core = { path = "../core" }
+rappel-ui-shell = { path = "../ui-shell" }
+eframe = { version = "0.37.0", default-features = false, features = [
+    "glow",
+    "default_fonts",
+    "clipboard",
+    "x11",
+    "wayland",
+] }
