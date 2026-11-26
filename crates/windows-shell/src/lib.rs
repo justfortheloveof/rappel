@@ -13,7 +13,13 @@ use rappel_core::{Capture, ClipboardWrite, RecencyTime, Settings};
 mod echo;
 
 #[cfg(target_os = "windows")]
+mod hotkey;
+
+#[cfg(target_os = "windows")]
 mod platform;
+
+#[cfg(target_os = "windows")]
+use rappel_core::{Hotkey, HotkeyRegistration};
 
 /// Supplies the recency origin for captures, shared with the UI by the caller.
 ///
@@ -88,6 +94,8 @@ pub struct WindowsShell {
     clock: Clock,
     #[cfg(target_os = "windows")]
     adapter: Option<platform::ClipboardAdapter>,
+    #[cfg(target_os = "windows")]
+    hotkey_adapter: Option<hotkey::HotkeyAdapter>,
 }
 
 impl WindowsShell {
@@ -97,6 +105,8 @@ impl WindowsShell {
             clock,
             #[cfg(target_os = "windows")]
             adapter: None,
+            #[cfg(target_os = "windows")]
+            hotkey_adapter: None,
         }
     }
 
@@ -133,8 +143,45 @@ impl WindowsShell {
         self.adapter.as_mut()?.try_take_capture()
     }
 
-    /// Stops both threads. Subsequent calls are harmless.
+    /// Creates the hotkey manager on this thread and registers the saved combo.
+    ///
+    /// Call from the UI thread that pumps the win32 message loop: `global-hotkey`
+    /// only receives `WM_HOTKEY` on the manager's creation thread. `saved` is
+    /// supplied by the caller (`Hotkey::default()` is `alt+backquote`); the
+    /// adapter never changes or discards it. A failed registration is retried
+    /// on the next launch or rebind.
+    pub fn start_hotkey(&mut self, saved: &Hotkey) -> HotkeyRegistration {
+        let (adapter, registration) = hotkey::HotkeyAdapter::start(saved);
+        self.hotkey_adapter = adapter;
+        registration
+    }
+
+    /// Applies a rebind by unregistering the active combo before registering
+    /// `current` (`previous` is the fallback when nothing was bound).
+    ///
+    /// At most one combo is ever active. The result only reports the OS call:
+    /// it is not a promise that the keystroke will arrive, and a failure leaves
+    /// the caller's saved combo untouched for a later attempt.
+    pub fn rebind_hotkey(&mut self, previous: &Hotkey, current: &Hotkey) -> HotkeyRegistration {
+        if let Some(adapter) = self.hotkey_adapter.as_mut() {
+            return adapter.rebind(previous, current);
+        }
+        self.start_hotkey(current)
+    }
+
+    /// Takes one press of the active global hotkey, if any.
+    ///
+    /// Poll this on the UI thread to summon the window or leave settings.
+    /// An empty result is normal even after a successful registration.
+    pub fn try_take_hotkey(&self) -> bool {
+        self.hotkey_adapter
+            .as_ref()
+            .is_some_and(hotkey::HotkeyAdapter::try_take_hotkey)
+    }
+
+    /// Stops both clipboard threads and releases the hotkey. Subsequent calls are harmless.
     pub fn shutdown(&mut self) {
+        self.hotkey_adapter.take();
         self.adapter.take();
     }
 }
