@@ -26,7 +26,8 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Rappel",
         options,
-        Box::new(move |_| {
+        Box::new(move |cc| {
+            rappel_ui_shell::install_fonts(&cc.egui_ctx);
             let history = History::new();
             let app = match store {
                 Some(store) => UiShell::with_store(history, settings, store),

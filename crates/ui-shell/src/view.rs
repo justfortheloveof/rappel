@@ -1,8 +1,8 @@
 //! Rendering of the normal view. Widgets read core values and hold no policy.
 
 use eframe::egui::{
-    self, Align, Align2, Color32, FontId, Id, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
-    WidgetText, text::LayoutJob,
+    self, Align, Align2, Color32, FontFamily, FontId, FontSelection, Id, Rect, RichText, Sense,
+    Stroke, StrokeKind, TextStyle, Vec2, WidgetText, text::LayoutJob,
 };
 use rappel_core::{
     Entry, Filter, FilterResult, History, LeftPaneMetadata, MatchRange, RecencyTime,
@@ -10,7 +10,7 @@ use rappel_core::{
 
 use crate::format::{age, bold_segments, char_count};
 use crate::layout::PaneLayout;
-use crate::{ACCENT, DragState, FILTER_ROW_HEIGHT, GEAR_SIZE};
+use crate::{ACCENT, BOLD_FONT_NAME, DragState, FILTER_ROW_HEIGHT, GEAR_SIZE};
 
 const EMPTY_LEFT: &str = "No matches";
 const EMPTY_RIGHT: &str = "No entry selected";
@@ -32,7 +32,6 @@ pub(crate) enum PaneEvent {
 /// A gesture on the divider or the edge grip, with pointer x in window space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum PaneGesture {
-    None,
     DividerDoubleClick,
     DividerDragStart,
     DividerDrag(f32),
@@ -41,6 +40,14 @@ pub(crate) enum PaneGesture {
     GripDragStart,
     GripDrag(f32),
     GripDragEnd,
+}
+
+/// The four gestures one grip can emit.
+pub(crate) struct GestureKinds {
+    pub double_click: PaneGesture,
+    pub drag_start: PaneGesture,
+    pub drag: fn(f32) -> PaneGesture,
+    pub drag_end: PaneGesture,
 }
 
 pub(crate) fn filter_row(ui: &mut egui::Ui, query: &mut String, filter_id: Id, gear_id: Id) {
@@ -142,16 +149,8 @@ pub(crate) fn left_pane(
         if pill(ui, ui.scope_id().with("metadata"), metadata_label(metadata)) {
             events.push(PaneEvent::CycleMetadata);
         }
-        if show_right_pill {
-            let space = ui.available_width() - pill_width(right_pill_label(right_visible));
-            ui.add_space(space.max(0.0));
-            if pill(
-                ui,
-                ui.scope_id().with("right_pane_pill"),
-                right_pill_label(right_visible),
-            ) {
-                events.push(PaneEvent::ToggleRightPane);
-            }
+        if show_right_pill && right_pill(ui, ui.scope_id().with("right_pane_pill"), right_visible) {
+            events.push(PaneEvent::ToggleRightPane);
         }
     });
 
@@ -211,15 +210,27 @@ fn left_label(
 fn metadata_details(metadata: LeftPaneMetadata, entry: &Entry, now: RecencyTime) -> String {
     let mut details = Vec::new();
     if matches!(metadata, LeftPaneMetadata::Age | LeftPaneMetadata::Both) {
-        details.push(age(elapsed(now, entry)));
+        details.push(age_text(entry, now));
     }
     if matches!(
         metadata,
         LeftPaneMetadata::CharCount | LeftPaneMetadata::Both
     ) {
-        details.push(format!("{} chars", char_count(entry.text())));
+        details.push(count_text(entry));
     }
     details.join(" · ")
+}
+
+fn age_text(entry: &Entry, now: RecencyTime) -> String {
+    age(elapsed(now, entry))
+}
+
+fn count_text(entry: &Entry) -> String {
+    format!("{} chars", char_count(entry.text()))
+}
+
+fn age_and_count(entry: &Entry, now: RecencyTime) -> String {
+    format!("{} · {}", age_text(entry, now), count_text(entry))
 }
 
 pub(crate) fn right_pane(
@@ -234,15 +245,9 @@ pub(crate) fn right_pane(
     ui.horizontal(|ui| {
         if let Some(result) = filter.highlighted() {
             let entry = &history.entries()[result.entry_index()];
-            ui.label(format!(
-                "{} · {} chars",
-                age(elapsed(now, entry)),
-                char_count(entry.text())
-            ));
+            ui.label(age_and_count(entry, now));
         }
-        let label = right_pill_label(true);
-        ui.add_space((ui.available_width() - pill_width(label)).max(0.0));
-        if pill(ui, ui.scope_id().with("right_pane_pill"), label) {
+        if right_pill(ui, ui.scope_id().with("right_pane_pill"), true) {
             events.push(PaneEvent::ToggleRightPane);
         }
     });
@@ -274,11 +279,15 @@ fn rich_text(ui: &egui::Ui, text: &str, positions: &[MatchRange]) -> WidgetText 
 
 fn append_text(job: &mut LayoutJob, text: String, bold: bool, style: &egui::Style) {
     let rich = if bold {
-        RichText::new(text).strong()
+        let bold_id = FontId::new(
+            TextStyle::Body.resolve(style).size,
+            FontFamily::Name(BOLD_FONT_NAME.into()),
+        );
+        RichText::new(text).font(bold_id)
     } else {
         RichText::new(text)
     };
-    rich.append_to(job, style, egui::FontSelection::Default, Align::TOP);
+    rich.append_to(job, style, FontSelection::Default, Align::TOP);
 }
 
 fn elapsed(now: RecencyTime, entry: &Entry) -> std::time::Duration {
@@ -300,6 +309,13 @@ fn metadata_label(metadata: LeftPaneMetadata) -> &'static str {
 
 fn right_pill_label(visible: bool) -> &'static str {
     if visible { "Visible" } else { "Hidden" }
+}
+
+/// Right-aligns the pill that reflects and toggles derived pane visibility.
+fn right_pill(ui: &mut egui::Ui, id: Id, visible: bool) -> bool {
+    let label = right_pill_label(visible);
+    ui.add_space((ui.available_width() - pill_width(label)).max(0.0));
+    pill(ui, id, label)
 }
 
 /// A compact accent pill; it is not a widget and takes no keyboard focus.
@@ -336,7 +352,7 @@ pub(crate) fn pane_grip(
     area: Rect,
     layout: PaneLayout,
     drag: DragState,
-) -> PaneGesture {
+) -> Option<PaneGesture> {
     if layout.right_visible {
         divider(ui, area, layout.left, drag)
     } else {
@@ -344,7 +360,7 @@ pub(crate) fn pane_grip(
     }
 }
 
-fn divider(ui: &mut egui::Ui, area: Rect, left_width: f32, drag: DragState) -> PaneGesture {
+fn divider(ui: &mut egui::Ui, area: Rect, left_width: f32, drag: DragState) -> Option<PaneGesture> {
     let x = area.left() + left_width;
     let rect = Rect::from_x_y_ranges((x - 4.0)..=(x + 4.0), area.top()..=area.bottom());
     let response = ui.interact(rect, ui.scope_id().with("divider"), Sense::click_and_drag());
@@ -371,16 +387,18 @@ fn divider(ui: &mut egui::Ui, area: Rect, left_width: f32, drag: DragState) -> P
     );
     gesture(
         &response,
-        PaneGesture::DividerDoubleClick,
-        PaneGesture::DividerDragStart,
-        PaneGesture::DividerDrag,
-        PaneGesture::DividerDragEnd,
+        GestureKinds {
+            double_click: PaneGesture::DividerDoubleClick,
+            drag_start: PaneGesture::DividerDragStart,
+            drag: PaneGesture::DividerDrag,
+            drag_end: PaneGesture::DividerDragEnd,
+        },
         ui,
         area,
     )
 }
 
-fn edge_grip(ui: &mut egui::Ui, area: Rect, drag: DragState) -> PaneGesture {
+fn edge_grip(ui: &mut egui::Ui, area: Rect, drag: DragState) -> Option<PaneGesture> {
     let x = area.right();
     let rect = Rect::from_x_y_ranges((x - 6.0)..=x, area.top()..=area.bottom());
     let response = ui.interact(
@@ -402,10 +420,12 @@ fn edge_grip(ui: &mut egui::Ui, area: Rect, drag: DragState) -> PaneGesture {
     );
     gesture(
         &response,
-        PaneGesture::GripDoubleClick,
-        PaneGesture::GripDragStart,
-        PaneGesture::GripDrag,
-        PaneGesture::GripDragEnd,
+        GestureKinds {
+            double_click: PaneGesture::GripDoubleClick,
+            drag_start: PaneGesture::GripDragStart,
+            drag: PaneGesture::GripDrag,
+            drag_end: PaneGesture::GripDragEnd,
+        },
         ui,
         area,
     )
@@ -413,27 +433,30 @@ fn edge_grip(ui: &mut egui::Ui, area: Rect, drag: DragState) -> PaneGesture {
 
 fn gesture(
     response: &egui::Response,
-    double_click: PaneGesture,
-    start: PaneGesture,
-    drag: fn(f32) -> PaneGesture,
-    end: PaneGesture,
+    kinds: GestureKinds,
     ui: &egui::Ui,
     area: Rect,
-) -> PaneGesture {
+) -> Option<PaneGesture> {
+    let GestureKinds {
+        double_click,
+        drag_start,
+        drag,
+        drag_end,
+    } = kinds;
     if response.double_clicked() {
-        double_click
+        Some(double_click)
     } else if response.drag_started() {
-        start
+        Some(drag_start)
     } else if response.dragged() {
         let pointer_x = ui
             .ctx()
             .input(|input| input.pointer.latest_pos().map(|position| position.x))
             .unwrap_or(area.right());
-        drag(pointer_x)
+        Some(drag(pointer_x))
     } else if response.drag_stopped() {
-        end
+        Some(drag_end)
     } else {
-        PaneGesture::None
+        None
     }
 }
 

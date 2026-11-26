@@ -26,6 +26,22 @@ const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x78, 0x50, 0xef);
 const FILTER_ROW_HEIGHT: f32 = 36.0;
 const GEAR_SIZE: f32 = 22.0;
 
+/// Named family holding the bundled bold face used for matched characters.
+pub const BOLD_FONT_NAME: &str = "rappel-bold";
+
+/// Installs the bold face; egui 0.37 has no font-weight field, so
+/// `RichText::strong()` only changes colour and bold needs a separate face.
+pub fn install_fonts(ctx: &egui::Context) {
+    ctx.add_font(egui::FontInsert::new(
+        BOLD_FONT_NAME,
+        egui::FontData::from_static(include_bytes!("../assets/NotoSans-Bold.ttf")),
+        vec![egui::InsertFontFamily {
+            family: egui::FontFamily::Name(BOLD_FONT_NAME.into()),
+            priority: egui::FontPriority::Highest,
+        }],
+    ));
+}
+
 /// A write the later OS adapter must perform, with the core's guard policy.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PendingWrite {
@@ -41,6 +57,16 @@ pub(crate) enum DragState {
     None,
     Divider,
     Grip,
+}
+
+impl DragState {
+    /// How close to the widest usable pane a drag collapses the right pane.
+    fn collapse_zone(self) -> f32 {
+        match self {
+            Self::Divider => COLLAPSE_ZONE,
+            Self::Grip | Self::None => 0.0,
+        }
+    }
 }
 
 /// The identity of the highlight, not just its rank: a new top hit at rank 0
@@ -219,15 +245,18 @@ impl UiShell {
                 self.filter.move_highlight(navigation, page_size);
             }
             AppAction::ToggleFilterMode => self.filter.toggle_mode(),
-            AppAction::Select => {
-                if self.commit_highlighted() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            }
+            AppAction::Select => self.select_and_close(ctx),
             AppAction::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             // Focus is already moved by the core classifier and applied below;
             // settings and clipboard keys belong to later tickets.
             _ => {}
+        }
+    }
+
+    /// Commits the highlighted entry and closes the window on success.
+    fn select_and_close(&mut self, ctx: &egui::Context) {
+        if self.commit_highlighted() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
@@ -263,9 +292,7 @@ impl UiShell {
             PaneEvent::EntryClicked(rank) => self.filter.set_highlight(rank),
             PaneEvent::EntryDoubleClicked(rank) => {
                 self.filter.set_highlight(rank);
-                if self.commit_highlighted() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
+                self.select_and_close(ctx);
             }
             PaneEvent::CycleMetadata => {
                 self.settings.left_pane_metadata = next_metadata(self.settings.left_pane_metadata);
@@ -287,21 +314,24 @@ impl UiShell {
             return;
         }
         self.right_collapsed = false;
-        let widest =
+        let max_left_percent =
             layout::percent_from_width((area.width() - MIN_PANE_WIDTH).max(0.0), area.width());
-        if self.settings.left_pane_percent > widest {
-            self.settings.left_pane_percent = widest;
+        if self.settings.left_pane_percent > max_left_percent {
+            self.settings.left_pane_percent = max_left_percent;
             self.save_settings();
         }
     }
 
-    fn handle_gesture(&mut self, gesture: PaneGesture, area: egui::Rect) {
+    fn handle_gesture(&mut self, gesture: Option<PaneGesture>, area: egui::Rect) {
+        let Some(gesture) = gesture else {
+            return;
+        };
         match gesture {
             PaneGesture::DividerDoubleClick => self.right_collapsed = true,
             PaneGesture::DividerDragStart => self.drag = DragState::Divider,
             PaneGesture::DividerDrag(pointer_x) => {
                 self.drag = DragState::Divider;
-                self.drag_divider(pointer_x, area);
+                self.drag_pane(pointer_x, area, DragState::Divider);
             }
             PaneGesture::DividerDragEnd => {
                 self.drag = DragState::None;
@@ -311,34 +341,27 @@ impl UiShell {
             PaneGesture::GripDragStart => self.drag = DragState::Grip,
             PaneGesture::GripDrag(pointer_x) => {
                 self.drag = DragState::Grip;
-                self.drag_grip(pointer_x, area);
+                self.drag_pane(pointer_x, area, DragState::Grip);
             }
             PaneGesture::GripDragEnd => {
                 self.drag = DragState::None;
                 self.save_settings();
             }
-            PaneGesture::None => {}
         }
     }
 
-    fn drag_divider(&mut self, pointer_x: f32, area: egui::Rect) {
+    /// One drag rule for both grips; only the divider has an edge collapse zone.
+    fn drag_pane(&mut self, pointer_x: f32, area: egui::Rect, grip: DragState) {
         let candidate = pointer_x - area.left();
-        if candidate >= area.width() - COLLAPSE_ZONE || candidate > area.width() - MIN_PANE_WIDTH {
-            // The width remembered for re-expansion is the last valid one.
+        let max_left = area.width() - MIN_PANE_WIDTH;
+        if max_left < MIN_PANE_WIDTH || candidate >= max_left - grip.collapse_zone() {
+            // Collapsing keeps the last valid width for a later restore.
             self.right_collapsed = true;
             return;
         }
         self.right_collapsed = false;
-        self.settings.left_pane_percent = layout::percent_from_width(area.width(), candidate);
-    }
-
-    fn drag_grip(&mut self, pointer_x: f32, area: egui::Rect) {
-        let candidate = pointer_x - area.left();
-        if candidate > area.width() - MIN_PANE_WIDTH {
-            return;
-        }
-        self.right_collapsed = false;
-        self.settings.left_pane_percent = layout::percent_from_width(area.width(), candidate);
+        let left = candidate.clamp(MIN_PANE_WIDTH, max_left);
+        self.settings.left_pane_percent = layout::percent_from_width(area.width(), left);
     }
 }
 
@@ -388,7 +411,7 @@ impl eframe::App for UiShell {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let now = self.now();
         let mut events = Vec::new();
-        let mut gesture = PaneGesture::None;
+        let mut gesture: Option<PaneGesture> = None;
         let mut area = egui::Rect::ZERO;
 
         egui::CentralPanel::default_margins().show(ui, |ui| {
@@ -502,7 +525,7 @@ mod tests {
     #[test]
     fn dragging_into_the_edge_zone_collapses_without_storing_that_width() {
         let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
-        shell.drag_divider(780.0, window_area());
+        shell.drag_pane(780.0, window_area(), DragState::Divider);
         assert!(shell.right_collapsed);
         assert_eq!(shell.settings().left_pane_percent, 34);
     }
@@ -511,9 +534,16 @@ mod tests {
     fn dragging_left_restores_and_stores_the_new_width() {
         let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
         shell.right_collapsed = true;
-        shell.drag_grip(400.0, window_area());
+        shell.drag_pane(400.0, window_area(), DragState::Grip);
         assert!(!shell.right_collapsed);
         assert_eq!(shell.settings().left_pane_percent, 50);
+    }
+
+    #[test]
+    fn a_drag_never_stores_a_width_below_the_pane_minimum() {
+        let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
+        shell.drag_pane(100.0, window_area(), DragState::Grip);
+        assert_eq!(shell.settings().left_pane_percent, 20);
     }
 
     #[test]
@@ -547,9 +577,9 @@ mod tests {
     #[test]
     fn drag_state_tracks_which_grip_is_active() {
         let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
-        shell.handle_gesture(super::PaneGesture::DividerDragStart, window_area());
+        shell.handle_gesture(Some(super::PaneGesture::DividerDragStart), window_area());
         assert_eq!(shell.drag, DragState::Divider);
-        shell.handle_gesture(super::PaneGesture::DividerDragEnd, window_area());
+        shell.handle_gesture(Some(super::PaneGesture::DividerDragEnd), window_area());
         assert_eq!(shell.drag, DragState::None);
     }
 }
