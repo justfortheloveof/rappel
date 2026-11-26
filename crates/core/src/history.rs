@@ -108,11 +108,11 @@ impl History {
         }
     }
 
-    /// Adds a capture as the newest entry.
-    ///
-    /// Consecutive-duplicate collapsing and limit enforcement are added by
-    /// later policy; this step only maintains newest-first order.
+    /// Adds a non-empty capture as the newest entry unless it repeats the newest.
     pub fn capture(&mut self, capture: Capture) {
+        if capture.text.is_empty() || self.duplicate_of_head(&capture.text) == Duplicate::Yes {
+            return;
+        }
         self.entries
             .insert(0, Entry::new(capture.text, capture.recency));
     }

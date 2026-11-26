@@ -1,13 +1,21 @@
 use std::time::Duration;
 
 use rappel_core::{
-    AppAction, Capture, Duplicate, Entry, FilterMode, FocusDirection, History, Hotkey, Key,
-    KeyCommand, LeftPaneMetadata, Modifiers, Navigation, Promotion, RecencyTime, Selection,
-    Settings, SettingsError, SizeBudget, classify,
+    AppAction, Capture, Entry, FilterMode, FocusDirection, History, Hotkey, Key, KeyCommand,
+    LeftPaneMetadata, Modifiers, Navigation, Promotion, RecencyTime, Selection, Settings,
+    SettingsError, SizeBudget, classify,
 };
 
 fn at(seconds: u64) -> RecencyTime {
     RecencyTime::new(Duration::from_secs(seconds))
+}
+
+fn texts(history: &History) -> Vec<&str> {
+    history.entries().iter().map(Entry::text).collect()
+}
+
+fn recencies(history: &History) -> Vec<RecencyTime> {
+    history.entries().iter().map(Entry::recency).collect()
 }
 
 #[test]
@@ -28,21 +36,49 @@ fn capture_builds_a_history_ordered_newest_first() {
 }
 
 #[test]
+fn capture_ignores_a_zero_byte_text() {
+    let mut history = History::new();
+    history.capture(Capture::new("", at(1)));
+    assert!(history.is_empty());
+}
+
+#[test]
+fn capture_stores_whitespace_only_text() {
+    let mut history = History::new();
+    history.capture(Capture::new(" \t\n", at(2)));
+    assert_eq!(history.len(), 1);
+    assert_eq!(history.entries()[0].text(), " \t\n");
+    assert_eq!(history.entries()[0].recency(), at(2));
+}
+
+#[test]
 fn entry_byte_len_counts_utf8_bytes_of_text_only() {
     let entry = Entry::new("é😀", at(1));
     assert_eq!(entry.byte_len(), 6);
 }
 
 #[test]
-fn duplicate_classification_is_byte_exact_and_case_sensitive() {
-    let empty = History::new();
-    assert_eq!(empty.duplicate_of_head(""), Duplicate::No);
-
+fn capture_ignores_a_consecutive_duplicate_without_refreshing_recency() {
     let mut history = History::new();
     history.capture(Capture::new("alpha", at(1)));
-    assert_eq!(history.duplicate_of_head("alpha"), Duplicate::Yes);
-    assert_eq!(history.duplicate_of_head("Alpha"), Duplicate::No);
-    assert_eq!(history.duplicate_of_head("alpha "), Duplicate::No);
+    history.capture(Capture::new("alpha", at(5)));
+
+    assert_eq!(history.len(), 1);
+    assert_eq!(history.entries()[0].text(), "alpha");
+    assert_eq!(history.entries()[0].recency(), at(1));
+}
+
+#[test]
+fn capture_compares_text_byte_for_byte_without_case_folding_normalising_or_trimming() {
+    let mut history = History::new();
+    history.capture(Capture::new("alpha", at(1)));
+    history.capture(Capture::new("alpha ", at(2)));
+    history.capture(Capture::new("Alpha", at(3)));
+    history.capture(Capture::new("e\u{301}", at(4)));
+    history.capture(Capture::new("\u{e9}", at(5)));
+
+    let texts = texts(&history);
+    assert_eq!(texts, ["\u{e9}", "e\u{301}", "Alpha", "alpha ", "alpha"]);
 }
 
 #[test]
@@ -56,11 +92,44 @@ fn selection_promotes_entry_and_refreshes_recency() {
         .select(Selection::new(2, at(9)))
         .expect("index within history");
 
-    let texts: Vec<&str> = history.entries().iter().map(Entry::text).collect();
+    let texts = texts(&history);
     assert_eq!(texts, ["alpha", "gamma", "beta"]);
     assert_eq!(promoted.text, "alpha");
     assert_eq!(promoted.recency, at(9));
     assert_eq!(history.entries()[0].recency(), at(9));
+}
+
+#[test]
+fn selection_of_the_newest_entry_refreshes_its_recency() {
+    let mut history = History::new();
+    history.capture(Capture::new("alpha", at(1)));
+    history.capture(Capture::new("beta", at(2)));
+
+    history
+        .select(Selection::new(0, at(9)))
+        .expect("index within history");
+
+    let texts = texts(&history);
+    assert_eq!(texts, ["beta", "alpha"]);
+    assert_eq!(history.len(), 2);
+    assert_eq!(history.entries()[0].recency(), at(9));
+}
+
+#[test]
+fn selection_preserves_adjacent_identical_entries() {
+    let mut history = History::new();
+    history.capture(Capture::new("alpha", at(1)));
+    history.capture(Capture::new("beta", at(2)));
+    history.capture(Capture::new("alpha", at(3)));
+
+    history
+        .select(Selection::new(2, at(9)))
+        .expect("index within history");
+
+    let texts = texts(&history);
+    assert_eq!(texts, ["alpha", "alpha", "beta"]);
+    let recencies = recencies(&history);
+    assert_eq!(recencies, [at(9), at(3), at(2)]);
 }
 
 #[test]
