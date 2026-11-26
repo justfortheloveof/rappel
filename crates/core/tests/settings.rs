@@ -1,0 +1,361 @@
+use std::ffi::OsStr;
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use rappel_core::{
+    Capture, Filter, FilterMode, History, HistoryLimits, Hotkey, HotkeyField, HotkeyRegistration,
+    LeftPaneMetadata, RecencyTime, Settings, SettingsError, SettingsStore, SettingsStoreError,
+    SizeBudget,
+};
+use tempfile::tempdir;
+
+fn store_in(dir: &Path) -> SettingsStore {
+    SettingsStore::at(dir.join("settings.toml"))
+}
+
+fn customized() -> Settings {
+    Settings {
+        hotkey: Hotkey::new("ctrl+shift+k"),
+        left_pane_metadata: LeftPaneMetadata::Both,
+        left_pane_percent: 55,
+        window_width: 640,
+        window_height: 480,
+        max_entries: 42,
+        size_budget: SizeBudget::new(123_456),
+        age_window_days: 7,
+        filter_mode: FilterMode::Substring,
+    }
+}
+
+#[test]
+fn missing_settings_file_loads_shipped_defaults() {
+    let dir = tempdir().expect("temporary directory");
+    let store = SettingsStore::at(dir.path().join("not-created-yet/settings.toml"));
+
+    assert_eq!(store.load(), Settings::default());
+}
+
+#[test]
+fn corrupt_settings_file_loads_shipped_defaults() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+
+    fs::write(store.path(), "[[[ this is not toml").expect("write corrupt file");
+    assert_eq!(store.load(), Settings::default());
+
+    fs::write(store.path(), "42").expect("write non-table document");
+    assert_eq!(store.load(), Settings::default());
+}
+
+#[test]
+fn out_of_range_knobs_fall_back_while_valid_knobs_survive() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    fs::write(
+        store.path(),
+        r#"
+hotkey = "ctrl+k"
+max_entries = 0
+size_budget_bytes = 0
+age_window_days = 7
+filter_mode = "substring"
+left_pane_metadata = "age"
+left_pane_percent = 101
+window_width = 400
+window_height = 9999
+"#,
+    )
+    .expect("write mixed settings");
+
+    let loaded = store.load();
+    let defaults = Settings::default();
+    assert_eq!(loaded.hotkey, Hotkey::new("ctrl+k"));
+    assert_eq!(loaded.max_entries, defaults.max_entries);
+    assert_eq!(loaded.size_budget, defaults.size_budget);
+    assert_eq!(loaded.age_window_days, 7);
+    assert_eq!(loaded.filter_mode, FilterMode::Substring);
+    assert_eq!(loaded.left_pane_metadata, LeftPaneMetadata::Age);
+    assert_eq!(loaded.left_pane_percent, defaults.left_pane_percent);
+    assert_eq!(loaded.window_width, 400);
+    assert_eq!(loaded.window_height, defaults.window_height);
+}
+
+#[test]
+fn wrong_type_and_empty_knobs_fall_back_per_knob() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    fs::write(
+        store.path(),
+        r#"
+hotkey = ""
+max_entries = "many"
+size_budget_bytes = -1
+age_window_days = 0
+filter_mode = "unknown"
+left_pane_metadata = 3
+left_pane_percent = 0
+window_width = 100
+window_height = 500
+"#,
+    )
+    .expect("write wrong-type settings");
+
+    let loaded = store.load();
+    let defaults = Settings::default();
+    assert_eq!(loaded.hotkey, defaults.hotkey);
+    assert_eq!(loaded.max_entries, defaults.max_entries);
+    assert_eq!(loaded.size_budget, defaults.size_budget);
+    assert_eq!(loaded.age_window_days, defaults.age_window_days);
+    assert_eq!(loaded.filter_mode, defaults.filter_mode);
+    assert_eq!(loaded.left_pane_metadata, defaults.left_pane_metadata);
+    assert_eq!(loaded.left_pane_percent, defaults.left_pane_percent);
+    assert_eq!(loaded.window_width, defaults.window_width);
+    assert_eq!(loaded.window_height, 500);
+}
+
+#[test]
+fn an_empty_or_whitespace_hotkey_in_the_file_falls_back_to_the_default() {
+    for stored in ["", "  \t "] {
+        let dir = tempdir().expect("temporary directory");
+        let store = store_in(dir.path());
+        fs::write(store.path(), format!("hotkey = \"{stored}\"\n")).expect("write hotkey setting");
+        assert_eq!(store.load(), Settings::default());
+    }
+}
+
+#[test]
+fn save_then_load_round_trips_every_knob() {
+    let dir = tempdir().expect("temporary directory");
+    let store = SettingsStore::at(dir.path().join("nested/deeper/settings.toml"));
+    let settings = customized();
+
+    store.save(&settings).expect("save settings");
+    assert_eq!(store.load(), settings);
+
+    let text = fs::read_to_string(store.path()).expect("read saved file");
+    assert!(text.contains("ctrl+shift+k"));
+    assert!(text.contains("max_entries = 42"));
+    assert!(text.contains("size_budget_bytes = 123456"));
+    assert!(text.contains("age_window_days = 7"));
+    assert!(text.contains("filter_mode = \"substring\""));
+    assert!(text.contains("left_pane_metadata = \"both\""));
+    assert!(text.contains("left_pane_percent = 55"));
+    assert!(text.contains("window_width = 640"));
+    assert!(text.contains("window_height = 480"));
+}
+
+#[test]
+fn save_rejects_invalid_settings_and_leaves_the_file_untouched() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    let valid = customized();
+    store.save(&valid).expect("save valid settings");
+    let before = fs::read(store.path()).expect("read saved file");
+
+    let invalid = [
+        (
+            Settings {
+                hotkey: Hotkey::new(""),
+                ..valid.clone()
+            },
+            SettingsError::EmptyHotkey,
+        ),
+        (
+            Settings {
+                max_entries: 0,
+                ..valid.clone()
+            },
+            SettingsError::InvalidMaxEntries,
+        ),
+        (
+            Settings {
+                size_budget: SizeBudget::new(0),
+                ..valid.clone()
+            },
+            SettingsError::InvalidSizeBudget,
+        ),
+        (
+            Settings {
+                age_window_days: 0,
+                ..valid.clone()
+            },
+            SettingsError::InvalidAgeWindow,
+        ),
+        (
+            Settings {
+                left_pane_percent: 101,
+                ..valid.clone()
+            },
+            SettingsError::InvalidLeftPanePercent,
+        ),
+        (
+            Settings {
+                window_width: 319,
+                ..valid.clone()
+            },
+            SettingsError::InvalidWindowWidth,
+        ),
+        (
+            Settings {
+                window_height: 1001,
+                ..valid.clone()
+            },
+            SettingsError::InvalidWindowHeight,
+        ),
+    ];
+    for (settings, expected) in invalid {
+        assert!(matches!(
+            store.save(&settings),
+            Err(SettingsStoreError::Invalid(error)) if error == expected
+        ));
+        assert_eq!(fs::read(store.path()).expect("read unchanged file"), before);
+    }
+}
+
+#[test]
+fn registration_failure_shows_an_empty_required_field_retaining_the_saved_combo() {
+    let mut field = HotkeyField::new(Hotkey::new("alt+backquote"));
+    assert_eq!(field.displayed(), "alt+backquote");
+    assert!(!field.is_required());
+
+    field.set_registration(HotkeyRegistration::Failed);
+    assert_eq!(field.displayed(), "");
+    assert!(field.is_required());
+    assert_eq!(field.saved(), &Hotkey::new("alt+backquote"));
+
+    assert!(field.rebind("").is_err());
+    assert!(field.is_required());
+    assert_eq!(field.saved(), &Hotkey::new("alt+backquote"));
+
+    field.rebind("ctrl+k").expect("non-empty rebind");
+    assert_eq!(field.saved(), &Hotkey::new("ctrl+k"));
+    // The marker stays until the new combo actually registers.
+    assert!(field.is_required());
+    assert_eq!(field.displayed(), "");
+
+    field.set_registration(HotkeyRegistration::Registered);
+    assert_eq!(field.displayed(), "ctrl+k");
+    assert!(!field.is_required());
+}
+
+#[test]
+fn a_saved_combo_rejected_on_launch_starts_in_the_failed_state() {
+    let field = HotkeyField::failed(Hotkey::new("ctrl+k"));
+    assert_eq!(field.saved(), &Hotkey::new("ctrl+k"));
+    assert_eq!(field.displayed(), "");
+    assert!(field.is_required());
+}
+
+#[test]
+fn whitespace_only_hotkey_cannot_be_saved_or_bound() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    let mut settings = customized();
+    settings.hotkey = Hotkey::new(" \t ");
+    assert_eq!(settings.validate(), Err(SettingsError::EmptyHotkey));
+    assert!(matches!(
+        store.save(&settings),
+        Err(SettingsStoreError::Invalid(SettingsError::EmptyHotkey))
+    ));
+    assert!(!store.path().exists());
+
+    let mut field = HotkeyField::new(Hotkey::new("ctrl+k"));
+    assert_eq!(field.rebind("   "), Err(SettingsError::EmptyHotkey));
+    assert_eq!(field.saved(), &Hotkey::new("ctrl+k"));
+}
+
+#[test]
+fn default_path_lives_in_a_rappel_folder_named_settings_toml() {
+    let store = SettingsStore::default_path().expect("user directories available");
+    assert_eq!(store.path().file_name(), Some(OsStr::new("settings.toml")));
+    assert!(
+        store
+            .path()
+            .parent()
+            .is_some_and(|parent| parent.file_name() == Some(OsStr::new("Rappel")))
+    );
+}
+
+#[test]
+fn history_is_never_written_to_the_settings_file() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    store.save(&Settings::default()).expect("save settings");
+
+    let mut history = History::new();
+    history.capture(Capture::new(
+        "secret clipboard value",
+        RecencyTime::new(Duration::from_secs(1)),
+    ));
+
+    let text = fs::read_to_string(store.path()).expect("read saved file");
+    assert!(!text.contains("secret clipboard value"));
+    assert!(!text.to_lowercase().contains("history"));
+    assert_eq!(store.load(), Settings::default());
+
+    fs::write(
+        store.path(),
+        "history = [\"secret clipboard value\"]\nmax_entries = 12\n",
+    )
+    .expect("write unrelated key");
+    assert_eq!(store.load().max_entries, 12);
+}
+
+#[test]
+fn saved_limit_change_is_visible_on_the_next_window_open() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    store.save(&Settings::default()).expect("save defaults");
+
+    let mut history = History::new();
+    history.capture(Capture::new(
+        "alpha",
+        RecencyTime::new(Duration::from_secs(1)),
+    ));
+    history.capture(Capture::new(
+        "beta",
+        RecencyTime::new(Duration::from_secs(2)),
+    ));
+    assert_eq!(history.len(), 2);
+
+    let tighter = Settings {
+        max_entries: 1,
+        ..Settings::default()
+    };
+    store.save(&tighter).expect("save tighter limit");
+    let loaded = store.load();
+    history.set_limits(HistoryLimits::from(&loaded));
+    history.open_window(RecencyTime::new(Duration::from_secs(3)));
+
+    assert_eq!(history.len(), 1);
+    assert_eq!(history.entries()[0].text(), "beta");
+}
+
+#[test]
+fn saved_filter_mode_flips_the_active_filter_and_reruns_the_query() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    let settings = Settings {
+        filter_mode: FilterMode::Substring,
+        ..Settings::default()
+    };
+    store.save(&settings).expect("save filter mode");
+
+    let loaded = store.load();
+    let mut history = History::new();
+    history.capture(Capture::new("ab", RecencyTime::new(Duration::from_secs(1))));
+    history.capture(Capture::new(
+        "zzab",
+        RecencyTime::new(Duration::from_secs(2)),
+    ));
+
+    let mut filter = Filter::new(FilterMode::Fuzzy);
+    filter.set_history(&history);
+    filter.set_query("ab");
+    assert_eq!(filter.text(&filter.results()[0]), "ab");
+
+    filter.set_mode(loaded.filter_mode);
+    assert_eq!(filter.mode(), FilterMode::Substring);
+    assert_eq!(filter.text(&filter.results()[0]), "zzab");
+}

@@ -47,14 +47,84 @@ impl Hotkey {
         &self.0
     }
 
+    /// A whitespace-only combo is as unusable as an empty one.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.0.trim().is_empty()
     }
 }
 
 impl Default for Hotkey {
     fn default() -> Self {
         Self(Self::DEFAULT_TEXT.to_owned())
+    }
+}
+
+/// Outcome of registering the saved combo with the operating system.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HotkeyRegistration {
+    Registered,
+    Failed,
+}
+
+/// The hotkey field shown while the saved combo is being registered.
+///
+/// A failed registration empties the displayed value and marks the field
+/// required, without discarding the combo to retry on the next launch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HotkeyField {
+    saved: Hotkey,
+    registration: HotkeyRegistration,
+}
+
+impl HotkeyField {
+    pub fn new(saved: Hotkey) -> Self {
+        Self {
+            saved,
+            registration: HotkeyRegistration::Registered,
+        }
+    }
+
+    /// Starts failed when a saved combo was rejected on launch.
+    pub fn failed(saved: Hotkey) -> Self {
+        Self {
+            saved,
+            registration: HotkeyRegistration::Failed,
+        }
+    }
+
+    /// The saved combo, retained even while the field displays nothing.
+    pub fn saved(&self) -> &Hotkey {
+        &self.saved
+    }
+
+    /// Empty while registration failed, so the field shows its placeholder.
+    pub fn displayed(&self) -> &str {
+        match self.registration {
+            HotkeyRegistration::Registered => self.saved.as_str(),
+            HotkeyRegistration::Failed => "",
+        }
+    }
+
+    pub fn is_required(&self) -> bool {
+        self.registration == HotkeyRegistration::Failed
+    }
+
+    /// Records the outcome of registering the saved combo.
+    ///
+    /// Rebinding leaves this state alone: only a successful registration
+    /// clears it, so a rejected combo keeps the required field visible.
+    pub fn set_registration(&mut self, registration: HotkeyRegistration) {
+        self.registration = registration;
+    }
+
+    /// Accepts a non-empty rebind; the caller persists and registers it.
+    pub fn rebind(&mut self, combo: impl Into<String>) -> Result<(), SettingsError> {
+        let hotkey = Hotkey::new(combo);
+        if hotkey.is_empty() {
+            return Err(SettingsError::EmptyHotkey);
+        }
+        self.saved = hotkey;
+        Ok(())
     }
 }
 
