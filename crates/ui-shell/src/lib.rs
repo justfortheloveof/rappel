@@ -24,7 +24,7 @@ use rappel_core::{
 use crate::layout::{COLLAPSE_ZONE, MIN_PANE_WIDTH};
 use crate::settings_form::{NumberField, SettingsForm};
 use crate::settings_view::{CaptureOutcome, SettingsEvent, SettingsView, take_capture_key};
-use crate::view::{LeftPaneView, PaneEvent, PaneGesture};
+use crate::view::{LeftPaneView, PANE_INSET, PaneEvent, PaneGesture};
 
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x78, 0x50, 0xef);
 const FILTER_ROW_HEIGHT: f32 = 36.0;
@@ -152,6 +152,9 @@ pub struct UiShell {
     pending_write: Option<PendingWrite>,
     right_collapsed: bool,
     drag: DragState,
+    /// Panes-cell height from the previous frame: `logic()` runs before
+    /// `ui()`, so paging reads the last measurement rather than the viewport.
+    cached_panes_height: Option<f32>,
     previous_highlight: HighlightSnapshot,
     scroll_left: bool,
     scroll_right_top: bool,
@@ -197,6 +200,7 @@ impl UiShell {
             pending_write: None,
             right_collapsed: false,
             drag: DragState::None,
+            cached_panes_height: None,
             previous_highlight: HighlightSnapshot::default(),
             scroll_left: false,
             scroll_right_top: false,
@@ -528,7 +532,11 @@ impl UiShell {
     /// Visible left-pane rows, used as the core's paging step.
     fn page_size(&self, ctx: &egui::Context) -> usize {
         let row_height = ctx.style_of(ctx.theme()).spacing.interact_size.y.max(1.0);
-        let available = ctx.viewport_rect().height() - FILTER_ROW_HEIGHT - 20.0;
+        let Some(panes_height) = self.cached_panes_height else {
+            return 1;
+        };
+        // Two fixed bands: the top inset and the reserved bottom inset.
+        let available = panes_height - 2.0 * PANE_INSET;
         ((available / row_height).floor() as usize).max(1)
     }
 
@@ -743,6 +751,7 @@ impl eframe::App for UiShell {
                     });
                     strip.cell(|ui| {
                         area = ui.available_rect_before_wrap();
+                        self.cached_panes_height = Some(area.height());
                         let layout = layout::pane_layout(
                             area.width(),
                             self.settings.left_pane_percent,
@@ -881,6 +890,34 @@ mod tests {
 
     fn window_area() -> Rect {
         Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))
+    }
+
+    fn ctx_with_row_height(row_height: f32) -> eframe::egui::Context {
+        let ctx = eframe::egui::Context::default();
+        ctx.all_styles_mut(|style| style.spacing.interact_size.y = row_height);
+        ctx
+    }
+
+    #[test]
+    fn page_size_is_one_row_until_a_frame_caches_the_panes_height() {
+        let shell = UiShell::new(rappel_core::History::new(), Settings::default());
+        assert_eq!(shell.page_size(&ctx_with_row_height(20.0)), 1);
+    }
+
+    #[test]
+    fn page_size_counts_the_rows_that_fit_between_the_two_bands() {
+        let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
+        shell.cached_panes_height = Some(225.0);
+        assert_eq!(shell.page_size(&ctx_with_row_height(20.0)), 10);
+    }
+
+    #[test]
+    fn page_size_clamps_a_short_panes_cell_to_one_row() {
+        let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
+        shell.cached_panes_height = Some(35.0);
+        assert_eq!(shell.page_size(&ctx_with_row_height(20.0)), 1);
+        shell.cached_panes_height = Some(10.0);
+        assert_eq!(shell.page_size(&ctx_with_row_height(20.0)), 1);
     }
 
     #[test]

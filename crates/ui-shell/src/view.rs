@@ -14,9 +14,8 @@ use crate::{ACCENT, BOLD_FONT_NAME, DragState, FILTER_ROW_HEIGHT, GEAR_SIZE};
 
 const EMPTY_LEFT: &str = "No matches";
 const EMPTY_RIGHT: &str = "No entry selected";
-const PANE_HEADER_HEIGHT: f32 = 20.0;
 /// Shared fixed band between a pane's content and the window/divider edges.
-const PANE_INSET: f32 = 8.0;
+pub(crate) const PANE_INSET: f32 = 8.0;
 
 /// The only place the mode's name appears; it is not a live mode indicator.
 pub(crate) const FILTER_PLACEHOLDER: &str = "Filter… (fuzzy)";
@@ -155,16 +154,16 @@ pub(crate) fn left_pane(
         })
         .show(ui, |ui| {
             ui.add_space(PANE_INSET);
-            if filter.results().is_empty() {
-                ui.label(EMPTY_LEFT);
-                return;
-            }
-
             let row_height = ui.spacing().interact_size.y;
             egui::ScrollArea::vertical()
                 .id_salt("left_pane")
                 .auto_shrink([false, false])
+                .max_height(ui.available_height() - PANE_INSET)
                 .show(ui, |ui| {
+                    if filter.results().is_empty() {
+                        ui.label(EMPTY_LEFT);
+                        return;
+                    }
                     for (rank, result) in filter.results().iter().enumerate() {
                         let entry = &history.entries()[result.entry_index()];
                         let label = left_label(ui, filter, result, entry, now, metadata);
@@ -250,7 +249,6 @@ pub(crate) fn right_pane(
     now: RecencyTime,
     scroll_to_top: bool,
 ) {
-    ui.set_height(PANE_HEADER_HEIGHT);
     let highlighted = filter.highlighted();
     // Invisible frame: keeps the metadata line and content off the divider.
     egui::Frame::new()
@@ -263,20 +261,23 @@ pub(crate) fn right_pane(
             // below the metadata line measures exactly one pane inset.
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_space(PANE_INSET);
-            let Some(result) = highlighted else {
-                ui.label(EMPTY_RIGHT);
-                return;
-            };
-            let entry = &history.entries()[result.entry_index()];
-            ui.label(entry_metadata(age_and_count(entry, now), ui));
+            if let Some(result) = highlighted {
+                let entry = &history.entries()[result.entry_index()];
+                ui.label(entry_metadata(age_and_count(entry, now), ui));
+            }
             ui.add_space(PANE_INSET);
             let mut area = egui::ScrollArea::vertical()
                 .id_salt("right_pane")
-                .auto_shrink([false, false]);
+                .auto_shrink([false, false])
+                .max_height(ui.available_height() - PANE_INSET);
             if scroll_to_top {
                 area = area.vertical_scroll_offset(0.0);
             }
             area.show(ui, |ui| {
+                let Some(result) = highlighted else {
+                    ui.label(EMPTY_RIGHT);
+                    return;
+                };
                 let text = rich_text(ui, filter.text(result), filter.positions(result));
                 ui.add(egui::Label::new(text).wrap());
             });
