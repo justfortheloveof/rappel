@@ -70,7 +70,7 @@ pub(crate) fn filter_row(
             .inner_margin(egui::Margin::symmetric(6, 4))
             .corner_radius(4.0)
             .stroke(stroke);
-        ui.add_sized(
+        let filter_response = ui.add_sized(
             [width, FILTER_ROW_HEIGHT],
             egui::TextEdit::singleline(query)
                 .id(filter_id)
@@ -83,16 +83,16 @@ pub(crate) fn filter_row(
                     escape: true,
                 }),
         );
-        gear(ui, gear_id)
+        gear(ui, gear_id, filter_response.rect.center().y)
     })
     .inner
 }
 
 /// A borderless monochrome outline gear with a translucent accent hover fill.
-fn gear(ui: &mut egui::Ui, id: Id) -> bool {
+fn gear(ui: &mut egui::Ui, id: Id, center_y: f32) -> bool {
     let allocation = ui.allocate_rect(
         Rect::from_center_size(
-            ui.cursor().min + Vec2::splat(GEAR_SIZE / 2.0),
+            egui::pos2(ui.cursor().min.x + GEAR_SIZE / 2.0, center_y),
             Vec2::splat(GEAR_SIZE),
         ),
         Sense::hover(),
