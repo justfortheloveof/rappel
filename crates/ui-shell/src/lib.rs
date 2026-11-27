@@ -581,18 +581,13 @@ impl UiShell {
         }
     }
 
-    fn handle_pane_event(&mut self, ctx: &egui::Context, event: PaneEvent, area: egui::Rect) {
+    fn handle_pane_event(&mut self, ctx: &egui::Context, event: PaneEvent) {
         match event {
             PaneEvent::EntryClicked(rank) => self.filter.set_highlight(rank),
             PaneEvent::EntryDoubleClicked(rank) => {
                 self.filter.set_highlight(rank);
                 self.select_and_close(ctx);
             }
-            PaneEvent::CycleMetadata => {
-                self.settings.left_pane_metadata = next_metadata(self.settings.left_pane_metadata);
-                self.save_settings();
-            }
-            PaneEvent::ToggleRightPane => self.toggle_right_pane(area),
         }
     }
 
@@ -656,16 +651,6 @@ impl UiShell {
         self.right_collapsed = false;
         let left = candidate.clamp(MIN_PANE_WIDTH, max_left);
         self.settings.left_pane_percent = layout::percent_from_width(area.width(), left);
-    }
-}
-
-fn next_metadata(current: rappel_core::LeftPaneMetadata) -> rappel_core::LeftPaneMetadata {
-    use rappel_core::LeftPaneMetadata::{Age, Both, CharCount, None};
-    match current {
-        None => Age,
-        Age => CharCount,
-        CharCount => Both,
-        Both => None,
     }
 }
 
@@ -777,21 +762,19 @@ impl eframe::App for UiShell {
                                     now,
                                     LeftPaneView {
                                         metadata: self.settings.left_pane_metadata,
-                                        show_right_pill: !layout.right_visible,
-                                        right_visible: layout.right_visible,
                                         scroll_to_highlight: self.scroll_left,
                                     },
                                 ));
                             });
                             if layout.right_visible {
                                 strip.cell(|ui| {
-                                    events.extend(view::right_pane(
+                                    view::right_pane(
                                         ui,
                                         &self.filter,
                                         &self.history,
                                         now,
                                         self.scroll_right_top,
-                                    ));
+                                    );
                                 });
                             }
                         });
@@ -801,7 +784,7 @@ impl eframe::App for UiShell {
         });
 
         for event in events {
-            self.handle_pane_event(ui.ctx(), event, area);
+            self.handle_pane_event(ui.ctx(), event);
         }
         self.handle_gesture(gesture, area);
         if gear_clicked {
@@ -819,10 +802,10 @@ mod tests {
     use rappel_core::{Capture, ClipboardWrite};
 
     use eframe::egui::{Rect, pos2, vec2};
-    use rappel_core::{AppAction, FilterMode, Focus, Hotkey, HotkeyRegistration, LeftPaneMetadata};
+    use rappel_core::{AppAction, FilterMode, Focus, Hotkey, HotkeyRegistration};
 
     use super::settings_form::NumberField;
-    use super::{DragState, HotkeyChange, RecencyTime, Settings, UiShell, next_metadata};
+    use super::{DragState, HotkeyChange, RecencyTime, Settings, UiShell};
 
     #[test]
     fn selection_stages_one_guarded_write_and_promotes_once() {
@@ -925,7 +908,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pill_switches_between_collapse_and_the_remembered_width() {
+    fn toggling_right_pane_restores_the_remembered_width() {
         let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
         let area = window_area();
         shell.toggle_right_pane(area);
@@ -933,23 +916,6 @@ mod tests {
         shell.toggle_right_pane(area);
         assert!(!shell.right_collapsed);
         assert_eq!(shell.settings().left_pane_percent, 34);
-    }
-
-    #[test]
-    fn metadata_pill_cycles_through_all_four_states() {
-        assert_eq!(next_metadata(LeftPaneMetadata::None), LeftPaneMetadata::Age);
-        assert_eq!(
-            next_metadata(LeftPaneMetadata::Age),
-            LeftPaneMetadata::CharCount
-        );
-        assert_eq!(
-            next_metadata(LeftPaneMetadata::CharCount),
-            LeftPaneMetadata::Both
-        );
-        assert_eq!(
-            next_metadata(LeftPaneMetadata::Both),
-            LeftPaneMetadata::None
-        );
     }
 
     #[test]
@@ -1131,7 +1097,7 @@ mod tests {
     }
 
     #[test]
-    fn the_right_pane_pill_hides_and_restores_the_remembered_width() {
+    fn settings_visibility_hides_and_restores_the_remembered_width() {
         let mut shell = shell_with_two_entries();
         shell.set_right_pane_visible(false);
         assert!(shell.right_collapsed);

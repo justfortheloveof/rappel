@@ -15,7 +15,6 @@ use crate::{ACCENT, BOLD_FONT_NAME, DragState, FILTER_ROW_HEIGHT, GEAR_SIZE};
 const EMPTY_LEFT: &str = "No matches";
 const EMPTY_RIGHT: &str = "No entry selected";
 const PANE_HEADER_HEIGHT: f32 = 20.0;
-const PILL_HEIGHT: f32 = 18.0;
 
 /// The only place the mode's name appears; it is not a live mode indicator.
 pub(crate) const FILTER_PLACEHOLDER: &str = "Filter… (fuzzy)";
@@ -25,8 +24,6 @@ pub(crate) const FILTER_PLACEHOLDER: &str = "Filter… (fuzzy)";
 pub(crate) enum PaneEvent {
     EntryClicked(usize),
     EntryDoubleClicked(usize),
-    CycleMetadata,
-    ToggleRightPane,
 }
 
 /// A gesture on the divider or the edge grip, with pointer x in window space.
@@ -132,8 +129,6 @@ fn gear(ui: &mut egui::Ui, id: Id, center_y: f32) -> bool {
 /// Presentation inputs that change how the left pane is drawn this frame.
 pub(crate) struct LeftPaneView {
     pub metadata: LeftPaneMetadata,
-    pub show_right_pill: bool,
-    pub right_visible: bool,
     pub scroll_to_highlight: bool,
 }
 
@@ -146,20 +141,9 @@ pub(crate) fn left_pane(
 ) -> Vec<PaneEvent> {
     let LeftPaneView {
         metadata,
-        show_right_pill,
-        right_visible,
         scroll_to_highlight,
     } = view;
     let mut events = Vec::new();
-    ui.set_height(PANE_HEADER_HEIGHT);
-    ui.horizontal(|ui| {
-        if pill(ui, ui.scope_id().with("metadata"), metadata_label(metadata)) {
-            events.push(PaneEvent::CycleMetadata);
-        }
-        if show_right_pill && right_pill(ui, ui.scope_id().with("right_pane_pill"), right_visible) {
-            events.push(PaneEvent::ToggleRightPane);
-        }
-    });
 
     if filter.results().is_empty() {
         ui.label(EMPTY_LEFT);
@@ -246,22 +230,18 @@ pub(crate) fn right_pane(
     history: &History,
     now: RecencyTime,
     scroll_to_top: bool,
-) -> Vec<PaneEvent> {
-    let mut events = Vec::new();
+) {
     ui.set_height(PANE_HEADER_HEIGHT);
     ui.horizontal(|ui| {
         if let Some(result) = filter.highlighted() {
             let entry = &history.entries()[result.entry_index()];
             ui.label(age_and_count(entry, now));
         }
-        if right_pill(ui, ui.scope_id().with("right_pane_pill"), true) {
-            events.push(PaneEvent::ToggleRightPane);
-        }
     });
 
     let Some(result) = filter.highlighted() else {
         ui.label(EMPTY_RIGHT);
-        return events;
+        return;
     };
     let mut area = egui::ScrollArea::vertical()
         .id_salt("right_pane")
@@ -273,7 +253,6 @@ pub(crate) fn right_pane(
         let text = rich_text(ui, filter.text(result), filter.positions(result));
         ui.add(egui::Label::new(text).wrap());
     });
-    events
 }
 
 fn rich_text(ui: &egui::Ui, text: &str, positions: &[MatchRange]) -> WidgetText {
@@ -312,22 +291,6 @@ pub(crate) fn metadata_label(metadata: LeftPaneMetadata) -> &'static str {
         LeftPaneMetadata::CharCount => "Char Count",
         LeftPaneMetadata::Both => "Both",
     }
-}
-
-fn right_pill_label(visible: bool) -> &'static str {
-    if visible { "Visible" } else { "Hidden" }
-}
-
-/// Right-aligns the pill that reflects and toggles derived pane visibility.
-fn right_pill(ui: &mut egui::Ui, id: Id, visible: bool) -> bool {
-    let label = right_pill_label(visible);
-    ui.add_space((ui.available_width() - pill_width(label)).max(0.0));
-    pill(ui, id, label)
-}
-
-/// A compact accent pill; it is not a widget and takes no keyboard focus.
-fn pill(ui: &mut egui::Ui, id: Id, label: &str) -> bool {
-    pill_widget(ui, id, label, PILL_HEIGHT, false).clicked()
 }
 
 /// One accent pill shape shared with the settings form's segmented selectors.
