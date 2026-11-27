@@ -73,6 +73,7 @@ pub(crate) fn filter_row(
             egui::TextEdit::singleline(query)
                 .id(filter_id)
                 .hint_text(FILTER_PLACEHOLDER)
+                .align(Align2::LEFT_CENTER)
                 .frame(frame)
                 .event_filter(egui::EventFilter {
                     tab: true,
