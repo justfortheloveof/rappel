@@ -46,6 +46,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
 
             ui.add_space(10.0);
             ui.label(RichText::new("Layout & window").strong());
+            ui.label("Left-pane metadata");
             if let Some(metadata) = pill_selector(
                 ui,
                 Id::unique("rappel_settings_metadata"),
