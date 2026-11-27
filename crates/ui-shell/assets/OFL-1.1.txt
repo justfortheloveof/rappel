@@ -1,5 +1,7 @@
-Noto Sans Bold (NotoSans-Bold.ttf) is licensed under the SIL Open Font License, Version 1.1.
-Provenance: Noto fonts project (https://github.com/notofonts/noto-fonts).
+JetBrainsMonoNL Nerd Font (JetBrainsMonoNLNerdFont-Regular.ttf and
+JetBrainsMonoNLNerdFont-Bold.ttf, version 3.5.1) is licensed under the SIL Open Font License, Version 1.1.
+Copyright 2020 The JetBrains Mono NL Project Authors (https://github.com/JetBrains/JetBrainsMonoNL)
+Nerd Fonts: https://github.com/ryanoasis/nerd-fonts. JetBrains Mono is a trademark of JetBrains s.r.o.
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

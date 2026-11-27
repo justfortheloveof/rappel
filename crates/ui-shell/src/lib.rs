@@ -33,17 +33,38 @@ const GEAR_SIZE: f32 = 22.0;
 /// Named family holding the bundled bold face used for matched characters.
 pub const BOLD_FONT_NAME: &str = "rappel-bold";
 
-/// Installs the bold face; egui 0.37 has no font-weight field, so
+/// Installs the bundled JetBrains Mono NL Nerd Font faces as the only fonts:
+/// Regular for proportional and monospace text, and Bold under the named family
+/// used for matched characters. egui 0.37 has no font-weight field, so
 /// `RichText::strong()` only changes colour and bold needs a separate face.
 pub fn install_fonts(ctx: &egui::Context) {
-    ctx.add_font(egui::FontInsert::new(
-        BOLD_FONT_NAME,
-        egui::FontData::from_static(include_bytes!("../assets/NotoSans-Bold.ttf")),
-        vec![egui::InsertFontFamily {
-            family: egui::FontFamily::Name(BOLD_FONT_NAME.into()),
-            priority: egui::FontPriority::Highest,
-        }],
-    ));
+    let regular = "JetBrainsMonoNLNerdFont-Regular";
+    let bold = "JetBrainsMonoNLNerdFont-Bold";
+
+    let mut fonts = egui::FontDefinitions::empty();
+    fonts.font_data.insert(
+        regular.to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/JetBrainsMonoNLNerdFont-Regular.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        bold.to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/JetBrainsMonoNLNerdFont-Bold.ttf"
+        ))),
+    );
+    fonts
+        .families
+        .insert(egui::FontFamily::Proportional, vec![regular.to_owned()]);
+    fonts
+        .families
+        .insert(egui::FontFamily::Monospace, vec![regular.to_owned()]);
+    fonts.families.insert(
+        egui::FontFamily::Name(BOLD_FONT_NAME.into()),
+        vec![bold.to_owned()],
+    );
+    ctx.set_fonts(fonts);
 }
 
 /// A write the later OS adapter must perform, with the core's guard policy.
