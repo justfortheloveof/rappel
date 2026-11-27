@@ -298,6 +298,10 @@ fn rich_text(ui: &egui::Ui, text: &str, positions: &[MatchRange]) -> WidgetText 
     for (segment, bold) in bold_segments(text, positions) {
         append_text(&mut job, segment, bold, ui.style());
     }
+    let color = ui.visuals().widgets.inactive.fg_stroke.color;
+    for section in &mut job.sections {
+        section.format.color = color;
+    }
     WidgetText::LayoutJob(job.into())
 }
 
