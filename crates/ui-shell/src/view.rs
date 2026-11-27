@@ -15,6 +15,8 @@ use crate::{ACCENT, BOLD_FONT_NAME, DragState, FILTER_ROW_HEIGHT, GEAR_SIZE};
 const EMPTY_LEFT: &str = "No matches";
 const EMPTY_RIGHT: &str = "No entry selected";
 const PANE_HEADER_HEIGHT: f32 = 20.0;
+/// Shared fixed band between a pane's content and the window/divider edges.
+const PANE_INSET: f32 = 8.0;
 
 /// The only place the mode's name appears; it is not a live mode indicator.
 pub(crate) const FILTER_PLACEHOLDER: &str = "Filter… (fuzzy)";
@@ -145,36 +147,48 @@ pub(crate) fn left_pane(
     } = view;
     let mut events = Vec::new();
 
-    if filter.results().is_empty() {
-        ui.label(EMPTY_LEFT);
-        return events;
-    }
-
-    let row_height = ui.spacing().interact_size.y;
-    egui::ScrollArea::vertical()
-        .id_salt("left_pane")
-        .auto_shrink([false, false])
+    // Invisible frame: keeps the right edge of every row off the divider.
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            right: PANE_INSET as i8,
+            ..Default::default()
+        })
         .show(ui, |ui| {
-            for (rank, result) in filter.results().iter().enumerate() {
-                let entry = &history.entries()[result.entry_index()];
-                let label = left_label(ui, filter, result, entry, now, metadata);
-                let response = ui.add_sized(
-                    [ui.available_width(), row_height],
-                    egui::Label::new(label).truncate().sense(Sense::click()),
-                );
-                if filter.highlight() == Some(rank) {
-                    ui.painter().rect_filled(response.rect, 3.0, accent_fill());
-                }
-                if response.double_clicked() {
-                    events.push(PaneEvent::EntryDoubleClicked(rank));
-                } else if response.clicked() {
-                    events.push(PaneEvent::EntryClicked(rank));
-                }
-                // `None` aligns means the smallest move that reveals the row.
-                if scroll_to_highlight && filter.highlight() == Some(rank) {
-                    response.scroll_to_me(None);
-                }
+            ui.add_space(PANE_INSET);
+            if filter.results().is_empty() {
+                ui.label(EMPTY_LEFT);
+                return;
             }
+
+            let row_height = ui.spacing().interact_size.y;
+            egui::ScrollArea::vertical()
+                .id_salt("left_pane")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for (rank, result) in filter.results().iter().enumerate() {
+                        let entry = &history.entries()[result.entry_index()];
+                        let label = left_label(ui, filter, result, entry, now, metadata);
+                        let response = ui.add_sized(
+                            [ui.available_width(), row_height],
+                            egui::Label::new(label)
+                                .truncate()
+                                .sense(Sense::click())
+                                .halign(Align::LEFT),
+                        );
+                        if filter.highlight() == Some(rank) {
+                            ui.painter().rect_filled(response.rect, 3.0, accent_fill());
+                        }
+                        if response.double_clicked() {
+                            events.push(PaneEvent::EntryDoubleClicked(rank));
+                        } else if response.clicked() {
+                            events.push(PaneEvent::EntryClicked(rank));
+                        }
+                        // `None` aligns means the smallest move that reveals the row.
+                        if scroll_to_highlight && filter.highlight() == Some(rank) {
+                            response.scroll_to_me(None);
+                        }
+                    }
+                });
         });
     events
 }
@@ -190,7 +204,12 @@ fn left_label(
     let mut job = LayoutJob::default();
     let details = metadata_details(metadata, entry, now);
     if !details.is_empty() {
-        append_text(&mut job, format!("[{details}] "), false, ui.style());
+        entry_metadata(format!("[{details}] "), ui).append_to(
+            &mut job,
+            ui.style(),
+            FontSelection::Default,
+            Align::TOP,
+        );
     }
     for (text, bold) in bold_segments(filter.text(result), filter.positions(result)) {
         append_text(&mut job, single_line(&text), bold, ui.style());
@@ -232,27 +251,36 @@ pub(crate) fn right_pane(
     scroll_to_top: bool,
 ) {
     ui.set_height(PANE_HEADER_HEIGHT);
-    ui.horizontal(|ui| {
-        if let Some(result) = filter.highlighted() {
+    let highlighted = filter.highlighted();
+    // Invisible frame: keeps the metadata line and content off the divider.
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: PANE_INSET as i8,
+            ..Default::default()
+        })
+        .show(ui, |ui| {
+            // Only this pane suppresses item spacing, so the explicit gap
+            // below the metadata line measures exactly one pane inset.
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(PANE_INSET);
+            let Some(result) = highlighted else {
+                ui.label(EMPTY_RIGHT);
+                return;
+            };
             let entry = &history.entries()[result.entry_index()];
-            ui.label(age_and_count(entry, now));
-        }
-    });
-
-    let Some(result) = filter.highlighted() else {
-        ui.label(EMPTY_RIGHT);
-        return;
-    };
-    let mut area = egui::ScrollArea::vertical()
-        .id_salt("right_pane")
-        .auto_shrink([false, false]);
-    if scroll_to_top {
-        area = area.vertical_scroll_offset(0.0);
-    }
-    area.show(ui, |ui| {
-        let text = rich_text(ui, filter.text(result), filter.positions(result));
-        ui.add(egui::Label::new(text).wrap());
-    });
+            ui.label(entry_metadata(age_and_count(entry, now), ui));
+            ui.add_space(PANE_INSET);
+            let mut area = egui::ScrollArea::vertical()
+                .id_salt("right_pane")
+                .auto_shrink([false, false]);
+            if scroll_to_top {
+                area = area.vertical_scroll_offset(0.0);
+            }
+            area.show(ui, |ui| {
+                let text = rich_text(ui, filter.text(result), filter.positions(result));
+                ui.add(egui::Label::new(text).wrap());
+            });
+        });
 }
 
 fn rich_text(ui: &egui::Ui, text: &str, positions: &[MatchRange]) -> WidgetText {
@@ -261,6 +289,14 @@ fn rich_text(ui: &egui::Ui, text: &str, positions: &[MatchRange]) -> WidgetText 
         append_text(&mut job, segment, bold, ui.style());
     }
     WidgetText::LayoutJob(job.into())
+}
+
+/// Entry metadata is quieter than the content it prefixes. Keeping this style
+/// in one place leaves every content section at Body 13 px.
+fn entry_metadata(text: String, ui: &egui::Ui) -> RichText {
+    RichText::new(text)
+        .size(11.0)
+        .color(ui.visuals().weak_text_color())
 }
 
 fn append_text(job: &mut LayoutJob, text: String, bold: bool, style: &egui::Style) {
