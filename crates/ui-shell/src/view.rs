@@ -366,9 +366,9 @@ fn divider(ui: &mut egui::Ui, area: Rect, left_width: f32, drag: DragState) -> O
         grip,
         3.0,
         if hovered {
-            accent_fill()
+            ACCENT
         } else {
-            ui.visuals().widgets.noninteractive.bg_fill
+            ui.visuals().widgets.noninteractive.bg_stroke.color
         },
     );
     gesture(
@@ -399,9 +399,9 @@ fn edge_grip(ui: &mut egui::Ui, area: Rect, drag: DragState) -> Option<PaneGestu
         grip,
         3.0,
         if hovered {
-            accent_fill()
+            ACCENT
         } else {
-            ui.visuals().widgets.noninteractive.bg_fill
+            ui.visuals().widgets.noninteractive.bg_stroke.color
         },
     );
     gesture(
