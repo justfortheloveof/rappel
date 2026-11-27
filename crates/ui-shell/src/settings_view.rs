@@ -41,12 +41,12 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
         .id_salt("rappel_settings_form")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.label(RichText::new("Global hotkey").strong());
+            ui.label(RichText::new("Global Hotkey").strong());
             hotkey_field(ui, view.hotkey_field, view.capturing, &mut events);
 
             ui.add_space(10.0);
-            ui.label(RichText::new("Layout & window").strong());
-            ui.label("Left-pane metadata");
+            ui.label(RichText::new("Layout & Window").strong());
+            ui.label("Left-Pane Metadata");
             if let Some(metadata) = pill_selector(
                 ui,
                 Id::unique("rappel_settings_metadata"),
@@ -84,12 +84,11 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
             ) {
                 events.push(SettingsEvent::RightPane(visible));
             }
-            ui.label("Window size");
             number(ui, view.form, NumberField::WindowWidth, "px", &mut events);
             number(ui, view.form, NumberField::WindowHeight, "px", &mut events);
 
             ui.add_space(10.0);
-            ui.label(RichText::new("History limits").strong());
+            ui.label(RichText::new("History Limits").strong());
             number(ui, view.form, NumberField::MaxEntries, "", &mut events);
             number(
                 ui,
@@ -227,12 +226,12 @@ fn number(
 
 fn label_for(field: NumberField) -> &'static str {
     match field {
-        NumberField::LeftPanePercent => "Left-pane width (%)",
-        NumberField::WindowWidth => "Window width",
-        NumberField::WindowHeight => "Window height",
-        NumberField::MaxEntries => "Maximum entry count",
-        NumberField::SizeBudgetMib => "Total history size budget (MiB)",
-        NumberField::AgeWindowDays => "Age window (days)",
+        NumberField::LeftPanePercent => "Left-Pane Width",
+        NumberField::WindowWidth => "Window Width",
+        NumberField::WindowHeight => "Window Height",
+        NumberField::MaxEntries => "Maximum Entry Count",
+        NumberField::SizeBudgetMib => "Total History Size Budget",
+        NumberField::AgeWindowDays => "Age Window",
     }
 }
 
