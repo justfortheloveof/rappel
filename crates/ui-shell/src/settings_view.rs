@@ -41,100 +41,144 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
         .id_salt("rappel_settings_form")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.label(RichText::new("Global Hotkey").strong());
-            hotkey_field(ui, view.hotkey_field, view.capturing, &mut events);
+            egui::Grid::new("rappel_settings_grid")
+                .num_columns(2)
+                .striped(false)
+                .spacing(Vec2::new(8.0, 3.0))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Global Hotkey").strong());
+                    hotkey_field(ui, view.hotkey_field, view.capturing, &mut events);
+                    ui.end_row();
 
-            ui.add_space(10.0);
-            ui.label(RichText::new("Layout & Window").strong());
-            ui.label("Left-Pane Metadata");
-            if let Some(metadata) = pill_selector(
-                ui,
-                Id::unique("rappel_settings_metadata"),
-                &[
-                    (
-                        LeftPaneMetadata::None,
-                        metadata_label(LeftPaneMetadata::None),
-                    ),
-                    (LeftPaneMetadata::Age, metadata_label(LeftPaneMetadata::Age)),
-                    (
-                        LeftPaneMetadata::CharCount,
-                        metadata_label(LeftPaneMetadata::CharCount),
-                    ),
-                    (
-                        LeftPaneMetadata::Both,
-                        metadata_label(LeftPaneMetadata::Both),
-                    ),
-                ],
-                view.settings.left_pane_metadata,
-            ) {
-                events.push(SettingsEvent::Metadata(metadata));
-            }
-            number(
-                ui,
-                view.form,
-                NumberField::LeftPanePercent,
-                "%",
-                &mut events,
-            );
-            if let Some(visible) = pill_selector(
-                ui,
-                Id::unique("rappel_settings_right_pane"),
-                &[(true, "Visible"), (false, "Hidden")],
-                view.right_visible,
-            ) {
-                events.push(SettingsEvent::RightPane(visible));
-            }
-            number(ui, view.form, NumberField::WindowWidth, "px", &mut events);
-            number(ui, view.form, NumberField::WindowHeight, "px", &mut events);
+                    spaced_section_title(ui, "Layout & Window");
+                    ui.end_row();
 
-            ui.add_space(10.0);
-            ui.label(RichText::new("History Limits").strong());
-            number(ui, view.form, NumberField::MaxEntries, "", &mut events);
-            number(
-                ui,
-                view.form,
-                NumberField::SizeBudgetMib,
-                "MiB",
-                &mut events,
-            );
-            number(
-                ui,
-                view.form,
-                NumberField::AgeWindowDays,
-                "days",
-                &mut events,
-            );
+                    ui.label("Left-Pane Metadata");
+                    if let Some(metadata) = pill_selector(
+                        ui,
+                        Id::unique("rappel_settings_metadata"),
+                        &[
+                            (
+                                LeftPaneMetadata::None,
+                                metadata_label(LeftPaneMetadata::None),
+                            ),
+                            (LeftPaneMetadata::Age, metadata_label(LeftPaneMetadata::Age)),
+                            (
+                                LeftPaneMetadata::CharCount,
+                                metadata_label(LeftPaneMetadata::CharCount),
+                            ),
+                            (
+                                LeftPaneMetadata::Both,
+                                metadata_label(LeftPaneMetadata::Both),
+                            ),
+                        ],
+                        view.settings.left_pane_metadata,
+                    ) {
+                        events.push(SettingsEvent::Metadata(metadata));
+                    }
+                    ui.end_row();
 
-            ui.add_space(10.0);
-            ui.label(RichText::new("Filtering").strong());
-            if let Some(mode) = pill_selector(
-                ui,
-                Id::unique("rappel_settings_filter_mode"),
-                &[
-                    (FilterMode::Fuzzy, "Fuzzy"),
-                    (FilterMode::Substring, "Substring"),
-                ],
-                view.settings.filter_mode,
-            ) {
-                events.push(SettingsEvent::FilterMode(mode));
-            }
+                    number(
+                        ui,
+                        view.form,
+                        NumberField::LeftPanePercent,
+                        "%",
+                        &mut events,
+                    );
+                    ui.end_row();
 
-            ui.add_space(10.0);
-            if outlined_button(ui, Id::unique("rappel_settings_done"), "Done").clicked() {
-                events.push(SettingsEvent::Done);
-            }
-            ui.add_space(6.0);
-            if outlined_button(
-                ui,
-                Id::unique("rappel_settings_defaults"),
-                "Restore defaults",
-            )
-            .clicked()
-            {
-                events.push(SettingsEvent::RestoreDefaults);
-            }
+                    right_column_row(ui, |ui| {
+                        if let Some(visible) = pill_selector(
+                            ui,
+                            Id::unique("rappel_settings_right_pane"),
+                            &[(true, "Visible"), (false, "Hidden")],
+                            view.right_visible,
+                        ) {
+                            events.push(SettingsEvent::RightPane(visible));
+                        }
+                    });
+
+                    number(ui, view.form, NumberField::WindowWidth, "px", &mut events);
+                    ui.end_row();
+                    number(ui, view.form, NumberField::WindowHeight, "px", &mut events);
+                    ui.end_row();
+
+                    spaced_section_title(ui, "History Limits");
+                    ui.end_row();
+
+                    number(ui, view.form, NumberField::MaxEntries, "", &mut events);
+                    ui.end_row();
+                    number(
+                        ui,
+                        view.form,
+                        NumberField::SizeBudgetMib,
+                        "MiB",
+                        &mut events,
+                    );
+                    ui.end_row();
+                    number(
+                        ui,
+                        view.form,
+                        NumberField::AgeWindowDays,
+                        "days",
+                        &mut events,
+                    );
+                    ui.end_row();
+
+                    spaced_section_title(ui, "Filtering");
+                    if let Some(mode) = pill_selector(
+                        ui,
+                        Id::unique("rappel_settings_filter_mode"),
+                        &[
+                            (FilterMode::Fuzzy, "Fuzzy"),
+                            (FilterMode::Substring, "Substring"),
+                        ],
+                        view.settings.filter_mode,
+                    ) {
+                        events.push(SettingsEvent::FilterMode(mode));
+                    }
+                    ui.end_row();
+
+                    spacer_row(ui, 10.0);
+                    right_column_row(ui, |ui| {
+                        if outlined_button(ui, Id::unique("rappel_settings_done"), "Done").clicked()
+                        {
+                            events.push(SettingsEvent::Done);
+                        }
+                    });
+
+                    spacer_row(ui, 6.0);
+                    right_column_row(ui, |ui| {
+                        if outlined_button(
+                            ui,
+                            Id::unique("rappel_settings_defaults"),
+                            "Restore defaults",
+                        )
+                        .clicked()
+                        {
+                            events.push(SettingsEvent::RestoreDefaults);
+                        }
+                    });
+                });
         });
     events
+}
+
+// egui debug-asserts on `add_space` inside a grid, so bands reserve space directly.
+fn spacer_row(ui: &mut egui::Ui, height: f32) {
+    ui.allocate_space(Vec2::new(0.0, height));
+    ui.end_row();
+}
+
+fn spaced_section_title(ui: &mut egui::Ui, title: &str) {
+    spacer_row(ui, 10.0);
+    ui.label(RichText::new(title).strong());
+}
+
+fn right_column_row(ui: &mut egui::Ui, control: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_space(Vec2::ZERO);
+    control(ui);
+    ui.end_row();
 }
 
 fn hotkey_field(
@@ -202,26 +246,28 @@ fn number(
     events: &mut Vec<SettingsEvent>,
 ) {
     ui.label(label_for(field));
-    let response = ui.add(
-        egui::DragValue::new(form.draft_mut(field))
-            .speed(0.0)
-            .suffix(unit)
-            .min_size(Vec2::new(NUMBER_FIELD_WIDTH, 0.0)),
-    );
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            response.rect.expand(1.0),
-            3.0,
-            Stroke::new(2.0, ACCENT),
-            StrokeKind::Middle,
+    ui.vertical(|ui| {
+        let response = ui.add(
+            egui::DragValue::new(form.draft_mut(field))
+                .speed(0.0)
+                .suffix(unit)
+                .min_size(Vec2::new(NUMBER_FIELD_WIDTH, 0.0)),
         );
-    }
-    if response.changed() {
-        events.push(SettingsEvent::Number(field));
-    }
-    if let Some(message) = form.validation_message(field) {
-        ui.label(RichText::new(message).size(11.0).color(Color32::RED));
-    }
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                response.rect.expand(1.0),
+                3.0,
+                Stroke::new(2.0, ACCENT),
+                StrokeKind::Middle,
+            );
+        }
+        if response.changed() {
+            events.push(SettingsEvent::Number(field));
+        }
+        if let Some(message) = form.validation_message(field) {
+            ui.label(RichText::new(message).size(11.0).color(Color32::RED));
+        }
+    });
 }
 
 fn label_for(field: NumberField) -> &'static str {
