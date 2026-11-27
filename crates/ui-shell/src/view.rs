@@ -167,13 +167,21 @@ pub(crate) fn left_pane(
                     for (rank, result) in filter.results().iter().enumerate() {
                         let entry = &history.entries()[result.entry_index()];
                         let label = left_label(ui, filter, result, entry, now, metadata);
-                        let response = ui.add_sized(
-                            [ui.available_width(), row_height],
-                            egui::Label::new(label)
-                                .truncate()
-                                .sense(Sense::click())
-                                .halign(Align::LEFT),
-                        );
+                        let response = ui
+                            .allocate_ui_with_layout(
+                                Vec2::new(ui.available_width(), row_height),
+                                egui::Layout::centered_and_justified(egui::Direction::TopDown)
+                                    .with_cross_align(Align::LEFT),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(label)
+                                            .truncate()
+                                            .sense(Sense::click())
+                                            .halign(Align::LEFT),
+                                    )
+                                },
+                            )
+                            .inner;
                         if filter.highlight() == Some(rank) {
                             ui.painter().rect_filled(response.rect, 3.0, accent_fill());
                         }
