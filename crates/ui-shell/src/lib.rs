@@ -767,8 +767,13 @@ impl eframe::App for UiShell {
                 .size(Size::remainder())
                 .vertical(|mut strip| {
                     strip.cell(|ui| {
-                        gear_clicked =
-                            view::filter_row(ui, &mut self.query, self.filter_id, self.gear_id);
+                        gear_clicked = view::filter_row(
+                            ui,
+                            &mut self.query,
+                            self.filter.mode(),
+                            self.filter_id,
+                            self.gear_id,
+                        );
                     });
                     strip.cell(|ui| {
                         area = ui.available_rect_before_wrap();

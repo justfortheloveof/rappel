@@ -5,7 +5,7 @@ use eframe::egui::{
     Stroke, StrokeKind, TextStyle, Vec2, WidgetText, text::LayoutJob,
 };
 use rappel_core::{
-    Entry, Filter, FilterResult, History, LeftPaneMetadata, MatchRange, RecencyTime,
+    Entry, Filter, FilterMode, FilterResult, History, LeftPaneMetadata, MatchRange, RecencyTime,
 };
 
 use crate::format::{age, bold_segments, char_count};
@@ -16,9 +16,6 @@ const EMPTY_LEFT: &str = "No matches";
 const EMPTY_RIGHT: &str = "No entry selected";
 /// Shared fixed band between a pane's content and the window/divider edges.
 pub(crate) const PANE_INSET: f32 = 8.0;
-
-/// The only place the mode's name appears; it is not a live mode indicator.
-pub(crate) const FILTER_PLACEHOLDER: &str = "Filter… (fuzzy)";
 
 /// A widget-only intent; core policy is applied by the shell.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -51,9 +48,15 @@ pub(crate) struct GestureKinds {
 pub(crate) fn filter_row(
     ui: &mut egui::Ui,
     query: &mut String,
+    mode: FilterMode,
     filter_id: Id,
     gear_id: Id,
 ) -> bool {
+    // The hint names the active mode, so it doubles as a live mode indicator.
+    let hint = match mode {
+        FilterMode::Fuzzy => "Filter… (fuzzy)",
+        FilterMode::Substring => "Filter… (substring)",
+    };
     ui.horizontal(|ui| {
         let spacing = ui.spacing().item_spacing.x;
         let width = (ui.available_width() - GEAR_SIZE - spacing).max(0.0);
@@ -72,7 +75,7 @@ pub(crate) fn filter_row(
             [width, FILTER_ROW_HEIGHT],
             egui::TextEdit::singleline(query)
                 .id(filter_id)
-                .hint_text(FILTER_PLACEHOLDER)
+                .hint_text(hint)
                 .align(Align2::LEFT_CENTER)
                 .frame(frame)
                 .event_filter(egui::EventFilter {
