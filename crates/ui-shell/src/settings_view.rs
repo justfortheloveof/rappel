@@ -13,6 +13,8 @@ use crate::view::{accent_fill, metadata_label, pill_widget};
 
 const CAPTURE_PLACEHOLDER: &str = "Press a key combination…";
 const NUMBER_FIELD_WIDTH: f32 = 92.0;
+const INLINE_GAP: f32 = 4.0;
+const VALIDATION_FONT_SIZE: f32 = 11.0;
 const BUTTON_HEIGHT: f32 = 24.0;
 const BUTTON_CORNER_RADIUS: f32 = 4.0;
 const BUTTON_FONT_SIZE: f32 = 12.0;
@@ -255,11 +257,11 @@ fn number(
     events: &mut Vec<SettingsEvent>,
 ) {
     ui.label(label_for(field));
-    ui.vertical(|ui| {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = INLINE_GAP;
         let response = ui.add(
             egui::DragValue::new(form.draft_mut(field))
                 .speed(0.0)
-                .suffix(unit)
                 .min_size(Vec2::new(NUMBER_FIELD_WIDTH, 0.0)),
         );
         if response.has_focus() {
@@ -273,8 +275,22 @@ fn number(
         if response.changed() {
             events.push(SettingsEvent::Number(field));
         }
+        if !unit.is_empty() {
+            ui.label(unit);
+        }
         if let Some(message) = form.validation_message(field) {
-            ui.label(RichText::new(message).size(11.0).color(Color32::RED));
+            let text_x = ui.cursor().min.x;
+            let clip = egui::Rect::from_x_y_ranges(
+                text_x..=ui.max_rect().right(),
+                response.rect.min.y..=response.rect.max.y,
+            );
+            ui.painter().with_clip_rect(clip).text(
+                egui::pos2(text_x, response.rect.center().y),
+                Align2::LEFT_CENTER,
+                message,
+                FontId::proportional(VALIDATION_FONT_SIZE),
+                Color32::RED,
+            );
         }
     });
 }
