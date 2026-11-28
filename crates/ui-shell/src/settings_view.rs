@@ -13,6 +13,14 @@ use crate::view::{accent_fill, metadata_label, pill_widget};
 
 const CAPTURE_PLACEHOLDER: &str = "Press a key combination…";
 const NUMBER_FIELD_WIDTH: f32 = 92.0;
+const BUTTON_HEIGHT: f32 = 24.0;
+const BUTTON_CORNER_RADIUS: f32 = 4.0;
+const BUTTON_FONT_SIZE: f32 = 12.0;
+const BUTTON_CHAR_WIDTH: f32 = 7.0;
+const BUTTON_PADDING: f32 = 20.0;
+const BUTTON_OUTLINE_WIDTH: f32 = 1.0;
+const BUTTON_FOCUS_MARGIN: f32 = 2.0;
+const BUTTON_FOCUS_WIDTH: f32 = 2.0;
 
 /// An intent reported by a settings widget; never a state change itself.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -141,23 +149,24 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
 
                     spacer_row(ui, 10.0);
                     right_column_row(ui, |ui| {
-                        if outlined_button(ui, Id::unique("rappel_settings_done"), "Done").clicked()
-                        {
-                            events.push(SettingsEvent::Done);
-                        }
-                    });
-
-                    spacer_row(ui, 6.0);
-                    right_column_row(ui, |ui| {
-                        if outlined_button(
-                            ui,
-                            Id::unique("rappel_settings_defaults"),
-                            "Restore defaults",
-                        )
-                        .clicked()
-                        {
-                            events.push(SettingsEvent::RestoreDefaults);
-                        }
+                        ui.horizontal(|ui| {
+                            if outlined_button(
+                                ui,
+                                Id::unique("rappel_settings_defaults"),
+                                "Restore defaults",
+                            )
+                            .clicked()
+                            {
+                                events.push(SettingsEvent::RestoreDefaults);
+                            }
+                            let gap = (ui.available_width() - button_width("Done")).max(0.0);
+                            ui.add_space(gap);
+                            if primary_button(ui, Id::unique("rappel_settings_done"), "Done")
+                                .clicked()
+                            {
+                                events.push(SettingsEvent::Done);
+                            }
+                        });
                     });
                 });
         });
@@ -303,26 +312,54 @@ fn choice_pill(ui: &mut egui::Ui, id: Id, label: &str, selected: bool) -> egui::
     pill_widget(ui, id, label, 20.0, selected)
 }
 
+fn button_width(label: &str) -> f32 {
+    label.chars().count() as f32 * BUTTON_CHAR_WIDTH + BUTTON_PADDING
+}
+
+/// Filled means primary action; outlined means secondary action.
+#[derive(Clone, Copy)]
+enum ButtonTreatment {
+    Primary,
+    Secondary,
+}
+
 fn outlined_button(ui: &mut egui::Ui, id: Id, label: &str) -> egui::Response {
+    button(ui, id, label, ButtonTreatment::Secondary)
+}
+
+fn primary_button(ui: &mut egui::Ui, id: Id, label: &str) -> egui::Response {
+    button(ui, id, label, ButtonTreatment::Primary)
+}
+
+fn button(ui: &mut egui::Ui, id: Id, label: &str, treatment: ButtonTreatment) -> egui::Response {
     let rect = egui::Rect::from_min_size(
         ui.cursor().min,
-        Vec2::new(label.chars().count() as f32 * 7.0 + 20.0, 24.0),
+        Vec2::new(button_width(label), BUTTON_HEIGHT),
     );
     let response = ui.interact(rect, id, Sense::click());
     ui.advance_cursor_after_rect(rect);
-    let fill = if response.hovered() {
-        accent_fill()
-    } else {
-        Color32::TRANSPARENT
+    let (fill, stroke, text_color) = match treatment {
+        ButtonTreatment::Primary => (ACCENT, None, Color32::WHITE),
+        ButtonTreatment::Secondary => (
+            if response.hovered() {
+                accent_fill()
+            } else {
+                Color32::TRANSPARENT
+            },
+            Some(Stroke::new(BUTTON_OUTLINE_WIDTH, ACCENT)),
+            ACCENT,
+        ),
     };
-    ui.painter().rect_filled(rect, 4.0, fill);
-    ui.painter()
-        .rect_stroke(rect, 4.0, Stroke::new(1.0, ACCENT), StrokeKind::Middle);
+    ui.painter().rect_filled(rect, BUTTON_CORNER_RADIUS, fill);
+    if let Some(stroke) = stroke {
+        ui.painter()
+            .rect_stroke(rect, BUTTON_CORNER_RADIUS, stroke, StrokeKind::Middle);
+    }
     if response.has_focus() {
         ui.painter().rect_stroke(
-            rect.expand(2.0),
-            4.0,
-            Stroke::new(2.0, ACCENT),
+            rect.expand(BUTTON_FOCUS_MARGIN),
+            BUTTON_CORNER_RADIUS,
+            Stroke::new(BUTTON_FOCUS_WIDTH, ACCENT),
             StrokeKind::Middle,
         );
     }
@@ -330,8 +367,8 @@ fn outlined_button(ui: &mut egui::Ui, id: Id, label: &str) -> egui::Response {
         rect.center(),
         Align2::CENTER_CENTER,
         label,
-        FontId::proportional(12.0),
-        ACCENT,
+        FontId::proportional(BUTTON_FONT_SIZE),
+        text_color,
     );
     response
 }
