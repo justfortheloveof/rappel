@@ -87,16 +87,16 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     );
                     ui.end_row();
 
-                    right_column_row(ui, |ui| {
-                        if let Some(visible) = pill_selector(
-                            ui,
-                            Id::unique("rappel_settings_right_pane"),
-                            &[(true, "Visible"), (false, "Hidden")],
-                            view.right_visible,
-                        ) {
-                            events.push(SettingsEvent::RightPane(visible));
-                        }
-                    });
+                    ui.label("Right-Pane Visibility");
+                    if let Some(visible) = pill_selector(
+                        ui,
+                        Id::unique("rappel_settings_right_pane"),
+                        &[(true, "Visible"), (false, "Hidden")],
+                        view.right_visible,
+                    ) {
+                        events.push(SettingsEvent::RightPane(visible));
+                    }
+                    ui.end_row();
 
                     number(ui, view.form, NumberField::WindowWidth, "px", &mut events);
                     ui.end_row();
