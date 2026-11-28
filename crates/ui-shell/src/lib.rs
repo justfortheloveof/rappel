@@ -592,7 +592,7 @@ impl UiShell {
 
     /// The one Selection path for Enter and double click.
     fn commit_highlighted(&mut self) -> bool {
-        let Some(result) = self.filter.highlighted().cloned() else {
+        let Some(result) = self.filter.highlighted() else {
             return false;
         };
         let selection = Selection::new(result.entry_index(), self.now());

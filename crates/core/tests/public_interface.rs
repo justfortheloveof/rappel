@@ -22,7 +22,7 @@ fn filter_texts(filter: &Filter) -> Vec<&str> {
     filter
         .results()
         .iter()
-        .map(|result| filter.text(result))
+        .map(|result| result.text())
         .collect()
 }
 
@@ -490,7 +490,7 @@ fn empty_or_whitespace_query_shows_the_whole_history_in_recency_order() {
         filter
             .results()
             .iter()
-            .all(|result| filter.positions(result).is_empty())
+            .all(|result| result.ranges().is_empty())
     );
 }
 
@@ -503,8 +503,8 @@ fn substring_positions_mark_the_contiguous_match() {
     filter.set_history(&history);
     filter.set_query("ab");
 
-    let result = &filter.results()[0];
-    assert_eq!(filter.positions(result), &[MatchRange { start: 4, end: 6 }]);
+    let results = filter.results();
+    assert_eq!(results[0].ranges(), &[MatchRange { start: 4, end: 6 }]);
 }
 
 #[test]
@@ -592,16 +592,13 @@ fn match_positions_cover_whole_graphemes_in_crlf_normalised_text() {
     filter.set_history(&history);
 
     filter.set_query("bar");
-    let result = &filter.results()[0];
-    assert_eq!(filter.text(result), "foo\nbar😀baz");
-    assert_eq!(filter.positions(result), &[MatchRange { start: 4, end: 7 }]);
+    let results = filter.results();
+    assert_eq!(results[0].text(), "foo\nbar😀baz");
+    assert_eq!(results[0].ranges(), &[MatchRange { start: 4, end: 7 }]);
 
     filter.set_query("😀");
-    let result = &filter.results()[0];
-    assert_eq!(
-        filter.positions(result),
-        &[MatchRange { start: 7, end: 11 }]
-    );
+    let results = filter.results();
+    assert_eq!(results[0].ranges(), &[MatchRange { start: 7, end: 11 }]);
 }
 
 #[test]
@@ -613,15 +610,15 @@ fn a_match_on_a_decomposed_character_bolds_the_whole_grapheme() {
     filter.set_history(&history);
     filter.set_query("e");
 
-    let result = &filter.results()[0];
-    assert_eq!(filter.positions(result), &[MatchRange { start: 0, end: 3 }]);
+    let results = filter.results();
+    assert_eq!(results[0].ranges(), &[MatchRange { start: 0, end: 3 }]);
 }
 
 #[test]
-fn fuzzy_positions_map_byte_offsets_when_nucleo_indexes_raw_utf8() {
-    // Every grapheme of "e\u{301}clair" starts with an ASCII codepoint, so
-    // nucleo 0.3.1 indexes the raw UTF-8 bytes rather than graphemes: 'a' is
-    // byte 5, not grapheme ordinal 5 (which would be 'r').
+fn fuzzy_positions_map_a_matched_grapheme_to_its_byte_span() {
+    // "e\u{301}" is one grapheme covering bytes 0..3, so the fourth grapheme
+    // 'a' starts at byte 5. Matching always uses grapheme ordinals; the
+    // rendered range is the matched grapheme's byte span.
     let mut history = History::new();
     history.capture(Capture::new("e\u{301}clair", at(1)));
 
@@ -629,8 +626,68 @@ fn fuzzy_positions_map_byte_offsets_when_nucleo_indexes_raw_utf8() {
     filter.set_history(&history);
     filter.set_query("a");
 
-    let result = &filter.results()[0];
-    assert_eq!(filter.positions(result), &[MatchRange { start: 5, end: 6 }]);
+    let results = filter.results();
+    assert_eq!(results[0].ranges(), &[MatchRange { start: 5, end: 6 }]);
+}
+
+#[test]
+fn substring_bolds_every_occurrence_and_treats_overlaps_as_one_match() {
+    let mut history = History::new();
+    history.capture(Capture::new("foo AB bar AB baz", at(1)));
+    history.capture(Capture::new("aaa", at(2)));
+
+    let mut filter = Filter::new(FilterMode::Substring);
+    filter.set_history(&history);
+    filter.set_query("ab");
+
+    let results = filter.results();
+    assert_eq!(
+        results[0].ranges(),
+        &[
+            MatchRange { start: 4, end: 6 },
+            MatchRange { start: 11, end: 13 },
+        ]
+    );
+
+    filter.set_query("aa");
+    let results = filter.results();
+    assert_eq!(results[0].ranges(), &[MatchRange { start: 0, end: 2 }]);
+}
+
+#[test]
+fn fuzzy_bolds_every_occurrence_of_the_query() {
+    let mut history = History::new();
+    history.capture(Capture::new("cat catXXXcat", at(1)));
+
+    let mut filter = Filter::new(FilterMode::Fuzzy);
+    filter.set_history(&history);
+    filter.set_query("cat");
+
+    let results = filter.results();
+    assert_eq!(
+        results[0].ranges(),
+        &[
+            MatchRange { start: 0, end: 3 },
+            MatchRange { start: 4, end: 7 },
+            MatchRange { start: 10, end: 13 },
+        ]
+    );
+}
+
+#[test]
+fn both_modes_cap_the_matches_recorded_for_one_entry() {
+    let mut history = History::new();
+    history.capture(Capture::new("cat ".repeat(40), at(1)));
+
+    let mut fuzzy = Filter::new(FilterMode::Fuzzy);
+    fuzzy.set_history(&history);
+    fuzzy.set_query("cat");
+    assert_eq!(fuzzy.results()[0].ranges().len(), 32);
+
+    let mut substring = Filter::new(FilterMode::Substring);
+    substring.set_history(&history);
+    substring.set_query("cat");
+    assert_eq!(substring.results()[0].ranges().len(), 32);
 }
 
 #[test]
@@ -668,7 +725,7 @@ fn query_edits_and_mode_toggles_reset_the_highlight_and_navigation_clamps() {
     filter.set_query("ab");
     assert_eq!(filter.highlight(), Some(0));
     assert_eq!(
-        filter.highlighted().map(|result| filter.text(result)),
+        filter.highlighted().map(|result| result.text()),
         Some("ab2")
     );
 

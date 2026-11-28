@@ -25,34 +25,17 @@ pub(crate) fn char_count(text: &str) -> usize {
 
 /// Splits `text` into consecutive plain/bold segments for inline rendering.
 ///
-/// Ranges come from the core and are byte offsets into this same text, already
-/// merged where adjacent. Invalid or overlapping ranges are skipped so a stale
-/// result can never panic on a character boundary.
-pub(crate) fn bold_segments(text: &str, positions: &[MatchRange]) -> Vec<(String, bool)> {
+/// Ranges come from the core: sorted, non-overlapping byte offsets into this
+/// same text, already merged where adjacent and always on character boundaries.
+pub(crate) fn bold_segments(text: &str, ranges: &[MatchRange]) -> Vec<(String, bool)> {
     let mut segments: Vec<(String, bool)> = Vec::new();
     let mut cursor = 0;
-    let mut trailing_bold: Option<usize> = None;
-    for range in positions {
-        let (start, end) = (range.start.min(text.len()), range.end.min(text.len()));
-        if end <= cursor || start >= end {
-            continue;
+    for range in ranges {
+        if range.start > cursor {
+            segments.push((text[cursor..range.start].to_owned(), false));
         }
-        if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
-            continue;
-        }
-        if start > cursor {
-            segments.push((text[cursor..start].to_owned(), false));
-            trailing_bold = None;
-        }
-        let matched = text[start..end].to_owned();
-        match trailing_bold {
-            Some(index) => segments[index].0.push_str(&matched),
-            None => {
-                trailing_bold = Some(segments.len());
-                segments.push((matched, true));
-            }
-        }
-        cursor = end;
+        segments.push((text[range.start..range.end].to_owned(), true));
+        cursor = range.end;
     }
     if cursor < text.len() {
         segments.push((text[cursor..].to_owned(), false));
@@ -124,22 +107,6 @@ mod tests {
     }
 
     #[test]
-    fn adjacent_ranges_render_as_one_bold_segment() {
-        let positions = [
-            MatchRange { start: 1, end: 2 },
-            MatchRange { start: 2, end: 4 },
-        ];
-        assert_eq!(
-            bold_segments("abcdef", &positions),
-            vec![
-                ("a".into(), false),
-                ("bcd".into(), true),
-                ("ef".into(), false),
-            ]
-        );
-    }
-
-    #[test]
     fn whole_text_match_is_one_bold_segment() {
         let positions = [MatchRange { start: 0, end: 3 }];
         assert_eq!(bold_segments("abc", &positions), vec![("abc".into(), true)]);
@@ -177,23 +144,6 @@ mod tests {
         assert_eq!(
             bold_segments("ab\ncd", &positions),
             vec![("ab\n".into(), false), ("cd".into(), true),]
-        );
-    }
-
-    #[test]
-    fn out_of_range_and_splitting_ranges_are_ignored() {
-        let positions = [
-            MatchRange {
-                start: 99,
-                end: 100,
-            },
-            MatchRange { start: 1, end: 2 },
-            MatchRange { start: 2, end: 3 },
-            MatchRange { start: 3, end: 1 },
-        ];
-        assert_eq!(
-            bold_segments("abc", &positions),
-            vec![("a".into(), false), ("bc".into(), true),]
         );
     }
 }

@@ -353,9 +353,11 @@ fn saved_filter_mode_flips_the_active_filter_and_reruns_the_query() {
     let mut filter = Filter::new(FilterMode::Fuzzy);
     filter.set_history(&history);
     filter.set_query("ab");
-    assert_eq!(filter.text(&filter.results()[0]), "ab");
+    let results = filter.results();
+    assert_eq!(results[0].text(), "ab");
 
     filter.set_mode(loaded.filter_mode);
     assert_eq!(filter.mode(), FilterMode::Substring);
-    assert_eq!(filter.text(&filter.results()[0]), "zzab");
+    let results = filter.results();
+    assert_eq!(results[0].text(), "zzab");
 }

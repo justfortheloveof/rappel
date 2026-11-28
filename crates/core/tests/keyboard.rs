@@ -83,7 +83,14 @@ fn paging_moves_one_viewport_without_rerunning_the_filter() {
     let history = history_with(&["a", "b", "c", "d", "e", "f", "g"]);
     let mut filter = filter_over(&history);
     filter.set_query(" ");
-    let results = filter.results().to_vec();
+    let snapshot = |filter: &Filter| {
+        filter
+            .results()
+            .iter()
+            .map(|result| (result.text().to_owned(), result.ranges().to_vec()))
+            .collect::<Vec<_>>()
+    };
+    let results = snapshot(&filter);
     let query = filter.query().to_string();
     let mut keyboard = Keyboard::new();
 
@@ -105,7 +112,7 @@ fn paging_moves_one_viewport_without_rerunning_the_filter() {
     }
 
     assert_eq!(filter.query(), query);
-    assert_eq!(filter.results(), results.as_slice());
+    assert_eq!(snapshot(&filter), results);
 }
 
 #[test]

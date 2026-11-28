@@ -5,7 +5,7 @@ use eframe::egui::{
     Stroke, StrokeKind, TextStyle, Vec2, WidgetText, text::LayoutJob,
 };
 use rappel_core::{
-    Entry, Filter, FilterMode, FilterResult, History, LeftPaneMetadata, MatchRange, RecencyTime,
+    Entry, Filter, FilterMode, FilterResult, History, LeftPaneMetadata, RecencyTime,
 };
 
 use crate::format::{age, bold_segments, char_count};
@@ -170,7 +170,7 @@ pub(crate) fn left_pane(
                     }
                     for (rank, result) in filter.results().iter().enumerate() {
                         let entry = &history.entries()[result.entry_index()];
-                        let label = left_label(ui, filter, result, entry, now, metadata);
+                        let label = left_label(ui, result, entry, now, metadata);
                         let response = ui
                             .allocate_ui_with_layout(
                                 Vec2::new(ui.available_width(), row_height),
@@ -206,8 +206,7 @@ pub(crate) fn left_pane(
 
 fn left_label(
     ui: &egui::Ui,
-    filter: &Filter,
-    result: &FilterResult,
+    result: &FilterResult<'_>,
     entry: &Entry,
     now: RecencyTime,
     metadata: LeftPaneMetadata,
@@ -222,7 +221,7 @@ fn left_label(
             Align::TOP,
         );
     }
-    for (text, bold) in bold_segments(filter.text(result), filter.positions(result)) {
+    for (text, bold) in bold_segments(result.text(), result.ranges()) {
         append_text(&mut job, single_line(&text), bold, ui.style());
     }
     WidgetText::LayoutJob(job.into())
@@ -290,15 +289,15 @@ pub(crate) fn right_pane(
                     ui.label(EMPTY_RIGHT);
                     return;
                 };
-                let text = rich_text(ui, filter.text(result), filter.positions(result));
+                let text = rich_text(ui, &result);
                 ui.add(egui::Label::new(text).wrap());
             });
         });
 }
 
-fn rich_text(ui: &egui::Ui, text: &str, positions: &[MatchRange]) -> WidgetText {
+fn rich_text(ui: &egui::Ui, result: &FilterResult<'_>) -> WidgetText {
     let mut job = LayoutJob::default();
-    for (segment, bold) in bold_segments(text, positions) {
+    for (segment, bold) in bold_segments(result.text(), result.ranges()) {
         append_text(&mut job, segment, bold, ui.style());
     }
     let color = ui.visuals().widgets.inactive.fg_stroke.color;

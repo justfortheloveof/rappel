@@ -12,81 +12,18 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::commands::Navigation;
 use crate::{FilterMode, History};
 
+/// Upper bound on the Matches recorded for one Entry.
+///
+/// A long Entry can contain very many occurrences of a short query. Bounding
+/// the passes keeps a filter run inside a frame budget and bounds the ranges
+/// the panes have to render.
+const MAX_MATCHES_PER_ENTRY: usize = 32;
+
 /// A byte range into a result's CRLF-normalised text, for bold rendering.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MatchRange {
     pub start: usize,
     pub end: usize,
-}
-
-/// The two index spaces nucleo 0.3.1 can report for a haystack.
-///
-/// Its `Utf32Str::new` takes an ASCII fast path that indexes raw UTF-8 bytes
-/// whenever every grapheme starts with an ASCII codepoint; otherwise it
-/// builds a buffer of grapheme-first codepoints and indices are ordinals into
-/// that buffer. Both must be mapped back onto whole graphemes for rendering.
-#[derive(Clone, Copy)]
-enum MatchIndexSpace {
-    Grapheme,
-    Utf8Byte,
-}
-
-impl MatchIndexSpace {
-    fn of(text: &str) -> Self {
-        if text
-            .graphemes(true)
-            .all(|grapheme| grapheme.chars().next().is_some_and(|c| c.is_ascii()))
-        {
-            Self::Utf8Byte
-        } else {
-            Self::Grapheme
-        }
-    }
-
-    fn grapheme_range(self, text: &str, index: usize) -> Option<MatchRange> {
-        let mut graphemes = text.grapheme_indices(true);
-        let (start, grapheme) = match self {
-            Self::Grapheme => graphemes.nth(index)?,
-            Self::Utf8Byte => graphemes
-                .find(|(start, grapheme)| *start <= index && index < start + grapheme.len())?,
-        };
-        Some(MatchRange {
-            start,
-            end: start + grapheme.len(),
-        })
-    }
-}
-
-/// Converts matcher indices into byte ranges covering whole graphemes, so a
-/// combining mark or emoji sequence is rendered bold as one character.
-fn record_graphemes(
-    text: &str,
-    indices: impl Iterator<Item = usize>,
-    positions: &mut Vec<MatchRange>,
-    space: MatchIndexSpace,
-) {
-    let mut pending: Option<MatchRange> = None;
-    for index in indices {
-        let Some(range) = space.grapheme_range(text, index) else {
-            continue;
-        };
-        match pending {
-            Some(previous) if previous.end == range.start => {
-                pending = Some(MatchRange {
-                    start: previous.start,
-                    end: range.end,
-                });
-            }
-            Some(previous) => {
-                positions.push(previous);
-                pending = Some(range);
-            }
-            None => pending = Some(range),
-        }
-    }
-    if let Some(range) = pending {
-        positions.push(range);
-    }
 }
 
 /// One haystack paired with its position in the History, newest first.
@@ -102,16 +39,39 @@ impl AsRef<str> for Haystack<'_> {
 }
 
 /// One result of a filter run, in the order it should be displayed.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FilterResult {
+///
+/// The text and ranges are borrowed from the run that produced this value, so
+/// a result cannot outlive that run. This is the whole reason the interface is
+/// safe: there is no handle into state a later query can invalidate.
+///
+/// ```compile_fail
+/// use rappel_core::{Filter, FilterMode};
+/// let mut filter = Filter::new(FilterMode::Fuzzy);
+/// let result = filter.highlighted();
+/// filter.set_query("x");
+/// let _ = result.unwrap().text();
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FilterResult<'a> {
     entry_index: usize,
-    positions: Range<usize>,
+    text: &'a str,
+    ranges: &'a [MatchRange],
 }
 
-impl FilterResult {
+impl<'a> FilterResult<'a> {
     /// Position of the matching Entry in the History.
     pub const fn entry_index(&self) -> usize {
         self.entry_index
+    }
+
+    /// The CRLF-normalised text these ranges index into.
+    pub const fn text(&self) -> &'a str {
+        self.text
+    }
+
+    /// Byte ranges to render in bold; empty when nothing was matched.
+    pub const fn ranges(&self) -> &'a [MatchRange] {
+        self.ranges
     }
 }
 
@@ -124,13 +84,16 @@ pub struct Filter {
     mode: FilterMode,
     query: String,
     haystacks: Vec<String>,
+    /// One representative codepoint per grapheme, used for match positions.
+    chars: Vec<Vec<char>>,
+    /// Byte offset of each grapheme, with the text length as the final entry.
+    offsets: Vec<Vec<usize>>,
     folded: Vec<Vec<char>>,
     needle: Vec<char>,
-    codepoints: Vec<char>,
     indices: Vec<u32>,
+    match_ranges: Vec<MatchRange>,
     ranked: Vec<usize>,
-    results: Vec<FilterResult>,
-    positions: Vec<MatchRange>,
+    results: Vec<(usize, Range<usize>)>,
     matcher: Matcher,
     highlight: Option<usize>,
 }
@@ -146,13 +109,14 @@ impl Filter {
             mode,
             query: String::new(),
             haystacks: Vec::new(),
+            chars: Vec::new(),
+            offsets: Vec::new(),
             folded: Vec::new(),
             needle: Vec::new(),
-            codepoints: Vec::new(),
             indices: Vec::new(),
+            match_ranges: Vec::new(),
             ranked: Vec::new(),
             results: Vec::new(),
-            positions: Vec::new(),
             matcher: Matcher::new(config),
             highlight: None,
         }
@@ -160,20 +124,28 @@ impl Filter {
 
     /// Snapshots the History as whole-entry haystacks, normalising CRLF to LF.
     ///
-    /// Verified against nucleo-matcher 0.3.1, the current release: its grapheme
-    /// workaround is built in (only the first codepoint of a grapheme is
-    /// matched), but CRLF is not folded. Because `\r\n` is one grapheme, an
-    /// unnormalised haystack would shift every index after the line break by
-    /// one. The normalisation is therefore still required for correct bold
-    /// ranges; it is done here, on History changes, not during a query edit.
-    /// Re-runs the current query and resets the highlight to the first result.
+    /// nucleo 0.3.1 treats CRLF as one grapheme, so an unnormalised haystack
+    /// would shift every index after the line break by one. Positions are
+    /// derived from one explicit grapheme buffer per entry, so there is a
+    /// single index space: ordinals into that buffer. Re-runs the query and
+    /// resets the highlight to the first result.
     pub fn set_history(&mut self, history: &History) {
         self.haystacks.clear();
+        self.chars.clear();
+        self.offsets.clear();
         self.folded.clear();
         for entry in history.entries() {
             let haystack = entry.text().replace("\r\n", "\n");
+            let chars: Vec<char> = graphemes(&haystack).collect();
+            let mut offsets: Vec<usize> = haystack
+                .grapheme_indices(true)
+                .map(|(start, _)| start)
+                .collect();
+            offsets.push(haystack.len());
             self.folded
-                .push(graphemes(&haystack).map(to_lower_case).collect());
+                .push(chars.iter().copied().map(to_lower_case).collect());
+            self.chars.push(chars);
+            self.offsets.push(offsets);
             self.haystacks.push(haystack);
         }
         self.run();
@@ -213,8 +185,11 @@ impl Filter {
         self.highlight
     }
 
-    pub fn highlighted(&self) -> Option<&FilterResult> {
-        self.highlight.and_then(|index| self.results.get(index))
+    /// The highlighted result, if any.
+    pub fn highlighted(&self) -> Option<FilterResult<'_>> {
+        let rank = self.highlight?;
+        let (entry_index, ranges) = self.results.get(rank)?;
+        Some(self.result_of(*entry_index, ranges.clone()))
     }
 
     /// Clamps to the last result; an empty result list leaves no highlight.
@@ -245,39 +220,69 @@ impl Filter {
         });
     }
 
-    pub fn results(&self) -> &[FilterResult] {
-        &self.results
+    /// All results in display order, newest-first for an empty query.
+    pub fn results(&self) -> Vec<FilterResult<'_>> {
+        self.results
+            .iter()
+            .map(|(entry_index, ranges)| self.result_of(*entry_index, ranges.clone()))
+            .collect()
     }
 
-    /// The CRLF-normalised text the result's match positions refer to.
-    ///
-    /// Results belong to the Filter and run that produced them; using one
-    /// after a later `set_query`, `set_mode` or `set_history` is a caller bug.
-    pub fn text(&self, result: &FilterResult) -> &str {
-        &self.haystacks[result.entry_index]
-    }
-
-    /// Byte ranges to render in bold; empty when nothing was matched.
-    ///
-    /// Results belong to the Filter and run that produced them; using one
-    /// after a later `set_query`, `set_mode` or `set_history` is a caller bug.
-    pub fn positions(&self, result: &FilterResult) -> &[MatchRange] {
-        &self.positions[result.positions.clone()]
-    }
-
-    fn add_result(&mut self, entry_index: usize, positions_start: usize) {
-        self.results.push(FilterResult {
+    fn result_of(&self, entry_index: usize, ranges: Range<usize>) -> FilterResult<'_> {
+        FilterResult {
             entry_index,
-            positions: positions_start..self.positions.len(),
-        });
+            text: &self.haystacks[entry_index],
+            ranges: &self.match_ranges[ranges],
+        }
+    }
+
+    fn add_result(&mut self, entry_index: usize, ranges_start: usize) {
+        self.results
+            .push((entry_index, ranges_start..self.match_ranges.len()));
+    }
+
+    /// Maps grapheme ordinals to byte ranges, sorted and merged where adjacent.
+    fn append_ranges(offsets: &[usize], ordinals: &mut Vec<usize>, out: &mut Vec<MatchRange>) {
+        ordinals.sort_unstable();
+        ordinals.dedup();
+        let mut merged: Vec<MatchRange> = Vec::with_capacity(ordinals.len());
+        for &ordinal in &*ordinals {
+            if ordinal + 1 >= offsets.len() {
+                continue;
+            }
+            let range = MatchRange {
+                start: offsets[ordinal],
+                end: offsets[ordinal + 1],
+            };
+            if let Some(last) = merged.last_mut()
+                && last.end == range.start
+            {
+                last.end = range.end;
+                continue;
+            }
+            merged.push(range);
+        }
+        out.extend(merged);
+    }
+
+    fn mask_char(query: &str) -> char {
+        for candidate in ['\0', '\u{1}', '\u{2}', '\u{3}', char::MAX] {
+            if !query.contains(candidate) {
+                return candidate;
+            }
+        }
+        (0..=char::MAX as u32)
+            .filter_map(char::from_u32)
+            .find(|candidate| !query.contains(*candidate))
+            .unwrap_or('\0')
     }
 
     fn run(&mut self) {
         self.results.clear();
-        self.positions.clear();
+        self.match_ranges.clear();
         if self.query.trim().is_empty() {
             for index in 0..self.haystacks.len() {
-                self.add_result(index, self.positions.len());
+                self.add_result(index, self.match_ranges.len());
             }
         } else {
             match self.mode {
@@ -306,6 +311,8 @@ impl Filter {
             AtomKind::Fuzzy,
             false,
         ));
+        // Ranking uses the unchanged whole-haystack score. The extra passes
+        // below only produce positions; their scores are deliberately ignored.
         self.ranked.clear();
         self.ranked.extend(
             pattern
@@ -319,25 +326,39 @@ impl Filter {
                 .into_iter()
                 .map(|(haystack, _)| haystack.index),
         );
+
+        let mask_char = Self::mask_char(&self.query);
         for rank in 0..self.ranked.len() {
             let entry_index = self.ranked[rank];
-            let text = &self.haystacks[entry_index];
-            self.indices.clear();
-            pattern.indices(
-                Utf32Str::new(text, &mut self.codepoints),
-                &mut self.matcher,
-                &mut self.indices,
+            let mut masked = self.chars[entry_index].clone();
+            let mut ordinals: Vec<usize> = Vec::new();
+            let ranges_start = self.match_ranges.len();
+            for _ in 0..MAX_MATCHES_PER_ENTRY {
+                self.indices.clear();
+                let Some(_) = pattern.indices(
+                    Utf32Str::Unicode(&masked),
+                    &mut self.matcher,
+                    &mut self.indices,
+                ) else {
+                    break;
+                };
+                if self.indices.is_empty() {
+                    break;
+                }
+                for &index in &self.indices {
+                    let ordinal = index as usize;
+                    if ordinal < masked.len() {
+                        masked[ordinal] = mask_char;
+                    }
+                    ordinals.push(ordinal);
+                }
+            }
+            Self::append_ranges(
+                &self.offsets[entry_index],
+                &mut ordinals,
+                &mut self.match_ranges,
             );
-            self.indices.sort_unstable();
-            self.indices.dedup();
-            let start = self.positions.len();
-            record_graphemes(
-                text,
-                self.indices.iter().map(|&index| index as usize),
-                &mut self.positions,
-                MatchIndexSpace::of(text),
-            );
-            self.add_result(entry_index, start);
+            self.add_result(entry_index, ranges_start);
         }
     }
 
@@ -345,22 +366,30 @@ impl Filter {
         self.needle.clear();
         self.needle
             .extend(graphemes(&self.query).map(to_lower_case));
+        if self.needle.is_empty() {
+            return;
+        }
         for index in 0..self.folded.len() {
-            let Some(match_start) = self.folded[index]
-                .windows(self.needle.len())
-                .position(|window| window == self.needle)
-            else {
+            let folded = &self.folded[index];
+            let mut ordinals: Vec<usize> = Vec::new();
+            let mut start = 0;
+            while start + self.needle.len() <= folded.len()
+                && ordinals.len() / self.needle.len() < MAX_MATCHES_PER_ENTRY
+            {
+                if folded[start..start + self.needle.len()] == self.needle[..] {
+                    ordinals.extend(start..start + self.needle.len());
+                    // Occurrences are non-overlapping, left to right.
+                    start += self.needle.len();
+                } else {
+                    start += 1;
+                }
+            }
+            if ordinals.is_empty() {
                 continue;
-            };
-            let start = self.positions.len();
-            let text = &self.haystacks[index];
-            record_graphemes(
-                text,
-                match_start..match_start + self.needle.len(),
-                &mut self.positions,
-                MatchIndexSpace::Grapheme,
-            );
-            self.add_result(index, start);
+            }
+            let ranges_start = self.match_ranges.len();
+            Self::append_ranges(&self.offsets[index], &mut ordinals, &mut self.match_ranges);
+            self.add_result(index, ranges_start);
         }
     }
 }
