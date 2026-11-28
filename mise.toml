@@ -30,7 +30,7 @@ run = "cargo clippy --workspace --all-targets"
 
 [tasks.pre-commit]
 description = "Verify formatting and tests before committing"
-depends = ["fmt-check", "test"]
+depends = ["fmt-check", "lint", "check", "test"]
 
 [tasks.hooks-install]
 description = "Install the version-controlled pre-commit hook for this clone"
