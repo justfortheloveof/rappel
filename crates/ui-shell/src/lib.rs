@@ -425,6 +425,13 @@ impl UiShell {
         self.save_settings();
     }
 
+    /// Toggles the live filter and persists the mode it ends up in, so the
+    /// settings pills show the active mode and cannot undo it on close.
+    fn toggle_filter_mode(&mut self) {
+        self.filter.toggle_mode();
+        self.apply_filter_mode(self.filter.mode());
+    }
+
     fn set_right_pane_visible(&mut self, visible: bool) {
         let area = self.settings_area();
         if layout::pane_layout(
@@ -567,7 +574,7 @@ impl UiShell {
                 let page_size = self.page_size(ctx);
                 self.filter.move_highlight(navigation, page_size);
             }
-            AppAction::ToggleFilterMode => self.filter.toggle_mode(),
+            AppAction::ToggleFilterMode => self.toggle_filter_mode(),
             AppAction::Select => self.select_and_close(ctx),
             AppAction::Close => self.hide_window(ctx),
             AppAction::OpenSettings => self.open_settings(),
@@ -1138,6 +1145,34 @@ mod tests {
                 .validation_message(NumberField::WindowWidth)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn ctrl_f_toggle_writes_the_mode_through_and_settings_close_keeps_it() {
+        let mut shell = shell_with_two_entries();
+        let ctx = eframe::egui::Context::default();
+        shell.query = "a".to_owned();
+        shell.sync_query();
+        shell.filter.set_highlight(1);
+        assert_eq!(shell.filter.mode(), FilterMode::Fuzzy);
+        assert_eq!(shell.settings().filter_mode, FilterMode::Fuzzy);
+
+        shell.apply_action(&ctx, AppAction::ToggleFilterMode);
+
+        assert_eq!(shell.filter.mode(), FilterMode::Substring);
+        assert_eq!(shell.settings().filter_mode, FilterMode::Substring);
+        assert_eq!(shell.filter.query(), "a");
+        assert_eq!(shell.filter.highlight(), Some(0));
+
+        shell.open_settings();
+        shell.close_settings();
+
+        assert_eq!(shell.filter.mode(), FilterMode::Substring);
+        assert_eq!(shell.settings().filter_mode, FilterMode::Substring);
+
+        shell.apply_action(&ctx, AppAction::ToggleFilterMode);
+        assert_eq!(shell.filter.mode(), FilterMode::Fuzzy);
+        assert_eq!(shell.settings().filter_mode, FilterMode::Fuzzy);
     }
 
     #[test]
