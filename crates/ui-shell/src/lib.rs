@@ -561,7 +561,7 @@ impl UiShell {
         if let Some(store) = &self.store
             && let Err(error) = store.save(&settings)
         {
-            eprintln!("could not persist window size: {error}");
+            tracing::error!("could not persist window size: {error}");
         }
         self.settings = settings;
     }
@@ -570,7 +570,7 @@ impl UiShell {
         if let Some(store) = &self.store
             && let Err(error) = store.save(&self.settings)
         {
-            eprintln!("could not persist settings: {error}");
+            tracing::error!("could not persist settings: {error}");
         }
     }
 

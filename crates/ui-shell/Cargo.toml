@@ -14,3 +14,4 @@ eframe = { version = "0.37.0", default-features = false, features = [
     "clipboard",
 ] }
 egui_extras = { version = "0.37.0", default-features = false }
+tracing = "=0.1.44"

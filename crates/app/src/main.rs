@@ -5,6 +5,8 @@
     windows_subsystem = "windows"
 )]
 
+use std::fs::{self, OpenOptions};
+use std::path::{Path, PathBuf};
 #[cfg(target_os = "windows")]
 use std::time::Duration;
 use std::time::Instant;
@@ -49,7 +51,7 @@ impl App {
         while let Some(write) = self.shell.take_pending_write() {
             let request = ClipboardWriteRequest::new(write.text, write.kind);
             if let Err(error) = self.windows.write(request) {
-                eprintln!("clipboard write failed: {error}");
+                tracing::error!("clipboard write failed: {error}");
             }
         }
     }
@@ -105,8 +107,53 @@ impl eframe::App for App {
     }
 }
 
+const DIAGNOSTICS_FILE: &str = "rappel.log";
+
+fn diagnostics_path(settings_path: &Path) -> PathBuf {
+    settings_path.with_file_name(DIAGNOSTICS_FILE)
+}
+
+/// `tracing-appender` 0.2.5 opens with append+create and cannot truncate, so
+/// clear the file before handing it to the rolling writer.
+fn prepare_diagnostics_file(settings_path: &Path) -> Option<PathBuf> {
+    let path = diagnostics_path(settings_path);
+    let root = path.parent()?.to_path_buf();
+    fs::create_dir_all(&root).ok()?;
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)
+        .ok()?;
+    Some(root)
+}
+
+fn diagnostics_subscriber(root: &Path) -> impl tracing::Subscriber {
+    let writer = tracing_appender::rolling::never(root, DIAGNOSTICS_FILE);
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::ERROR)
+        .with_ansi(false)
+        .with_writer(writer)
+        .finish()
+}
+
+/// There is no single-instance guard: a second launch truncates the file held
+/// open by the first process, and both append to it.
+fn install_diagnostics(settings_path: &Path) {
+    let Some(root) = prepare_diagnostics_file(settings_path) else {
+        return;
+    };
+    let subscriber = diagnostics_subscriber(&root);
+    // Startup installs the only global subscriber; leave a pre-existing one
+    // (for example a test harness's) untouched.
+    let _ = tracing::subscriber::set_global_default(subscriber);
+}
+
 fn main() -> eframe::Result {
     let store = SettingsStore::default_path();
+    if let Some(store) = &store {
+        install_diagnostics(store.path());
+    }
     let settings = store.as_ref().map(SettingsStore::load).unwrap_or_default();
 
     let viewport = egui::ViewportBuilder::default()
@@ -139,7 +186,7 @@ fn main() -> eframe::Result {
                 let signal = shell.repaint_signal();
                 let wake: WakeSignal = Arc::new(move || signal.notify());
                 if let Err(error) = windows.start(wake) {
-                    eprintln!("clipboard monitor did not start: {error}");
+                    tracing::error!("clipboard monitor did not start: {error}");
                 }
                 let registration = windows.start_hotkey(&settings.hotkey);
                 shell.report_hotkey_registration(registration);
@@ -156,4 +203,88 @@ fn main() -> eframe::Result {
             }
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::{diagnostics_path, diagnostics_subscriber, prepare_diagnostics_file};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(test: &str) -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "rappel-diagnostics-{}-{test}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn settings_path(&self) -> PathBuf {
+            self.0.join("settings.toml")
+        }
+
+        fn diagnostics_path(&self) -> PathBuf {
+            diagnostics_path(&self.settings_path())
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn diagnostics_file_sits_beside_settings() {
+        let path = diagnostics_path(Path::new("/roaming/Rappel/settings.toml"));
+
+        assert_eq!(path, PathBuf::from("/roaming/Rappel/rappel.log"));
+    }
+
+    #[test]
+    fn diagnostics_file_records_only_errors_after_truncating() {
+        let dir = TempDir::new("errors");
+        let file = dir.diagnostics_path();
+        fs::write(&file, "stale content\n").unwrap();
+
+        let root = prepare_diagnostics_file(&dir.settings_path()).expect("diagnostics file ready");
+        let subscriber = diagnostics_subscriber(&root);
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!("clipboard write failed: filtered");
+            tracing::error!("clipboard write failed: denied");
+            tracing::error!("clipboard monitor did not start: busy");
+            tracing::error!("could not persist window size: io");
+            tracing::error!("could not persist settings: io");
+        });
+
+        let text = fs::read_to_string(&file).unwrap();
+        let lines: Vec<_> = text.lines().filter(|line| !line.is_empty()).collect();
+        assert_eq!(lines.len(), 4, "{text}");
+        for (line, message) in lines.iter().zip([
+            "clipboard write failed: denied",
+            "clipboard monitor did not start: busy",
+            "could not persist window size: io",
+            "could not persist settings: io",
+        ]) {
+            assert!(line.contains("ERROR"), "{line}");
+            assert!(line.contains(message), "{line}");
+        }
+    }
+
+    #[test]
+    fn unopenable_diagnostics_file_yields_no_subscriber() {
+        let dir = TempDir::new("unopenable");
+        let blocker = dir.0.join("not-a-directory");
+        fs::write(&blocker, "block").unwrap();
+
+        assert!(prepare_diagnostics_file(&blocker.join("settings.toml")).is_none());
+    }
 }
