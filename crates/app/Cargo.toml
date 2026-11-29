@@ -7,6 +7,9 @@ edition.workspace = true
 name = "rappel"
 path = "src/main.rs"
 
+[features]
+dev-console = []
+
 [dependencies]
 rappel-core = { path = "../core" }
 rappel-ui-shell = { path = "../ui-shell" }

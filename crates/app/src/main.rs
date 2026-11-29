@@ -1,5 +1,10 @@
 //! Composition root: load policy from the core, wire both adapters, run the UI.
 
+#![cfg_attr(
+    not(any(test, debug_assertions, feature = "dev-console")),
+    windows_subsystem = "windows"
+)]
+
 #[cfg(target_os = "windows")]
 use std::time::Duration;
 use std::time::Instant;
