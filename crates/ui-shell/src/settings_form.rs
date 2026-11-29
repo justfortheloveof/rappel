@@ -8,9 +8,8 @@
 //! units the form shows. Only the core model is persisted, after validation.
 
 use rappel_core::{
-    MAX_LEFT_PANE_PERCENT, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_AGE_WINDOW_DAYS,
-    MIN_LEFT_PANE_PERCENT, MIN_MAX_ENTRIES, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, Settings,
-    SizeBudget,
+    MAX_LEFT_PANE_PERCENT, MIN_AGE_WINDOW_DAYS, MIN_LEFT_PANE_PERCENT, MIN_MAX_ENTRIES,
+    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, Settings, SizeBudget,
 };
 
 const BYTES_PER_MIB: i64 = 1024 * 1024;
@@ -80,10 +79,8 @@ impl SettingsForm {
                 i64::from(MIN_LEFT_PANE_PERCENT),
                 i64::from(MAX_LEFT_PANE_PERCENT),
             ),
-            NumberField::WindowWidth => (i64::from(MIN_WINDOW_WIDTH), i64::from(MAX_WINDOW_WIDTH)),
-            NumberField::WindowHeight => {
-                (i64::from(MIN_WINDOW_HEIGHT), i64::from(MAX_WINDOW_HEIGHT))
-            }
+            NumberField::WindowWidth => (i64::from(MIN_WINDOW_WIDTH), i64::MAX),
+            NumberField::WindowHeight => (i64::from(MIN_WINDOW_HEIGHT), i64::MAX),
             NumberField::MaxEntries => (i64::from(MIN_MAX_ENTRIES), i64::from(u32::MAX)),
             NumberField::SizeBudgetMib => (1, i64::MAX / BYTES_PER_MIB),
             NumberField::AgeWindowDays => (i64::from(MIN_AGE_WINDOW_DAYS), i64::from(u32::MAX)),
@@ -180,10 +177,16 @@ mod tests {
             Some("Must be at least 300".to_owned())
         );
         form.set_draft(NumberField::WindowHeight, 1100);
-        assert_eq!(
-            form.validation_message(NumberField::WindowHeight),
-            Some("Must be at most 1000".to_owned())
-        );
+        assert!(form.validation_message(NumberField::WindowHeight).is_none());
         assert!(form.validation_message(NumberField::WindowWidth).is_none());
+
+        form.set_draft(NumberField::WindowWidth, i64::MAX);
+        assert!(form.validation_message(NumberField::WindowWidth).is_none());
+
+        form.set_draft(NumberField::LeftPanePercent, 101);
+        assert_eq!(
+            form.validation_message(NumberField::LeftPanePercent),
+            Some("Must be at most 100".to_owned())
+        );
     }
 }

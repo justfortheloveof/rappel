@@ -16,10 +16,9 @@ use serde::{Deserialize, Serialize};
 use toml::Table;
 
 use crate::settings::{
-    FilterMode, Hotkey, LeftPaneMetadata, MAX_LEFT_PANE_PERCENT, MAX_WINDOW_HEIGHT,
-    MAX_WINDOW_WIDTH, MIN_AGE_WINDOW_DAYS, MIN_LEFT_PANE_PERCENT, MIN_MAX_ENTRIES,
-    MIN_SIZE_BUDGET_BYTES, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, Settings, SettingsError,
-    SizeBudget,
+    FilterMode, Hotkey, LeftPaneMetadata, MAX_LEFT_PANE_PERCENT, MIN_AGE_WINDOW_DAYS,
+    MIN_LEFT_PANE_PERCENT, MIN_MAX_ENTRIES, MIN_SIZE_BUDGET_BYTES, MIN_WINDOW_HEIGHT,
+    MIN_WINDOW_WIDTH, Settings, SettingsError, SizeBudget,
 };
 
 const APP_FOLDER: &str = "Rappel";
@@ -78,18 +77,10 @@ impl SettingsStore {
                 MAX_LEFT_PANE_PERCENT,
             )
             .unwrap_or(defaults.left_pane_percent),
-            window_width: within(
-                decode(&table, "window_width"),
-                MIN_WINDOW_WIDTH,
-                MAX_WINDOW_WIDTH,
-            )
-            .unwrap_or(defaults.window_width),
-            window_height: within(
-                decode(&table, "window_height"),
-                MIN_WINDOW_HEIGHT,
-                MAX_WINDOW_HEIGHT,
-            )
-            .unwrap_or(defaults.window_height),
+            window_width: at_least(decode(&table, "window_width"), MIN_WINDOW_WIDTH)
+                .unwrap_or(defaults.window_width),
+            window_height: at_least(decode(&table, "window_height"), MIN_WINDOW_HEIGHT)
+                .unwrap_or(defaults.window_height),
             max_entries: at_least(decode(&table, "max_entries"), MIN_MAX_ENTRIES)
                 .unwrap_or(defaults.max_entries),
             size_budget: SizeBudget::new(

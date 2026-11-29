@@ -207,10 +207,20 @@ fn settings_validation_rejects_each_out_of_range_knob() {
     assert_eq!(settings.validate(), Err(SettingsError::InvalidWindowWidth));
 
     let settings = Settings {
-        window_height: 1001,
+        window_height: 299,
         ..Settings::default()
     };
     assert_eq!(settings.validate(), Err(SettingsError::InvalidWindowHeight));
+}
+
+#[test]
+fn settings_validation_accepts_window_sizes_above_the_old_maximum() {
+    let settings = Settings {
+        window_width: 2400,
+        window_height: 1600,
+        ..Settings::default()
+    };
+    assert_eq!(settings.validate(), Ok(()));
 }
 
 #[test]

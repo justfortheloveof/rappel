@@ -7,8 +7,6 @@ pub const MIN_LEFT_PANE_PERCENT: u8 = 1;
 pub const MAX_LEFT_PANE_PERCENT: u8 = 100;
 pub const MIN_WINDOW_WIDTH: u32 = 320;
 pub const MIN_WINDOW_HEIGHT: u32 = 300;
-pub const MAX_WINDOW_WIDTH: u32 = 1200;
-pub const MAX_WINDOW_HEIGHT: u32 = 1000;
 
 /// The total bytes held by entry texts, not a per-entry cap.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -189,10 +187,10 @@ impl Settings {
         if !(MIN_LEFT_PANE_PERCENT..=MAX_LEFT_PANE_PERCENT).contains(&self.left_pane_percent) {
             return Err(SettingsError::InvalidLeftPanePercent);
         }
-        if !(MIN_WINDOW_WIDTH..=MAX_WINDOW_WIDTH).contains(&self.window_width) {
+        if self.window_width < MIN_WINDOW_WIDTH {
             return Err(SettingsError::InvalidWindowWidth);
         }
-        if !(MIN_WINDOW_HEIGHT..=MAX_WINDOW_HEIGHT).contains(&self.window_height) {
+        if self.window_height < MIN_WINDOW_HEIGHT {
             return Err(SettingsError::InvalidWindowHeight);
         }
         Ok(())

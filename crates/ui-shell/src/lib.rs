@@ -17,8 +17,8 @@ use eframe::egui;
 use egui_extras::{Size, StripBuilder};
 use rappel_core::{
     AppAction, Capture, ClipboardWrite, Filter, FilterMode, Focus, History, HistoryLimits, Hotkey,
-    HotkeyField, HotkeyRegistration, KeyCommand, Keyboard, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH,
-    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, RecencyTime, Selection, Settings, SettingsStore,
+    HotkeyField, HotkeyRegistration, KeyCommand, Keyboard, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+    RecencyTime, Selection, Settings, SettingsStore,
 };
 
 use crate::layout::{COLLAPSE_ZONE, MIN_PANE_WIDTH};
@@ -514,8 +514,8 @@ impl UiShell {
         if size.x <= 0.0 || size.y <= 0.0 {
             return;
         }
-        let width = (size.x.round() as u32).clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH);
-        let height = (size.y.round() as u32).clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT);
+        let width = (size.x.round() as u32).max(MIN_WINDOW_WIDTH);
+        let height = (size.y.round() as u32).max(MIN_WINDOW_HEIGHT);
         if let Some(expected) = self.pending_window_size {
             // Wait for the viewport command to land before treating the old
             // native size as a user resize; give up after a bounded wait.

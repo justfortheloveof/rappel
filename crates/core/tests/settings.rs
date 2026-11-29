@@ -78,7 +78,7 @@ window_height = 9999
     assert_eq!(loaded.left_pane_metadata, LeftPaneMetadata::Age);
     assert_eq!(loaded.left_pane_percent, defaults.left_pane_percent);
     assert_eq!(loaded.window_width, 400);
-    assert_eq!(loaded.window_height, defaults.window_height);
+    assert_eq!(loaded.window_height, 9999);
 }
 
 #[test]
@@ -198,7 +198,7 @@ fn save_rejects_invalid_settings_and_leaves_the_file_untouched() {
         ),
         (
             Settings {
-                window_height: 1001,
+                window_height: 299,
                 ..valid.clone()
             },
             SettingsError::InvalidWindowHeight,
