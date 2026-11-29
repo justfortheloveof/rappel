@@ -302,11 +302,28 @@ impl UiShell {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
     }
 
+    /// While the window is open the registered hotkey mirrors Escape on the
+    /// current screen, without going through key classification or focus.
+    pub fn hotkey_pressed_while_open(&mut self, ctx: &egui::Context) {
+        self.handle_escape(ctx);
+    }
+
     /// A Close action hides the window instead of ending the process: the app
     /// stays resident so the global hotkey can summon it again.
     fn hide_window(&mut self, ctx: &egui::Context) {
         self.hidden_requested = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+    }
+
+    /// One screen-sensitive route shared by the open-state hotkey and Escape.
+    fn handle_escape(&mut self, ctx: &egui::Context) {
+        if self.capturing_hotkey {
+            self.cancel_capture();
+        } else if self.settings_open() {
+            self.close_settings();
+        } else {
+            self.hide_window(ctx);
+        }
     }
 
     /// Takes the hide request raised by a Close action, if any. The composition
@@ -386,7 +403,7 @@ impl UiShell {
             return;
         }
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            self.close_settings();
+            self.handle_escape(ctx);
         }
     }
 
@@ -1056,6 +1073,58 @@ mod tests {
 
         assert!(!shell.capturing_hotkey);
         assert!(shell.settings_open());
+    }
+
+    #[test]
+    fn hotkey_while_open_requests_a_hide_from_the_normal_view() {
+        let mut shell = shell_with_two_entries();
+        let ctx = eframe::egui::Context::default();
+        assert!(!shell.take_hidden_request());
+
+        shell.hotkey_pressed_while_open(&ctx);
+
+        assert!(shell.take_hidden_request());
+        assert!(!shell.take_hidden_request());
+        assert!(!shell.settings_open());
+    }
+
+    #[test]
+    fn hotkey_while_open_in_settings_leaves_settings_without_hiding() {
+        let mut shell = shell_with_two_entries();
+        shell.open_settings();
+
+        shell.hotkey_pressed_while_open(&eframe::egui::Context::default());
+
+        assert!(!shell.settings_open());
+        assert!(!shell.take_hidden_request());
+    }
+
+    #[test]
+    fn hotkey_while_open_during_capture_cancels_only_the_capture() {
+        let mut shell = shell_with_two_entries();
+        shell.open_settings();
+        shell.start_capture();
+
+        shell.hotkey_pressed_while_open(&eframe::egui::Context::default());
+
+        assert!(!shell.capturing_hotkey);
+        assert!(shell.settings_open());
+        assert!(!shell.take_hidden_request());
+    }
+
+    #[test]
+    fn hotkey_while_open_hides_even_with_the_gear_focused() {
+        let mut shell = shell_with_two_entries();
+        shell.keyboard.handle(
+            rappel_core::Key::Tab,
+            rappel_core::Modifiers::default(),
+            rappel_core::KeyContext::default(),
+        );
+        assert_eq!(shell.keyboard.focus(), Focus::Gear);
+
+        shell.hotkey_pressed_while_open(&eframe::egui::Context::default());
+
+        assert!(shell.take_hidden_request());
     }
 
     #[test]

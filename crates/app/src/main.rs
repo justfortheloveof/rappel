@@ -27,8 +27,12 @@ impl App {
     #[cfg(target_os = "windows")]
     fn drain_os_events(&mut self, ctx: &egui::Context) {
         if self.windows.try_take_hotkey() {
-            self.shell.hotkey_pressed(ctx);
-            self.hidden = false;
+            if self.hidden {
+                self.shell.hotkey_pressed(ctx);
+                self.hidden = false;
+            } else {
+                self.shell.hotkey_pressed_while_open(ctx);
+            }
         }
         while let Some(capture) = self.windows.try_take_capture() {
             self.shell.accept_capture(capture.into());
