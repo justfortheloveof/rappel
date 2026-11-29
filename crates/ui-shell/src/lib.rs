@@ -300,6 +300,7 @@ impl UiShell {
         self.filter.set_history(&self.history);
         self.history_changed = false;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
     /// While the window is open the registered hotkey mirrors Escape on the
