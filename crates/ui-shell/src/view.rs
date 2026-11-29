@@ -357,25 +357,35 @@ pub(crate) fn pill_widget(
     let response = ui.interact(rect, id, Sense::click());
     ui.advance_cursor_after_rect(rect);
     let radius = height / 2.0;
-    let fill = if selected || response.hovered() {
-        accent_fill()
+    let focused = response.has_focus();
+    let (fill, text_color) = if selected {
+        (ACCENT, Color32::WHITE)
     } else {
-        Color32::TRANSPARENT
+        (
+            if response.hovered() {
+                accent_fill()
+            } else {
+                Color32::TRANSPARENT
+            },
+            ACCENT,
+        )
     };
-    let stroke = if response.has_focus() {
-        Stroke::new(2.0, ACCENT)
+    let stroke = if selected {
+        focused.then_some(Stroke::new(2.0, ACCENT))
     } else {
-        Stroke::new(1.0, ACCENT)
+        Some(Stroke::new(if focused { 2.0 } else { 1.0 }, ACCENT))
     };
     ui.painter().rect_filled(rect, radius, fill);
-    ui.painter()
-        .rect_stroke(rect, radius, stroke, StrokeKind::Middle);
+    if let Some(stroke) = stroke {
+        ui.painter()
+            .rect_stroke(rect, radius, stroke, StrokeKind::Middle);
+    }
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
         label,
         FontId::proportional(11.0),
-        ACCENT,
+        text_color,
     );
     response
 }
