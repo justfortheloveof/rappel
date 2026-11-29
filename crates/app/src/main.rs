@@ -20,6 +20,15 @@ use rappel_windows_shell::{ClipboardWriteRequest, WakeSignal, WindowsShell, cloc
 #[cfg(target_os = "windows")]
 use std::sync::Arc;
 
+/// The OS window-deactivation edge, read from this frame's events rather than
+/// from a focused level flag.
+#[cfg(any(target_os = "windows", test))]
+fn focus_lost(events: &[egui::Event]) -> bool {
+    events
+        .iter()
+        .any(|event| matches!(event, egui::Event::WindowFocused(false)))
+}
+
 struct App {
     shell: UiShell,
     #[cfg(target_os = "windows")]
@@ -82,6 +91,11 @@ impl eframe::App for App {
         self.shell.logic(ctx, frame);
         #[cfg(target_os = "windows")]
         {
+            // The pre-hotkey `hidden` value discards focus events left over
+            // from Rappel's own hide/show; only a fresh deactivation counts.
+            if !self.hidden && ctx.input(|input| focus_lost(&input.events)) {
+                self.shell.hide_window(ctx);
+            }
             self.drain_os_events(ctx);
             if self.shell.take_hidden_request() {
                 self.hidden = true;
@@ -248,9 +262,45 @@ mod tests {
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard};
 
+    use eframe::egui::{Event, pos2};
+
     use super::{
-        diagnostics_path, diagnostics_subscriber, install_panic_hook, prepare_diagnostics_file,
+        diagnostics_path, diagnostics_subscriber, focus_lost, install_panic_hook,
+        prepare_diagnostics_file,
     };
+
+    #[test]
+    fn window_deactivation_is_a_focus_loss() {
+        assert!(focus_lost(&[Event::WindowFocused(false)]));
+    }
+
+    #[test]
+    fn focus_loss_is_found_among_duplicates_and_other_events() {
+        let events = [
+            Event::WindowFocused(true),
+            Event::PointerMoved(pos2(1.0, 2.0)),
+            Event::WindowFocused(false),
+            Event::WindowFocused(false),
+            Event::PointerButton {
+                pos: pos2(3.0, 4.0),
+                button: eframe::egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: eframe::egui::Modifiers::NONE,
+            },
+        ];
+
+        assert!(focus_lost(&events));
+    }
+
+    #[test]
+    fn activation_empty_and_unrelated_events_are_not_a_focus_loss() {
+        assert!(!focus_lost(&[]));
+        assert!(!focus_lost(&[Event::WindowFocused(true)]));
+        assert!(!focus_lost(&[
+            Event::PointerMoved(pos2(1.0, 2.0)),
+            Event::WindowFocused(true),
+        ]));
+    }
 
     struct TempDir(PathBuf);
 

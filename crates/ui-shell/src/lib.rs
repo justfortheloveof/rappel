@@ -310,7 +310,7 @@ impl UiShell {
 
     /// A Close action hides the window instead of ending the process: the app
     /// stays resident so the global hotkey can summon it again.
-    fn hide_window(&mut self, ctx: &egui::Context) {
+    pub fn hide_window(&mut self, ctx: &egui::Context) {
         self.hidden_requested = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
     }
