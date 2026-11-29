@@ -30,7 +30,7 @@ const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x78, 0x50, 0xef);
 const FILTER_ROW_HEIGHT: f32 = 36.0;
 const GEAR_SIZE: f32 = 22.0;
 
-/// Named family holding the bundled bold face used for matched characters.
+/// Named family holding the bundled ExtraBold face used for matched characters.
 pub const BOLD_FONT_NAME: &str = "rappel-bold";
 
 /// Installs the bundled JetBrains Mono NL Nerd Font faces as the only fonts:
