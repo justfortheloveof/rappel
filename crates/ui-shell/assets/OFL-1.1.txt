@@ -1,5 +1,5 @@
 JetBrainsMonoNL Nerd Font (JetBrainsMonoNLNerdFont-Regular.ttf and
-JetBrainsMonoNLNerdFont-Bold.ttf, version 3.5.1) is licensed under the SIL Open Font License, Version 1.1.
+JetBrainsMonoNLNerdFont-ExtraBold.ttf, version 3.5.1) is licensed under the SIL Open Font License, Version 1.1.
 Copyright 2020 The JetBrains Mono NL Project Authors (https://github.com/JetBrains/JetBrainsMonoNL)
 Nerd Fonts: https://github.com/ryanoasis/nerd-fonts. JetBrains Mono is a trademark of JetBrains s.r.o.
 
