@@ -128,7 +128,7 @@ fn prepare_diagnostics_file(settings_path: &Path) -> Option<PathBuf> {
     Some(root)
 }
 
-fn diagnostics_subscriber(root: &Path) -> impl tracing::Subscriber {
+fn diagnostics_subscriber(root: &Path) -> impl tracing::Subscriber + use<> {
     let writer = tracing_appender::rolling::never(root, DIAGNOSTICS_FILE);
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::ERROR)
@@ -149,11 +149,47 @@ fn install_diagnostics(settings_path: &Path) {
     let _ = tracing::subscriber::set_global_default(subscriber);
 }
 
+/// Panic details go through the active subscriber so a console-detached build
+/// still records them; with no subscriber the event is dropped.
+fn report_panic(info: &std::panic::PanicHookInfo<'_>) {
+    let payload = info.payload();
+    // `dyn Any` has no Display impl, so only the string payloads produced by
+    // `panic!` can be rendered as the message.
+    let message = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("panic with a non-string payload");
+    let location = info.location();
+    let file = location.map_or("unknown", |location| location.file());
+    let line = location.map_or(0, |location| location.line());
+    let column = location.map_or(0, |location| location.column());
+
+    tracing::error!(
+        panic.file = file,
+        panic.line = line,
+        panic.column = column,
+        backtrace = %std::backtrace::Backtrace::force_capture(),
+        "{message}"
+    );
+}
+
+/// Global and installed once at startup: `set_hook` panics on a panicking
+/// thread, and panics before `main()` runs cannot be captured.
+fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        report_panic(info);
+        previous(info);
+    }));
+}
+
 fn main() -> eframe::Result {
     let store = SettingsStore::default_path();
     if let Some(store) = &store {
         install_diagnostics(store.path());
     }
+    install_panic_hook();
     let settings = store.as_ref().map(SettingsStore::load).unwrap_or_default();
 
     let viewport = egui::ViewportBuilder::default()
@@ -209,9 +245,12 @@ fn main() -> eframe::Result {
 mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, MutexGuard};
 
-    use super::{diagnostics_path, diagnostics_subscriber, prepare_diagnostics_file};
+    use super::{
+        diagnostics_path, diagnostics_subscriber, install_panic_hook, prepare_diagnostics_file,
+    };
 
     struct TempDir(PathBuf);
 
@@ -242,6 +281,11 @@ mod tests {
         }
     }
 
+    fn diagnostics_writer(dir: &TempDir) -> (PathBuf, impl tracing::Subscriber) {
+        let root = prepare_diagnostics_file(&dir.settings_path()).expect("diagnostics file ready");
+        (dir.diagnostics_path(), diagnostics_subscriber(&root))
+    }
+
     #[test]
     fn diagnostics_file_sits_beside_settings() {
         let path = diagnostics_path(Path::new("/roaming/Rappel/settings.toml"));
@@ -252,11 +296,9 @@ mod tests {
     #[test]
     fn diagnostics_file_records_only_errors_after_truncating() {
         let dir = TempDir::new("errors");
-        let file = dir.diagnostics_path();
-        fs::write(&file, "stale content\n").unwrap();
+        fs::write(dir.diagnostics_path(), "stale content\n").unwrap();
 
-        let root = prepare_diagnostics_file(&dir.settings_path()).expect("diagnostics file ready");
-        let subscriber = diagnostics_subscriber(&root);
+        let (file, subscriber) = diagnostics_writer(&dir);
         tracing::subscriber::with_default(subscriber, || {
             tracing::info!("clipboard write failed: filtered");
             tracing::error!("clipboard write failed: denied");
@@ -286,5 +328,61 @@ mod tests {
         fs::write(&blocker, "block").unwrap();
 
         assert!(prepare_diagnostics_file(&blocker.join("settings.toml")).is_none());
+    }
+
+    fn panic_hook_lock() -> MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    #[test]
+    fn installed_panic_hook_reports_once_and_chains() {
+        let _guard = panic_hook_lock();
+        let dir = TempDir::new("panic");
+        let (file, subscriber) = diagnostics_writer(&dir);
+
+        let original_hook = std::panic::take_hook();
+        let previous_calls = Arc::new(AtomicUsize::new(0));
+        let previous_calls_for_hook = Arc::clone(&previous_calls);
+        std::panic::set_hook(Box::new(move |_| {
+            previous_calls_for_hook.fetch_add(1, Ordering::Relaxed);
+        }));
+        install_panic_hook();
+
+        tracing::subscriber::with_default(subscriber, || {
+            let outcome = std::panic::catch_unwind(|| panic!("synthetic panic payload"));
+            assert!(outcome.is_err());
+        });
+
+        std::panic::set_hook(original_hook);
+        assert_eq!(previous_calls.load(Ordering::Relaxed), 1);
+
+        let text = fs::read_to_string(&file).unwrap();
+        let errors: Vec<_> = text.lines().filter(|line| line.contains("ERROR")).collect();
+        assert_eq!(errors.len(), 1, "{text}");
+        let event = errors[0];
+        assert!(event.contains("synthetic panic payload"), "{event}");
+        assert!(event.contains("panic.file="), "{event}");
+        assert!(event.contains("panic.line="), "{event}");
+        assert!(event.contains("panic.column="), "{event}");
+        assert!(event.contains("backtrace="), "{event}");
+    }
+
+    #[test]
+    fn panic_hook_without_subscriber_still_chains() {
+        let _guard = panic_hook_lock();
+        let original_hook = std::panic::take_hook();
+        let previous_calls = Arc::new(AtomicUsize::new(0));
+        let previous_calls_for_hook = Arc::clone(&previous_calls);
+        std::panic::set_hook(Box::new(move |_| {
+            previous_calls_for_hook.fetch_add(1, Ordering::Relaxed);
+        }));
+        install_panic_hook();
+
+        let outcome = std::panic::catch_unwind(|| panic!("no subscriber"));
+        std::panic::set_hook(original_hook);
+
+        assert!(outcome.is_err());
+        assert_eq!(previous_calls.load(Ordering::Relaxed), 1);
     }
 }
