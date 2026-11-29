@@ -201,16 +201,15 @@ fn hotkey_field(
     let rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 28.0));
     let response = ui.interact(rect, Id::unique("rappel_settings_hotkey"), Sense::click());
     ui.advance_cursor_after_rect(rect);
-    let outline = capturing || response.has_focus();
-    let stroke = if outline {
-        Stroke::new(2.0, ACCENT)
+    let stroke = if capturing || response.has_focus() {
+        Stroke::new(1.0, ACCENT)
     } else {
         ui.visuals().widgets.inactive.bg_stroke
     };
     ui.painter()
         .rect_filled(rect, 4.0, ui.visuals().widgets.inactive.weak_bg_fill);
     ui.painter()
-        .rect_stroke(rect.expand(1.0), 4.0, stroke, StrokeKind::Middle);
+        .rect_stroke(rect, 4.0, stroke, StrokeKind::Inside);
 
     let font = FontId::proportional(13.0);
     let saved = field.displayed();
@@ -259,19 +258,24 @@ fn number(
     ui.label(label_for(field));
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = INLINE_GAP;
-        let response = ui.add(
-            egui::DragValue::new(form.draft_mut(field))
-                .speed(0.0)
-                .min_size(Vec2::new(NUMBER_FIELD_WIDTH, 0.0)),
-        );
-        if response.has_focus() {
-            ui.painter().rect_stroke(
-                response.rect.expand(1.0),
-                3.0,
-                Stroke::new(2.0, ACCENT),
-                StrokeKind::Middle,
-            );
-        }
+        let response = ui
+            .scope(|ui| {
+                let id = ui.next_auto_id();
+                // A focused DragValue paints either a Button (active.bg_stroke) or a
+                // TextEdit (selection.stroke); tint both so only one border shows.
+                if ui.memory(|m| m.has_focus(id)) {
+                    let width = ui.visuals().widgets.active.bg_stroke.width;
+                    let accent = Stroke::new(width, ACCENT);
+                    ui.visuals_mut().widgets.active.bg_stroke = accent;
+                    ui.visuals_mut().selection.stroke = accent;
+                }
+                ui.add(
+                    egui::DragValue::new(form.draft_mut(field))
+                        .speed(0.0)
+                        .min_size(Vec2::new(NUMBER_FIELD_WIDTH, 0.0)),
+                )
+            })
+            .inner;
         if response.changed() {
             events.push(SettingsEvent::Number(field));
         }
