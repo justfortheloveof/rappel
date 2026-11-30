@@ -12,7 +12,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use eframe::egui;
-use rappel_core::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, SettingsStore};
+use rappel_core::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, SettingsKeeper, SettingsStore};
 use rappel_ui_shell::UiShell;
 
 #[cfg(target_os = "windows")]
@@ -202,7 +202,8 @@ fn main() -> eframe::Result {
         install_diagnostics(store.path());
     }
     install_panic_hook();
-    let settings = store.as_ref().map(SettingsStore::load).unwrap_or_default();
+    let keeper = SettingsKeeper::load(store);
+    let settings = keeper.values();
 
     let viewport = egui::ViewportBuilder::default()
         .with_title("Rappel")
@@ -222,21 +223,17 @@ fn main() -> eframe::Result {
             rappel_ui_shell::install_fonts(&cc.egui_ctx);
 
             let origin = Instant::now();
-            let shell = match store {
-                Some(store) => UiShell::with_store(settings.clone(), store, origin),
-                None => UiShell::with_origin(settings.clone(), origin),
-            };
 
             #[cfg(target_os = "windows")]
             {
-                let mut shell = shell;
-                let mut windows = WindowsShell::new(settings.clone(), clock_since(origin));
+                let mut windows = WindowsShell::new(keeper.values().clone(), clock_since(origin));
                 let ctx = cc.egui_ctx.clone();
                 let wake: WakeSignal = Arc::new(move || ctx.request_repaint());
                 if let Err(error) = windows.start(wake) {
                     tracing::error!("clipboard monitor did not start: {error}");
                 }
-                let registration = windows.start_keybind(&settings.keybind);
+                let registration = windows.start_keybind(&keeper.values().keybind);
+                let mut shell = UiShell::with_origin(keeper, origin);
                 shell.report_keybind_registration(registration);
 
                 Ok(Box::new(App {
@@ -247,6 +244,7 @@ fn main() -> eframe::Result {
             }
             #[cfg(not(target_os = "windows"))]
             {
+                let shell = UiShell::with_origin(keeper, origin);
                 Ok(Box::new(App { shell }))
             }
         }),

@@ -9,7 +9,7 @@
 
 use rappel_core::{
     MAX_LEFT_PANE_PERCENT, MIN_AGE_WINDOW_DAYS, MIN_LEFT_PANE_PERCENT, MIN_MAX_ENTRIES,
-    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, Settings, SizeBudget,
+    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, SettingChange, Settings, SizeBudget, WindowSize,
 };
 
 const BYTES_PER_MIB: i64 = 1024 * 1024;
@@ -32,6 +32,7 @@ pub(crate) struct SettingsForm {
     max_entries: i64,
     size_budget_mib: i64,
     age_window_days: i64,
+    committed_window: WindowSize,
 }
 
 impl SettingsForm {
@@ -43,6 +44,10 @@ impl SettingsForm {
             max_entries: i64::from(settings.max_entries),
             size_budget_mib: (settings.size_budget.bytes() / BYTES_PER_MIB as u64) as i64,
             age_window_days: i64::from(settings.age_window_days),
+            committed_window: WindowSize {
+                width: settings.window_width,
+                height: settings.window_height,
+            },
         }
     }
 
@@ -105,28 +110,41 @@ impl SettingsForm {
         }
     }
 
-    /// Commits the current draft, returning whether it was in range.
-    pub(crate) fn try_apply(&self, field: NumberField, settings: &mut Settings) -> bool {
-        let Some(value) = self.validated(field) else {
-            return false;
-        };
-        match field {
-            NumberField::LeftPanePercent => settings.left_pane_percent = value as u8,
-            NumberField::WindowWidth => settings.window_width = value as u32,
-            NumberField::WindowHeight => settings.window_height = value as u32,
-            NumberField::MaxEntries => settings.max_entries = value as u32,
+    /// Turns the current draft into a change, or `None` while it is out of
+    /// range. A window side is sent with the other side's committed value,
+    /// which an out-of-range draft for that side does not replace.
+    pub(crate) fn change(&self, field: NumberField) -> Option<SettingChange> {
+        let value = self.validated(field)?;
+        let WindowSize { width, height } = self.committed_window;
+        let change = match field {
+            NumberField::LeftPanePercent => SettingChange::LeftPanePercent(value as u8),
+            NumberField::WindowWidth => SettingChange::WindowSize {
+                width: value as u32,
+                height,
+            },
+            NumberField::WindowHeight => SettingChange::WindowSize {
+                width,
+                height: value as u32,
+            },
+            NumberField::MaxEntries => SettingChange::MaxEntries(value as u32),
             NumberField::SizeBudgetMib => {
-                settings.size_budget = SizeBudget::new((value as u64) * BYTES_PER_MIB as u64);
+                SettingChange::SizeBudget(SizeBudget::new((value as u64) * BYTES_PER_MIB as u64))
             }
-            NumberField::AgeWindowDays => settings.age_window_days = value as u32,
-        }
-        true
+            NumberField::AgeWindowDays => SettingChange::AgeWindowDays(value as u32),
+        };
+        Some(change)
+    }
+
+    /// Records a window size the settings accepted, so the next edit of one
+    /// side is sent with it.
+    pub(crate) fn commit_window_size(&mut self, size: WindowSize) {
+        self.committed_window = size;
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use rappel_core::{Settings, SizeBudget};
+    use rappel_core::{SettingChange, Settings, SizeBudget, WindowSize};
 
     use super::{NumberField, SettingsForm};
 
@@ -144,27 +162,67 @@ mod tests {
 
     #[test]
     fn only_in_range_drafts_commit() {
-        let mut defaults = Settings::default();
-        let mut form = SettingsForm::from_settings(&defaults);
+        let mut form = SettingsForm::from_settings(&Settings::default());
 
         form.set_draft(NumberField::WindowWidth, 100);
         assert_eq!(form.validated(NumberField::WindowWidth), None);
-        assert!(!form.try_apply(NumberField::WindowWidth, &mut defaults));
-        assert_eq!(defaults.window_width, 800);
+        assert_eq!(form.change(NumberField::WindowWidth), None);
 
         form.set_draft(NumberField::WindowWidth, 900);
         assert_eq!(form.validated(NumberField::WindowWidth), Some(900));
-        assert!(form.try_apply(NumberField::WindowWidth, &mut defaults));
-        assert_eq!(defaults.window_width, 900);
+        assert_eq!(
+            form.change(NumberField::WindowWidth),
+            Some(SettingChange::WindowSize {
+                width: 900,
+                height: 600,
+            })
+        );
+    }
+
+    #[test]
+    fn a_window_side_commits_with_the_other_side_last_committed() {
+        let mut form = SettingsForm::from_settings(&Settings::default());
+        form.commit_window_size(WindowSize {
+            width: 800,
+            height: 700,
+        });
+        form.set_draft(NumberField::WindowHeight, 10);
+        assert_eq!(form.change(NumberField::WindowHeight), None);
+
+        form.set_draft(NumberField::WindowWidth, 900);
+        assert_eq!(
+            form.change(NumberField::WindowWidth),
+            Some(SettingChange::WindowSize {
+                width: 900,
+                height: 700,
+            })
+        );
+    }
+
+    #[test]
+    fn a_window_side_is_not_remembered_until_committed() {
+        let mut form = SettingsForm::from_settings(&Settings::default());
+        form.set_draft(NumberField::WindowWidth, 900);
+        form.change(NumberField::WindowWidth);
+
+        form.set_draft(NumberField::WindowHeight, 700);
+        assert_eq!(
+            form.change(NumberField::WindowHeight),
+            Some(SettingChange::WindowSize {
+                width: 800,
+                height: 700,
+            })
+        );
     }
 
     #[test]
     fn size_budget_mib_commits_as_text_bytes() {
-        let mut settings = Settings::default();
-        let mut form = SettingsForm::from_settings(&settings);
+        let mut form = SettingsForm::from_settings(&Settings::default());
         form.set_draft(NumberField::SizeBudgetMib, 3);
-        assert!(form.try_apply(NumberField::SizeBudgetMib, &mut settings));
-        assert_eq!(settings.size_budget, SizeBudget::new(3 * 1024 * 1024));
+        assert_eq!(
+            form.change(NumberField::SizeBudgetMib),
+            Some(SettingChange::SizeBudget(SizeBudget::new(3 * 1024 * 1024)))
+        );
     }
 
     #[test]

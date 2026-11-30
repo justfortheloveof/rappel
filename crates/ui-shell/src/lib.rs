@@ -16,13 +16,13 @@ use std::time::Instant;
 use eframe::egui;
 use egui_extras::{Size, StripBuilder};
 use rappel_core::{
-    AppAction, Capture, ClipboardWrite, EntryId, FilterMode, Focus, KeyCommand, Keybind,
-    KeybindField, KeybindRegistration, Keyboard, Picker, RecencyTime, Settings, SettingsStore,
-    WindowSize,
+    AppAction, Capture, ClipboardWrite, EntryId, Focus, KeyCommand, Keybind, KeybindChange,
+    KeybindRegistration, Keyboard, Picker, RecencyTime, SettingChange, Settings, SettingsEffects,
+    SettingsKeeper, WindowSize,
 };
 
 use crate::layout::MIN_PANE_WIDTH;
-use crate::settings_form::{NumberField, SettingsForm};
+use crate::settings_form::SettingsForm;
 use crate::settings_view::{CaptureOutcome, SettingsEvent, SettingsView, take_capture_key};
 use crate::view::{LeftPaneView, PANE_INSET, PaneEvent, PaneGesture};
 use crate::window_size::WindowSizeWatch;
@@ -94,13 +94,6 @@ pub struct PendingWrite {
     pub kind: ClipboardWrite,
 }
 
-/// A keybind change the OS adapter must apply: unregister, then register.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct KeybindChange {
-    pub previous: Keybind,
-    pub current: Keybind,
-}
-
 /// Which whole-window view is currently on screen.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum Screen {
@@ -129,8 +122,7 @@ struct HighlightSnapshot {
 /// Shell that renders the normal view and translates input through core policy.
 pub struct UiShell {
     picker: Picker,
-    settings: Settings,
-    store: Option<SettingsStore>,
+    keeper: SettingsKeeper,
     keyboard: Keyboard,
     query: String,
     started: Instant,
@@ -141,6 +133,8 @@ pub struct UiShell {
     pending_write: Option<PendingWrite>,
     right_collapsed: bool,
     drag: DragState,
+    /// The left-pane percent while a pane is dragged; saved once on release.
+    dragged_left_percent: Option<u8>,
     /// Panes-cell height from the previous frame: `logic()` runs before
     /// `ui()`, so paging reads the last measurement rather than the viewport.
     cached_panes_height: Option<f32>,
@@ -149,7 +143,6 @@ pub struct UiShell {
     scroll_right_top: bool,
     screen: Screen,
     settings_form: SettingsForm,
-    keybind_field: KeybindField,
     capturing_keybind: bool,
     pending_keybind_change: Option<KeybindChange>,
     hidden_requested: bool,
@@ -157,20 +150,18 @@ pub struct UiShell {
 
 impl UiShell {
     /// A shell for callers without an adapter; selections start from now.
-    pub fn new(settings: Settings) -> Self {
-        Self::with_origin(settings, Instant::now())
+    pub fn new(keeper: SettingsKeeper) -> Self {
+        Self::with_origin(keeper, Instant::now())
     }
 
     /// Shares one recency origin with the clipboard adapter's captures. The
     /// origin is fixed at construction so it cannot be set too late.
-    pub fn with_origin(settings: Settings, origin: Instant) -> Self {
-        let picker = Picker::new(&settings);
-        let keybind_field = KeybindField::new(settings.keybind.clone());
-        let settings_form = SettingsForm::from_settings(&settings);
+    pub fn with_origin(keeper: SettingsKeeper, origin: Instant) -> Self {
+        let picker = Picker::new(keeper.values());
+        let settings_form = SettingsForm::from_settings(keeper.values());
         Self {
             picker,
-            settings,
-            store: None,
+            keeper,
             keyboard: Keyboard::new(),
             query: String::new(),
             started: origin,
@@ -181,30 +172,21 @@ impl UiShell {
             pending_write: None,
             right_collapsed: false,
             drag: DragState::None,
+            dragged_left_percent: None,
             cached_panes_height: None,
             previous_highlight: HighlightSnapshot::default(),
             scroll_left: false,
             scroll_right_top: false,
             screen: Screen::Normal,
             settings_form,
-            keybind_field,
             capturing_keybind: false,
             pending_keybind_change: None,
             hidden_requested: false,
         }
     }
 
-    /// Wires settings persistence so window and pane changes are saved with
-    /// the rest of the settings, in the core's single TOML file. `origin` is
-    /// shared with the clipboard adapter so one timeline orders every entry.
-    pub fn with_store(settings: Settings, store: SettingsStore, origin: Instant) -> Self {
-        let mut shell = Self::with_origin(settings, origin);
-        shell.store = Some(store);
-        shell
-    }
-
     pub fn settings(&self) -> &Settings {
-        &self.settings
+        self.keeper.values()
     }
 
     /// Applies a Capture from the clipboard adapter through core policy, so
@@ -226,7 +208,7 @@ impl UiShell {
     /// Reports how registering the saved keybind went. A failure opens settings
     /// with a required, empty field while keeping the saved combo for retry.
     pub fn report_keybind_registration(&mut self, registration: KeybindRegistration) {
-        self.keybind_field.set_registration(registration);
+        self.keeper.report_registration(registration);
         if registration == KeybindRegistration::Failed {
             self.open_settings();
         }
@@ -283,7 +265,7 @@ impl UiShell {
         }
         self.screen = Screen::Settings;
         self.capturing_keybind = false;
-        self.settings_form = SettingsForm::from_settings(&self.settings);
+        self.settings_form = SettingsForm::from_settings(self.keeper.values());
     }
 
     /// Returns to the normal view without touching the query or highlight.
@@ -296,7 +278,8 @@ impl UiShell {
         self.capturing_keybind = false;
         self.keyboard.focus_filter();
         self.applied_focus = None;
-        self.picker.apply_settings(&self.settings, self.now());
+        let now = self.now();
+        self.picker.apply_settings(self.keeper.values(), now);
     }
 
     fn start_capture(&mut self) {
@@ -309,28 +292,18 @@ impl UiShell {
         self.capturing_keybind = false;
     }
 
-    fn finish_capture(&mut self, combo: impl Into<String>) {
+    fn finish_capture(&mut self, ctx: &egui::Context, combo: impl Into<String>) {
         if !self.capturing_keybind {
             return;
         }
-        let previous = self.keybind_field.saved().clone();
-        if self.keybind_field.rebind(combo).is_err() {
-            self.capturing_keybind = false;
-            return;
-        }
-        let current = self.keybind_field.saved().clone();
-        self.keybind_field
-            .set_registration(KeybindRegistration::Registered);
-        self.settings.keybind = current.clone();
-        self.pending_keybind_change = Some(KeybindChange { previous, current });
         self.capturing_keybind = false;
-        self.save_settings();
+        self.apply_setting(ctx, SettingChange::Keybind(Keybind::new(combo)));
     }
 
     fn handle_settings_keys(&mut self, ctx: &egui::Context) {
         if self.capturing_keybind {
             match ctx.input_mut(take_capture_key) {
-                CaptureOutcome::Captured(combo) => self.finish_capture(combo),
+                CaptureOutcome::Captured(combo) => self.finish_capture(ctx, combo),
                 CaptureOutcome::Cancelled => self.cancel_capture(),
                 CaptureOutcome::None => {}
             }
@@ -345,79 +318,72 @@ impl UiShell {
         match event {
             SettingsEvent::Done => self.close_settings(),
             SettingsEvent::RestoreDefaults => self.restore_defaults(ctx),
-            SettingsEvent::Number(field) => self.apply_number(field, ctx),
-            SettingsEvent::Metadata(metadata) => {
-                self.settings.left_pane_metadata = metadata;
-                self.save_settings();
+            SettingsEvent::Number(field) => {
+                if let Some(change) = self.settings_form.change(field) {
+                    self.apply_setting(ctx, change);
+                }
             }
-            SettingsEvent::RightPane(visible) => self.set_right_pane_visible(visible),
-            SettingsEvent::FilterMode(mode) => self.apply_filter_mode(mode),
+            SettingsEvent::Metadata(metadata) => {
+                self.apply_setting(ctx, SettingChange::Metadata(metadata));
+            }
+            SettingsEvent::RightPane(visible) => self.set_right_pane_visible(ctx, visible),
+            SettingsEvent::FilterMode(mode) => {
+                self.apply_setting(ctx, SettingChange::FilterMode(mode));
+            }
             SettingsEvent::WhiteSpaceHints(hints) => {
-                self.settings.white_space_hints = hints;
-                self.save_settings();
+                self.apply_setting(ctx, SettingChange::WhiteSpaceHints(hints));
             }
             SettingsEvent::StartCapture => self.start_capture(),
         }
     }
 
-    fn apply_number(&mut self, field: NumberField, ctx: &egui::Context) {
-        if !self.settings_form.try_apply(field, &mut self.settings) {
-            return;
-        }
-        if matches!(field, NumberField::WindowWidth | NumberField::WindowHeight) {
-            self.apply_window_size(ctx);
-        }
-        self.save_settings();
-    }
-
-    fn apply_filter_mode(&mut self, mode: FilterMode) {
-        self.settings.filter_mode = mode;
-        self.save_settings();
-    }
-
     /// Toggles the live filter and persists the mode it ends up in, so the
     /// settings pills show the active mode and cannot undo it on close.
-    fn toggle_filter_mode(&mut self) {
+    fn toggle_filter_mode(&mut self, ctx: &egui::Context) {
         let mode = self.picker.toggle_mode();
-        self.apply_filter_mode(mode);
+        self.apply_setting(ctx, SettingChange::FilterMode(mode));
     }
 
-    fn set_right_pane_visible(&mut self, visible: bool) {
+    fn set_right_pane_visible(&mut self, ctx: &egui::Context, visible: bool) {
         let area = self.settings_area();
-        if layout::pane_layout(
-            area.width(),
-            self.settings.left_pane_percent,
-            self.right_collapsed,
-        )
-        .right_visible
+        if layout::pane_layout(area.width(), self.left_pane_percent(), self.right_collapsed)
+            .right_visible
             == visible
         {
             return;
         }
-        self.toggle_right_pane(area);
-        self.save_settings();
+        self.toggle_right_pane(ctx, area);
     }
 
     fn restore_defaults(&mut self, ctx: &egui::Context) {
-        let previous = self.keybind_field.saved().clone();
-        self.settings = Settings::default();
+        let effects = self.keeper.restore_defaults();
+        self.carry_out(ctx, effects);
         self.right_collapsed = false;
         self.capturing_keybind = false;
-        self.keybind_field = KeybindField::new(self.settings.keybind.clone());
-        self.settings_form = SettingsForm::from_settings(&self.settings);
-        self.pending_keybind_change = Some(KeybindChange {
-            previous,
-            current: self.settings.keybind.clone(),
-        });
-        self.save_settings();
-        self.apply_window_size(ctx);
+        self.settings_form = SettingsForm::from_settings(self.keeper.values());
     }
 
-    fn apply_window_size(&mut self, ctx: &egui::Context) {
-        let size = WindowSize {
-            width: self.settings.window_width,
-            height: self.settings.window_height,
-        };
+    /// An invalid change is dropped: the form only offers in-range values.
+    fn apply_setting(&mut self, ctx: &egui::Context, change: SettingChange) {
+        if let Ok(effects) = self.keeper.apply(change) {
+            self.carry_out(ctx, effects);
+        }
+    }
+
+    fn carry_out(&mut self, ctx: &egui::Context, effects: SettingsEffects) {
+        if let Some(size) = effects.resize {
+            self.settings_form.commit_window_size(size);
+            self.resize_window(ctx, size);
+        }
+        if let Some(change) = effects.rebind {
+            self.pending_keybind_change = Some(change);
+        }
+        if let Some(error) = effects.save_error {
+            tracing::error!("could not persist settings: {error}");
+        }
+    }
+
+    fn resize_window(&mut self, ctx: &egui::Context, size: WindowSize) {
         self.window_size_watch.expect(size);
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
             size.width as f32,
@@ -426,13 +392,17 @@ impl UiShell {
     }
 
     fn settings_area(&self) -> egui::Rect {
+        let settings = self.keeper.values();
         egui::Rect::from_min_size(
             egui::pos2(0.0, 0.0),
-            egui::vec2(
-                self.settings.window_width as f32,
-                self.settings.window_height as f32,
-            ),
+            egui::vec2(settings.window_width as f32, settings.window_height as f32),
         )
+    }
+
+    /// The left-pane percent on screen: the dragged one while a drag lasts.
+    fn left_pane_percent(&self) -> u8 {
+        self.dragged_left_percent
+            .unwrap_or(self.keeper.values().left_pane_percent)
     }
 
     fn now(&self) -> RecencyTime {
@@ -444,7 +414,7 @@ impl UiShell {
         self.picker.set_query(&self.query);
     }
 
-    /// Remembers a user resize through the core store; no separate window state.
+    /// Records a user resize in the settings; no separate window state.
     fn sync_window_size(&mut self, ctx: &egui::Context) {
         let native = ctx.input(|input| input.viewport().inner_rect);
         let viewport = ctx.viewport_rect().size();
@@ -455,22 +425,16 @@ impl UiShell {
             return;
         };
 
-        let mut settings = self.settings.clone();
-        settings.window_width = size.width;
-        settings.window_height = size.height;
-        if let Some(store) = &self.store
-            && let Err(error) = store.save(&settings)
+        let resized = SettingChange::WindowResized {
+            width: size.width,
+            height: size.height,
+        };
+        if let Ok(SettingsEffects {
+            save_error: Some(error),
+            ..
+        }) = self.keeper.apply(resized)
         {
             tracing::error!("could not persist window size: {error}");
-        }
-        self.settings = settings;
-    }
-
-    fn save_settings(&self) {
-        if let Some(store) = &self.store
-            && let Err(error) = store.save(&self.settings)
-        {
-            tracing::error!("could not persist settings: {error}");
         }
     }
 
@@ -491,7 +455,7 @@ impl UiShell {
                 let page_size = self.page_size(ctx);
                 self.picker.move_highlight(navigation, page_size);
             }
-            AppAction::ToggleFilterMode => self.toggle_filter_mode(),
+            AppAction::ToggleFilterMode => self.toggle_filter_mode(ctx),
             AppAction::Select => self.select_and_close(ctx),
             AppAction::Close => self.hide_window(ctx),
             AppAction::OpenSettings => self.open_settings(),
@@ -540,13 +504,10 @@ impl UiShell {
         }
     }
 
-    fn toggle_right_pane(&mut self, area: egui::Rect) {
-        let visible = layout::pane_layout(
-            area.width(),
-            self.settings.left_pane_percent,
-            self.right_collapsed,
-        )
-        .right_visible;
+    fn toggle_right_pane(&mut self, ctx: &egui::Context, area: egui::Rect) {
+        let left_percent = self.left_pane_percent();
+        let visible =
+            layout::pane_layout(area.width(), left_percent, self.right_collapsed).right_visible;
         if visible {
             self.right_collapsed = true;
             return;
@@ -554,13 +515,17 @@ impl UiShell {
         self.right_collapsed = false;
         let max_left_percent =
             layout::percent_from_width((area.width() - MIN_PANE_WIDTH).max(0.0), area.width());
-        if self.settings.left_pane_percent > max_left_percent {
-            self.settings.left_pane_percent = max_left_percent;
-            self.save_settings();
+        if left_percent > max_left_percent {
+            self.apply_setting(ctx, SettingChange::LeftPanePercent(max_left_percent));
         }
     }
 
-    fn handle_gesture(&mut self, gesture: Option<PaneGesture>, area: egui::Rect) {
+    fn handle_gesture(
+        &mut self,
+        ctx: &egui::Context,
+        gesture: Option<PaneGesture>,
+        area: egui::Rect,
+    ) {
         let Some(gesture) = gesture else {
             return;
         };
@@ -571,20 +536,13 @@ impl UiShell {
                 self.drag = DragState::Divider;
                 self.drag_pane(pointer_x, area);
             }
-            PaneGesture::DividerDragEnd => {
-                self.drag = DragState::None;
-                self.save_settings();
-            }
             PaneGesture::GripDoubleClick => self.right_collapsed = false,
             PaneGesture::GripDragStart => self.drag = DragState::Grip,
             PaneGesture::GripDrag(pointer_x) => {
                 self.drag = DragState::Grip;
                 self.drag_pane(pointer_x, area);
             }
-            PaneGesture::GripDragEnd => {
-                self.drag = DragState::None;
-                self.save_settings();
-            }
+            PaneGesture::DividerDragEnd | PaneGesture::GripDragEnd => self.end_drag(ctx),
         }
     }
 
@@ -597,7 +555,14 @@ impl UiShell {
         }
         self.right_collapsed = false;
         let left = candidate.clamp(MIN_PANE_WIDTH, max_left);
-        self.settings.left_pane_percent = layout::percent_from_width(area.width(), left);
+        self.dragged_left_percent = Some(layout::percent_from_width(area.width(), left));
+    }
+
+    fn end_drag(&mut self, ctx: &egui::Context) {
+        self.drag = DragState::None;
+        if let Some(percent) = self.dragged_left_percent.take() {
+            self.apply_setting(ctx, SettingChange::LeftPanePercent(percent));
+        }
     }
 }
 
@@ -637,12 +602,9 @@ impl eframe::App for UiShell {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if self.settings_open() {
             let area = self.settings_area();
-            let right_visible = layout::pane_layout(
-                area.width(),
-                self.settings.left_pane_percent,
-                self.right_collapsed,
-            )
-            .right_visible;
+            let right_visible =
+                layout::pane_layout(area.width(), self.left_pane_percent(), self.right_collapsed)
+                    .right_visible;
             let response = egui::CentralPanel::default()
                 .frame(
                     egui::Frame::new()
@@ -654,8 +616,8 @@ impl eframe::App for UiShell {
                         ui,
                         SettingsView {
                             form: &mut self.settings_form,
-                            settings: &self.settings,
-                            keybind_field: &self.keybind_field,
+                            settings: self.keeper.values(),
+                            keybind_field: self.keeper.keybind_field(),
                             capturing: self.capturing_keybind,
                             right_visible,
                         },
@@ -670,6 +632,7 @@ impl eframe::App for UiShell {
         }
 
         let now = self.now();
+        let left_percent = self.left_pane_percent();
         let mut events = Vec::new();
         let mut gesture: Option<PaneGesture> = None;
         let mut gear_clicked = false;
@@ -693,11 +656,8 @@ impl eframe::App for UiShell {
                     strip.cell(|ui| {
                         area = ui.available_rect_before_wrap();
                         self.cached_panes_height = Some(area.height());
-                        let layout = layout::pane_layout(
-                            area.width(),
-                            self.settings.left_pane_percent,
-                            self.right_collapsed,
-                        );
+                        let layout =
+                            layout::pane_layout(area.width(), left_percent, self.right_collapsed);
                         ui.spacing_mut().item_spacing.x = 0.0;
                         let mut builder = StripBuilder::new(ui).size(Size::exact(layout.left));
                         if layout.right_visible {
@@ -710,8 +670,8 @@ impl eframe::App for UiShell {
                                     &self.picker,
                                     now,
                                     LeftPaneView {
-                                        metadata: self.settings.left_pane_metadata,
-                                        white_space_hints: self.settings.white_space_hints,
+                                        metadata: self.keeper.values().left_pane_metadata,
+                                        white_space_hints: self.keeper.values().white_space_hints,
                                         scroll_to_highlight: self.scroll_left,
                                     },
                                 ));
@@ -722,7 +682,7 @@ impl eframe::App for UiShell {
                                         ui,
                                         &self.picker,
                                         now,
-                                        self.settings.white_space_hints,
+                                        self.keeper.values().white_space_hints,
                                         self.scroll_right_top,
                                     );
                                 });
@@ -736,7 +696,7 @@ impl eframe::App for UiShell {
         for event in events {
             self.handle_pane_event(ui.ctx(), event);
         }
-        self.handle_gesture(gesture, area);
+        self.handle_gesture(ui.ctx(), gesture, area);
         if gear_clicked {
             self.open_settings();
         }
@@ -753,12 +713,12 @@ mod tests {
 
     use eframe::egui::{Rect, pos2, vec2};
     use rappel_core::{
-        AppAction, FilterMode, Focus, Keybind, KeybindRegistration, WhiteSpaceHints,
+        AppAction, FilterMode, Focus, Keybind, KeybindChange, KeybindRegistration, SettingsKeeper,
     };
 
     use super::settings_form::NumberField;
     use super::settings_view::SettingsEvent;
-    use super::{DragState, KeybindChange, RecencyTime, Settings, UiShell};
+    use super::{DragState, PaneGesture, RecencyTime, Settings, UiShell};
 
     #[test]
     fn selection_stages_one_guarded_write_and_promotes_once() {
@@ -777,7 +737,7 @@ mod tests {
 
     #[test]
     fn selection_is_inert_without_a_highlight() {
-        let mut shell = UiShell::new(Settings::default());
+        let mut shell = default_shell();
         assert!(!shell.commit_highlighted());
         assert!(shell.take_pending_write().is_none());
         assert!(shell.picker.highlighted().is_none());
@@ -813,7 +773,7 @@ mod tests {
     #[test]
     fn a_shared_recency_origin_dates_selections_from_that_origin() {
         let origin = Instant::now() - Duration::from_secs(10);
-        let mut shell = UiShell::with_origin(Settings::default(), origin);
+        let mut shell = UiShell::with_origin(SettingsKeeper::load(None), origin);
         shell.accept_capture(Capture::new(
             "alpha",
             RecencyTime::new(Duration::from_secs(1)),
@@ -832,7 +792,7 @@ mod tests {
 
     #[test]
     fn a_close_action_requests_a_hide_once() {
-        let mut shell = UiShell::new(Settings::default());
+        let mut shell = default_shell();
         let ctx = eframe::egui::Context::default();
         assert!(!shell.take_hidden_request());
 
@@ -840,6 +800,10 @@ mod tests {
 
         assert!(shell.take_hidden_request());
         assert!(!shell.take_hidden_request());
+    }
+
+    fn default_shell() -> UiShell {
+        UiShell::new(SettingsKeeper::load(None))
     }
 
     fn window_area() -> Rect {
@@ -854,20 +818,20 @@ mod tests {
 
     #[test]
     fn page_size_is_one_row_until_a_frame_caches_the_panes_height() {
-        let shell = UiShell::new(Settings::default());
+        let shell = default_shell();
         assert_eq!(shell.page_size(&ctx_with_row_height(20.0)), 1);
     }
 
     #[test]
     fn page_size_counts_the_rows_that_fit_between_the_two_bands() {
-        let mut shell = UiShell::new(Settings::default());
+        let mut shell = default_shell();
         shell.cached_panes_height = Some(225.0);
         assert_eq!(shell.page_size(&ctx_with_row_height(20.0)), 10);
     }
 
     #[test]
     fn page_size_clamps_a_short_panes_cell_to_one_row() {
-        let mut shell = UiShell::new(Settings::default());
+        let mut shell = default_shell();
         shell.cached_panes_height = Some(35.0);
         assert_eq!(shell.page_size(&ctx_with_row_height(20.0)), 1);
         shell.cached_panes_height = Some(10.0);
@@ -876,50 +840,77 @@ mod tests {
 
     #[test]
     fn a_far_right_drag_clamps_to_the_pane_minimum_without_collapsing() {
-        let mut shell = UiShell::new(Settings::default());
-        shell.drag_pane(780.0, window_area());
+        let mut shell = default_shell();
+        drag_to(&mut shell, 780.0);
         assert!(!shell.right_collapsed);
         assert_eq!(shell.settings().left_pane_percent, 80);
     }
 
     #[test]
     fn dragging_left_restores_and_stores_the_new_width() {
-        let mut shell = UiShell::new(Settings::default());
+        let mut shell = default_shell();
         shell.right_collapsed = true;
-        shell.drag_pane(400.0, window_area());
+        drag_to(&mut shell, 400.0);
         assert!(!shell.right_collapsed);
         assert_eq!(shell.settings().left_pane_percent, 50);
     }
 
     #[test]
     fn a_drag_never_stores_a_width_below_the_pane_minimum() {
-        let mut shell = UiShell::new(Settings::default());
-        shell.drag_pane(100.0, window_area());
+        let mut shell = default_shell();
+        drag_to(&mut shell, 100.0);
         assert_eq!(shell.settings().left_pane_percent, 20);
+    }
+
+    /// Drags the divider to `pointer_x` and releases it, which saves the width.
+    fn drag_to(shell: &mut UiShell, pointer_x: f32) {
+        let ctx = eframe::egui::Context::default();
+        for gesture in [
+            PaneGesture::DividerDragStart,
+            PaneGesture::DividerDrag(pointer_x),
+            PaneGesture::DividerDragEnd,
+        ] {
+            shell.handle_gesture(&ctx, Some(gesture), window_area());
+        }
+    }
+
+    #[test]
+    fn a_drag_shows_its_width_but_saves_it_only_on_release() {
+        let mut shell = default_shell();
+        let ctx = eframe::egui::Context::default();
+        shell.handle_gesture(&ctx, Some(PaneGesture::GripDrag(400.0)), window_area());
+        assert_eq!(shell.left_pane_percent(), 50);
+        assert_eq!(shell.settings().left_pane_percent, 34);
+
+        shell.handle_gesture(&ctx, Some(PaneGesture::GripDragEnd), window_area());
+        assert_eq!(shell.left_pane_percent(), 50);
+        assert_eq!(shell.settings().left_pane_percent, 50);
     }
 
     #[test]
     fn toggling_right_pane_restores_the_remembered_width() {
-        let mut shell = UiShell::new(Settings::default());
+        let mut shell = default_shell();
+        let ctx = eframe::egui::Context::default();
         let area = window_area();
-        shell.toggle_right_pane(area);
+        shell.toggle_right_pane(&ctx, area);
         assert!(shell.right_collapsed);
-        shell.toggle_right_pane(area);
+        shell.toggle_right_pane(&ctx, area);
         assert!(!shell.right_collapsed);
         assert_eq!(shell.settings().left_pane_percent, 34);
     }
 
     #[test]
     fn drag_state_tracks_which_grip_is_active() {
-        let mut shell = UiShell::new(Settings::default());
-        shell.handle_gesture(Some(super::PaneGesture::DividerDragStart), window_area());
+        let mut shell = default_shell();
+        let ctx = eframe::egui::Context::default();
+        shell.handle_gesture(&ctx, Some(PaneGesture::DividerDragStart), window_area());
         assert_eq!(shell.drag, DragState::Divider);
-        shell.handle_gesture(Some(super::PaneGesture::DividerDragEnd), window_area());
+        shell.handle_gesture(&ctx, Some(PaneGesture::DividerDragEnd), window_area());
         assert_eq!(shell.drag, DragState::None);
     }
 
     fn shell_with_two_entries() -> UiShell {
-        let mut shell = UiShell::new(Settings::default());
+        let mut shell = default_shell();
         shell.accept_capture(Capture::new(
             "alpha",
             RecencyTime::new(Duration::from_secs(1)),
@@ -1054,14 +1045,15 @@ mod tests {
     #[test]
     fn rebinding_saves_the_combo_and_queues_it_for_the_os_adapter() {
         let mut shell = shell_with_two_entries();
+        let ctx = eframe::egui::Context::default();
         shell.open_settings();
-        shell.start_capture();
+        shell.finish_capture(&ctx, "ctrl+k");
+        assert!(shell.take_keybind_change().is_none());
 
-        shell.finish_capture("ctrl+k");
+        shell.start_capture();
+        shell.finish_capture(&ctx, "ctrl+k");
 
         assert_eq!(shell.settings().keybind.as_str(), "ctrl+k");
-        assert_eq!(shell.keybind_field.saved().as_str(), "ctrl+k");
-        assert_eq!(shell.keybind_field.displayed(), "ctrl+k");
         assert!(!shell.capturing_keybind);
         assert_eq!(
             shell.take_keybind_change(),
@@ -1079,12 +1071,12 @@ mod tests {
         shell.report_keybind_registration(KeybindRegistration::Failed);
 
         assert!(shell.settings_open());
-        assert!(shell.keybind_field.is_required());
-        assert_eq!(shell.keybind_field.displayed(), "");
-        assert_eq!(shell.keybind_field.saved(), &Keybind::default());
+        assert!(shell.keeper.keybind_field().is_required());
+        assert_eq!(shell.keeper.keybind_field().displayed(), "");
+        assert_eq!(shell.settings().keybind, Keybind::default());
 
         shell.report_keybind_registration(KeybindRegistration::Registered);
-        assert!(!shell.keybind_field.is_required());
+        assert!(!shell.keeper.keybind_field().is_required());
     }
 
     #[test]
@@ -1094,18 +1086,18 @@ mod tests {
             left_pane_percent: 90,
             filter_mode: FilterMode::Substring,
             keybind: Keybind::new("ctrl+k"),
-            white_space_hints: WhiteSpaceHints::none(),
             ..Settings::default()
         };
-        let mut shell = UiShell::new(settings);
+        let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
         shell.right_collapsed = true;
         shell.open_settings();
+        shell.start_capture();
 
         shell.restore_defaults(&eframe::egui::Context::default());
 
         assert_eq!(shell.settings(), &Settings::default());
         assert!(!shell.right_collapsed);
-        assert_eq!(shell.keybind_field.displayed(), Keybind::DEFAULT_TEXT);
+        assert!(!shell.capturing_keybind);
         assert_eq!(shell.settings_form.draft(NumberField::MaxEntries), 1000);
         assert_eq!(shell.settings_form.draft(NumberField::LeftPanePercent), 34);
         assert_eq!(
@@ -1115,27 +1107,13 @@ mod tests {
     }
 
     #[test]
-    fn a_white_space_hints_event_updates_the_saved_setting() {
-        let mut shell = shell_with_two_entries();
-        let hints = WhiteSpaceHints::leading_white_space()
-            .union(WhiteSpaceHints::consecutive_white_space());
-
-        shell.handle_settings_event(
-            &eframe::egui::Context::default(),
-            SettingsEvent::WhiteSpaceHints(hints),
-        );
-
-        assert_eq!(shell.settings().white_space_hints, hints);
-    }
-
-    #[test]
     fn an_out_of_range_number_is_neither_applied_nor_persisted() {
         let mut shell = shell_with_two_entries();
         let ctx = eframe::egui::Context::default();
         shell.open_settings();
 
         shell.settings_form.set_draft(NumberField::WindowWidth, 100);
-        shell.apply_number(NumberField::WindowWidth, &ctx);
+        shell.handle_settings_event(&ctx, SettingsEvent::Number(NumberField::WindowWidth));
         assert_eq!(shell.settings().window_width, 800);
         assert!(
             shell
@@ -1145,7 +1123,7 @@ mod tests {
         );
 
         shell.settings_form.set_draft(NumberField::WindowWidth, 900);
-        shell.apply_number(NumberField::WindowWidth, &ctx);
+        shell.handle_settings_event(&ctx, SettingsEvent::Number(NumberField::WindowWidth));
         assert_eq!(shell.settings().window_width, 900);
         assert!(
             shell
@@ -1184,10 +1162,13 @@ mod tests {
     #[test]
     fn changing_filter_mode_in_settings_only_refilters_on_return() {
         let mut shell = shell_filtered_by_a();
+        let ctx = eframe::egui::Context::default();
         shell.picker.highlight_rank(1);
 
         shell.open_settings();
-        shell.apply_filter_mode(FilterMode::Substring);
+        shell.handle_settings_event(&ctx, SettingsEvent::FilterMode(FilterMode::Substring));
+
+        assert_eq!(shell.settings().filter_mode, FilterMode::Substring);
 
         assert_eq!(shell.picker.mode(), FilterMode::Fuzzy);
         assert_eq!(shell.picker.highlight(), Some(1));
@@ -1201,11 +1182,12 @@ mod tests {
     #[test]
     fn settings_visibility_hides_and_restores_the_remembered_width() {
         let mut shell = shell_with_two_entries();
-        shell.set_right_pane_visible(false);
+        let ctx = eframe::egui::Context::default();
+        shell.set_right_pane_visible(&ctx, false);
         assert!(shell.right_collapsed);
         assert_eq!(shell.settings().left_pane_percent, 34);
 
-        shell.set_right_pane_visible(true);
+        shell.set_right_pane_visible(&ctx, true);
         assert!(!shell.right_collapsed);
         assert_eq!(shell.settings().left_pane_percent, 34);
     }
@@ -1222,7 +1204,8 @@ mod tests {
         shell.open_settings();
         shell.settings_form.set_draft(NumberField::MaxEntries, 2);
 
-        shell.apply_number(NumberField::MaxEntries, &ctx);
+        shell.handle_settings_event(&ctx, SettingsEvent::Number(NumberField::MaxEntries));
+        assert_eq!(shell.settings().max_entries, 2);
         assert_eq!(result_texts(&shell), ["gamma", "beta", "alpha"]);
         shell.close_settings();
 

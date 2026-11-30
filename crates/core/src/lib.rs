@@ -11,6 +11,7 @@ mod filter;
 mod history;
 mod picker;
 mod settings;
+mod settings_keeper;
 mod settings_store;
 
 pub use commands::{
@@ -26,4 +27,5 @@ pub use settings::{
     MIN_SIZE_BUDGET_BYTES, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, Settings, SettingsError,
     SizeBudget, WhiteSpaceHints, WindowSize,
 };
+pub use settings_keeper::{KeybindChange, SettingChange, SettingsEffects, SettingsKeeper};
 pub use settings_store::{SettingsStore, SettingsStoreError};

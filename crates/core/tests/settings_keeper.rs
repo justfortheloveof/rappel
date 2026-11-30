@@ -1,0 +1,225 @@
+use std::fs;
+use std::path::Path;
+
+use rappel_core::{
+    FilterMode, Keybind, KeybindChange, KeybindRegistration, LeftPaneMetadata, SettingChange,
+    Settings, SettingsError, SettingsKeeper, SettingsStore, SettingsStoreError, WhiteSpaceHints,
+    WindowSize,
+};
+use tempfile::tempdir;
+
+fn store_in(dir: &Path) -> SettingsStore {
+    SettingsStore::at(dir.join("settings.toml"))
+}
+
+#[test]
+fn loading_without_a_store_yields_defaults() {
+    let keeper = SettingsKeeper::load(None);
+
+    assert_eq!(keeper.values(), &Settings::default());
+    assert_eq!(keeper.keybind_field().displayed(), Keybind::DEFAULT_TEXT);
+    assert!(!keeper.keybind_field().is_required());
+}
+
+#[test]
+fn a_white_space_hints_change_survives_a_store_round_trip() {
+    let dir = tempdir().expect("temporary directory");
+    let mut keeper = SettingsKeeper::load(Some(store_in(dir.path())));
+    let hints =
+        WhiteSpaceHints::leading_white_space().union(WhiteSpaceHints::consecutive_white_space());
+
+    let effects = keeper
+        .apply(SettingChange::WhiteSpaceHints(hints))
+        .expect("valid change");
+
+    assert!(effects.save_error.is_none());
+    assert_eq!(keeper.values().white_space_hints, hints);
+    let reloaded = SettingsKeeper::load(Some(store_in(dir.path())));
+    assert_eq!(reloaded.values().white_space_hints, hints);
+}
+
+#[test]
+fn an_out_of_range_value_is_neither_applied_nor_persisted() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    store.save(&Settings::default()).expect("save defaults");
+    let before = fs::read(store.path()).expect("read saved file");
+    let mut keeper = SettingsKeeper::load(Some(store.clone()));
+
+    let outcome = keeper.apply(SettingChange::WindowSize {
+        width: 499,
+        height: 600,
+    });
+
+    assert!(matches!(outcome, Err(SettingsError::InvalidWindowWidth)));
+    assert_eq!(keeper.values(), &Settings::default());
+    assert_eq!(fs::read(store.path()).expect("read unchanged file"), before);
+}
+
+#[test]
+fn an_unchanged_value_writes_no_file() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    let mut keeper = SettingsKeeper::load(Some(store.clone()));
+
+    let effects = keeper
+        .apply(SettingChange::Metadata(LeftPaneMetadata::None))
+        .expect("valid change");
+
+    assert!(effects.save_error.is_none());
+    assert!(!store.path().exists());
+
+    keeper
+        .apply(SettingChange::Metadata(LeftPaneMetadata::Age))
+        .expect("valid change");
+    assert!(store.path().exists());
+}
+
+#[test]
+fn a_form_size_asks_for_a_resize_while_an_observed_resize_is_only_saved() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    let mut keeper = SettingsKeeper::load(Some(store.clone()));
+
+    let effects = keeper
+        .apply(SettingChange::WindowSize {
+            width: 900,
+            height: 700,
+        })
+        .expect("valid change");
+    assert_eq!(
+        effects.resize,
+        Some(WindowSize {
+            width: 900,
+            height: 700,
+        })
+    );
+    assert_eq!(
+        (store.load().window_width, store.load().window_height),
+        (900, 700)
+    );
+
+    let effects = keeper
+        .apply(SettingChange::WindowResized {
+            width: 1000,
+            height: 750,
+        })
+        .expect("valid change");
+    assert_eq!(effects.resize, None);
+    assert_eq!(
+        (keeper.values().window_width, keeper.values().window_height),
+        (1000, 750)
+    );
+    assert_eq!(
+        (store.load().window_width, store.load().window_height),
+        (1000, 750)
+    );
+}
+
+#[test]
+fn a_failed_save_returns_the_error_while_the_value_still_applies() {
+    let dir = tempdir().expect("temporary directory");
+    let blocker = dir.path().join("not-a-directory");
+    fs::write(&blocker, "block").expect("write blocking file");
+    let mut keeper = SettingsKeeper::load(Some(store_in(&blocker)));
+
+    let effects = keeper
+        .apply(SettingChange::MaxEntries(5))
+        .expect("valid change");
+
+    assert!(matches!(
+        effects.save_error,
+        Some(SettingsStoreError::Io(_))
+    ));
+    assert_eq!(keeper.values().max_entries, 5);
+}
+
+#[test]
+fn rebinding_saves_the_combo_and_returns_it_for_the_os_adapter() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    let mut keeper = SettingsKeeper::load(Some(store.clone()));
+    keeper.report_registration(KeybindRegistration::Failed);
+
+    let effects = keeper
+        .apply(SettingChange::Keybind(Keybind::new("ctrl+k")))
+        .expect("valid change");
+
+    assert_eq!(keeper.values().keybind.as_str(), "ctrl+k");
+    assert_eq!(keeper.keybind_field().saved().as_str(), "ctrl+k");
+    assert_eq!(keeper.keybind_field().displayed(), "ctrl+k");
+    assert!(!keeper.keybind_field().is_required());
+    assert_eq!(
+        effects.rebind,
+        Some(KeybindChange {
+            previous: Keybind::default(),
+            current: Keybind::new("ctrl+k"),
+        })
+    );
+    assert_eq!(store.load().keybind, Keybind::new("ctrl+k"));
+}
+
+#[test]
+fn recapturing_the_same_keybind_rebinds_without_saving() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    let mut keeper = SettingsKeeper::load(Some(store.clone()));
+
+    let effects = keeper
+        .apply(SettingChange::Keybind(Keybind::default()))
+        .expect("valid change");
+
+    assert_eq!(
+        effects.rebind,
+        Some(KeybindChange {
+            previous: Keybind::default(),
+            current: Keybind::default(),
+        })
+    );
+    assert!(!store.path().exists());
+}
+
+#[test]
+fn restore_defaults_resets_every_knob_and_derived_state() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    let customized = Settings {
+        max_entries: 7,
+        left_pane_percent: 90,
+        window_width: 1000,
+        filter_mode: FilterMode::Substring,
+        keybind: Keybind::new("ctrl+k"),
+        white_space_hints: WhiteSpaceHints::none(),
+        ..Settings::default()
+    };
+    let mut keeper = SettingsKeeper::new(customized, Some(store.clone()));
+    keeper.report_registration(KeybindRegistration::Failed);
+
+    let effects = keeper.restore_defaults();
+
+    assert_eq!(keeper.values(), &Settings::default());
+    assert_eq!(keeper.keybind_field().displayed(), Keybind::DEFAULT_TEXT);
+    assert!(!keeper.keybind_field().is_required());
+    assert_eq!(
+        effects.resize,
+        Some(WindowSize {
+            width: 800,
+            height: 600,
+        })
+    );
+    assert_eq!(
+        effects.rebind,
+        Some(KeybindChange {
+            previous: Keybind::new("ctrl+k"),
+            current: Keybind::default(),
+        })
+    );
+    assert!(effects.save_error.is_none());
+    assert_eq!(store.load(), Settings::default());
+
+    fs::remove_file(store.path()).expect("remove saved file");
+    let effects = keeper.restore_defaults();
+    assert!(effects.resize.is_some());
+    assert!(effects.rebind.is_some());
+    assert!(store.path().exists());
+}
