@@ -21,7 +21,7 @@ use rappel_core::{
     RecencyTime, Selection, Settings, SettingsStore,
 };
 
-use crate::layout::{COLLAPSE_ZONE, MIN_PANE_WIDTH};
+use crate::layout::MIN_PANE_WIDTH;
 use crate::settings_form::{NumberField, SettingsForm};
 use crate::settings_view::{CaptureOutcome, SettingsEvent, SettingsView, take_capture_key};
 use crate::view::{LeftPaneView, PANE_INSET, PaneEvent, PaneGesture};
@@ -121,16 +121,6 @@ pub(crate) enum DragState {
     None,
     Divider,
     Grip,
-}
-
-impl DragState {
-    /// How close to the widest usable pane a drag collapses the right pane.
-    fn collapse_zone(self) -> f32 {
-        match self {
-            Self::Divider => COLLAPSE_ZONE,
-            Self::Grip | Self::None => 0.0,
-        }
-    }
 }
 
 /// The identity of the highlight, not just its rank: a new top hit at rank 0
@@ -677,7 +667,7 @@ impl UiShell {
             PaneGesture::DividerDragStart => self.drag = DragState::Divider,
             PaneGesture::DividerDrag(pointer_x) => {
                 self.drag = DragState::Divider;
-                self.drag_pane(pointer_x, area, DragState::Divider);
+                self.drag_pane(pointer_x, area);
             }
             PaneGesture::DividerDragEnd => {
                 self.drag = DragState::None;
@@ -687,7 +677,7 @@ impl UiShell {
             PaneGesture::GripDragStart => self.drag = DragState::Grip,
             PaneGesture::GripDrag(pointer_x) => {
                 self.drag = DragState::Grip;
-                self.drag_pane(pointer_x, area, DragState::Grip);
+                self.drag_pane(pointer_x, area);
             }
             PaneGesture::GripDragEnd => {
                 self.drag = DragState::None;
@@ -696,12 +686,10 @@ impl UiShell {
         }
     }
 
-    /// One drag rule for both grips; only the divider has an edge collapse zone.
-    fn drag_pane(&mut self, pointer_x: f32, area: egui::Rect, grip: DragState) {
+    fn drag_pane(&mut self, pointer_x: f32, area: egui::Rect) {
         let candidate = pointer_x - area.left();
         let max_left = area.width() - MIN_PANE_WIDTH;
-        if max_left < MIN_PANE_WIDTH || candidate >= max_left - grip.collapse_zone() {
-            // Collapsing keeps the last valid width for a later restore.
+        if max_left < MIN_PANE_WIDTH {
             self.right_collapsed = true;
             return;
         }
@@ -975,18 +963,18 @@ mod tests {
     }
 
     #[test]
-    fn dragging_into_the_edge_zone_collapses_without_storing_that_width() {
+    fn a_far_right_drag_clamps_to_the_pane_minimum_without_collapsing() {
         let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
-        shell.drag_pane(780.0, window_area(), DragState::Divider);
-        assert!(shell.right_collapsed);
-        assert_eq!(shell.settings().left_pane_percent, 34);
+        shell.drag_pane(780.0, window_area());
+        assert!(!shell.right_collapsed);
+        assert_eq!(shell.settings().left_pane_percent, 80);
     }
 
     #[test]
     fn dragging_left_restores_and_stores_the_new_width() {
         let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
         shell.right_collapsed = true;
-        shell.drag_pane(400.0, window_area(), DragState::Grip);
+        shell.drag_pane(400.0, window_area());
         assert!(!shell.right_collapsed);
         assert_eq!(shell.settings().left_pane_percent, 50);
     }
@@ -994,7 +982,7 @@ mod tests {
     #[test]
     fn a_drag_never_stores_a_width_below_the_pane_minimum() {
         let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
-        shell.drag_pane(100.0, window_area(), DragState::Grip);
+        shell.drag_pane(100.0, window_area());
         assert_eq!(shell.settings().left_pane_percent, 20);
     }
 

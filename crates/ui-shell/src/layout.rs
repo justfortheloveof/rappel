@@ -2,8 +2,6 @@
 
 /// Neither pane may be squeezed below this width.
 pub(crate) const MIN_PANE_WIDTH: f32 = 160.0;
-/// Dragging the divider this close to the right edge collapses the pane.
-pub(crate) const COLLAPSE_ZONE: f32 = 24.0;
 
 /// The computed widths of the two panes in a horizontal strip.
 #[derive(Clone, Copy, Debug, PartialEq)]
