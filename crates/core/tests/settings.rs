@@ -62,7 +62,7 @@ age_window_days = 7
 filter_mode = "substring"
 left_pane_metadata = "age"
 left_pane_percent = 101
-window_width = 400
+window_width = 640
 window_height = 9999
 "#,
     )
@@ -77,7 +77,7 @@ window_height = 9999
     assert_eq!(loaded.filter_mode, FilterMode::Substring);
     assert_eq!(loaded.left_pane_metadata, LeftPaneMetadata::Age);
     assert_eq!(loaded.left_pane_percent, defaults.left_pane_percent);
-    assert_eq!(loaded.window_width, 400);
+    assert_eq!(loaded.window_width, 640);
     assert_eq!(loaded.window_height, 9999);
 }
 

@@ -5,7 +5,7 @@ pub const MIN_SIZE_BUDGET_BYTES: u64 = 1;
 pub const MIN_AGE_WINDOW_DAYS: u32 = 1;
 pub const MIN_LEFT_PANE_PERCENT: u8 = 1;
 pub const MAX_LEFT_PANE_PERCENT: u8 = 100;
-pub const MIN_WINDOW_WIDTH: u32 = 320;
+pub const MIN_WINDOW_WIDTH: u32 = 500;
 pub const MIN_WINDOW_HEIGHT: u32 = 300;
 
 /// The total bytes held by entry texts, not a per-entry cap.
