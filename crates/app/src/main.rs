@@ -86,8 +86,6 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        // Draining the repaint channel is what turns a foreign-thread capture
-        // into a fresh frame; do that before polling the adapters for this one.
         self.shell.logic(ctx, frame);
         #[cfg(target_os = "windows")]
         {
@@ -233,8 +231,8 @@ fn main() -> eframe::Result {
             {
                 let mut shell = shell;
                 let mut windows = WindowsShell::new(settings.clone(), clock_since(origin));
-                let signal = shell.repaint_signal();
-                let wake: WakeSignal = Arc::new(move || signal.notify());
+                let ctx = cc.egui_ctx.clone();
+                let wake: WakeSignal = Arc::new(move || ctx.request_repaint());
                 if let Err(error) = windows.start(wake) {
                     tracing::error!("clipboard monitor did not start: {error}");
                 }

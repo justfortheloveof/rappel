@@ -10,7 +10,6 @@ mod settings_form;
 mod settings_view;
 mod view;
 
-use std::sync::mpsc;
 use std::time::Instant;
 
 use eframe::egui;
@@ -146,21 +145,6 @@ struct HighlightSnapshot {
     entry: Option<usize>,
 }
 
-/// A cloneable, cross-thread wake-up handle for adapters that change state.
-///
-/// Draining one signal calls `Context::request_repaint()` so foreign-thread
-/// updates are picked up even when egui is otherwise idle.
-#[derive(Clone, Debug)]
-pub struct RepaintSignal {
-    sender: mpsc::Sender<()>,
-}
-
-impl RepaintSignal {
-    pub fn notify(&self) {
-        let _ = self.sender.send(());
-    }
-}
-
 /// Shell that renders the normal view and translates input through core policy.
 pub struct UiShell {
     history: History,
@@ -176,8 +160,6 @@ pub struct UiShell {
     window_size_baseline: Option<(u32, u32)>,
     pending_window_size: Option<PendingWindowSize>,
     frames_seen: u8,
-    repaint_tx: mpsc::Sender<()>,
-    repaint_rx: mpsc::Receiver<()>,
     pending_write: Option<PendingWrite>,
     right_collapsed: bool,
     drag: DragState,
@@ -207,7 +189,6 @@ impl UiShell {
     pub fn with_origin(history: History, settings: Settings, origin: Instant) -> Self {
         let mut filter = Filter::new(settings.filter_mode);
         filter.set_history(&history);
-        let (repaint_tx, repaint_rx) = mpsc::channel();
         let keybind_field = KeybindField::new(settings.keybind.clone());
         let settings_form = SettingsForm::from_settings(&settings);
         Self {
@@ -224,8 +205,6 @@ impl UiShell {
             window_size_baseline: None,
             pending_window_size: None,
             frames_seen: 0,
-            repaint_tx,
-            repaint_rx,
             pending_write: None,
             right_collapsed: false,
             drag: DragState::None,
@@ -275,13 +254,6 @@ impl UiShell {
     /// The guarded write staged by Enter or a double click, for the OS adapter.
     pub fn take_pending_write(&mut self) -> Option<PendingWrite> {
         self.pending_write.take()
-    }
-
-    /// Handle for a non-UI thread to wake the window when an event arrives.
-    pub fn repaint_signal(&self) -> RepaintSignal {
-        RepaintSignal {
-            sender: self.repaint_tx.clone(),
-        }
     }
 
     /// A keybind change for the OS adapter to unregister and re-register.
@@ -720,9 +692,6 @@ impl UiShell {
 
 impl eframe::App for UiShell {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        while self.repaint_rx.try_recv().is_ok() {
-            ctx.request_repaint();
-        }
         self.sync_query();
         if self.settings_open() {
             self.handle_settings_keys(ctx);
