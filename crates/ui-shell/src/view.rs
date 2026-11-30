@@ -9,7 +9,7 @@ use rappel_core::{
 };
 
 use crate::format::{DisplaySegment, age, display_segments, single_line};
-use crate::layout::PaneLayout;
+use crate::layout::{PaneLayout, RowMeasure};
 use crate::{
     ACCENT, BOLD_FONT_NAME, DragState, FILTER_ROW_HEIGHT, GEAR_FONT_SIZE, GEAR_GLYPH, GEAR_SIZE,
     GEAR_X_OFFSET, MATCH_CHIP, MATCH_CHIP_EXPANSION, MATCH_HINT_CHIP, MATCH_HINT_INK, MATCH_INK,
@@ -136,12 +136,13 @@ pub(crate) struct LeftPaneView {
     pub scroll_to_highlight: bool,
 }
 
+/// Draws the history list and measures its rows when it draws at least one.
 pub(crate) fn left_pane(
     ui: &mut egui::Ui,
     picker: &Picker,
     now: RecencyTime,
     view: LeftPaneView,
-) -> Vec<PaneEvent> {
+) -> (Vec<PaneEvent>, Option<RowMeasure>) {
     let LeftPaneView {
         metadata,
         white_space_hints,
@@ -150,7 +151,7 @@ pub(crate) fn left_pane(
     let mut events = Vec::new();
 
     // Invisible frame: keeps the right edge of every row off the divider.
-    egui::Frame::new()
+    let row_measure = egui::Frame::new()
         .inner_margin(egui::Margin {
             right: PANE_INSET as i8,
             ..Default::default()
@@ -158,15 +159,16 @@ pub(crate) fn left_pane(
         .show(ui, |ui| {
             ui.add_space(PANE_INSET);
             let row_height = ui.spacing().interact_size.y;
-            egui::ScrollArea::vertical()
+            let scroll = egui::ScrollArea::vertical()
                 .id_salt("left_pane")
                 .auto_shrink([false, false])
                 .max_height(ui.available_height() - PANE_INSET)
                 .show(ui, |ui| {
                     if picker.results().next().is_none() {
                         ui.label(EMPTY_LEFT);
-                        return;
+                        return None;
                     }
+                    let mut drawn_row_height = None;
                     for (rank, result) in picker.results().enumerate() {
                         let (content, details) =
                             left_row_parts(ui, &result, now, metadata, white_space_hints);
@@ -175,7 +177,7 @@ pub(crate) fn left_pane(
                         let allocated_height = egui::Frame::new()
                             .inner_margin(egui::Margin::symmetric(PANE_INSET as i8, 0))
                             .show(ui, |ui| {
-                                let row_area = ui.allocate_ui_with_layout(
+                                ui.allocate_ui_with_layout(
                                     Vec2::new(ui.available_width(), row_height),
                                     egui::Layout::centered_and_justified(egui::Direction::TopDown)
                                         .with_cross_align(Align::LEFT),
@@ -196,9 +198,11 @@ pub(crate) fn left_pane(
                                         }
                                     },
                                 );
-                                row_area.response.rect.height()
                             })
-                            .inner;
+                            .response
+                            .rect
+                            .height();
+                        drawn_row_height.get_or_insert(allocated_height);
                         let row_rect = Rect::from_min_size(
                             row_origin,
                             Vec2::new(row_width, allocated_height.max(row_height)),
@@ -231,9 +235,16 @@ pub(crate) fn left_pane(
                             response.scroll_to_me(None);
                         }
                     }
+                    drawn_row_height
                 });
-        });
-    events
+            scroll.inner.map(|drawn_row_height| RowMeasure {
+                viewport: scroll.inner_rect.height(),
+                row_height: drawn_row_height,
+                spacing: ui.spacing().item_spacing.y,
+            })
+        })
+        .inner;
+    (events, row_measure)
 }
 
 /// Builds the two display lines separately so the second can be omitted when

@@ -1,4 +1,5 @@
-//! Pure pane geometry, derived from window width and the left-pane knob.
+//! Pure pane geometry and paging, derived from window width, the left-pane
+//! knob and the measured left-pane rows.
 
 use rappel_core::LEFT_PANE_PERCENT_RANGE;
 
@@ -62,9 +63,61 @@ pub(crate) fn percent_from_width(window_width: f32, left_width: f32) -> u8 {
     )
 }
 
+/// One frame's measurement of the left pane's rows. Every row in a frame has
+/// the same height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RowMeasure {
+    /// The visible height of the left pane's scroll area.
+    pub viewport: f32,
+    /// The height one row takes in that scroll area.
+    pub row_height: f32,
+    /// The gap between two rows.
+    pub spacing: f32,
+}
+
+/// How many rows are fully visible at once: one page of paging.
+///
+/// `n` rows and the `n - 1` gaps between them fit when
+/// `n * row_height + (n - 1) * spacing <= viewport`.
+pub(crate) fn rows_per_page(rows: RowMeasure) -> usize {
+    let fitting = (rows.viewport + rows.spacing) / (rows.row_height + rows.spacing);
+    (fitting.floor() as usize).max(1)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{MIN_PANE_WIDTH, pane_layout, percent_from_width, width_from_percent};
+    use super::{
+        MIN_PANE_WIDTH, RowMeasure, pane_layout, percent_from_width, rows_per_page,
+        width_from_percent,
+    };
+
+    fn rows(viewport: f32, row_height: f32, spacing: f32) -> RowMeasure {
+        RowMeasure {
+            viewport,
+            row_height,
+            spacing,
+        }
+    }
+
+    #[test]
+    fn rows_per_page_counts_the_rows_that_fit_in_the_viewport() {
+        // Ten 20 px rows and the nine 3 px gaps between them take 227 px.
+        assert_eq!(rows_per_page(rows(227.0, 20.0, 3.0)), 10);
+        assert_eq!(rows_per_page(rows(226.0, 20.0, 3.0)), 9);
+    }
+
+    #[test]
+    fn rows_per_page_clamps_a_short_viewport_to_one_row() {
+        assert_eq!(rows_per_page(rows(19.0, 20.0, 3.0)), 1);
+        assert_eq!(rows_per_page(rows(10.0, 20.0, 3.0)), 1);
+        assert_eq!(rows_per_page(rows(0.0, 20.0, 3.0)), 1);
+    }
+
+    #[test]
+    fn rows_per_page_steps_23_rows_without_metadata_or_14_with_it() {
+        assert_eq!(rows_per_page(rows(529.0, 20.0, 3.0)), 23);
+        assert_eq!(rows_per_page(rows(529.0, 35.0, 3.0)), 14);
+    }
 
     #[test]
     fn default_split_shows_both_panes_at_800px() {

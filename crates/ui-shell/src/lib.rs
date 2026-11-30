@@ -21,10 +21,10 @@ use rappel_core::{
     SettingsKeeper, WindowSize,
 };
 
-use crate::layout::MIN_PANE_WIDTH;
+use crate::layout::{MIN_PANE_WIDTH, RowMeasure};
 use crate::settings_form::SettingsForm;
 use crate::settings_view::{CaptureOutcome, SettingsEvent, SettingsView, take_capture_key};
-use crate::view::{LeftPaneView, PANE_INSET, PaneEvent, PaneGesture};
+use crate::view::{LeftPaneView, PaneEvent, PaneGesture};
 use crate::window_size::WindowSizeWatch;
 
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x78, 0x50, 0xef);
@@ -135,9 +135,9 @@ pub struct UiShell {
     drag: DragState,
     /// The left-pane percent while a pane is dragged; saved once on release.
     dragged_left_percent: Option<u8>,
-    /// Panes-cell height from the previous frame: `logic()` runs before
-    /// `ui()`, so paging reads the last measurement rather than the viewport.
-    cached_panes_height: Option<f32>,
+    /// The left pane's rows as the last frame that drew one measured them:
+    /// `logic()` runs before `ui()`, so paging reads the previous frame.
+    row_measure: Option<RowMeasure>,
     previous_highlight: HighlightSnapshot,
     scroll_left: bool,
     scroll_right_top: bool,
@@ -173,7 +173,7 @@ impl UiShell {
             right_collapsed: false,
             drag: DragState::None,
             dragged_left_percent: None,
-            cached_panes_height: None,
+            row_measure: None,
             previous_highlight: HighlightSnapshot::default(),
             scroll_left: false,
             scroll_right_top: false,
@@ -438,21 +438,15 @@ impl UiShell {
         }
     }
 
-    /// Visible left-pane rows, used as the core's paging step.
-    fn page_size(&self, ctx: &egui::Context) -> usize {
-        let row_height = ctx.style_of(ctx.theme()).spacing.interact_size.y.max(1.0);
-        let Some(panes_height) = self.cached_panes_height else {
-            return 1;
-        };
-        // Two fixed bands: the top inset and the reserved bottom inset.
-        let available = panes_height - 2.0 * PANE_INSET;
-        ((available / row_height).floor() as usize).max(1)
+    /// Fully visible left-pane rows, used as the core's paging step.
+    fn page_size(&self) -> usize {
+        self.row_measure.map_or(1, layout::rows_per_page)
     }
 
     fn apply_action(&mut self, ctx: &egui::Context, action: AppAction) {
         match action {
             AppAction::MoveHighlight(navigation) => {
-                let page_size = self.page_size(ctx);
+                let page_size = self.page_size();
                 self.picker.move_highlight(navigation, page_size);
             }
             AppAction::ToggleFilterMode => self.toggle_filter_mode(ctx),
@@ -655,7 +649,6 @@ impl eframe::App for UiShell {
                     });
                     strip.cell(|ui| {
                         area = ui.available_rect_before_wrap();
-                        self.cached_panes_height = Some(area.height());
                         let layout =
                             layout::pane_layout(area.width(), left_percent, self.right_collapsed);
                         ui.spacing_mut().item_spacing.x = 0.0;
@@ -665,7 +658,7 @@ impl eframe::App for UiShell {
                         }
                         builder.horizontal(|mut strip| {
                             strip.cell(|ui| {
-                                events.extend(view::left_pane(
+                                let (pane_events, row_measure) = view::left_pane(
                                     ui,
                                     &self.picker,
                                     now,
@@ -674,7 +667,9 @@ impl eframe::App for UiShell {
                                         white_space_hints: self.keeper.values().white_space_hints,
                                         scroll_to_highlight: self.scroll_left,
                                     },
-                                ));
+                                );
+                                events.extend(pane_events);
+                                self.row_measure = row_measure.or(self.row_measure);
                             });
                             if layout.right_visible {
                                 strip.cell(|ui| {
@@ -718,7 +713,7 @@ mod tests {
 
     use super::settings_form::NumberField;
     use super::settings_view::SettingsEvent;
-    use super::{DragState, PaneGesture, RecencyTime, Settings, UiShell};
+    use super::{DragState, PaneGesture, RecencyTime, RowMeasure, Settings, UiShell};
 
     #[test]
     fn selection_stages_one_guarded_write_and_promotes_once() {
@@ -810,32 +805,22 @@ mod tests {
         Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))
     }
 
-    fn ctx_with_row_height(row_height: f32) -> eframe::egui::Context {
-        let ctx = eframe::egui::Context::default();
-        ctx.all_styles_mut(|style| style.spacing.interact_size.y = row_height);
-        ctx
-    }
-
     #[test]
-    fn page_size_is_one_row_until_a_frame_caches_the_panes_height() {
+    fn page_size_is_one_row_until_a_frame_measures_a_row() {
         let shell = default_shell();
-        assert_eq!(shell.page_size(&ctx_with_row_height(20.0)), 1);
+        assert!(shell.row_measure.is_none());
+        assert_eq!(shell.page_size(), 1);
     }
 
     #[test]
-    fn page_size_counts_the_rows_that_fit_between_the_two_bands() {
+    fn page_size_pages_by_the_rows_the_last_frame_measured() {
         let mut shell = default_shell();
-        shell.cached_panes_height = Some(225.0);
-        assert_eq!(shell.page_size(&ctx_with_row_height(20.0)), 10);
-    }
-
-    #[test]
-    fn page_size_clamps_a_short_panes_cell_to_one_row() {
-        let mut shell = default_shell();
-        shell.cached_panes_height = Some(35.0);
-        assert_eq!(shell.page_size(&ctx_with_row_height(20.0)), 1);
-        shell.cached_panes_height = Some(10.0);
-        assert_eq!(shell.page_size(&ctx_with_row_height(20.0)), 1);
+        shell.row_measure = Some(RowMeasure {
+            viewport: 529.0,
+            row_height: 35.0,
+            spacing: 3.0,
+        });
+        assert_eq!(shell.page_size(), 14);
     }
 
     #[test]
