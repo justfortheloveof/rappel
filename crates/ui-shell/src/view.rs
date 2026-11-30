@@ -66,7 +66,7 @@ pub(crate) fn filter_row(
         let width = (ui.available_width() - GEAR_SIZE - spacing).max(0.0);
         let focused = ui.memory(|memory| memory.has_focus(filter_id));
         let stroke = if focused {
-            Stroke::new(2.0, ACCENT)
+            ui.visuals().widgets.inactive.bg_stroke
         } else {
             Stroke::NONE
         };
