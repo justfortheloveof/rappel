@@ -10,7 +10,9 @@ use rappel_core::{
 
 use crate::format::{age, bold_segments, char_count};
 use crate::layout::PaneLayout;
-use crate::{ACCENT, BOLD_FONT_NAME, DragState, FILTER_ROW_HEIGHT, GEAR_SIZE};
+use crate::{
+    ACCENT, BOLD_FONT_NAME, DragState, FILTER_ROW_HEIGHT, GEAR_FONT_SIZE, GEAR_GLYPH, GEAR_SIZE,
+};
 
 const EMPTY_LEFT: &str = "No matches";
 const EMPTY_RIGHT: &str = "No entry selected";
@@ -90,7 +92,7 @@ pub(crate) fn filter_row(
     .inner
 }
 
-/// A borderless monochrome outline gear with a translucent accent hover fill.
+/// A borderless gear glyph in ACCENT with a translucent accent hover fill.
 fn gear(ui: &mut egui::Ui, id: Id, center_y: f32) -> bool {
     let allocation = ui.allocate_rect(
         Rect::from_center_size(
@@ -105,21 +107,13 @@ fn gear(ui: &mut egui::Ui, id: Id, center_y: f32) -> bool {
         painter.rect_filled(allocation.rect, 4.0, accent_fill());
     }
 
-    let center = allocation.rect.center();
-    let radius = 4.0;
-    let stroke = Stroke::new(1.4, ACCENT);
-    painter.circle_stroke(center, radius, stroke);
-    for tooth in 0..8 {
-        let angle = tooth as f32 * std::f32::consts::TAU / 8.0;
-        let direction = Vec2::new(angle.cos(), angle.sin());
-        painter.line_segment(
-            [
-                center + direction * (radius + 1.0),
-                center + direction * (radius + 4.0),
-            ],
-            stroke,
-        );
-    }
+    painter.text(
+        allocation.rect.center(),
+        Align2::CENTER_CENTER,
+        GEAR_GLYPH,
+        FontId::proportional(GEAR_FONT_SIZE),
+        ACCENT,
+    );
     if response.has_focus() {
         painter.rect_stroke(
             allocation.rect,

@@ -29,6 +29,9 @@ use crate::view::{LeftPaneView, PANE_INSET, PaneEvent, PaneGesture};
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x78, 0x50, 0xef);
 const FILTER_ROW_HEIGHT: f32 = 36.0;
 const GEAR_SIZE: f32 = 22.0;
+// U+EB51 (nf-cod-settings_gear) is supplied by the bundled Regular face.
+const GEAR_GLYPH: &str = "\u{EB51}";
+const GEAR_FONT_SIZE: f32 = 18.0;
 
 /// Named family holding the bundled ExtraBold face used for matched characters.
 pub const BOLD_FONT_NAME: &str = "rappel-bold";
