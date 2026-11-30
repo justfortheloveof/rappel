@@ -13,7 +13,7 @@ use crate::format::{DisplaySegment, age, char_count, display_segments, single_li
 use crate::layout::PaneLayout;
 use crate::{
     ACCENT, BOLD_FONT_NAME, DragState, FILTER_ROW_HEIGHT, GEAR_FONT_SIZE, GEAR_GLYPH, GEAR_SIZE,
-    GEAR_X_OFFSET,
+    GEAR_X_OFFSET, MATCH_CHIP, MATCH_CHIP_EXPANSION, MATCH_HINT_CHIP, MATCH_HINT_INK, MATCH_INK,
 };
 
 const EMPTY_LEFT: &str = "No matches";
@@ -345,28 +345,66 @@ fn entry_metadata(text: String, ui: &egui::Ui) -> RichText {
         .color(ui.visuals().weak_text_color())
 }
 
-/// Shared content styling: hints are subtle, plain text keeps the pane's
-/// foreground, and bold keeps the bundled face at Body size.
+/// How one displayed segment is inked: bold marks a Match, and a hinted
+/// Match is a dash, so each gets its own green token and chip.
+struct SegmentStyle {
+    bold: bool,
+    color: Color32,
+    chip: Option<Color32>,
+}
+
+fn segment_style(
+    segment: &DisplaySegment,
+    foreground: Color32,
+    hint_color: Color32,
+) -> SegmentStyle {
+    let (color, chip) = match (segment.bold, segment.hint) {
+        (true, true) => (MATCH_HINT_INK, Some(MATCH_HINT_CHIP)),
+        (true, false) => (MATCH_INK, Some(MATCH_CHIP)),
+        (false, true) => (hint_color, None),
+        (false, false) => (foreground, None),
+    };
+    SegmentStyle {
+        bold: segment.bold,
+        color,
+        chip,
+    }
+}
+
+/// Shared content styling: hints are subtle, matches are green chips, plain
+/// text keeps the pane's foreground, and bold keeps the bundled face at Body size.
 fn content_job(segments: &[DisplaySegment], ui: &egui::Ui, foreground: Color32) -> LayoutJob {
     let mut job = LayoutJob::default();
     let hint_color = ui.visuals().weak_text_color();
     for segment in segments {
-        let color = if segment.hint { hint_color } else { foreground };
-        append_text(&mut job, &segment.text, segment.bold, color, ui.style());
+        let style = segment_style(segment, foreground, hint_color);
+        append_styled_text(&mut job, &segment.text, style, ui.style());
     }
     job
 }
 
-fn append_text(job: &mut LayoutJob, text: &str, bold: bool, color: Color32, style: &egui::Style) {
-    let mut rich = RichText::new(text.to_owned()).color(color);
-    if bold {
+fn append_styled_text(
+    job: &mut LayoutJob,
+    text: &str,
+    style: SegmentStyle,
+    egui_style: &egui::Style,
+) {
+    let mut rich = RichText::new(text.to_owned()).color(style.color);
+    if style.bold {
         let bold_id = FontId::new(
-            TextStyle::Body.resolve(style).size,
+            TextStyle::Body.resolve(egui_style).size,
             FontFamily::Name(BOLD_FONT_NAME.into()),
         );
         rich = rich.font(bold_id);
     }
-    rich.append_to(job, style, FontSelection::Default, Align::TOP);
+    let first_section = job.sections.len();
+    rich.append_to(job, egui_style, FontSelection::Default, Align::TOP);
+    if let Some(chip) = style.chip {
+        for section in &mut job.sections[first_section..] {
+            section.format.background = chip;
+            section.format.expand_bg = MATCH_CHIP_EXPANSION;
+        }
+    }
 }
 
 fn elapsed(now: RecencyTime, entry: &Entry) -> std::time::Duration {

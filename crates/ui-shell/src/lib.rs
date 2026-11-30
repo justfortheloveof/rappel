@@ -27,6 +27,17 @@ use crate::settings_view::{CaptureOutcome, SettingsEvent, SettingsView, take_cap
 use crate::view::{LeftPaneView, PANE_INSET, PaneEvent, PaneGesture};
 
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x78, 0x50, 0xef);
+// Chips are the match green composited over the panel at a low alpha.
+const fn match_chip(alpha: u8) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied_const(0x50, 0xef, 0x78, alpha)
+}
+const MATCH_INK: egui::Color32 = egui::Color32::from_rgb(0x50, 0xef, 0x78);
+const MATCH_CHIP: egui::Color32 = match_chip(41);
+// A matched hint is a dash, so it keeps the hue at a weaker token.
+const MATCH_HINT_INK: egui::Color32 = egui::Color32::from_rgb(0x30, 0x8f, 0x48);
+const MATCH_HINT_CHIP: egui::Color32 = match_chip(20);
+// Layout-job chip padding, in points, on every side of the glyph bounds.
+const MATCH_CHIP_EXPANSION: f32 = 3.0;
 const FILTER_ROW_HEIGHT: f32 = 36.0;
 const GEAR_SIZE: f32 = 22.0;
 // U+EB51 (nf-cod-settings_gear) is supplied by the bundled Regular face.
