@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use toml::Table;
 
 use crate::settings::{
-    FilterMode, Hotkey, LeftPaneMetadata, MAX_LEFT_PANE_PERCENT, MIN_AGE_WINDOW_DAYS,
+    FilterMode, Keybind, LeftPaneMetadata, MAX_LEFT_PANE_PERCENT, MIN_AGE_WINDOW_DAYS,
     MIN_LEFT_PANE_PERCENT, MIN_MAX_ENTRIES, MIN_SIZE_BUDGET_BYTES, MIN_WINDOW_HEIGHT,
     MIN_WINDOW_WIDTH, Settings, SettingsError, SizeBudget, WhiteSpaceHints,
 };
@@ -64,10 +64,10 @@ impl SettingsStore {
         };
         let defaults = Settings::default();
         Settings {
-            hotkey: decode::<String>(&table, "hotkey")
-                .map(Hotkey::new)
-                .filter(|hotkey| !hotkey.is_empty())
-                .unwrap_or(defaults.hotkey),
+            keybind: decode::<String>(&table, "keybind")
+                .map(Keybind::new)
+                .filter(|keybind| !keybind.is_empty())
+                .unwrap_or(defaults.keybind),
             left_pane_metadata: decode::<StoredLeftPaneMetadata>(&table, "left_pane_metadata")
                 .map(LeftPaneMetadata::from)
                 .unwrap_or(defaults.left_pane_metadata),
@@ -207,7 +207,7 @@ fn decode_white_space_hints(text: &str) -> Option<WhiteSpaceHints> {
 
 #[derive(Serialize)]
 struct StoredSettings {
-    hotkey: String,
+    keybind: String,
     left_pane_metadata: StoredLeftPaneMetadata,
     left_pane_percent: u8,
     window_width: u32,
@@ -222,7 +222,7 @@ struct StoredSettings {
 impl From<&Settings> for StoredSettings {
     fn from(settings: &Settings) -> Self {
         Self {
-            hotkey: settings.hotkey.as_str().to_owned(),
+            keybind: settings.keybind.as_str().to_owned(),
             left_pane_metadata: settings.left_pane_metadata.into(),
             left_pane_percent: settings.left_pane_percent,
             window_width: settings.window_width,

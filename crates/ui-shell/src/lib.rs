@@ -1,7 +1,7 @@
 //! Adapter boundary for the egui user interface.
 //!
 //! Widgets translate egui events and core state; all policy stays in
-//! `rappel-core`. The shell owns no clipboard or hotkey handles.
+//! `rappel-core`. The shell owns no clipboard or keybind handles.
 
 mod format;
 mod input;
@@ -16,9 +16,9 @@ use std::time::Instant;
 use eframe::egui;
 use egui_extras::{Size, StripBuilder};
 use rappel_core::{
-    AppAction, Capture, ClipboardWrite, Filter, FilterMode, Focus, History, HistoryLimits, Hotkey,
-    HotkeyField, HotkeyRegistration, KeyCommand, Keyboard, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
-    RecencyTime, Selection, Settings, SettingsStore,
+    AppAction, Capture, ClipboardWrite, Filter, FilterMode, Focus, History, HistoryLimits,
+    KeyCommand, Keybind, KeybindField, KeybindRegistration, Keyboard, MIN_WINDOW_HEIGHT,
+    MIN_WINDOW_WIDTH, RecencyTime, Selection, Settings, SettingsStore,
 };
 
 use crate::layout::MIN_PANE_WIDTH;
@@ -93,11 +93,11 @@ pub struct PendingWrite {
     pub kind: ClipboardWrite,
 }
 
-/// A hotkey change the OS adapter must apply: unregister, then register.
+/// A keybind change the OS adapter must apply: unregister, then register.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct HotkeyChange {
-    pub previous: Hotkey,
-    pub current: Hotkey,
+pub struct KeybindChange {
+    pub previous: Keybind,
+    pub current: Keybind,
 }
 
 /// Which whole-window view is currently on screen.
@@ -189,9 +189,9 @@ pub struct UiShell {
     scroll_right_top: bool,
     screen: Screen,
     settings_form: SettingsForm,
-    hotkey_field: HotkeyField,
-    capturing_hotkey: bool,
-    pending_hotkey_change: Option<HotkeyChange>,
+    keybind_field: KeybindField,
+    capturing_keybind: bool,
+    pending_keybind_change: Option<KeybindChange>,
     history_changed: bool,
     hidden_requested: bool,
 }
@@ -208,7 +208,7 @@ impl UiShell {
         let mut filter = Filter::new(settings.filter_mode);
         filter.set_history(&history);
         let (repaint_tx, repaint_rx) = mpsc::channel();
-        let hotkey_field = HotkeyField::new(settings.hotkey.clone());
+        let keybind_field = KeybindField::new(settings.keybind.clone());
         let settings_form = SettingsForm::from_settings(&settings);
         Self {
             history,
@@ -235,9 +235,9 @@ impl UiShell {
             scroll_right_top: false,
             screen: Screen::Normal,
             settings_form,
-            hotkey_field,
-            capturing_hotkey: false,
-            pending_hotkey_change: None,
+            keybind_field,
+            capturing_keybind: false,
+            pending_keybind_change: None,
             history_changed: false,
             hidden_requested: false,
         }
@@ -284,23 +284,23 @@ impl UiShell {
         }
     }
 
-    /// A hotkey change for the OS adapter to unregister and re-register.
-    pub fn take_hotkey_change(&mut self) -> Option<HotkeyChange> {
-        self.pending_hotkey_change.take()
+    /// A keybind change for the OS adapter to unregister and re-register.
+    pub fn take_keybind_change(&mut self) -> Option<KeybindChange> {
+        self.pending_keybind_change.take()
     }
 
-    /// Reports how registering the saved hotkey went. A failure opens settings
+    /// Reports how registering the saved keybind went. A failure opens settings
     /// with a required, empty field while keeping the saved combo for retry.
-    pub fn report_hotkey_registration(&mut self, registration: HotkeyRegistration) {
-        self.hotkey_field.set_registration(registration);
-        if registration == HotkeyRegistration::Failed {
+    pub fn report_keybind_registration(&mut self, registration: KeybindRegistration) {
+        self.keybind_field.set_registration(registration);
+        if registration == KeybindRegistration::Failed {
             self.open_settings();
         }
     }
 
-    /// The registered hotkey summons the window, leaves settings and enforces
+    /// The registered keybind summons the window, leaves settings and enforces
     /// limits for this opening, then restores focus to the filter.
-    pub fn hotkey_pressed(&mut self, ctx: &egui::Context) {
+    pub fn keybind_pressed(&mut self, ctx: &egui::Context) {
         self.close_settings();
         self.keyboard.focus_filter();
         self.applied_focus = None;
@@ -311,22 +311,22 @@ impl UiShell {
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
-    /// While the window is open the registered hotkey mirrors Escape on the
+    /// While the window is open the registered keybind mirrors Escape on the
     /// current screen, without going through key classification or focus.
-    pub fn hotkey_pressed_while_open(&mut self, ctx: &egui::Context) {
+    pub fn keybind_pressed_while_open(&mut self, ctx: &egui::Context) {
         self.handle_escape(ctx);
     }
 
     /// A Close action hides the window instead of ending the process: the app
-    /// stays resident so the global hotkey can summon it again.
+    /// stays resident so the global keybind can summon it again.
     pub fn hide_window(&mut self, ctx: &egui::Context) {
         self.hidden_requested = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
     }
 
-    /// One screen-sensitive route shared by the open-state hotkey and Escape.
+    /// One screen-sensitive route shared by the open-state keybind and Escape.
     fn handle_escape(&mut self, ctx: &egui::Context) {
-        if self.capturing_hotkey {
+        if self.capturing_keybind {
             self.cancel_capture();
         } else if self.settings_open() {
             self.close_settings();
@@ -350,7 +350,7 @@ impl UiShell {
             return;
         }
         self.screen = Screen::Settings;
-        self.capturing_hotkey = false;
+        self.capturing_keybind = false;
         self.settings_form = SettingsForm::from_settings(&self.settings);
     }
 
@@ -361,7 +361,7 @@ impl UiShell {
             return;
         }
         self.screen = Screen::Normal;
-        self.capturing_hotkey = false;
+        self.capturing_keybind = false;
         self.keyboard.focus_filter();
         self.applied_focus = None;
         if self.filter.mode() != self.settings.filter_mode {
@@ -376,34 +376,34 @@ impl UiShell {
 
     fn start_capture(&mut self) {
         if self.settings_open() {
-            self.capturing_hotkey = true;
+            self.capturing_keybind = true;
         }
     }
 
     fn cancel_capture(&mut self) {
-        self.capturing_hotkey = false;
+        self.capturing_keybind = false;
     }
 
     fn finish_capture(&mut self, combo: impl Into<String>) {
-        if !self.capturing_hotkey {
+        if !self.capturing_keybind {
             return;
         }
-        let previous = self.hotkey_field.saved().clone();
-        if self.hotkey_field.rebind(combo).is_err() {
-            self.capturing_hotkey = false;
+        let previous = self.keybind_field.saved().clone();
+        if self.keybind_field.rebind(combo).is_err() {
+            self.capturing_keybind = false;
             return;
         }
-        let current = self.hotkey_field.saved().clone();
-        self.hotkey_field
-            .set_registration(HotkeyRegistration::Registered);
-        self.settings.hotkey = current.clone();
-        self.pending_hotkey_change = Some(HotkeyChange { previous, current });
-        self.capturing_hotkey = false;
+        let current = self.keybind_field.saved().clone();
+        self.keybind_field
+            .set_registration(KeybindRegistration::Registered);
+        self.settings.keybind = current.clone();
+        self.pending_keybind_change = Some(KeybindChange { previous, current });
+        self.capturing_keybind = false;
         self.save_settings();
     }
 
     fn handle_settings_keys(&mut self, ctx: &egui::Context) {
-        if self.capturing_hotkey {
+        if self.capturing_keybind {
             match ctx.input_mut(take_capture_key) {
                 CaptureOutcome::Captured(combo) => self.finish_capture(combo),
                 CaptureOutcome::Cancelled => self.cancel_capture(),
@@ -479,17 +479,17 @@ impl UiShell {
     }
 
     fn restore_defaults(&mut self, ctx: &egui::Context) {
-        let previous = self.hotkey_field.saved().clone();
+        let previous = self.keybind_field.saved().clone();
         self.settings = Settings::default();
         self.right_collapsed = false;
-        self.capturing_hotkey = false;
-        self.hotkey_field = HotkeyField::new(self.settings.hotkey.clone());
+        self.capturing_keybind = false;
+        self.keybind_field = KeybindField::new(self.settings.keybind.clone());
         self.settings_form = SettingsForm::from_settings(&self.settings);
         self.history.set_limits(HistoryLimits::from(&self.settings));
         self.history_changed = true;
-        self.pending_hotkey_change = Some(HotkeyChange {
+        self.pending_keybind_change = Some(KeybindChange {
             previous,
-            current: self.settings.hotkey.clone(),
+            current: self.settings.keybind.clone(),
         });
         self.save_settings();
         self.apply_window_size(ctx);
@@ -776,8 +776,8 @@ impl eframe::App for UiShell {
                         SettingsView {
                             form: &mut self.settings_form,
                             settings: &self.settings,
-                            hotkey_field: &self.hotkey_field,
-                            capturing: self.capturing_hotkey,
+                            keybind_field: &self.keybind_field,
+                            capturing: self.capturing_keybind,
                             right_visible,
                         },
                     )
@@ -874,11 +874,13 @@ mod tests {
     use rappel_core::{Capture, ClipboardWrite};
 
     use eframe::egui::{Rect, pos2, vec2};
-    use rappel_core::{AppAction, FilterMode, Focus, Hotkey, HotkeyRegistration, WhiteSpaceHints};
+    use rappel_core::{
+        AppAction, FilterMode, Focus, Keybind, KeybindRegistration, WhiteSpaceHints,
+    };
 
     use super::settings_form::NumberField;
     use super::settings_view::SettingsEvent;
-    use super::{DragState, HotkeyChange, RecencyTime, Settings, UiShell};
+    use super::{DragState, KeybindChange, RecencyTime, Settings, UiShell};
 
     #[test]
     fn selection_stages_one_guarded_write_and_promotes_once() {
@@ -1063,12 +1065,12 @@ mod tests {
     }
 
     #[test]
-    fn gear_action_hotkey_and_done_all_leave_settings() {
+    fn gear_action_keybind_and_done_all_leave_settings() {
         let mut shell = shell_with_two_entries();
         let ctx = eframe::egui::Context::default();
         shell.apply_action(&ctx, AppAction::OpenSettings);
         assert!(shell.settings_open());
-        shell.hotkey_pressed(&ctx);
+        shell.keybind_pressed(&ctx);
         assert!(!shell.settings_open());
 
         shell.open_settings();
@@ -1081,21 +1083,21 @@ mod tests {
         let mut shell = shell_with_two_entries();
         shell.open_settings();
         shell.start_capture();
-        assert!(shell.capturing_hotkey);
+        assert!(shell.capturing_keybind);
 
         shell.cancel_capture();
 
-        assert!(!shell.capturing_hotkey);
+        assert!(!shell.capturing_keybind);
         assert!(shell.settings_open());
     }
 
     #[test]
-    fn hotkey_while_open_requests_a_hide_from_the_normal_view() {
+    fn keybind_while_open_requests_a_hide_from_the_normal_view() {
         let mut shell = shell_with_two_entries();
         let ctx = eframe::egui::Context::default();
         assert!(!shell.take_hidden_request());
 
-        shell.hotkey_pressed_while_open(&ctx);
+        shell.keybind_pressed_while_open(&ctx);
 
         assert!(shell.take_hidden_request());
         assert!(!shell.take_hidden_request());
@@ -1103,31 +1105,31 @@ mod tests {
     }
 
     #[test]
-    fn hotkey_while_open_in_settings_leaves_settings_without_hiding() {
+    fn keybind_while_open_in_settings_leaves_settings_without_hiding() {
         let mut shell = shell_with_two_entries();
         shell.open_settings();
 
-        shell.hotkey_pressed_while_open(&eframe::egui::Context::default());
+        shell.keybind_pressed_while_open(&eframe::egui::Context::default());
 
         assert!(!shell.settings_open());
         assert!(!shell.take_hidden_request());
     }
 
     #[test]
-    fn hotkey_while_open_during_capture_cancels_only_the_capture() {
+    fn keybind_while_open_during_capture_cancels_only_the_capture() {
         let mut shell = shell_with_two_entries();
         shell.open_settings();
         shell.start_capture();
 
-        shell.hotkey_pressed_while_open(&eframe::egui::Context::default());
+        shell.keybind_pressed_while_open(&eframe::egui::Context::default());
 
-        assert!(!shell.capturing_hotkey);
+        assert!(!shell.capturing_keybind);
         assert!(shell.settings_open());
         assert!(!shell.take_hidden_request());
     }
 
     #[test]
-    fn hotkey_while_open_hides_even_with_the_gear_focused() {
+    fn keybind_while_open_hides_even_with_the_gear_focused() {
         let mut shell = shell_with_two_entries();
         shell.keyboard.handle(
             rappel_core::Key::Tab,
@@ -1136,7 +1138,7 @@ mod tests {
         );
         assert_eq!(shell.keyboard.focus(), Focus::Gear);
 
-        shell.hotkey_pressed_while_open(&eframe::egui::Context::default());
+        shell.keybind_pressed_while_open(&eframe::egui::Context::default());
 
         assert!(shell.take_hidden_request());
     }
@@ -1149,32 +1151,32 @@ mod tests {
 
         shell.finish_capture("ctrl+k");
 
-        assert_eq!(shell.settings().hotkey.as_str(), "ctrl+k");
-        assert_eq!(shell.hotkey_field.saved().as_str(), "ctrl+k");
-        assert_eq!(shell.hotkey_field.displayed(), "ctrl+k");
-        assert!(!shell.capturing_hotkey);
+        assert_eq!(shell.settings().keybind.as_str(), "ctrl+k");
+        assert_eq!(shell.keybind_field.saved().as_str(), "ctrl+k");
+        assert_eq!(shell.keybind_field.displayed(), "ctrl+k");
+        assert!(!shell.capturing_keybind);
         assert_eq!(
-            shell.take_hotkey_change(),
-            Some(HotkeyChange {
-                previous: Hotkey::default(),
-                current: Hotkey::new("ctrl+k"),
+            shell.take_keybind_change(),
+            Some(KeybindChange {
+                previous: Keybind::default(),
+                current: Keybind::new("ctrl+k"),
             })
         );
-        assert!(shell.take_hotkey_change().is_none());
+        assert!(shell.take_keybind_change().is_none());
     }
 
     #[test]
     fn a_failed_registration_requires_a_rebind_without_deleting_the_saved_combo() {
         let mut shell = shell_with_two_entries();
-        shell.report_hotkey_registration(HotkeyRegistration::Failed);
+        shell.report_keybind_registration(KeybindRegistration::Failed);
 
         assert!(shell.settings_open());
-        assert!(shell.hotkey_field.is_required());
-        assert_eq!(shell.hotkey_field.displayed(), "");
-        assert_eq!(shell.hotkey_field.saved(), &Hotkey::default());
+        assert!(shell.keybind_field.is_required());
+        assert_eq!(shell.keybind_field.displayed(), "");
+        assert_eq!(shell.keybind_field.saved(), &Keybind::default());
 
-        shell.report_hotkey_registration(HotkeyRegistration::Registered);
-        assert!(!shell.hotkey_field.is_required());
+        shell.report_keybind_registration(KeybindRegistration::Registered);
+        assert!(!shell.keybind_field.is_required());
     }
 
     #[test]
@@ -1183,7 +1185,7 @@ mod tests {
             max_entries: 7,
             left_pane_percent: 90,
             filter_mode: FilterMode::Substring,
-            hotkey: Hotkey::new("ctrl+k"),
+            keybind: Keybind::new("ctrl+k"),
             white_space_hints: WhiteSpaceHints::none(),
             ..Settings::default()
         };
@@ -1195,11 +1197,11 @@ mod tests {
 
         assert_eq!(shell.settings(), &Settings::default());
         assert!(!shell.right_collapsed);
-        assert_eq!(shell.hotkey_field.displayed(), Hotkey::DEFAULT_TEXT);
+        assert_eq!(shell.keybind_field.displayed(), Keybind::DEFAULT_TEXT);
         assert_eq!(shell.settings_form.draft(NumberField::MaxEntries), 1000);
         assert_eq!(shell.settings_form.draft(NumberField::LeftPanePercent), 34);
         assert_eq!(
-            shell.take_hotkey_change().unwrap().previous.as_str(),
+            shell.take_keybind_change().unwrap().previous.as_str(),
             "ctrl+k"
         );
     }

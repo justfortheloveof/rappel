@@ -32,9 +32,9 @@ impl Default for SizeBudget {
 
 /// A required global shortcut in plain text form.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Hotkey(String);
+pub struct Keybind(String);
 
-impl Hotkey {
+impl Keybind {
     pub const DEFAULT_TEXT: &'static str = "alt+backquote";
 
     pub fn new(value: impl Into<String>) -> Self {
@@ -51,7 +51,7 @@ impl Hotkey {
     }
 }
 
-impl Default for Hotkey {
+impl Default for Keybind {
     fn default() -> Self {
         Self(Self::DEFAULT_TEXT.to_owned())
     }
@@ -59,69 +59,69 @@ impl Default for Hotkey {
 
 /// Outcome of registering the saved combo with the operating system.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum HotkeyRegistration {
+pub enum KeybindRegistration {
     Registered,
     Failed,
 }
 
-/// The hotkey field shown while the saved combo is being registered.
+/// The keybind field shown while the saved combo is being registered.
 ///
 /// A failed registration empties the displayed value and marks the field
 /// required, without discarding the combo to retry on the next launch.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct HotkeyField {
-    saved: Hotkey,
-    registration: HotkeyRegistration,
+pub struct KeybindField {
+    saved: Keybind,
+    registration: KeybindRegistration,
 }
 
-impl HotkeyField {
-    pub fn new(saved: Hotkey) -> Self {
+impl KeybindField {
+    pub fn new(saved: Keybind) -> Self {
         Self {
             saved,
-            registration: HotkeyRegistration::Registered,
+            registration: KeybindRegistration::Registered,
         }
     }
 
     /// Starts failed when a saved combo was rejected on launch.
-    pub fn failed(saved: Hotkey) -> Self {
+    pub fn failed(saved: Keybind) -> Self {
         Self {
             saved,
-            registration: HotkeyRegistration::Failed,
+            registration: KeybindRegistration::Failed,
         }
     }
 
     /// The saved combo, retained even while the field displays nothing.
-    pub fn saved(&self) -> &Hotkey {
+    pub fn saved(&self) -> &Keybind {
         &self.saved
     }
 
     /// Empty while registration failed, so the field shows its placeholder.
     pub fn displayed(&self) -> &str {
         match self.registration {
-            HotkeyRegistration::Registered => self.saved.as_str(),
-            HotkeyRegistration::Failed => "",
+            KeybindRegistration::Registered => self.saved.as_str(),
+            KeybindRegistration::Failed => "",
         }
     }
 
     pub fn is_required(&self) -> bool {
-        self.registration == HotkeyRegistration::Failed
+        self.registration == KeybindRegistration::Failed
     }
 
     /// Records the outcome of registering the saved combo.
     ///
     /// Rebinding leaves this state alone: only a successful registration
     /// clears it, so a rejected combo keeps the required field visible.
-    pub fn set_registration(&mut self, registration: HotkeyRegistration) {
+    pub fn set_registration(&mut self, registration: KeybindRegistration) {
         self.registration = registration;
     }
 
     /// Accepts a non-empty rebind; the caller persists and registers it.
     pub fn rebind(&mut self, combo: impl Into<String>) -> Result<(), SettingsError> {
-        let hotkey = Hotkey::new(combo);
-        if hotkey.is_empty() {
-            return Err(SettingsError::EmptyHotkey);
+        let keybind = Keybind::new(combo);
+        if keybind.is_empty() {
+            return Err(SettingsError::EmptyKeybind);
         }
-        self.saved = hotkey;
+        self.saved = keybind;
         Ok(())
     }
 }
@@ -205,7 +205,7 @@ impl Default for WhiteSpaceHints {
 /// The complete set of user knobs, independent of any storage format.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Settings {
-    pub hotkey: Hotkey,
+    pub keybind: Keybind,
     pub left_pane_metadata: LeftPaneMetadata,
     pub left_pane_percent: u8,
     pub window_width: u32,
@@ -220,7 +220,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            hotkey: Hotkey::default(),
+            keybind: Keybind::default(),
             left_pane_metadata: LeftPaneMetadata::None,
             left_pane_percent: 34,
             window_width: 800,
@@ -236,8 +236,8 @@ impl Default for Settings {
 
 impl Settings {
     pub fn validate(&self) -> Result<(), SettingsError> {
-        if self.hotkey.is_empty() {
-            return Err(SettingsError::EmptyHotkey);
+        if self.keybind.is_empty() {
+            return Err(SettingsError::EmptyKeybind);
         }
         if self.max_entries < MIN_MAX_ENTRIES {
             return Err(SettingsError::InvalidMaxEntries);
@@ -263,7 +263,7 @@ impl Settings {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SettingsError {
-    EmptyHotkey,
+    EmptyKeybind,
     InvalidMaxEntries,
     InvalidSizeBudget,
     InvalidAgeWindow,

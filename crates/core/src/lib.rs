@@ -1,7 +1,7 @@
 //! Platform-independent policy for Rappel.
 //!
 //! Everything decision-bearing lives here. Adapters translate operating-system
-//! and GUI events into these plain types; no clipboard, hotkey or UI crate is
+//! and GUI events into these plain types; no clipboard, keybind or UI crate is
 //! visible from this crate. Settings persistence is the one deliberate
 //! exception: the store owns file I/O and serialisation so callers load and
 //! save settings through this same interface.
@@ -22,8 +22,9 @@ pub use history::{
     SelectionError,
 };
 pub use settings::{
-    FilterMode, Hotkey, HotkeyField, HotkeyRegistration, LeftPaneMetadata, MAX_LEFT_PANE_PERCENT,
-    MIN_AGE_WINDOW_DAYS, MIN_LEFT_PANE_PERCENT, MIN_MAX_ENTRIES, MIN_SIZE_BUDGET_BYTES,
-    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, Settings, SettingsError, SizeBudget, WhiteSpaceHints,
+    FilterMode, Keybind, KeybindField, KeybindRegistration, LeftPaneMetadata,
+    MAX_LEFT_PANE_PERCENT, MIN_AGE_WINDOW_DAYS, MIN_LEFT_PANE_PERCENT, MIN_MAX_ENTRIES,
+    MIN_SIZE_BUDGET_BYTES, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, Settings, SettingsError,
+    SizeBudget, WhiteSpaceHints,
 };
 pub use settings_store::{SettingsStore, SettingsStoreError};

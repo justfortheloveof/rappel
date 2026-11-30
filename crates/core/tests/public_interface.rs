@@ -1,8 +1,8 @@
 use std::time::{Duration, Instant};
 
 use rappel_core::{
-    AppAction, Capture, Entry, Filter, FilterMode, FocusDirection, History, HistoryLimits, Hotkey,
-    Key, KeyCommand, KeyContext, Keyboard, LeftPaneMetadata, MatchRange, Modifiers, Navigation,
+    AppAction, Capture, Entry, Filter, FilterMode, FocusDirection, History, HistoryLimits, Key,
+    KeyCommand, KeyContext, Keybind, Keyboard, LeftPaneMetadata, MatchRange, Modifiers, Navigation,
     Promotion, RecencyTime, Selection, Settings, SettingsError, SizeBudget, WhiteSpaceHints,
 };
 
@@ -216,7 +216,7 @@ fn settings_ship_the_shipped_defaults() {
     assert_eq!(settings.left_pane_metadata, LeftPaneMetadata::None);
     assert_eq!(settings.window_width, 800);
     assert_eq!(settings.window_height, 600);
-    assert_eq!(settings.hotkey, Hotkey::new("alt+backquote"));
+    assert_eq!(settings.keybind, Keybind::new("alt+backquote"));
     assert_eq!(settings.white_space_hints, WhiteSpaceHints::all());
     assert_eq!(settings.validate(), Ok(()));
 }
@@ -224,10 +224,10 @@ fn settings_ship_the_shipped_defaults() {
 #[test]
 fn settings_validation_rejects_each_out_of_range_knob() {
     let settings = Settings {
-        hotkey: Hotkey::new(""),
+        keybind: Keybind::new(""),
         ..Settings::default()
     };
-    assert_eq!(settings.validate(), Err(SettingsError::EmptyHotkey));
+    assert_eq!(settings.validate(), Err(SettingsError::EmptyKeybind));
 
     let settings = Settings {
         max_entries: 0,

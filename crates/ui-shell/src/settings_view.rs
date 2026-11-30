@@ -5,7 +5,7 @@ use eframe::egui::{
     self, Align2, Color32, Event, FontId, Id, InputState, Key as EguiKey,
     Modifiers as EguiModifiers, RichText, Sense, Stroke, StrokeKind, Vec2,
 };
-use rappel_core::{FilterMode, HotkeyField, LeftPaneMetadata, Settings, WhiteSpaceHints};
+use rappel_core::{FilterMode, KeybindField, LeftPaneMetadata, Settings, WhiteSpaceHints};
 
 use crate::ACCENT;
 use crate::settings_form::{NumberField, SettingsForm};
@@ -41,7 +41,7 @@ pub(crate) enum SettingsEvent {
 pub(crate) struct SettingsView<'a> {
     pub form: &'a mut SettingsForm,
     pub settings: &'a Settings,
-    pub hotkey_field: &'a HotkeyField,
+    pub keybind_field: &'a KeybindField,
     pub capturing: bool,
     pub right_visible: bool,
 }
@@ -57,8 +57,8 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                 .striped(false)
                 .spacing(Vec2::new(8.0, 8.0))
                 .show(ui, |ui| {
-                    ui.label(RichText::new("Global Hotkey").strong());
-                    hotkey_field(ui, view.hotkey_field, view.capturing, &mut events);
+                    ui.label(RichText::new("Global Keybind").strong());
+                    keybind_field(ui, view.keybind_field, view.capturing, &mut events);
                     ui.end_row();
 
                     spaced_section_title(ui, "Layout & Window");
@@ -215,14 +215,14 @@ fn right_column_row(ui: &mut egui::Ui, control: impl FnOnce(&mut egui::Ui)) {
     ui.end_row();
 }
 
-fn hotkey_field(
+fn keybind_field(
     ui: &mut egui::Ui,
-    field: &HotkeyField,
+    field: &KeybindField,
     capturing: bool,
     events: &mut Vec<SettingsEvent>,
 ) {
     let rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 28.0));
-    let response = ui.interact(rect, Id::unique("rappel_settings_hotkey"), Sense::click());
+    let response = ui.interact(rect, Id::unique("rappel_settings_keybind"), Sense::click());
     ui.advance_cursor_after_rect(rect);
     let stroke = if capturing || response.has_focus() {
         Stroke::new(1.0, ACCENT)
@@ -502,7 +502,7 @@ pub(crate) fn take_capture_key(input: &mut InputState) -> CaptureOutcome {
         } => {
             if *key == EguiKey::Escape {
                 outcome = CaptureOutcome::Cancelled;
-            } else if let Some(combo) = hotkey_combo(*key, *modifiers) {
+            } else if let Some(combo) = keybind_combo(*key, *modifiers) {
                 outcome = CaptureOutcome::Captured(combo);
             }
             false
@@ -513,7 +513,7 @@ pub(crate) fn take_capture_key(input: &mut InputState) -> CaptureOutcome {
     outcome
 }
 
-fn hotkey_combo(key: EguiKey, modifiers: EguiModifiers) -> Option<String> {
+fn keybind_combo(key: EguiKey, modifiers: EguiModifiers) -> Option<String> {
     if matches!(
         key,
         EguiKey::ShiftLeft
@@ -551,7 +551,7 @@ mod tests {
     use eframe::egui::{Event, InputState, Key, Modifiers, pos2};
     use rappel_core::WhiteSpaceHints;
 
-    use super::{CaptureOutcome, hotkey_combo, pick_white_space_hints, take_capture_key};
+    use super::{CaptureOutcome, keybind_combo, pick_white_space_hints, take_capture_key};
 
     fn key_event(key: Key, modifiers: Modifiers) -> Event {
         Event::Key {
@@ -564,13 +564,13 @@ mod tests {
     }
 
     #[test]
-    fn a_backtick_with_alt_becomes_the_shipped_hotkey_text() {
+    fn a_backtick_with_alt_becomes_the_shipped_keybind_text() {
         let modifiers = Modifiers {
             alt: true,
             ..Modifiers::NONE
         };
         assert_eq!(
-            hotkey_combo(Key::Backtick, modifiers),
+            keybind_combo(Key::Backtick, modifiers),
             Some("alt+backquote".to_owned())
         );
     }
@@ -583,16 +583,16 @@ mod tests {
             ..Modifiers::NONE
         };
         assert_eq!(
-            hotkey_combo(Key::K, modifiers),
+            keybind_combo(Key::K, modifiers),
             Some("ctrl+shift+k".to_owned())
         );
     }
 
     #[test]
     fn modifier_keys_alone_do_not_finish_capture() {
-        assert_eq!(hotkey_combo(Key::AltLeft, Modifiers::NONE), None);
-        assert_eq!(hotkey_combo(Key::ShiftRight, Modifiers::NONE), None);
-        assert_eq!(hotkey_combo(Key::Escape, Modifiers::NONE), None);
+        assert_eq!(keybind_combo(Key::AltLeft, Modifiers::NONE), None);
+        assert_eq!(keybind_combo(Key::ShiftRight, Modifiers::NONE), None);
+        assert_eq!(keybind_combo(Key::Escape, Modifiers::NONE), None);
     }
 
     #[test]

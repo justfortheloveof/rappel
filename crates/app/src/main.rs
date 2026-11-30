@@ -42,12 +42,12 @@ impl App {
     /// live in the core and in [`UiShell`].
     #[cfg(target_os = "windows")]
     fn drain_os_events(&mut self, ctx: &egui::Context) {
-        if self.windows.try_take_hotkey() {
+        if self.windows.try_take_keybind() {
             if self.hidden {
-                self.shell.hotkey_pressed(ctx);
+                self.shell.keybind_pressed(ctx);
                 self.hidden = false;
             } else {
-                self.shell.hotkey_pressed_while_open(ctx);
+                self.shell.keybind_pressed_while_open(ctx);
             }
         }
         while let Some(capture) = self.windows.try_take_capture() {
@@ -66,12 +66,12 @@ impl App {
     }
 
     #[cfg(target_os = "windows")]
-    fn flush_hotkey_changes(&mut self) {
-        while let Some(change) = self.shell.take_hotkey_change() {
+    fn flush_keybind_changes(&mut self) {
+        while let Some(change) = self.shell.take_keybind_change() {
             let registration = self
                 .windows
-                .rebind_hotkey(&change.previous, &change.current);
-            self.shell.report_hotkey_registration(registration);
+                .rebind_keybind(&change.previous, &change.current);
+            self.shell.report_keybind_registration(registration);
         }
     }
 
@@ -80,7 +80,7 @@ impl App {
     #[cfg(target_os = "windows")]
     fn flush_shell_commands(&mut self) {
         self.flush_writes();
-        self.flush_hotkey_changes();
+        self.flush_keybind_changes();
     }
 }
 
@@ -91,7 +91,7 @@ impl eframe::App for App {
         self.shell.logic(ctx, frame);
         #[cfg(target_os = "windows")]
         {
-            // The pre-hotkey `hidden` value discards focus events left over
+            // The pre-keybind `hidden` value discards focus events left over
             // from Rappel's own hide/show; only a fresh deactivation counts.
             if !self.hidden && ctx.input(|input| focus_lost(&input.events)) {
                 self.shell.hide_window(ctx);
@@ -102,7 +102,7 @@ impl eframe::App for App {
             }
             if self.hidden {
                 // Hidden windows are painted at a throttled rate; keep asking
-                // for frames so the global hotkey is still polled.
+                // for frames so the global keybind is still polled.
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
             self.flush_shell_commands();
@@ -238,8 +238,8 @@ fn main() -> eframe::Result {
                 if let Err(error) = windows.start(wake) {
                     tracing::error!("clipboard monitor did not start: {error}");
                 }
-                let registration = windows.start_hotkey(&settings.hotkey);
-                shell.report_hotkey_registration(registration);
+                let registration = windows.start_keybind(&settings.keybind);
+                shell.report_keybind_registration(registration);
 
                 Ok(Box::new(App {
                     shell,

@@ -4,9 +4,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use rappel_core::{
-    Capture, Filter, FilterMode, History, HistoryLimits, Hotkey, HotkeyField, HotkeyRegistration,
-    LeftPaneMetadata, RecencyTime, Settings, SettingsError, SettingsStore, SettingsStoreError,
-    SizeBudget, WhiteSpaceHints,
+    Capture, Filter, FilterMode, History, HistoryLimits, Keybind, KeybindField,
+    KeybindRegistration, LeftPaneMetadata, RecencyTime, Settings, SettingsError, SettingsStore,
+    SettingsStoreError, SizeBudget, WhiteSpaceHints,
 };
 use tempfile::tempdir;
 
@@ -16,7 +16,7 @@ fn store_in(dir: &Path) -> SettingsStore {
 
 fn customized() -> Settings {
     Settings {
-        hotkey: Hotkey::new("ctrl+shift+k"),
+        keybind: Keybind::new("ctrl+shift+k"),
         left_pane_metadata: LeftPaneMetadata::Both,
         left_pane_percent: 55,
         window_width: 640,
@@ -57,7 +57,7 @@ fn out_of_range_knobs_fall_back_while_valid_knobs_survive() {
     fs::write(
         store.path(),
         r#"
-hotkey = "ctrl+k"
+keybind = "ctrl+k"
 max_entries = 0
 size_budget_bytes = 0
 age_window_days = 7
@@ -72,7 +72,7 @@ window_height = 9999
 
     let loaded = store.load();
     let defaults = Settings::default();
-    assert_eq!(loaded.hotkey, Hotkey::new("ctrl+k"));
+    assert_eq!(loaded.keybind, Keybind::new("ctrl+k"));
     assert_eq!(loaded.max_entries, defaults.max_entries);
     assert_eq!(loaded.size_budget, defaults.size_budget);
     assert_eq!(loaded.age_window_days, 7);
@@ -90,7 +90,7 @@ fn wrong_type_and_empty_knobs_fall_back_per_knob() {
     fs::write(
         store.path(),
         r#"
-hotkey = ""
+keybind = ""
 max_entries = "many"
 size_budget_bytes = -1
 age_window_days = 0
@@ -105,7 +105,7 @@ window_height = 500
 
     let loaded = store.load();
     let defaults = Settings::default();
-    assert_eq!(loaded.hotkey, defaults.hotkey);
+    assert_eq!(loaded.keybind, defaults.keybind);
     assert_eq!(loaded.max_entries, defaults.max_entries);
     assert_eq!(loaded.size_budget, defaults.size_budget);
     assert_eq!(loaded.age_window_days, defaults.age_window_days);
@@ -117,11 +117,12 @@ window_height = 500
 }
 
 #[test]
-fn an_empty_or_whitespace_hotkey_in_the_file_falls_back_to_the_default() {
+fn an_empty_or_whitespace_keybind_in_the_file_falls_back_to_the_default() {
     for stored in ["", "  \t "] {
         let dir = tempdir().expect("temporary directory");
         let store = store_in(dir.path());
-        fs::write(store.path(), format!("hotkey = \"{stored}\"\n")).expect("write hotkey setting");
+        fs::write(store.path(), format!("keybind = \"{stored}\"\n"))
+            .expect("write keybind setting");
         assert_eq!(store.load(), Settings::default());
     }
 }
@@ -230,10 +231,10 @@ fn save_rejects_invalid_settings_and_leaves_the_file_untouched() {
     let invalid = [
         (
             Settings {
-                hotkey: Hotkey::new(""),
+                keybind: Keybind::new(""),
                 ..valid.clone()
             },
-            SettingsError::EmptyHotkey,
+            SettingsError::EmptyKeybind,
         ),
         (
             Settings {
@@ -289,54 +290,54 @@ fn save_rejects_invalid_settings_and_leaves_the_file_untouched() {
 
 #[test]
 fn registration_failure_shows_an_empty_required_field_retaining_the_saved_combo() {
-    let mut field = HotkeyField::new(Hotkey::new("alt+backquote"));
+    let mut field = KeybindField::new(Keybind::new("alt+backquote"));
     assert_eq!(field.displayed(), "alt+backquote");
     assert!(!field.is_required());
 
-    field.set_registration(HotkeyRegistration::Failed);
+    field.set_registration(KeybindRegistration::Failed);
     assert_eq!(field.displayed(), "");
     assert!(field.is_required());
-    assert_eq!(field.saved(), &Hotkey::new("alt+backquote"));
+    assert_eq!(field.saved(), &Keybind::new("alt+backquote"));
 
     assert!(field.rebind("").is_err());
     assert!(field.is_required());
-    assert_eq!(field.saved(), &Hotkey::new("alt+backquote"));
+    assert_eq!(field.saved(), &Keybind::new("alt+backquote"));
 
     field.rebind("ctrl+k").expect("non-empty rebind");
-    assert_eq!(field.saved(), &Hotkey::new("ctrl+k"));
+    assert_eq!(field.saved(), &Keybind::new("ctrl+k"));
     // The marker stays until the new combo actually registers.
     assert!(field.is_required());
     assert_eq!(field.displayed(), "");
 
-    field.set_registration(HotkeyRegistration::Registered);
+    field.set_registration(KeybindRegistration::Registered);
     assert_eq!(field.displayed(), "ctrl+k");
     assert!(!field.is_required());
 }
 
 #[test]
 fn a_saved_combo_rejected_on_launch_starts_in_the_failed_state() {
-    let field = HotkeyField::failed(Hotkey::new("ctrl+k"));
-    assert_eq!(field.saved(), &Hotkey::new("ctrl+k"));
+    let field = KeybindField::failed(Keybind::new("ctrl+k"));
+    assert_eq!(field.saved(), &Keybind::new("ctrl+k"));
     assert_eq!(field.displayed(), "");
     assert!(field.is_required());
 }
 
 #[test]
-fn whitespace_only_hotkey_cannot_be_saved_or_bound() {
+fn whitespace_only_keybind_cannot_be_saved_or_bound() {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());
     let mut settings = customized();
-    settings.hotkey = Hotkey::new(" \t ");
-    assert_eq!(settings.validate(), Err(SettingsError::EmptyHotkey));
+    settings.keybind = Keybind::new(" \t ");
+    assert_eq!(settings.validate(), Err(SettingsError::EmptyKeybind));
     assert!(matches!(
         store.save(&settings),
-        Err(SettingsStoreError::Invalid(SettingsError::EmptyHotkey))
+        Err(SettingsStoreError::Invalid(SettingsError::EmptyKeybind))
     ));
     assert!(!store.path().exists());
 
-    let mut field = HotkeyField::new(Hotkey::new("ctrl+k"));
-    assert_eq!(field.rebind("   "), Err(SettingsError::EmptyHotkey));
-    assert_eq!(field.saved(), &Hotkey::new("ctrl+k"));
+    let mut field = KeybindField::new(Keybind::new("ctrl+k"));
+    assert_eq!(field.rebind("   "), Err(SettingsError::EmptyKeybind));
+    assert_eq!(field.saved(), &Keybind::new("ctrl+k"));
 }
 
 #[test]
