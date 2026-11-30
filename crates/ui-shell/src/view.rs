@@ -166,24 +166,45 @@ pub(crate) fn left_pane(
                     for (rank, result) in filter.results().iter().enumerate() {
                         let entry = &history.entries()[result.entry_index()];
                         let label = left_label(ui, result, entry, now, metadata);
-                        let response = ui
-                            .allocate_ui_with_layout(
-                                Vec2::new(ui.available_width(), row_height),
-                                egui::Layout::centered_and_justified(egui::Direction::TopDown)
-                                    .with_cross_align(Align::LEFT),
-                                |ui| {
-                                    ui.add(
-                                        egui::Label::new(label)
-                                            .truncate()
-                                            .sense(Sense::click())
-                                            .halign(Align::LEFT)
-                                            .show_tooltip_when_elided(false),
-                                    )
-                                },
-                            )
-                            .inner;
+                        let row_rect = Rect::from_min_size(
+                            ui.cursor().min,
+                            Vec2::new(ui.available_width(), row_height),
+                        );
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin::symmetric(PANE_INSET as i8, 0))
+                            .show(ui, |ui| {
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(ui.available_width(), row_height),
+                                    egui::Layout::centered_and_justified(egui::Direction::TopDown)
+                                        .with_cross_align(Align::LEFT),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(label)
+                                                .truncate()
+                                                .sense(Sense::click())
+                                                .halign(Align::LEFT)
+                                                .show_tooltip_when_elided(false),
+                                        );
+                                    },
+                                );
+                            });
+                        // Registered after the frame so the full-width row, not the
+                        // inset label, stays the click target.
+                        let response = ui.interact(
+                            row_rect,
+                            ui.scope_id().with(("left_row", rank)),
+                            Sense::click(),
+                        );
                         if filter.highlight() == Some(rank) {
                             ui.painter().rect_filled(response.rect, 3.0, accent_fill());
+                            ui.painter().rect_filled(
+                                Rect::from_min_size(
+                                    response.rect.min,
+                                    Vec2::new(3.0, response.rect.height()),
+                                ),
+                                3.0,
+                                ACCENT,
+                            );
                         }
                         if response.double_clicked() {
                             events.push(PaneEvent::EntryDoubleClicked(rank));
