@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use rappel_core::MatchRange;
+use rappel_core::{MatchRange, WhiteSpaceHints};
 
 /// A compact, human-readable age for a core `RecencyTime` difference.
 pub(crate) fn age(elapsed: Duration) -> String {
@@ -46,13 +46,239 @@ pub(crate) fn bold_segments(text: &str, ranges: &[MatchRange]) -> Vec<(String, b
     segments
 }
 
+/// One piece of the displayed text and the styling the panes must apply.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct DisplaySegment {
+    pub text: String,
+    pub bold: bool,
+    pub hint: bool,
+}
+
+/// Every source character maps to exactly one displayed character. Holding
+/// both byte offsets lets matches be remapped without refiltering the text.
+struct DisplayMap {
+    source_offsets: Vec<usize>,
+    display_offsets: Vec<usize>,
+    display_chars: Vec<char>,
+    hinted: Vec<bool>,
+}
+
+impl DisplayMap {
+    fn display_offset(&self, source_offset: usize) -> usize {
+        let ordinal = self
+            .source_offsets
+            .binary_search(&source_offset)
+            .expect("match ranges lie on character boundaries");
+        self.display_offsets[ordinal]
+    }
+
+    fn ranges(&self, ranges: &[MatchRange]) -> Vec<MatchRange> {
+        ranges
+            .iter()
+            .map(|range| MatchRange {
+                start: self.display_offset(range.start),
+                end: self.display_offset(range.end),
+            })
+            .collect()
+    }
+}
+
+fn is_hintable(ch: char) -> bool {
+    ch.is_whitespace() && ch != '\r' && ch != '\n'
+}
+
+fn is_line_break(ch: char) -> bool {
+    ch == '\r' || ch == '\n'
+}
+
+/// The hinted characters, indexed like the source text's characters.
+fn hinted_chars(text: &str, hints: WhiteSpaceHints) -> Vec<bool> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut hinted = vec![false; chars.len()];
+
+    if hints == WhiteSpaceHints::all() {
+        mark_hintable(&chars, &mut hinted);
+        return hinted;
+    }
+    if hints.contains(WhiteSpaceHints::white_space_only()) && text.chars().all(char::is_whitespace)
+    {
+        mark_hintable(&chars, &mut hinted);
+    }
+    if hints.contains(WhiteSpaceHints::leading_white_space()) {
+        mark_line_starts(&chars, &mut hinted);
+    }
+    if hints.contains(WhiteSpaceHints::trailing_white_space()) {
+        mark_line_ends(&chars, &mut hinted);
+    }
+    if hints.contains(WhiteSpaceHints::consecutive_white_space()) {
+        mark_consecutive_runs(&chars, &mut hinted);
+    }
+    hinted
+}
+
+fn mark_hintable(chars: &[char], hinted: &mut [bool]) {
+    for (i, &ch) in chars.iter().enumerate() {
+        hinted[i] = is_hintable(ch);
+    }
+}
+
+fn mark_line_starts(chars: &[char], hinted: &mut [bool]) {
+    let mut at_start = true;
+    for (i, &ch) in chars.iter().enumerate() {
+        if is_line_break(ch) {
+            at_start = true;
+        } else if at_start && is_hintable(ch) {
+            hinted[i] = true;
+        } else if !is_hintable(ch) {
+            at_start = false;
+        }
+    }
+}
+
+fn mark_line_ends(chars: &[char], hinted: &mut [bool]) {
+    let mut at_end = true;
+    for (i, &ch) in chars.iter().enumerate().rev() {
+        if is_line_break(ch) {
+            at_end = true;
+        } else if at_end && is_hintable(ch) {
+            hinted[i] = true;
+        } else if !is_hintable(ch) {
+            at_end = false;
+        }
+    }
+}
+
+fn mark_consecutive_runs(chars: &[char], hinted: &mut [bool]) {
+    let mut run_start = None;
+    for (i, &ch) in chars.iter().enumerate() {
+        if is_hintable(ch) {
+            if run_start.is_none() {
+                run_start = Some(i);
+            }
+        } else if let Some(start) = run_start.take()
+            && i - start >= 2
+        {
+            for flag in &mut hinted[start..i] {
+                *flag = true;
+            }
+        }
+    }
+    if let Some(start) = run_start
+        && chars.len() - start >= 2
+    {
+        for flag in &mut hinted[start..] {
+            *flag = true;
+        }
+    }
+}
+
+fn display_map(text: &str, hints: WhiteSpaceHints) -> DisplayMap {
+    let source: Vec<(usize, char)> = text.char_indices().collect();
+    let hinted = hinted_chars(text, hints);
+    let mut display = String::with_capacity(text.len());
+    let mut display_offsets = Vec::with_capacity(source.len() + 1);
+    for (i, &(_, ch)) in source.iter().enumerate() {
+        display_offsets.push(display.len());
+        display.push(if hinted[i] { '-' } else { ch });
+    }
+    display_offsets.push(display.len());
+    DisplayMap {
+        source_offsets: source
+            .into_iter()
+            .map(|(start, _)| start)
+            .chain(std::iter::once(text.len()))
+            .collect(),
+        display_offsets,
+        display_chars: display.chars().collect(),
+        hinted,
+    }
+}
+
+/// Core match ranges rewritten to byte offsets in the hinted display text.
+#[cfg(test)]
+fn display_ranges(text: &str, ranges: &[MatchRange], hints: WhiteSpaceHints) -> Vec<MatchRange> {
+    display_map(text, hints).ranges(ranges)
+}
+
+/// Splits the hinted display text into plain/bold and hint/plain segments.
+pub(crate) fn display_segments(
+    text: &str,
+    ranges: &[MatchRange],
+    hints: WhiteSpaceHints,
+) -> Vec<DisplaySegment> {
+    if hints == WhiteSpaceHints::none() {
+        return bold_segments(text, ranges)
+            .into_iter()
+            .map(|(text, bold)| DisplaySegment {
+                text,
+                bold,
+                hint: false,
+            })
+            .collect();
+    }
+
+    let map = display_map(text, hints);
+    let ranges = map.ranges(ranges);
+    let mut segments: Vec<DisplaySegment> = Vec::new();
+    for (i, &ch) in map.display_chars.iter().enumerate() {
+        let offset = map.display_offsets[i];
+        let bold = ranges
+            .iter()
+            .any(|range| range.start <= offset && offset < range.end);
+        let hint = map.hinted[i];
+        if let Some(last) = segments.last_mut()
+            && last.bold == bold
+            && last.hint == hint
+        {
+            last.text.push(ch);
+        } else {
+            segments.push(DisplaySegment {
+                text: ch.to_string(),
+                bold,
+                hint,
+            });
+        }
+    }
+    if segments.is_empty() {
+        segments.push(DisplaySegment {
+            text: String::new(),
+            bold: false,
+            hint: false,
+        });
+    }
+    segments
+}
+
+/// One source newline becomes exactly one display space, keeping positions.
+pub(crate) fn single_line(text: &str) -> String {
+    text.replace(['\r', '\n'], " ")
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
-    use rappel_core::MatchRange;
+    use rappel_core::{MatchRange, WhiteSpaceHints};
 
-    use super::{age, bold_segments, char_count};
+    use super::{age, bold_segments, char_count, display_ranges, display_segments, single_line};
+
+    fn shown(text: &str, hints: WhiteSpaceHints) -> String {
+        display_segments(text, &[], hints)
+            .into_iter()
+            .map(|segment| segment.text)
+            .collect()
+    }
+
+    fn styled(
+        text: &str,
+        ranges: &[MatchRange],
+        hints: WhiteSpaceHints,
+    ) -> Vec<(String, bool, bool)> {
+        display_segments(text, ranges, hints)
+            .into_iter()
+            .map(|segment| (segment.text, segment.bold, segment.hint))
+            .collect()
+    }
 
     #[test]
     fn age_uses_the_largest_whole_unit() {
@@ -145,5 +371,167 @@ mod tests {
             bold_segments("ab\ncd", &positions),
             vec![("ab\n".into(), false), ("cd".into(), true),]
         );
+    }
+
+    #[test]
+    fn all_hints_every_hintable_character_except_line_breaks() {
+        assert_eq!(shown(" a\tb ", WhiteSpaceHints::all()), "-a-b-");
+        assert_eq!(shown("a\n\tb", WhiteSpaceHints::all()), "a\n-b");
+    }
+
+    #[test]
+    fn none_leaves_the_source_text_untouched() {
+        assert_eq!(
+            styled("a  b", &[], WhiteSpaceHints::none()),
+            vec![("a  b".into(), false, false)]
+        );
+    }
+
+    #[test]
+    fn white_space_only_hints_only_a_fully_whitespace_entry() {
+        let hints = WhiteSpaceHints::white_space_only();
+        assert_eq!(shown("   ", hints), "---");
+        assert_eq!(shown(" \t ", hints), "---");
+        assert_eq!(shown("a  ", hints), "a  ");
+        assert_eq!(shown("\n\n", hints), "\n\n");
+        assert_eq!(shown(" \n ", hints), "-\n-");
+    }
+
+    #[test]
+    fn leading_hints_each_lines_initial_run() {
+        let hints = WhiteSpaceHints::leading_white_space();
+        assert_eq!(shown("  a \n\tb\tc", hints), "--a \n-b\tc");
+        assert_eq!(shown("a  ", hints), "a  ");
+        assert_eq!(shown("   \n ", hints), "---\n-");
+    }
+
+    #[test]
+    fn trailing_hints_each_lines_final_run_before_its_terminator() {
+        let hints = WhiteSpaceHints::trailing_white_space();
+        assert_eq!(shown("  a  \n\tb\t", hints), "  a--\n\tb-");
+        assert_eq!(shown("  a", hints), "  a");
+        assert_eq!(shown("   \r\n", hints), "---\r\n");
+    }
+
+    #[test]
+    fn consecutive_hints_only_runs_of_two_or_more() {
+        let hints = WhiteSpaceHints::consecutive_white_space();
+        assert_eq!(shown("a b  c\t\td", hints), "a b--c--d");
+        assert_eq!(shown("a \n b", hints), "a \n b");
+        assert_eq!(shown("a   \n  b", hints), "a---\n--b");
+    }
+
+    #[test]
+    fn a_union_hints_each_character_once() {
+        let leading = WhiteSpaceHints::leading_white_space();
+        let trailing = WhiteSpaceHints::trailing_white_space();
+        let consecutive = WhiteSpaceHints::consecutive_white_space();
+        assert_eq!(shown("  a  ", leading.union(trailing)), "--a--");
+        assert_eq!(shown("  a  ", leading.union(consecutive)), "--a--");
+        assert_eq!(shown(" a ", WhiteSpaceHints::all().union(leading)), "-a-");
+    }
+
+    #[test]
+    fn newlines_are_never_hinted_and_bound_runs() {
+        let all = WhiteSpaceHints::all();
+        assert_eq!(shown("a\n \nb", all), "a\n-\nb");
+        assert_eq!(shown("\r\n \r\n", all), "\r\n-\r\n");
+        let segments = display_segments("a\n \nb", &[], all);
+        assert!(
+            segments
+                .iter()
+                .all(|segment| !segment.hint || !segment.text.contains('\n'))
+        );
+    }
+
+    #[test]
+    fn a_matched_hinted_character_is_a_bold_hint() {
+        let ranges = [MatchRange { start: 1, end: 2 }];
+        assert_eq!(
+            styled("a b", &ranges, WhiteSpaceHints::all()),
+            vec![
+                ("a".into(), false, false),
+                ("-".into(), true, true),
+                ("b".into(), false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_literal_hyphen_is_not_a_hint() {
+        let all = WhiteSpaceHints::all();
+        assert_eq!(styled("-", &[], all), vec![("-".into(), false, false)]);
+        let ranges = [MatchRange { start: 1, end: 2 }];
+        assert_eq!(
+            styled("a-b", &ranges, all),
+            vec![
+                ("a".into(), false, false),
+                ("-".into(), true, false),
+                ("b".into(), false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn display_ranges_are_remapped_through_multibyte_hints() {
+        let text = "a\u{a0}b";
+        let ranges = [
+            MatchRange { start: 1, end: 3 },
+            MatchRange { start: 3, end: 4 },
+        ];
+        assert_eq!(
+            display_ranges(text, &ranges, WhiteSpaceHints::all()),
+            vec![
+                MatchRange { start: 1, end: 2 },
+                MatchRange { start: 2, end: 3 },
+            ]
+        );
+        let spanning = [MatchRange { start: 1, end: 4 }];
+        assert_eq!(
+            display_ranges("a\u{a0}\nb", &spanning, WhiteSpaceHints::all()),
+            vec![MatchRange { start: 1, end: 3 }]
+        );
+    }
+
+    #[test]
+    fn a_matched_newline_stays_a_break_while_its_spaces_are_bold() {
+        let text = "a\n \nb";
+        let ranges = [MatchRange { start: 1, end: 4 }];
+        assert_eq!(
+            styled(text, &ranges, WhiteSpaceHints::all()),
+            vec![
+                ("a".into(), false, false),
+                ("\n".into(), true, false),
+                ("-".into(), true, true),
+                ("\n".into(), true, false),
+                ("b".into(), false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn newline_to_space_substitution_preserves_display_positions() {
+        let text = "a\u{a0}\nb";
+        let ranges = [MatchRange { start: 4, end: 5 }];
+        assert_eq!(
+            display_ranges(text, &ranges, WhiteSpaceHints::all()),
+            vec![MatchRange { start: 3, end: 4 }]
+        );
+        let shown: String = display_segments(text, &ranges, WhiteSpaceHints::all())
+            .into_iter()
+            .map(|segment| segment.text)
+            .collect();
+        let left = single_line(&shown);
+        assert_eq!(left.chars().count(), text.chars().count());
+        assert_eq!(&left[3..4], "b");
+        assert_eq!(
+            display_ranges(
+                text,
+                &[MatchRange { start: 3, end: 4 }],
+                WhiteSpaceHints::all()
+            ),
+            vec![MatchRange { start: 2, end: 3 }]
+        );
+        assert_eq!(&left[2..3], " ");
     }
 }

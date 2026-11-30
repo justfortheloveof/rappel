@@ -6,9 +6,10 @@ use eframe::egui::{
 };
 use rappel_core::{
     Entry, Filter, FilterMode, FilterResult, History, LeftPaneMetadata, RecencyTime,
+    WhiteSpaceHints,
 };
 
-use crate::format::{age, bold_segments, char_count};
+use crate::format::{DisplaySegment, age, char_count, display_segments, single_line};
 use crate::layout::PaneLayout;
 use crate::{
     ACCENT, BOLD_FONT_NAME, DragState, FILTER_ROW_HEIGHT, GEAR_FONT_SIZE, GEAR_GLYPH, GEAR_SIZE,
@@ -129,6 +130,7 @@ fn gear(ui: &mut egui::Ui, id: Id, center_y: f32) -> bool {
 /// Presentation inputs that change how the left pane is drawn this frame.
 pub(crate) struct LeftPaneView {
     pub metadata: LeftPaneMetadata,
+    pub white_space_hints: WhiteSpaceHints,
     pub scroll_to_highlight: bool,
 }
 
@@ -141,6 +143,7 @@ pub(crate) fn left_pane(
 ) -> Vec<PaneEvent> {
     let LeftPaneView {
         metadata,
+        white_space_hints,
         scroll_to_highlight,
     } = view;
     let mut events = Vec::new();
@@ -165,7 +168,8 @@ pub(crate) fn left_pane(
                     }
                     for (rank, result) in filter.results().iter().enumerate() {
                         let entry = &history.entries()[result.entry_index()];
-                        let (content, details) = left_row_parts(ui, result, entry, now, metadata);
+                        let (content, details) =
+                            left_row_parts(ui, result, entry, now, metadata, white_space_hints);
                         let row_origin = ui.cursor().min;
                         let row_width = ui.available_width();
                         let allocated_height = egui::Frame::new()
@@ -240,11 +244,17 @@ fn left_row_parts(
     entry: &Entry,
     now: RecencyTime,
     metadata: LeftPaneMetadata,
+    hints: WhiteSpaceHints,
 ) -> (WidgetText, Option<String>) {
-    let mut job = LayoutJob::default();
-    for (text, bold) in bold_segments(result.text(), result.ranges()) {
-        append_text(&mut job, single_line(&text), bold, ui.style());
-    }
+    // Hints precede single_line so the spaces substituted for newlines stay plain.
+    let segments: Vec<DisplaySegment> = display_segments(result.text(), result.ranges(), hints)
+        .into_iter()
+        .map(|segment| DisplaySegment {
+            text: single_line(&segment.text),
+            ..segment
+        })
+        .collect();
+    let job = content_job(&segments, ui, ui.visuals().text_color());
     let details = metadata_details(metadata, entry, now);
     (
         WidgetText::LayoutJob(job.into()),
@@ -283,6 +293,7 @@ pub(crate) fn right_pane(
     filter: &Filter,
     history: &History,
     now: RecencyTime,
+    hints: WhiteSpaceHints,
     scroll_to_top: bool,
 ) {
     let highlighted = filter.highlighted();
@@ -314,22 +325,16 @@ pub(crate) fn right_pane(
                     ui.label(EMPTY_RIGHT);
                     return;
                 };
-                let text = rich_text(ui, &result);
+                let text = rich_text(ui, &result, hints);
                 ui.add(egui::Label::new(text).wrap());
             });
         });
 }
 
-fn rich_text(ui: &egui::Ui, result: &FilterResult<'_>) -> WidgetText {
-    let mut job = LayoutJob::default();
-    for (segment, bold) in bold_segments(result.text(), result.ranges()) {
-        append_text(&mut job, segment, bold, ui.style());
-    }
+fn rich_text(ui: &egui::Ui, result: &FilterResult<'_>, hints: WhiteSpaceHints) -> WidgetText {
+    let segments = display_segments(result.text(), result.ranges(), hints);
     let color = ui.visuals().widgets.inactive.fg_stroke.color;
-    for section in &mut job.sections {
-        section.format.color = color;
-    }
-    WidgetText::LayoutJob(job.into())
+    WidgetText::LayoutJob(content_job(&segments, ui, color).into())
 }
 
 /// Entry metadata is quieter than the content it accompanies. Keeping this
@@ -340,25 +345,32 @@ fn entry_metadata(text: String, ui: &egui::Ui) -> RichText {
         .color(ui.visuals().weak_text_color())
 }
 
-fn append_text(job: &mut LayoutJob, text: String, bold: bool, style: &egui::Style) {
-    let rich = if bold {
+/// Shared content styling: hints are subtle, plain text keeps the pane's
+/// foreground, and bold keeps the bundled face at Body size.
+fn content_job(segments: &[DisplaySegment], ui: &egui::Ui, foreground: Color32) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let hint_color = ui.visuals().weak_text_color();
+    for segment in segments {
+        let color = if segment.hint { hint_color } else { foreground };
+        append_text(&mut job, &segment.text, segment.bold, color, ui.style());
+    }
+    job
+}
+
+fn append_text(job: &mut LayoutJob, text: &str, bold: bool, color: Color32, style: &egui::Style) {
+    let mut rich = RichText::new(text.to_owned()).color(color);
+    if bold {
         let bold_id = FontId::new(
             TextStyle::Body.resolve(style).size,
             FontFamily::Name(BOLD_FONT_NAME.into()),
         );
-        RichText::new(text).font(bold_id)
-    } else {
-        RichText::new(text)
-    };
+        rich = rich.font(bold_id);
+    }
     rich.append_to(job, style, FontSelection::Default, Align::TOP);
 }
 
 fn elapsed(now: RecencyTime, entry: &Entry) -> std::time::Duration {
     now.get().saturating_sub(entry.recency().get())
-}
-
-fn single_line(text: &str) -> String {
-    text.replace(['\r', '\n'], " ")
 }
 
 pub(crate) fn metadata_label(metadata: LeftPaneMetadata) -> &'static str {

@@ -821,6 +821,7 @@ impl eframe::App for UiShell {
                                     now,
                                     LeftPaneView {
                                         metadata: self.settings.left_pane_metadata,
+                                        white_space_hints: self.settings.white_space_hints,
                                         scroll_to_highlight: self.scroll_left,
                                     },
                                 ));
@@ -832,6 +833,7 @@ impl eframe::App for UiShell {
                                         &self.filter,
                                         &self.history,
                                         now,
+                                        self.settings.white_space_hints,
                                         self.scroll_right_top,
                                     );
                                 });
