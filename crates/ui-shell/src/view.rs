@@ -8,7 +8,7 @@ use rappel_core::{
     Entry, FilterMode, Focus, LeftPaneMetadata, Picker, PickerResult, RecencyTime, WhiteSpaceHints,
 };
 
-use crate::format::{DisplaySegment, age, char_count, display_segments, single_line};
+use crate::format::{DisplaySegment, age, display_segments, single_line};
 use crate::layout::PaneLayout;
 use crate::{
     ACCENT, BOLD_FONT_NAME, DragState, FILTER_ROW_HEIGHT, GEAR_FONT_SIZE, GEAR_GLYPH, GEAR_SIZE,
@@ -254,23 +254,27 @@ fn left_row_parts(
         })
         .collect();
     let job = content_job(&segments, ui, ui.visuals().text_color());
-    let details = metadata_details(metadata, result.entry(), now);
+    let details = metadata_details(metadata, result, now);
     (
         WidgetText::LayoutJob(job.into()),
         (!details.is_empty()).then_some(details),
     )
 }
 
-fn metadata_details(metadata: LeftPaneMetadata, entry: &Entry, now: RecencyTime) -> String {
+fn metadata_details(
+    metadata: LeftPaneMetadata,
+    result: &PickerResult<'_>,
+    now: RecencyTime,
+) -> String {
     let mut details = Vec::new();
     if matches!(metadata, LeftPaneMetadata::Age | LeftPaneMetadata::Both) {
-        details.push(age_text(entry, now));
+        details.push(age_text(result.entry(), now));
     }
     if matches!(
         metadata,
         LeftPaneMetadata::CharCount | LeftPaneMetadata::Both
     ) {
-        details.push(count_text(entry));
+        details.push(count_text(result));
     }
     details.join(" · ")
 }
@@ -279,12 +283,12 @@ fn age_text(entry: &Entry, now: RecencyTime) -> String {
     age(elapsed(now, entry))
 }
 
-fn count_text(entry: &Entry) -> String {
-    format!("{} chars", char_count(entry.text()))
+fn count_text(result: &PickerResult<'_>) -> String {
+    format!("{} chars", result.char_count())
 }
 
-fn age_and_count(entry: &Entry, now: RecencyTime) -> String {
-    format!("{} · {}", age_text(entry, now), count_text(entry))
+fn age_and_count(result: &PickerResult<'_>, now: RecencyTime) -> String {
+    format!("{} · {}", age_text(result.entry(), now), count_text(result))
 }
 
 pub(crate) fn right_pane(
@@ -307,7 +311,7 @@ pub(crate) fn right_pane(
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_space(PANE_INSET);
             if let Some(result) = highlighted {
-                ui.label(entry_metadata(age_and_count(result.entry(), now), ui));
+                ui.label(entry_metadata(age_and_count(&result, now), ui));
             }
             ui.add_space(PANE_INSET);
             let mut area = egui::ScrollArea::vertical()

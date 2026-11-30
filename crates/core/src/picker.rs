@@ -42,6 +42,11 @@ impl<'a> PickerResult<'a> {
         self.text
     }
 
+    /// Codepoints in `text`, so a CRLF counts as one character.
+    pub fn char_count(&self) -> usize {
+        self.text.chars().count()
+    }
+
     /// The Matches to render in bold; empty when nothing was matched.
     pub const fn ranges(&self) -> &'a [MatchRange] {
         self.ranges

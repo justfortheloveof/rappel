@@ -18,11 +18,6 @@ pub(crate) fn age(elapsed: Duration) -> String {
     }
 }
 
-/// Characters, not UTF-8 bytes: the unit shown in the pane headers.
-pub(crate) fn char_count(text: &str) -> usize {
-    text.chars().count()
-}
-
 /// Splits `text` into consecutive plain/bold segments for inline rendering.
 ///
 /// Ranges come from the core: sorted, non-overlapping byte offsets into this
@@ -260,7 +255,7 @@ mod tests {
 
     use rappel_core::{MatchRange, WhiteSpaceHints};
 
-    use super::{age, bold_segments, char_count, display_ranges, display_segments, single_line};
+    use super::{age, bold_segments, display_ranges, display_segments, single_line};
 
     fn shown(text: &str, hints: WhiteSpaceHints) -> String {
         display_segments(text, &[], hints)
@@ -288,13 +283,6 @@ mod tests {
         assert_eq!(age(Duration::from_secs(3600)), "1h ago");
         assert_eq!(age(Duration::from_secs(86_399)), "23h ago");
         assert_eq!(age(Duration::from_secs(86_400)), "1d ago");
-    }
-
-    #[test]
-    fn char_count_counts_codepoints() {
-        assert_eq!(char_count(""), 0);
-        assert_eq!(char_count("abc"), 3);
-        assert_eq!(char_count("a\u{0301}😀"), 3);
     }
 
     #[test]

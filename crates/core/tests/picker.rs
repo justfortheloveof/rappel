@@ -75,6 +75,10 @@ fn highlighted_text(picker: &Picker) -> Option<&str> {
     picker.highlighted().map(|result| result.text())
 }
 
+fn char_counts(picker: &Picker) -> Vec<usize> {
+    picker.results().map(|result| result.char_count()).collect()
+}
+
 #[test]
 fn capture_builds_a_history_ordered_newest_first() {
     let mut picker = Picker::new(&Settings::default());
@@ -114,6 +118,21 @@ fn entry_byte_len_counts_utf8_bytes_of_text_only() {
     let mut picker = Picker::new(&Settings::default());
     picker.capture(Capture::new("é😀", at(1)));
     assert_eq!(entries(&picker)[0].byte_len(), 6);
+}
+
+#[test]
+fn char_count_counts_codepoints_of_the_rendered_text() {
+    for text in ["abc", "a\u{0301}😀", "a\r\nb", "a\rb"] {
+        assert_eq!(char_counts(&picker_with(&[text])), [3], "{text:?}");
+    }
+}
+
+#[test]
+fn line_ending_equivalent_entries_show_the_same_count() {
+    let picker = picker_with(&["a\nb", "x", "a\r\nb"]);
+
+    assert_eq!(texts(&picker), ["a\r\nb", "x", "a\nb"]);
+    assert_eq!(char_counts(&picker), [3, 1, 3]);
 }
 
 #[test]
