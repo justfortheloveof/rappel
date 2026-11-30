@@ -165,29 +165,40 @@ pub(crate) fn left_pane(
                     }
                     for (rank, result) in filter.results().iter().enumerate() {
                         let entry = &history.entries()[result.entry_index()];
-                        let label = left_label(ui, result, entry, now, metadata);
-                        let row_rect = Rect::from_min_size(
-                            ui.cursor().min,
-                            Vec2::new(ui.available_width(), row_height),
-                        );
-                        egui::Frame::new()
+                        let (content, details) = left_row_parts(ui, result, entry, now, metadata);
+                        let row_origin = ui.cursor().min;
+                        let row_width = ui.available_width();
+                        let allocated_height = egui::Frame::new()
                             .inner_margin(egui::Margin::symmetric(PANE_INSET as i8, 0))
                             .show(ui, |ui| {
-                                ui.allocate_ui_with_layout(
+                                let row_area = ui.allocate_ui_with_layout(
                                     Vec2::new(ui.available_width(), row_height),
                                     egui::Layout::centered_and_justified(egui::Direction::TopDown)
                                         .with_cross_align(Align::LEFT),
                                     |ui| {
+                                        ui.spacing_mut().item_spacing.y = 0.0;
                                         ui.add(
-                                            egui::Label::new(label)
+                                            egui::Label::new(content)
                                                 .truncate()
                                                 .sense(Sense::click())
                                                 .halign(Align::LEFT)
                                                 .show_tooltip_when_elided(false),
                                         );
+                                        if let Some(details) = details {
+                                            ui.add(
+                                                egui::Label::new(entry_metadata(details, ui))
+                                                    .halign(Align::LEFT),
+                                            );
+                                        }
                                     },
                                 );
-                            });
+                                row_area.response.rect.height()
+                            })
+                            .inner;
+                        let row_rect = Rect::from_min_size(
+                            row_origin,
+                            Vec2::new(row_width, allocated_height.max(row_height)),
+                        );
                         // Registered after the frame so the full-width row, not the
                         // inset label, stays the click target.
                         let response = ui.interact(
@@ -221,27 +232,24 @@ pub(crate) fn left_pane(
     events
 }
 
-fn left_label(
+/// Builds the two display lines separately so the second can be omitted when
+/// there is no metadata.
+fn left_row_parts(
     ui: &egui::Ui,
     result: &FilterResult<'_>,
     entry: &Entry,
     now: RecencyTime,
     metadata: LeftPaneMetadata,
-) -> WidgetText {
+) -> (WidgetText, Option<String>) {
     let mut job = LayoutJob::default();
-    let details = metadata_details(metadata, entry, now);
-    if !details.is_empty() {
-        entry_metadata(format!("[{details}] "), ui).append_to(
-            &mut job,
-            ui.style(),
-            FontSelection::Default,
-            Align::TOP,
-        );
-    }
     for (text, bold) in bold_segments(result.text(), result.ranges()) {
         append_text(&mut job, single_line(&text), bold, ui.style());
     }
-    WidgetText::LayoutJob(job.into())
+    let details = metadata_details(metadata, entry, now);
+    (
+        WidgetText::LayoutJob(job.into()),
+        (!details.is_empty()).then_some(details),
+    )
 }
 
 fn metadata_details(metadata: LeftPaneMetadata, entry: &Entry, now: RecencyTime) -> String {
@@ -324,8 +332,8 @@ fn rich_text(ui: &egui::Ui, result: &FilterResult<'_>) -> WidgetText {
     WidgetText::LayoutJob(job.into())
 }
 
-/// Entry metadata is quieter than the content it prefixes. Keeping this style
-/// in one place leaves every content section at Body 13 px.
+/// Entry metadata is quieter than the content it accompanies. Keeping this
+/// style in one place leaves every content section at Body 13 px.
 fn entry_metadata(text: String, ui: &egui::Ui) -> RichText {
     RichText::new(text)
         .size(11.0)
