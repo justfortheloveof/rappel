@@ -175,7 +175,8 @@ pub(crate) fn left_pane(
                                         egui::Label::new(label)
                                             .truncate()
                                             .sense(Sense::click())
-                                            .halign(Align::LEFT),
+                                            .halign(Align::LEFT)
+                                            .show_tooltip_when_elided(false),
                                     )
                                 },
                             )
