@@ -202,6 +202,13 @@ impl Default for WhiteSpaceHints {
     }
 }
 
+/// A window's inner size in whole pixels.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WindowSize {
+    pub width: u32,
+    pub height: u32,
+}
+
 /// The complete set of user knobs, independent of any storage format.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Settings {

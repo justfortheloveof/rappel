@@ -24,6 +24,6 @@ pub use settings::{
     FilterMode, Keybind, KeybindField, KeybindRegistration, LeftPaneMetadata,
     MAX_LEFT_PANE_PERCENT, MIN_AGE_WINDOW_DAYS, MIN_LEFT_PANE_PERCENT, MIN_MAX_ENTRIES,
     MIN_SIZE_BUDGET_BYTES, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, Settings, SettingsError,
-    SizeBudget, WhiteSpaceHints,
+    SizeBudget, WhiteSpaceHints, WindowSize,
 };
 pub use settings_store::{SettingsStore, SettingsStoreError};

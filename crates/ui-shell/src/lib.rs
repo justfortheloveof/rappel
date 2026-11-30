@@ -9,6 +9,7 @@ mod layout;
 mod settings_form;
 mod settings_view;
 mod view;
+mod window_size;
 
 use std::time::Instant;
 
@@ -16,14 +17,15 @@ use eframe::egui;
 use egui_extras::{Size, StripBuilder};
 use rappel_core::{
     AppAction, Capture, ClipboardWrite, EntryId, FilterMode, Focus, KeyCommand, Keybind,
-    KeybindField, KeybindRegistration, Keyboard, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, Picker,
-    RecencyTime, Settings, SettingsStore,
+    KeybindField, KeybindRegistration, Keyboard, Picker, RecencyTime, Settings, SettingsStore,
+    WindowSize,
 };
 
 use crate::layout::MIN_PANE_WIDTH;
 use crate::settings_form::{NumberField, SettingsForm};
 use crate::settings_view::{CaptureOutcome, SettingsEvent, SettingsView, take_capture_key};
 use crate::view::{LeftPaneView, PANE_INSET, PaneEvent, PaneGesture};
+use crate::window_size::WindowSizeWatch;
 
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x78, 0x50, 0xef);
 // Chips are the match green composited over the panel at a low alpha.
@@ -107,27 +109,6 @@ enum Screen {
     Settings,
 }
 
-/// A viewport resize requested from settings, held until the native size catches up.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct PendingWindowSize {
-    width: u32,
-    height: u32,
-    frames_left: u8,
-}
-
-impl PendingWindowSize {
-    /// Frames to wait for the viewport command before giving up.
-    const WAIT_FRAMES: u8 = 60;
-
-    fn new(width: u32, height: u32) -> Self {
-        Self {
-            width,
-            height,
-            frames_left: Self::WAIT_FRAMES,
-        }
-    }
-}
-
 /// Which grip is being dragged, so it can stay visually active.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum DragState {
@@ -156,9 +137,7 @@ pub struct UiShell {
     filter_id: egui::Id,
     gear_id: egui::Id,
     applied_focus: Option<Focus>,
-    window_size_baseline: Option<(u32, u32)>,
-    pending_window_size: Option<PendingWindowSize>,
-    frames_seen: u8,
+    window_size_watch: WindowSizeWatch,
     pending_write: Option<PendingWrite>,
     right_collapsed: bool,
     drag: DragState,
@@ -198,9 +177,7 @@ impl UiShell {
             filter_id: egui::Id::unique("rappel_filter"),
             gear_id: egui::Id::unique("rappel_gear"),
             applied_focus: None,
-            window_size_baseline: None,
-            pending_window_size: None,
-            frames_seen: 0,
+            window_size_watch: WindowSizeWatch::default(),
             pending_write: None,
             right_collapsed: false,
             drag: DragState::None,
@@ -437,13 +414,14 @@ impl UiShell {
     }
 
     fn apply_window_size(&mut self, ctx: &egui::Context) {
-        let width = self.settings.window_width;
-        let height = self.settings.window_height;
-        self.window_size_baseline = Some((width, height));
-        self.pending_window_size = Some(PendingWindowSize::new(width, height));
+        let size = WindowSize {
+            width: self.settings.window_width,
+            height: self.settings.window_height,
+        };
+        self.window_size_watch.expect(size);
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-            width as f32,
-            height as f32,
+            size.width as f32,
+            size.height as f32,
         )));
     }
 
@@ -468,48 +446,18 @@ impl UiShell {
 
     /// Remembers a user resize through the core store; no separate window state.
     fn sync_window_size(&mut self, ctx: &egui::Context) {
-        // The first frame can report the monitor size rather than the window.
-        // Wait for the native rect (or a couple of settled frames) before
-        // treating a size as something the user changed.
-        let native_rect = ctx.input(|input| input.viewport().inner_rect);
-        let settled = native_rect.is_some() || self.frames_seen >= 2;
-        self.frames_seen = self.frames_seen.saturating_add(1);
-        if !settled {
-            return;
-        }
-        let size = native_rect
-            .map(|rect| rect.size())
-            .unwrap_or_else(|| ctx.viewport_rect().size());
-        if size.x <= 0.0 || size.y <= 0.0 {
-            return;
-        }
-        let width = (size.x.round() as u32).max(MIN_WINDOW_WIDTH);
-        let height = (size.y.round() as u32).max(MIN_WINDOW_HEIGHT);
-        if let Some(expected) = self.pending_window_size {
-            // Wait for the viewport command to land before treating the old
-            // native size as a user resize; give up after a bounded wait.
-            if (width, height) == (expected.width, expected.height) || expected.frames_left <= 1 {
-                self.pending_window_size = None;
-            } else {
-                self.pending_window_size = Some(PendingWindowSize {
-                    frames_left: expected.frames_left - 1,
-                    ..expected
-                });
-            }
-            return;
-        }
-        let Some(saved) = self.window_size_baseline else {
-            self.window_size_baseline = Some((width, height));
+        let native = ctx.input(|input| input.viewport().inner_rect);
+        let viewport = ctx.viewport_rect().size();
+        let Some(size) = self
+            .window_size_watch
+            .observe(native.map(|rect| rect.size().into()), viewport.into())
+        else {
             return;
         };
-        if (width, height) == saved {
-            return;
-        }
-        self.window_size_baseline = Some((width, height));
 
         let mut settings = self.settings.clone();
-        settings.window_width = width;
-        settings.window_height = height;
+        settings.window_width = size.width;
+        settings.window_height = size.height;
         if let Some(store) = &self.store
             && let Err(error) = store.save(&settings)
         {
