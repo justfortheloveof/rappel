@@ -32,6 +32,10 @@ const GEAR_SIZE: f32 = 22.0;
 // U+EB51 (nf-cod-settings_gear) is supplied by the bundled Regular face.
 const GEAR_GLYPH: &str = "\u{EB51}";
 const GEAR_FONT_SIZE: f32 = 18.0;
+// In that face the glyph has advance 600/1000 em and ink bbox -5…844, so its
+// ink centre sits ((844 - 5) / 2 - 600 / 2) / 1000 × 18 px ≈ 2.15 px right of
+// the advance centre that Align2::CENTER_CENTER uses. Paint that much left.
+const GEAR_X_OFFSET: f32 = 2.15;
 
 /// Named family holding the bundled ExtraBold face used for matched characters.
 pub const BOLD_FONT_NAME: &str = "rappel-bold";

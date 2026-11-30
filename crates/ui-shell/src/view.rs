@@ -12,6 +12,7 @@ use crate::format::{age, bold_segments, char_count};
 use crate::layout::PaneLayout;
 use crate::{
     ACCENT, BOLD_FONT_NAME, DragState, FILTER_ROW_HEIGHT, GEAR_FONT_SIZE, GEAR_GLYPH, GEAR_SIZE,
+    GEAR_X_OFFSET,
 };
 
 const EMPTY_LEFT: &str = "No matches";
@@ -108,7 +109,7 @@ fn gear(ui: &mut egui::Ui, id: Id, center_y: f32) -> bool {
     }
 
     painter.text(
-        allocation.rect.center(),
+        allocation.rect.center() - Vec2::new(GEAR_X_OFFSET, 0.0),
         Align2::CENTER_CENTER,
         GEAR_GLYPH,
         FontId::proportional(GEAR_FONT_SIZE),
