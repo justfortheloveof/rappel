@@ -1,12 +1,14 @@
 //! Settings values, shipped defaults and range validation.
 
-pub const MIN_MAX_ENTRIES: u32 = 1;
-pub const MIN_SIZE_BUDGET_BYTES: u64 = 1;
-pub const MIN_AGE_WINDOW_DAYS: u32 = 1;
-pub const MIN_LEFT_PANE_PERCENT: u8 = 1;
-pub const MAX_LEFT_PANE_PERCENT: u8 = 100;
-pub const MIN_WINDOW_WIDTH: u32 = 500;
-pub const MIN_WINDOW_HEIGHT: u32 = 300;
+use std::ops::RangeInclusive;
+
+pub const LEFT_PANE_PERCENT_RANGE: RangeInclusive<u8> = 1..=100;
+pub const WINDOW_WIDTH_RANGE: RangeInclusive<u32> = 500..=u32::MAX;
+pub const WINDOW_HEIGHT_RANGE: RangeInclusive<u32> = 300..=u32::MAX;
+pub const MAX_ENTRIES_RANGE: RangeInclusive<u32> = 1..=u32::MAX;
+/// 1 MiB to 1 GiB.
+pub const SIZE_BUDGET_BYTES_RANGE: RangeInclusive<u64> = 1_048_576..=1_073_741_824;
+pub const AGE_WINDOW_DAYS_RANGE: RangeInclusive<u32> = 1..=u32::MAX;
 
 /// The total bytes held by entry texts, not a per-entry cap.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -246,22 +248,22 @@ impl Settings {
         if self.keybind.is_empty() {
             return Err(SettingsError::EmptyKeybind);
         }
-        if self.max_entries < MIN_MAX_ENTRIES {
+        if !MAX_ENTRIES_RANGE.contains(&self.max_entries) {
             return Err(SettingsError::InvalidMaxEntries);
         }
-        if self.size_budget.bytes() < MIN_SIZE_BUDGET_BYTES {
+        if !SIZE_BUDGET_BYTES_RANGE.contains(&self.size_budget.bytes()) {
             return Err(SettingsError::InvalidSizeBudget);
         }
-        if self.age_window_days < MIN_AGE_WINDOW_DAYS {
+        if !AGE_WINDOW_DAYS_RANGE.contains(&self.age_window_days) {
             return Err(SettingsError::InvalidAgeWindow);
         }
-        if !(MIN_LEFT_PANE_PERCENT..=MAX_LEFT_PANE_PERCENT).contains(&self.left_pane_percent) {
+        if !LEFT_PANE_PERCENT_RANGE.contains(&self.left_pane_percent) {
             return Err(SettingsError::InvalidLeftPanePercent);
         }
-        if self.window_width < MIN_WINDOW_WIDTH {
+        if !WINDOW_WIDTH_RANGE.contains(&self.window_width) {
             return Err(SettingsError::InvalidWindowWidth);
         }
-        if self.window_height < MIN_WINDOW_HEIGHT {
+        if !WINDOW_HEIGHT_RANGE.contains(&self.window_height) {
             return Err(SettingsError::InvalidWindowHeight);
         }
         Ok(())

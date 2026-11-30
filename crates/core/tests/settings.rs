@@ -22,7 +22,7 @@ fn customized() -> Settings {
         window_width: 640,
         window_height: 480,
         max_entries: 42,
-        size_budget: SizeBudget::new(123_456),
+        size_budget: SizeBudget::new(12_345_678),
         age_window_days: 7,
         filter_mode: FilterMode::Substring,
         white_space_hints: WhiteSpaceHints::leading_white_space()
@@ -81,6 +81,15 @@ window_height = 9999
     assert_eq!(loaded.left_pane_percent, defaults.left_pane_percent);
     assert_eq!(loaded.window_width, 640);
     assert_eq!(loaded.window_height, 9999);
+
+    for stored in [1_048_575, 1_073_741_825] {
+        fs::write(store.path(), format!("size_budget_bytes = {stored}\n"))
+            .expect("write out-of-range budget");
+        assert_eq!(store.load().size_budget, defaults.size_budget, "{stored}");
+    }
+
+    fs::write(store.path(), "size_budget_bytes = 1572864\n").expect("write fractional MiB");
+    assert_eq!(store.load().size_budget, SizeBudget::new(1_572_864));
 }
 
 #[test]
@@ -139,7 +148,7 @@ fn save_then_load_round_trips_every_knob() {
     let text = fs::read_to_string(store.path()).expect("read saved file");
     assert!(text.contains("ctrl+shift+k"));
     assert!(text.contains("max_entries = 42"));
-    assert!(text.contains("size_budget_bytes = 123456"));
+    assert!(text.contains("size_budget_bytes = 12345678"));
     assert!(text.contains("age_window_days = 7"));
     assert!(text.contains("filter_mode = \"substring\""));
     assert!(text.contains("left_pane_metadata = \"both\""));

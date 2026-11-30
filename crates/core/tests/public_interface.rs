@@ -1,6 +1,8 @@
 use rappel_core::{
-    AppAction, FilterMode, FocusDirection, Key, KeyCommand, KeyContext, Keybind, Keyboard,
-    LeftPaneMetadata, Modifiers, Navigation, Settings, SettingsError, SizeBudget, WhiteSpaceHints,
+    AGE_WINDOW_DAYS_RANGE, AppAction, FilterMode, FocusDirection, Key, KeyCommand, KeyContext,
+    Keybind, Keyboard, LEFT_PANE_PERCENT_RANGE, LeftPaneMetadata, MAX_ENTRIES_RANGE, Modifiers,
+    Navigation, SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError, SizeBudget, WINDOW_HEIGHT_RANGE,
+    WINDOW_WIDTH_RANGE, WhiteSpaceHints,
 };
 
 #[test]
@@ -20,6 +22,16 @@ fn settings_ship_the_shipped_defaults() {
 }
 
 #[test]
+fn each_numeric_knob_has_one_public_range() {
+    assert_eq!(LEFT_PANE_PERCENT_RANGE, 1..=100);
+    assert_eq!(WINDOW_WIDTH_RANGE, 500..=u32::MAX);
+    assert_eq!(WINDOW_HEIGHT_RANGE, 300..=u32::MAX);
+    assert_eq!(MAX_ENTRIES_RANGE, 1..=u32::MAX);
+    assert_eq!(SIZE_BUDGET_BYTES_RANGE, 1_048_576..=1_073_741_824);
+    assert_eq!(AGE_WINDOW_DAYS_RANGE, 1..=u32::MAX);
+}
+
+#[test]
 fn settings_validation_rejects_each_out_of_range_knob() {
     let settings = Settings {
         keybind: Keybind::new(""),
@@ -33,11 +45,17 @@ fn settings_validation_rejects_each_out_of_range_knob() {
     };
     assert_eq!(settings.validate(), Err(SettingsError::InvalidMaxEntries));
 
-    let settings = Settings {
-        size_budget: SizeBudget::new(0),
-        ..Settings::default()
-    };
-    assert_eq!(settings.validate(), Err(SettingsError::InvalidSizeBudget));
+    for bytes in [0, 1_048_575, 1_073_741_825] {
+        let settings = Settings {
+            size_budget: SizeBudget::new(bytes),
+            ..Settings::default()
+        };
+        assert_eq!(
+            settings.validate(),
+            Err(SettingsError::InvalidSizeBudget),
+            "{bytes} bytes"
+        );
+    }
 
     let settings = Settings {
         age_window_days: 0,
@@ -65,6 +83,12 @@ fn settings_validation_rejects_each_out_of_range_knob() {
         ..Settings::default()
     };
     assert_eq!(settings.validate(), Err(SettingsError::InvalidWindowHeight));
+
+    let settings = Settings {
+        window_width: u32::MAX,
+        ..Settings::default()
+    };
+    assert_eq!(settings.validate(), Ok(()));
 }
 
 #[test]

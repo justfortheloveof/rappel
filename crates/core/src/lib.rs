@@ -22,10 +22,10 @@ pub use filter::MatchRange;
 pub use history::{Capture, Entry, EntryId, Promotion, RecencyTime};
 pub use picker::{Picker, PickerResult};
 pub use settings::{
-    FilterMode, Keybind, KeybindField, KeybindRegistration, LeftPaneMetadata,
-    MAX_LEFT_PANE_PERCENT, MIN_AGE_WINDOW_DAYS, MIN_LEFT_PANE_PERCENT, MIN_MAX_ENTRIES,
-    MIN_SIZE_BUDGET_BYTES, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, Settings, SettingsError,
-    SizeBudget, WhiteSpaceHints, WindowSize,
+    AGE_WINDOW_DAYS_RANGE, FilterMode, Keybind, KeybindField, KeybindRegistration,
+    LEFT_PANE_PERCENT_RANGE, LeftPaneMetadata, MAX_ENTRIES_RANGE, SIZE_BUDGET_BYTES_RANGE,
+    Settings, SettingsError, SizeBudget, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WhiteSpaceHints,
+    WindowSize,
 };
 pub use settings_keeper::{KeybindChange, SettingChange, SettingsEffects, SettingsKeeper};
 pub use settings_store::{SettingsStore, SettingsStoreError};

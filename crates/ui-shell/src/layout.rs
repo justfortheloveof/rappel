@@ -1,5 +1,7 @@
 //! Pure pane geometry, derived from window width and the left-pane knob.
 
+use rappel_core::LEFT_PANE_PERCENT_RANGE;
+
 /// Neither pane may be squeezed below this width.
 pub(crate) const MIN_PANE_WIDTH: f32 = 160.0;
 
@@ -54,7 +56,10 @@ pub(crate) fn percent_from_width(window_width: f32, left_width: f32) -> u8 {
         return 34;
     }
     let percent = (left_width * 100.0 / window_width).round();
-    (percent as u8).clamp(1, 100)
+    (percent as u8).clamp(
+        *LEFT_PANE_PERCENT_RANGE.start(),
+        *LEFT_PANE_PERCENT_RANGE.end(),
+    )
 }
 
 #[cfg(test)]

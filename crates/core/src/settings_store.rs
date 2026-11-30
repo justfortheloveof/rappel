@@ -8,6 +8,7 @@
 use std::fmt;
 use std::fs;
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use directories::BaseDirs;
@@ -16,9 +17,9 @@ use serde::{Deserialize, Serialize};
 use toml::Table;
 
 use crate::settings::{
-    FilterMode, Keybind, LeftPaneMetadata, MAX_LEFT_PANE_PERCENT, MIN_AGE_WINDOW_DAYS,
-    MIN_LEFT_PANE_PERCENT, MIN_MAX_ENTRIES, MIN_SIZE_BUDGET_BYTES, MIN_WINDOW_HEIGHT,
-    MIN_WINDOW_WIDTH, Settings, SettingsError, SizeBudget, WhiteSpaceHints,
+    AGE_WINDOW_DAYS_RANGE, FilterMode, Keybind, LEFT_PANE_PERCENT_RANGE, LeftPaneMetadata,
+    MAX_ENTRIES_RANGE, SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError, SizeBudget,
+    WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WhiteSpaceHints,
 };
 
 const APP_FOLDER: &str = "Rappel";
@@ -73,21 +74,23 @@ impl SettingsStore {
                 .unwrap_or(defaults.left_pane_metadata),
             left_pane_percent: within(
                 decode(&table, "left_pane_percent"),
-                MIN_LEFT_PANE_PERCENT,
-                MAX_LEFT_PANE_PERCENT,
+                &LEFT_PANE_PERCENT_RANGE,
             )
             .unwrap_or(defaults.left_pane_percent),
-            window_width: at_least(decode(&table, "window_width"), MIN_WINDOW_WIDTH)
+            window_width: within(decode(&table, "window_width"), &WINDOW_WIDTH_RANGE)
                 .unwrap_or(defaults.window_width),
-            window_height: at_least(decode(&table, "window_height"), MIN_WINDOW_HEIGHT)
+            window_height: within(decode(&table, "window_height"), &WINDOW_HEIGHT_RANGE)
                 .unwrap_or(defaults.window_height),
-            max_entries: at_least(decode(&table, "max_entries"), MIN_MAX_ENTRIES)
+            max_entries: within(decode(&table, "max_entries"), &MAX_ENTRIES_RANGE)
                 .unwrap_or(defaults.max_entries),
             size_budget: SizeBudget::new(
-                at_least(decode(&table, "size_budget_bytes"), MIN_SIZE_BUDGET_BYTES)
-                    .unwrap_or(defaults.size_budget.bytes()),
+                within(
+                    decode(&table, "size_budget_bytes"),
+                    &SIZE_BUDGET_BYTES_RANGE,
+                )
+                .unwrap_or(defaults.size_budget.bytes()),
             ),
-            age_window_days: at_least(decode(&table, "age_window_days"), MIN_AGE_WINDOW_DAYS)
+            age_window_days: within(decode(&table, "age_window_days"), &AGE_WINDOW_DAYS_RANGE)
                 .unwrap_or(defaults.age_window_days),
             filter_mode: decode::<StoredFilterMode>(&table, "filter_mode")
                 .map(FilterMode::from)
@@ -148,12 +151,8 @@ fn decode<T: DeserializeOwned>(table: &Table, key: &str) -> Option<T> {
         .and_then(|value| value.try_into().ok())
 }
 
-fn at_least<T: PartialOrd>(value: Option<T>, min: T) -> Option<T> {
-    value.filter(|candidate| candidate >= &min)
-}
-
-fn within<T: PartialOrd>(value: Option<T>, min: T, max: T) -> Option<T> {
-    value.filter(|candidate| candidate >= &min && candidate <= &max)
+fn within<T: PartialOrd>(value: Option<T>, range: &RangeInclusive<T>) -> Option<T> {
+    value.filter(|candidate| range.contains(candidate))
 }
 
 // Pill order is also the file format's order, so a hand-edited file reads in

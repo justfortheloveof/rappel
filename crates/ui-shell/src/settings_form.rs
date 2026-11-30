@@ -4,15 +4,20 @@
 //! out-of-range value while it is being edited. Nothing is committed until the
 //! draft is in range, so an invalid edit never reaches the settings model.
 //!
-//! The draft ranges mirror the persisted bounds in the core, expressed in the
+//! The form owns no range: each one is read from the core and converted to the
 //! units the form shows. Only the core model is persisted, after validation.
 
+use std::ops::RangeInclusive;
+
 use rappel_core::{
-    MAX_LEFT_PANE_PERCENT, MIN_AGE_WINDOW_DAYS, MIN_LEFT_PANE_PERCENT, MIN_MAX_ENTRIES,
-    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, SettingChange, Settings, SizeBudget, WindowSize,
+    AGE_WINDOW_DAYS_RANGE, LEFT_PANE_PERCENT_RANGE, MAX_ENTRIES_RANGE, SIZE_BUDGET_BYTES_RANGE,
+    SettingChange, Settings, SizeBudget, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WindowSize,
 };
 
-const BYTES_PER_MIB: i64 = 1024 * 1024;
+const BYTES_PER_MIB: f64 = 1_048_576.0;
+
+/// The most decimals the size budget input shows and accepts.
+pub(crate) const SIZE_BUDGET_DECIMALS: usize = 2;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum NumberField {
@@ -24,13 +29,13 @@ pub(crate) enum NumberField {
     AgeWindowDays,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SettingsForm {
     left_pane_percent: i64,
     window_width: i64,
     window_height: i64,
     max_entries: i64,
-    size_budget_mib: i64,
+    size_budget_mib: f64,
     age_window_days: i64,
     committed_window: WindowSize,
 }
@@ -42,7 +47,7 @@ impl SettingsForm {
             window_width: i64::from(settings.window_width),
             window_height: i64::from(settings.window_height),
             max_entries: i64::from(settings.max_entries),
-            size_budget_mib: (settings.size_budget.bytes() / BYTES_PER_MIB as u64) as i64,
+            size_budget_mib: shown_mib(settings.size_budget.bytes()),
             age_window_days: i64::from(settings.age_window_days),
             committed_window: WindowSize {
                 width: settings.window_width,
@@ -51,62 +56,77 @@ impl SettingsForm {
         }
     }
 
-    pub(crate) fn draft(&self, field: NumberField) -> i64 {
+    /// A field's draft in the units the form shows.
+    pub(crate) fn draft(&self, field: NumberField) -> f64 {
         match field {
-            NumberField::LeftPanePercent => self.left_pane_percent,
-            NumberField::WindowWidth => self.window_width,
-            NumberField::WindowHeight => self.window_height,
-            NumberField::MaxEntries => self.max_entries,
+            NumberField::LeftPanePercent => self.left_pane_percent as f64,
+            NumberField::WindowWidth => self.window_width as f64,
+            NumberField::WindowHeight => self.window_height as f64,
+            NumberField::MaxEntries => self.max_entries as f64,
             NumberField::SizeBudgetMib => self.size_budget_mib,
-            NumberField::AgeWindowDays => self.age_window_days,
+            NumberField::AgeWindowDays => self.age_window_days as f64,
         }
     }
 
-    pub(crate) fn draft_mut(&mut self, field: NumberField) -> &mut i64 {
+    /// The whole-number draft of a field, or `None` for the size budget,
+    /// whose draft is in fractional MiB.
+    pub(crate) fn draft_mut(&mut self, field: NumberField) -> Option<&mut i64> {
         match field {
-            NumberField::LeftPanePercent => &mut self.left_pane_percent,
-            NumberField::WindowWidth => &mut self.window_width,
-            NumberField::WindowHeight => &mut self.window_height,
-            NumberField::MaxEntries => &mut self.max_entries,
-            NumberField::SizeBudgetMib => &mut self.size_budget_mib,
-            NumberField::AgeWindowDays => &mut self.age_window_days,
+            NumberField::LeftPanePercent => Some(&mut self.left_pane_percent),
+            NumberField::WindowWidth => Some(&mut self.window_width),
+            NumberField::WindowHeight => Some(&mut self.window_height),
+            NumberField::MaxEntries => Some(&mut self.max_entries),
+            NumberField::SizeBudgetMib => None,
+            NumberField::AgeWindowDays => Some(&mut self.age_window_days),
         }
+    }
+
+    pub(crate) fn size_budget_draft_mut(&mut self) -> &mut f64 {
+        &mut self.size_budget_mib
     }
 
     #[cfg(test)]
     pub(crate) fn set_draft(&mut self, field: NumberField, value: i64) {
-        *self.draft_mut(field) = value;
+        *self.draft_mut(field).expect("a whole-number field") = value;
     }
 
-    fn range(field: NumberField) -> (i64, i64) {
+    /// The largest value a field's input accepts, for a field whose range has
+    /// no maximum worth reporting.
+    pub(crate) fn input_cap(field: NumberField) -> Option<i64> {
         match field {
-            NumberField::LeftPanePercent => (
-                i64::from(MIN_LEFT_PANE_PERCENT),
-                i64::from(MAX_LEFT_PANE_PERCENT),
-            ),
-            NumberField::WindowWidth => (i64::from(MIN_WINDOW_WIDTH), i64::MAX),
-            NumberField::WindowHeight => (i64::from(MIN_WINDOW_HEIGHT), i64::MAX),
-            NumberField::MaxEntries => (i64::from(MIN_MAX_ENTRIES), i64::from(u32::MAX)),
-            NumberField::SizeBudgetMib => (1, i64::MAX / BYTES_PER_MIB),
-            NumberField::AgeWindowDays => (i64::from(MIN_AGE_WINDOW_DAYS), i64::from(u32::MAX)),
+            NumberField::WindowWidth => Some(i64::from(*WINDOW_WIDTH_RANGE.end())),
+            NumberField::WindowHeight => Some(i64::from(*WINDOW_HEIGHT_RANGE.end())),
+            _ => None,
         }
     }
 
-    pub(crate) fn validated(&self, field: NumberField) -> Option<i64> {
-        let value = self.draft(field);
-        let (min, max) = Self::range(field);
-        (min..=max).contains(&value).then_some(value)
+    fn range(field: NumberField) -> RangeInclusive<f64> {
+        match field {
+            NumberField::LeftPanePercent => whole_range(&LEFT_PANE_PERCENT_RANGE),
+            NumberField::WindowWidth => whole_range(&WINDOW_WIDTH_RANGE),
+            NumberField::WindowHeight => whole_range(&WINDOW_HEIGHT_RANGE),
+            NumberField::MaxEntries => whole_range(&MAX_ENTRIES_RANGE),
+            NumberField::SizeBudgetMib => {
+                mib_from_bytes(*SIZE_BUDGET_BYTES_RANGE.start())
+                    ..=mib_from_bytes(*SIZE_BUDGET_BYTES_RANGE.end())
+            }
+            NumberField::AgeWindowDays => whole_range(&AGE_WINDOW_DAYS_RANGE),
+        }
+    }
+
+    fn is_in_range(&self, field: NumberField) -> bool {
+        Self::range(field).contains(&self.draft(field))
     }
 
     pub(crate) fn validation_message(&self, field: NumberField) -> Option<String> {
-        if self.validated(field).is_some() {
+        if self.is_in_range(field) {
             return None;
         }
-        let (min, max) = Self::range(field);
-        if self.draft(field) < min {
-            Some(format!("Must be at least {min}"))
+        let range = Self::range(field);
+        if self.draft(field) < *range.start() {
+            Some(format!("Must be at least {}", range.start()))
         } else {
-            Some(format!("Must be at most {max}"))
+            Some(format!("Must be at most {}", range.end()))
         }
     }
 
@@ -114,23 +134,27 @@ impl SettingsForm {
     /// range. A window side is sent with the other side's committed value,
     /// which an out-of-range draft for that side does not replace.
     pub(crate) fn change(&self, field: NumberField) -> Option<SettingChange> {
-        let value = self.validated(field)?;
+        if !self.is_in_range(field) {
+            return None;
+        }
         let WindowSize { width, height } = self.committed_window;
         let change = match field {
-            NumberField::LeftPanePercent => SettingChange::LeftPanePercent(value as u8),
+            NumberField::LeftPanePercent => {
+                SettingChange::LeftPanePercent(self.left_pane_percent as u8)
+            }
             NumberField::WindowWidth => SettingChange::WindowSize {
-                width: value as u32,
+                width: self.window_width as u32,
                 height,
             },
             NumberField::WindowHeight => SettingChange::WindowSize {
                 width,
-                height: value as u32,
+                height: self.window_height as u32,
             },
-            NumberField::MaxEntries => SettingChange::MaxEntries(value as u32),
-            NumberField::SizeBudgetMib => {
-                SettingChange::SizeBudget(SizeBudget::new((value as u64) * BYTES_PER_MIB as u64))
-            }
-            NumberField::AgeWindowDays => SettingChange::AgeWindowDays(value as u32),
+            NumberField::MaxEntries => SettingChange::MaxEntries(self.max_entries as u32),
+            NumberField::SizeBudgetMib => SettingChange::SizeBudget(SizeBudget::new(
+                (self.size_budget_mib * BYTES_PER_MIB).round() as u64,
+            )),
+            NumberField::AgeWindowDays => SettingChange::AgeWindowDays(self.age_window_days as u32),
         };
         Some(change)
     }
@@ -140,6 +164,22 @@ impl SettingsForm {
     pub(crate) fn commit_window_size(&mut self, size: WindowSize) {
         self.committed_window = size;
     }
+}
+
+fn whole_range<T: Copy + Into<f64>>(range: &RangeInclusive<T>) -> RangeInclusive<f64> {
+    (*range.start()).into()..=(*range.end()).into()
+}
+
+fn mib_from_bytes(bytes: u64) -> f64 {
+    bytes as f64 / BYTES_PER_MIB
+}
+
+/// The budget as its input shows it. The input re-reads its shown text when it
+/// loses focus, so a draft finer than that text would change, and be
+/// committed, without being edited.
+fn shown_mib(bytes: u64) -> f64 {
+    let scale = 10_f64.powi(SIZE_BUDGET_DECIMALS as i32);
+    (mib_from_bytes(bytes) * scale).round() / scale
 }
 
 #[cfg(test)]
@@ -152,12 +192,12 @@ mod tests {
     fn drafts_start_at_the_shipped_values() {
         let defaults = Settings::default();
         let form = SettingsForm::from_settings(&defaults);
-        assert_eq!(form.draft(NumberField::LeftPanePercent), 34);
-        assert_eq!(form.draft(NumberField::WindowWidth), 800);
-        assert_eq!(form.draft(NumberField::WindowHeight), 600);
-        assert_eq!(form.draft(NumberField::MaxEntries), 1000);
-        assert_eq!(form.draft(NumberField::SizeBudgetMib), 10);
-        assert_eq!(form.draft(NumberField::AgeWindowDays), 30);
+        assert_eq!(form.draft(NumberField::LeftPanePercent), 34.0);
+        assert_eq!(form.draft(NumberField::WindowWidth), 800.0);
+        assert_eq!(form.draft(NumberField::WindowHeight), 600.0);
+        assert_eq!(form.draft(NumberField::MaxEntries), 1000.0);
+        assert_eq!(form.draft(NumberField::SizeBudgetMib), 10.0);
+        assert_eq!(form.draft(NumberField::AgeWindowDays), 30.0);
     }
 
     #[test]
@@ -165,11 +205,9 @@ mod tests {
         let mut form = SettingsForm::from_settings(&Settings::default());
 
         form.set_draft(NumberField::WindowWidth, 100);
-        assert_eq!(form.validated(NumberField::WindowWidth), None);
         assert_eq!(form.change(NumberField::WindowWidth), None);
 
         form.set_draft(NumberField::WindowWidth, 900);
-        assert_eq!(form.validated(NumberField::WindowWidth), Some(900));
         assert_eq!(
             form.change(NumberField::WindowWidth),
             Some(SettingChange::WindowSize {
@@ -218,11 +256,56 @@ mod tests {
     #[test]
     fn size_budget_mib_commits_as_text_bytes() {
         let mut form = SettingsForm::from_settings(&Settings::default());
-        form.set_draft(NumberField::SizeBudgetMib, 3);
+        *form.size_budget_draft_mut() = 1.5;
         assert_eq!(
             form.change(NumberField::SizeBudgetMib),
-            Some(SettingChange::SizeBudget(SizeBudget::new(3 * 1024 * 1024)))
+            Some(SettingChange::SizeBudget(SizeBudget::new(1_572_864)))
         );
+    }
+
+    #[test]
+    fn a_size_budget_draft_outside_one_mib_to_one_gib_is_not_committed() {
+        let mut form = SettingsForm::from_settings(&Settings::default());
+
+        *form.size_budget_draft_mut() = 0.5;
+        assert_eq!(
+            form.validation_message(NumberField::SizeBudgetMib),
+            Some("Must be at least 1".to_owned())
+        );
+        assert_eq!(form.change(NumberField::SizeBudgetMib), None);
+
+        *form.size_budget_draft_mut() = 1025.0;
+        assert_eq!(
+            form.validation_message(NumberField::SizeBudgetMib),
+            Some("Must be at most 1024".to_owned())
+        );
+        assert_eq!(form.change(NumberField::SizeBudgetMib), None);
+    }
+
+    #[test]
+    fn a_size_budget_that_is_not_a_whole_mib_shows_its_fraction() {
+        let settings = Settings {
+            size_budget: SizeBudget::new(1_572_864),
+            ..Settings::default()
+        };
+        let form = SettingsForm::from_settings(&settings);
+        assert_eq!(form.draft(NumberField::SizeBudgetMib), 1.5);
+    }
+
+    #[test]
+    fn a_size_budget_is_drafted_at_the_decimals_its_input_shows() {
+        for (bytes, shown) in [(1_048_577, 1.0), (12_345_678, 11.77)] {
+            let settings = Settings {
+                size_budget: SizeBudget::new(bytes),
+                ..Settings::default()
+            };
+            let form = SettingsForm::from_settings(&settings);
+            assert_eq!(
+                form.draft(NumberField::SizeBudgetMib),
+                shown,
+                "{bytes} bytes"
+            );
+        }
     }
 
     #[test]
@@ -238,8 +321,11 @@ mod tests {
         assert!(form.validation_message(NumberField::WindowHeight).is_none());
         assert!(form.validation_message(NumberField::WindowWidth).is_none());
 
-        form.set_draft(NumberField::WindowWidth, i64::MAX);
-        assert!(form.validation_message(NumberField::WindowWidth).is_none());
+        assert_eq!(
+            SettingsForm::input_cap(NumberField::WindowWidth),
+            Some(u32::MAX as i64)
+        );
+        assert_eq!(SettingsForm::input_cap(NumberField::MaxEntries), None);
 
         form.set_draft(NumberField::LeftPanePercent, 101);
         assert_eq!(

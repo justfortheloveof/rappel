@@ -1098,8 +1098,11 @@ mod tests {
         assert_eq!(shell.settings(), &Settings::default());
         assert!(!shell.right_collapsed);
         assert!(!shell.capturing_keybind);
-        assert_eq!(shell.settings_form.draft(NumberField::MaxEntries), 1000);
-        assert_eq!(shell.settings_form.draft(NumberField::LeftPanePercent), 34);
+        assert_eq!(shell.settings_form.draft(NumberField::MaxEntries), 1000.0);
+        assert_eq!(
+            shell.settings_form.draft(NumberField::LeftPanePercent),
+            34.0
+        );
         assert_eq!(
             shell.take_keybind_change().unwrap().previous.as_str(),
             "ctrl+k"

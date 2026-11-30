@@ -3,8 +3,8 @@ use std::path::Path;
 
 use rappel_core::{
     FilterMode, Keybind, KeybindChange, KeybindRegistration, LeftPaneMetadata, SettingChange,
-    Settings, SettingsError, SettingsKeeper, SettingsStore, SettingsStoreError, WhiteSpaceHints,
-    WindowSize,
+    Settings, SettingsError, SettingsKeeper, SettingsStore, SettingsStoreError, SizeBudget,
+    WhiteSpaceHints, WindowSize,
 };
 use tempfile::tempdir;
 
@@ -52,6 +52,12 @@ fn an_out_of_range_value_is_neither_applied_nor_persisted() {
     });
 
     assert!(matches!(outcome, Err(SettingsError::InvalidWindowWidth)));
+    assert_eq!(keeper.values(), &Settings::default());
+    assert_eq!(fs::read(store.path()).expect("read unchanged file"), before);
+
+    let outcome = keeper.apply(SettingChange::SizeBudget(SizeBudget::new(1_073_741_825)));
+
+    assert!(matches!(outcome, Err(SettingsError::InvalidSizeBudget)));
     assert_eq!(keeper.values(), &Settings::default());
     assert_eq!(fs::read(store.path()).expect("read unchanged file"), before);
 }

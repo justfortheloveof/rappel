@@ -4,7 +4,7 @@
 //! and a requested resize lands some frames after it is sent. Both quirks stay
 //! here so the shell only hears about sizes the user chose.
 
-use rappel_core::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WindowSize};
+use rappel_core::{WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WindowSize};
 
 /// Frames seen before the viewport size is trusted without a native rect.
 const SETTLE_FRAMES: u8 = 2;
@@ -80,8 +80,8 @@ fn whole_window_size([width, height]: [f32; 2]) -> Option<WindowSize> {
         return None;
     }
     Some(WindowSize {
-        width: (width.round() as u32).max(MIN_WINDOW_WIDTH),
-        height: (height.round() as u32).max(MIN_WINDOW_HEIGHT),
+        width: (width.round() as u32).max(*WINDOW_WIDTH_RANGE.start()),
+        height: (height.round() as u32).max(*WINDOW_HEIGHT_RANGE.start()),
     })
 }
 
@@ -168,6 +168,15 @@ mod tests {
         assert_eq!(
             watch.observe(Some([800.0, 600.0]), MONITOR),
             Some(size(800, 600))
+        );
+    }
+
+    #[test]
+    fn an_observed_size_below_the_smallest_window_is_reported_at_the_smallest_window() {
+        let mut watch = settled_at([800.0, 600.0]);
+        assert_eq!(
+            watch.observe(Some([400.0, 250.0]), MONITOR),
+            Some(size(500, 300))
         );
     }
 

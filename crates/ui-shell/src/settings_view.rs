@@ -8,7 +8,7 @@ use eframe::egui::{
 use rappel_core::{FilterMode, KeybindField, LeftPaneMetadata, Settings, WhiteSpaceHints};
 
 use crate::ACCENT;
-use crate::settings_form::{NumberField, SettingsForm};
+use crate::settings_form::{NumberField, SIZE_BUDGET_DECIMALS, SettingsForm};
 use crate::view::{accent_fill, metadata_label, pill_widget};
 
 const CAPTURE_PLACEHOLDER: &str = "Press a key combination…";
@@ -292,8 +292,14 @@ fn number(
                     ui.visuals_mut().widgets.active.bg_stroke = accent;
                     ui.visuals_mut().selection.stroke = accent;
                 }
+                let input = match form.draft_mut(field) {
+                    Some(draft) => {
+                        capped(egui::DragValue::new(draft), SettingsForm::input_cap(field))
+                    }
+                    None => size_budget_input(form.size_budget_draft_mut()),
+                };
                 ui.add(
-                    egui::DragValue::new(form.draft_mut(field))
+                    input
                         .speed(0.0)
                         .min_size(Vec2::new(NUMBER_FIELD_WIDTH, 0.0)),
                 )
@@ -313,6 +319,23 @@ fn number(
             );
         }
     });
+}
+
+/// Input above the cap is clamped to it rather than shown as out of range.
+fn capped(input: egui::DragValue<'_>, cap: Option<i64>) -> egui::DragValue<'_> {
+    match cap {
+        Some(cap) => input.range(i64::MIN..=cap),
+        None => input,
+    }
+}
+
+/// Shows only the decimals a budget needs, so 10 MiB reads `10`, not `10.00`.
+fn size_budget_input(draft: &mut f64) -> egui::DragValue<'_> {
+    egui::DragValue::new(draft)
+        .max_decimals(SIZE_BUDGET_DECIMALS)
+        .custom_formatter(|value, _| {
+            egui::emath::format_with_decimals_in_range(value, 0..=SIZE_BUDGET_DECIMALS)
+        })
 }
 
 fn label_for(field: NumberField) -> &'static str {

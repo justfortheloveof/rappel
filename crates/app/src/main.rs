@@ -12,7 +12,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use eframe::egui;
-use rappel_core::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, SettingsKeeper, SettingsStore};
+use rappel_core::{SettingsKeeper, SettingsStore, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE};
 use rappel_ui_shell::UiShell;
 
 #[cfg(target_os = "windows")]
@@ -208,7 +208,10 @@ fn main() -> eframe::Result {
     let viewport = egui::ViewportBuilder::default()
         .with_title("Rappel")
         .with_inner_size([settings.window_width as f32, settings.window_height as f32])
-        .with_min_inner_size([MIN_WINDOW_WIDTH as f32, MIN_WINDOW_HEIGHT as f32]);
+        .with_min_inner_size([
+            *WINDOW_WIDTH_RANGE.start() as f32,
+            *WINDOW_HEIGHT_RANGE.start() as f32,
+        ]);
     let options = eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Glow,
