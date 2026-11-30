@@ -15,9 +15,9 @@ use std::time::Instant;
 use eframe::egui;
 use egui_extras::{Size, StripBuilder};
 use rappel_core::{
-    AppAction, Capture, ClipboardWrite, Filter, FilterMode, Focus, History, HistoryLimits,
-    KeyCommand, Keybind, KeybindField, KeybindRegistration, Keyboard, MIN_WINDOW_HEIGHT,
-    MIN_WINDOW_WIDTH, RecencyTime, Selection, Settings, SettingsStore,
+    AppAction, Capture, ClipboardWrite, EntryId, FilterMode, Focus, KeyCommand, Keybind,
+    KeybindField, KeybindRegistration, Keyboard, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, Picker,
+    RecencyTime, Settings, SettingsStore,
 };
 
 use crate::layout::MIN_PANE_WIDTH;
@@ -142,15 +142,14 @@ pub(crate) enum DragState {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct HighlightSnapshot {
     rank: Option<usize>,
-    entry: Option<usize>,
+    entry: Option<EntryId>,
 }
 
 /// Shell that renders the normal view and translates input through core policy.
 pub struct UiShell {
-    history: History,
+    picker: Picker,
     settings: Settings,
     store: Option<SettingsStore>,
-    filter: Filter,
     keyboard: Keyboard,
     query: String,
     started: Instant,
@@ -174,28 +173,25 @@ pub struct UiShell {
     keybind_field: KeybindField,
     capturing_keybind: bool,
     pending_keybind_change: Option<KeybindChange>,
-    history_changed: bool,
     hidden_requested: bool,
 }
 
 impl UiShell {
     /// A shell for callers without an adapter; selections start from now.
-    pub fn new(history: History, settings: Settings) -> Self {
-        Self::with_origin(history, settings, Instant::now())
+    pub fn new(settings: Settings) -> Self {
+        Self::with_origin(settings, Instant::now())
     }
 
     /// Shares one recency origin with the clipboard adapter's captures. The
     /// origin is fixed at construction so it cannot be set too late.
-    pub fn with_origin(history: History, settings: Settings, origin: Instant) -> Self {
-        let mut filter = Filter::new(settings.filter_mode);
-        filter.set_history(&history);
+    pub fn with_origin(settings: Settings, origin: Instant) -> Self {
+        let picker = Picker::new(&settings);
         let keybind_field = KeybindField::new(settings.keybind.clone());
         let settings_form = SettingsForm::from_settings(&settings);
         Self {
-            history,
+            picker,
             settings,
             store: None,
-            filter,
             keyboard: Keyboard::new(),
             query: String::new(),
             started: origin,
@@ -217,7 +213,6 @@ impl UiShell {
             keybind_field,
             capturing_keybind: false,
             pending_keybind_change: None,
-            history_changed: false,
             hidden_requested: false,
         }
     }
@@ -225,30 +220,20 @@ impl UiShell {
     /// Wires settings persistence so window and pane changes are saved with
     /// the rest of the settings, in the core's single TOML file. `origin` is
     /// shared with the clipboard adapter so one timeline orders every entry.
-    pub fn with_store(
-        history: History,
-        settings: Settings,
-        store: SettingsStore,
-        origin: Instant,
-    ) -> Self {
-        let mut shell = Self::with_origin(history, settings, origin);
+    pub fn with_store(settings: Settings, store: SettingsStore, origin: Instant) -> Self {
+        let mut shell = Self::with_origin(settings, origin);
         shell.store = Some(store);
         shell
-    }
-
-    pub fn history(&self) -> &History {
-        &self.history
     }
 
     pub fn settings(&self) -> &Settings {
         &self.settings
     }
 
-    /// Applies a Capture from the clipboard adapter through core policy and
-    /// refreshes the filter so the new entry is visible on the next frame.
+    /// Applies a Capture from the clipboard adapter through core policy, so
+    /// the new entry is visible on the next frame.
     pub fn accept_capture(&mut self, capture: Capture) {
-        self.history.capture(capture);
-        self.filter.set_history(&self.history);
+        self.picker.capture(capture);
     }
 
     /// The guarded write staged by Enter or a double click, for the OS adapter.
@@ -276,9 +261,7 @@ impl UiShell {
         self.close_settings();
         self.keyboard.focus_filter();
         self.applied_focus = None;
-        self.history.open_window(self.now());
-        self.filter.set_history(&self.history);
-        self.history_changed = false;
+        self.picker.open_window(self.now());
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
@@ -336,14 +319,7 @@ impl UiShell {
         self.capturing_keybind = false;
         self.keyboard.focus_filter();
         self.applied_focus = None;
-        if self.filter.mode() != self.settings.filter_mode {
-            self.filter.set_mode(self.settings.filter_mode);
-        }
-        if self.history_changed {
-            self.history.open_window(self.now());
-            self.filter.set_history(&self.history);
-            self.history_changed = false;
-        }
+        self.picker.apply_settings(&self.settings, self.now());
     }
 
     fn start_capture(&mut self) {
@@ -411,13 +387,8 @@ impl UiShell {
         if !self.settings_form.try_apply(field, &mut self.settings) {
             return;
         }
-        match field {
-            NumberField::MaxEntries | NumberField::SizeBudgetMib | NumberField::AgeWindowDays => {
-                self.history.set_limits(HistoryLimits::from(&self.settings));
-                self.history_changed = true;
-            }
-            NumberField::WindowWidth | NumberField::WindowHeight => self.apply_window_size(ctx),
-            NumberField::LeftPanePercent => {}
+        if matches!(field, NumberField::WindowWidth | NumberField::WindowHeight) {
+            self.apply_window_size(ctx);
         }
         self.save_settings();
     }
@@ -430,8 +401,8 @@ impl UiShell {
     /// Toggles the live filter and persists the mode it ends up in, so the
     /// settings pills show the active mode and cannot undo it on close.
     fn toggle_filter_mode(&mut self) {
-        self.filter.toggle_mode();
-        self.apply_filter_mode(self.filter.mode());
+        let mode = self.picker.toggle_mode();
+        self.apply_filter_mode(mode);
     }
 
     fn set_right_pane_visible(&mut self, visible: bool) {
@@ -457,8 +428,6 @@ impl UiShell {
         self.capturing_keybind = false;
         self.keybind_field = KeybindField::new(self.settings.keybind.clone());
         self.settings_form = SettingsForm::from_settings(&self.settings);
-        self.history.set_limits(HistoryLimits::from(&self.settings));
-        self.history_changed = true;
         self.pending_keybind_change = Some(KeybindChange {
             previous,
             current: self.settings.keybind.clone(),
@@ -494,9 +463,7 @@ impl UiShell {
 
     /// Re-runs the core filter when the field's text changed.
     fn sync_query(&mut self) {
-        if self.query.as_str() != self.filter.query() {
-            self.filter.set_query(self.query.clone());
-        }
+        self.picker.set_query(&self.query);
     }
 
     /// Remembers a user resize through the core store; no separate window state.
@@ -574,7 +541,7 @@ impl UiShell {
         match action {
             AppAction::MoveHighlight(navigation) => {
                 let page_size = self.page_size(ctx);
-                self.filter.move_highlight(navigation, page_size);
+                self.picker.move_highlight(navigation, page_size);
             }
             AppAction::ToggleFilterMode => self.toggle_filter_mode(),
             AppAction::Select => self.select_and_close(ctx),
@@ -594,11 +561,7 @@ impl UiShell {
 
     /// The one Selection path for Enter and double click.
     fn commit_highlighted(&mut self) -> bool {
-        let Some(result) = self.filter.highlighted() else {
-            return false;
-        };
-        let selection = Selection::new(result.entry_index(), self.now());
-        let Ok(promotion) = self.history.select(selection) else {
+        let Some(promotion) = self.picker.select(self.now()) else {
             return false;
         };
         let kind = AppAction::Select
@@ -614,16 +577,16 @@ impl UiShell {
 
     fn highlight_snapshot(&self) -> HighlightSnapshot {
         HighlightSnapshot {
-            rank: self.filter.highlight(),
-            entry: self.filter.highlighted().map(|result| result.entry_index()),
+            rank: self.picker.highlight(),
+            entry: self.picker.highlighted().map(|result| result.id()),
         }
     }
 
     fn handle_pane_event(&mut self, ctx: &egui::Context, event: PaneEvent) {
         match event {
-            PaneEvent::EntryClicked(rank) => self.filter.set_highlight(rank),
+            PaneEvent::EntryClicked(rank) => self.picker.highlight_rank(rank),
             PaneEvent::EntryDoubleClicked(rank) => {
-                self.filter.set_highlight(rank);
+                self.picker.highlight_rank(rank);
                 self.select_and_close(ctx);
             }
         }
@@ -698,7 +661,7 @@ impl eframe::App for UiShell {
         } else {
             self.sync_window_size(ctx);
 
-            let has_highlight = self.filter.highlight().is_some();
+            let has_highlight = self.picker.highlight().is_some();
             for command in input::classify(ctx, &mut self.keyboard, has_highlight) {
                 if let KeyCommand::Action(action) = command {
                     self.apply_action(ctx, action);
@@ -773,7 +736,7 @@ impl eframe::App for UiShell {
                         gear_clicked = view::filter_row(
                             ui,
                             &mut self.query,
-                            self.filter.mode(),
+                            self.picker.mode(),
                             self.filter_id,
                             self.gear_id,
                             self.keyboard.focus(),
@@ -796,8 +759,7 @@ impl eframe::App for UiShell {
                             strip.cell(|ui| {
                                 events.extend(view::left_pane(
                                     ui,
-                                    &self.filter,
-                                    &self.history,
+                                    &self.picker,
                                     now,
                                     LeftPaneView {
                                         metadata: self.settings.left_pane_metadata,
@@ -810,8 +772,7 @@ impl eframe::App for UiShell {
                                 strip.cell(|ui| {
                                     view::right_pane(
                                         ui,
-                                        &self.filter,
-                                        &self.history,
+                                        &self.picker,
                                         now,
                                         self.settings.white_space_hints,
                                         self.scroll_right_top,
@@ -854,7 +815,7 @@ mod tests {
     #[test]
     fn selection_stages_one_guarded_write_and_promotes_once() {
         let mut shell = shell_with_two_entries();
-        shell.filter.set_highlight(0);
+        shell.picker.highlight_rank(0);
 
         assert!(shell.commit_highlighted());
         let write = shell
@@ -862,40 +823,49 @@ mod tests {
             .expect("selection stages a write");
         assert_eq!(write.text, "beta");
         assert_eq!(write.kind, ClipboardWrite::Guarded);
-        assert_eq!(shell.history().entries()[0].text(), "beta");
-        assert_eq!(shell.history().len(), 2);
+        assert_eq!(result_texts(&shell), ["beta", "alpha"]);
         assert!(shell.take_pending_write().is_none());
     }
 
     #[test]
     fn selection_is_inert_without_a_highlight() {
-        let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
+        let mut shell = UiShell::new(Settings::default());
         assert!(!shell.commit_highlighted());
         assert!(shell.take_pending_write().is_none());
+        assert!(shell.picker.highlighted().is_none());
     }
 
     #[test]
-    fn a_capture_from_the_adapter_reaches_history_and_the_filter() {
-        let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
-        shell.query = "needle".to_owned();
-        shell.sync_query();
-        assert!(shell.filter.results().is_empty());
+    fn a_capture_while_open_keeps_the_highlight_on_its_entry() {
+        let mut shell = shell_with_two_entries();
+        shell.picker.highlight_rank(1);
 
         shell.accept_capture(Capture::new(
-            "a needle here",
-            RecencyTime::new(Duration::from_secs(1)),
+            "gamma",
+            RecencyTime::new(Duration::from_secs(3)),
         ));
 
-        assert_eq!(shell.history().len(), 1);
-        assert_eq!(shell.history().entries()[0].text(), "a needle here");
-        assert_eq!(shell.filter.results().len(), 1);
+        assert_eq!(shell.picker.highlight(), Some(2));
+        assert_eq!(shell.picker.highlighted().unwrap().text(), "alpha");
+    }
+
+    #[test]
+    fn after_a_selection_every_result_shows_its_own_entry() {
+        let mut shell = shell_with_two_entries();
+        shell.picker.highlight_rank(1);
+
+        assert!(shell.commit_highlighted());
+
+        assert_eq!(result_texts(&shell), ["alpha", "beta"]);
+        for result in shell.picker.results() {
+            assert_eq!(result.entry().text(), result.text());
+        }
     }
 
     #[test]
     fn a_shared_recency_origin_dates_selections_from_that_origin() {
         let origin = Instant::now() - Duration::from_secs(10);
-        let mut shell =
-            UiShell::with_origin(rappel_core::History::new(), Settings::default(), origin);
+        let mut shell = UiShell::with_origin(Settings::default(), origin);
         shell.accept_capture(Capture::new(
             "alpha",
             RecencyTime::new(Duration::from_secs(1)),
@@ -904,16 +874,17 @@ mod tests {
             "beta",
             RecencyTime::new(Duration::from_secs(2)),
         ));
-        shell.filter.set_highlight(0);
+        shell.picker.highlight_rank(0);
 
         assert!(shell.commit_highlighted());
 
-        assert!(shell.history().entries()[0].recency().get() >= Duration::from_secs(10));
+        let newest = shell.picker.results().next().unwrap().entry();
+        assert!(newest.recency().get() >= Duration::from_secs(10));
     }
 
     #[test]
     fn a_close_action_requests_a_hide_once() {
-        let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
+        let mut shell = UiShell::new(Settings::default());
         let ctx = eframe::egui::Context::default();
         assert!(!shell.take_hidden_request());
 
@@ -935,20 +906,20 @@ mod tests {
 
     #[test]
     fn page_size_is_one_row_until_a_frame_caches_the_panes_height() {
-        let shell = UiShell::new(rappel_core::History::new(), Settings::default());
+        let shell = UiShell::new(Settings::default());
         assert_eq!(shell.page_size(&ctx_with_row_height(20.0)), 1);
     }
 
     #[test]
     fn page_size_counts_the_rows_that_fit_between_the_two_bands() {
-        let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
+        let mut shell = UiShell::new(Settings::default());
         shell.cached_panes_height = Some(225.0);
         assert_eq!(shell.page_size(&ctx_with_row_height(20.0)), 10);
     }
 
     #[test]
     fn page_size_clamps_a_short_panes_cell_to_one_row() {
-        let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
+        let mut shell = UiShell::new(Settings::default());
         shell.cached_panes_height = Some(35.0);
         assert_eq!(shell.page_size(&ctx_with_row_height(20.0)), 1);
         shell.cached_panes_height = Some(10.0);
@@ -957,7 +928,7 @@ mod tests {
 
     #[test]
     fn a_far_right_drag_clamps_to_the_pane_minimum_without_collapsing() {
-        let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
+        let mut shell = UiShell::new(Settings::default());
         shell.drag_pane(780.0, window_area());
         assert!(!shell.right_collapsed);
         assert_eq!(shell.settings().left_pane_percent, 80);
@@ -965,7 +936,7 @@ mod tests {
 
     #[test]
     fn dragging_left_restores_and_stores_the_new_width() {
-        let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
+        let mut shell = UiShell::new(Settings::default());
         shell.right_collapsed = true;
         shell.drag_pane(400.0, window_area());
         assert!(!shell.right_collapsed);
@@ -974,14 +945,14 @@ mod tests {
 
     #[test]
     fn a_drag_never_stores_a_width_below_the_pane_minimum() {
-        let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
+        let mut shell = UiShell::new(Settings::default());
         shell.drag_pane(100.0, window_area());
         assert_eq!(shell.settings().left_pane_percent, 20);
     }
 
     #[test]
     fn toggling_right_pane_restores_the_remembered_width() {
-        let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
+        let mut shell = UiShell::new(Settings::default());
         let area = window_area();
         shell.toggle_right_pane(area);
         assert!(shell.right_collapsed);
@@ -992,7 +963,7 @@ mod tests {
 
     #[test]
     fn drag_state_tracks_which_grip_is_active() {
-        let mut shell = UiShell::new(rappel_core::History::new(), Settings::default());
+        let mut shell = UiShell::new(Settings::default());
         shell.handle_gesture(Some(super::PaneGesture::DividerDragStart), window_area());
         assert_eq!(shell.drag, DragState::Divider);
         shell.handle_gesture(Some(super::PaneGesture::DividerDragEnd), window_area());
@@ -1000,25 +971,45 @@ mod tests {
     }
 
     fn shell_with_two_entries() -> UiShell {
-        let mut history = rappel_core::History::new();
-        history.capture(Capture::new(
+        let mut shell = UiShell::new(Settings::default());
+        shell.accept_capture(Capture::new(
             "alpha",
             RecencyTime::new(Duration::from_secs(1)),
         ));
-        history.capture(Capture::new(
+        shell.accept_capture(Capture::new(
             "beta",
             RecencyTime::new(Duration::from_secs(2)),
         ));
-        UiShell::new(history, Settings::default())
+        shell
+    }
+
+    /// Two entries matching the query "a", plus a newer one it filters out.
+    fn shell_filtered_by_a() -> UiShell {
+        let mut shell = shell_with_two_entries();
+        shell.accept_capture(Capture::new(
+            "zed",
+            RecencyTime::new(Duration::from_secs(3)),
+        ));
+        shell.query = "a".to_owned();
+        shell.picker.set_query("a");
+        shell
+    }
+
+    /// The results' Entry texts in display order: the History, newest first,
+    /// under an empty query.
+    fn result_texts(shell: &UiShell) -> Vec<&str> {
+        shell
+            .picker
+            .results()
+            .map(|result| result.entry().text())
+            .collect()
     }
 
     #[test]
     fn closing_settings_restores_filter_focus_without_touching_query_or_highlight() {
-        let mut shell = shell_with_two_entries();
-        shell.query = "a".to_owned();
-        shell.sync_query();
-        shell.filter.set_highlight(1);
-        let selected = shell.filter.highlighted().unwrap().entry_index();
+        let mut shell = shell_filtered_by_a();
+        shell.picker.highlight_rank(1);
+        let selected = shell.picker.highlighted().unwrap().id();
 
         shell.open_settings();
         assert!(shell.settings_open());
@@ -1026,9 +1017,9 @@ mod tests {
 
         assert!(!shell.settings_open());
         assert_eq!(shell.query, "a");
-        assert_eq!(shell.filter.query(), "a");
-        assert_eq!(shell.filter.highlight(), Some(1));
-        assert_eq!(shell.filter.highlighted().unwrap().entry_index(), selected);
+        assert_eq!(result_texts(&shell), ["alpha", "beta"]);
+        assert_eq!(shell.picker.highlight(), Some(1));
+        assert_eq!(shell.picker.highlighted().unwrap().id(), selected);
         assert_eq!(shell.keyboard.focus(), Focus::Filter);
         assert_eq!(shell.applied_focus, None);
     }
@@ -1158,7 +1149,7 @@ mod tests {
             white_space_hints: WhiteSpaceHints::none(),
             ..Settings::default()
         };
-        let mut shell = UiShell::new(rappel_core::History::new(), settings);
+        let mut shell = UiShell::new(settings);
         shell.right_collapsed = true;
         shell.open_settings();
 
@@ -1218,49 +1209,45 @@ mod tests {
 
     #[test]
     fn ctrl_f_toggle_writes_the_mode_through_and_settings_close_keeps_it() {
-        let mut shell = shell_with_two_entries();
+        let mut shell = shell_filtered_by_a();
         let ctx = eframe::egui::Context::default();
-        shell.query = "a".to_owned();
-        shell.sync_query();
-        shell.filter.set_highlight(1);
-        assert_eq!(shell.filter.mode(), FilterMode::Fuzzy);
+        shell.picker.highlight_rank(1);
+        assert_eq!(shell.picker.mode(), FilterMode::Fuzzy);
         assert_eq!(shell.settings().filter_mode, FilterMode::Fuzzy);
 
         shell.apply_action(&ctx, AppAction::ToggleFilterMode);
 
-        assert_eq!(shell.filter.mode(), FilterMode::Substring);
+        assert_eq!(shell.picker.mode(), FilterMode::Substring);
         assert_eq!(shell.settings().filter_mode, FilterMode::Substring);
-        assert_eq!(shell.filter.query(), "a");
-        assert_eq!(shell.filter.highlight(), Some(0));
+        assert_eq!(result_texts(&shell), ["beta", "alpha"]);
+        assert_eq!(shell.picker.highlight(), Some(0));
 
         shell.open_settings();
         shell.close_settings();
 
-        assert_eq!(shell.filter.mode(), FilterMode::Substring);
+        assert_eq!(shell.picker.mode(), FilterMode::Substring);
         assert_eq!(shell.settings().filter_mode, FilterMode::Substring);
 
         shell.apply_action(&ctx, AppAction::ToggleFilterMode);
-        assert_eq!(shell.filter.mode(), FilterMode::Fuzzy);
+        assert_eq!(shell.picker.mode(), FilterMode::Fuzzy);
         assert_eq!(shell.settings().filter_mode, FilterMode::Fuzzy);
     }
 
     #[test]
     fn changing_filter_mode_in_settings_only_refilters_on_return() {
-        let mut shell = shell_with_two_entries();
-        shell.query = "a".to_owned();
-        shell.sync_query();
-        shell.filter.set_highlight(1);
+        let mut shell = shell_filtered_by_a();
+        shell.picker.highlight_rank(1);
 
         shell.open_settings();
         shell.apply_filter_mode(FilterMode::Substring);
 
-        assert_eq!(shell.filter.mode(), FilterMode::Fuzzy);
-        assert_eq!(shell.filter.highlight(), Some(1));
+        assert_eq!(shell.picker.mode(), FilterMode::Fuzzy);
+        assert_eq!(shell.picker.highlight(), Some(1));
 
         shell.close_settings();
-        assert_eq!(shell.filter.mode(), FilterMode::Substring);
-        assert_eq!(shell.filter.query(), "a");
-        assert_eq!(shell.filter.highlight(), Some(0));
+        assert_eq!(shell.picker.mode(), FilterMode::Substring);
+        assert_eq!(result_texts(&shell), ["beta", "alpha"]);
+        assert_eq!(shell.picker.highlight(), Some(0));
     }
 
     #[test]
@@ -1278,14 +1265,20 @@ mod tests {
     #[test]
     fn a_tighter_entry_limit_is_enforced_when_settings_close() {
         let mut shell = shell_with_two_entries();
+        shell.accept_capture(Capture::new(
+            "gamma",
+            RecencyTime::new(Duration::from_secs(3)),
+        ));
+        shell.picker.highlight_rank(1);
         let ctx = eframe::egui::Context::default();
         shell.open_settings();
-        shell.settings_form.set_draft(NumberField::MaxEntries, 1);
+        shell.settings_form.set_draft(NumberField::MaxEntries, 2);
 
         shell.apply_number(NumberField::MaxEntries, &ctx);
-        assert_eq!(shell.history().len(), 2);
+        assert_eq!(result_texts(&shell), ["gamma", "beta", "alpha"]);
         shell.close_settings();
 
-        assert_eq!(shell.history().len(), 1);
+        assert_eq!(result_texts(&shell), ["gamma", "beta"]);
+        assert_eq!(shell.picker.highlighted().unwrap().text(), "beta");
     }
 }

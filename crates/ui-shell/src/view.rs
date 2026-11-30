@@ -5,8 +5,7 @@ use eframe::egui::{
     Stroke, StrokeKind, TextStyle, Vec2, WidgetText, text::LayoutJob,
 };
 use rappel_core::{
-    Entry, Filter, FilterMode, FilterResult, Focus, History, LeftPaneMetadata, RecencyTime,
-    WhiteSpaceHints,
+    Entry, FilterMode, Focus, LeftPaneMetadata, Picker, PickerResult, RecencyTime, WhiteSpaceHints,
 };
 
 use crate::format::{DisplaySegment, age, char_count, display_segments, single_line};
@@ -139,8 +138,7 @@ pub(crate) struct LeftPaneView {
 
 pub(crate) fn left_pane(
     ui: &mut egui::Ui,
-    filter: &Filter,
-    history: &History,
+    picker: &Picker,
     now: RecencyTime,
     view: LeftPaneView,
 ) -> Vec<PaneEvent> {
@@ -165,14 +163,13 @@ pub(crate) fn left_pane(
                 .auto_shrink([false, false])
                 .max_height(ui.available_height() - PANE_INSET)
                 .show(ui, |ui| {
-                    if filter.results().is_empty() {
+                    if picker.results().next().is_none() {
                         ui.label(EMPTY_LEFT);
                         return;
                     }
-                    for (rank, result) in filter.results().iter().enumerate() {
-                        let entry = &history.entries()[result.entry_index()];
+                    for (rank, result) in picker.results().enumerate() {
                         let (content, details) =
-                            left_row_parts(ui, result, entry, now, metadata, white_space_hints);
+                            left_row_parts(ui, &result, now, metadata, white_space_hints);
                         let row_origin = ui.cursor().min;
                         let row_width = ui.available_width();
                         let allocated_height = egui::Frame::new()
@@ -213,7 +210,7 @@ pub(crate) fn left_pane(
                             ui.scope_id().with(("left_row", rank)),
                             Sense::CLICK,
                         );
-                        if filter.highlight() == Some(rank) {
+                        if picker.highlight() == Some(rank) {
                             ui.painter().rect_filled(response.rect, 3.0, accent_fill());
                             ui.painter().rect_filled(
                                 Rect::from_min_size(
@@ -230,7 +227,7 @@ pub(crate) fn left_pane(
                             events.push(PaneEvent::EntryClicked(rank));
                         }
                         // `None` aligns means the smallest move that reveals the row.
-                        if scroll_to_highlight && filter.highlight() == Some(rank) {
+                        if scroll_to_highlight && picker.highlight() == Some(rank) {
                             response.scroll_to_me(None);
                         }
                     }
@@ -243,8 +240,7 @@ pub(crate) fn left_pane(
 /// there is no metadata.
 fn left_row_parts(
     ui: &egui::Ui,
-    result: &FilterResult<'_>,
-    entry: &Entry,
+    result: &PickerResult<'_>,
     now: RecencyTime,
     metadata: LeftPaneMetadata,
     hints: WhiteSpaceHints,
@@ -258,7 +254,7 @@ fn left_row_parts(
         })
         .collect();
     let job = content_job(&segments, ui, ui.visuals().text_color());
-    let details = metadata_details(metadata, entry, now);
+    let details = metadata_details(metadata, result.entry(), now);
     (
         WidgetText::LayoutJob(job.into()),
         (!details.is_empty()).then_some(details),
@@ -293,13 +289,12 @@ fn age_and_count(entry: &Entry, now: RecencyTime) -> String {
 
 pub(crate) fn right_pane(
     ui: &mut egui::Ui,
-    filter: &Filter,
-    history: &History,
+    picker: &Picker,
     now: RecencyTime,
     hints: WhiteSpaceHints,
     scroll_to_top: bool,
 ) {
-    let highlighted = filter.highlighted();
+    let highlighted = picker.highlighted();
     // Invisible frame: keeps the metadata line and content off the divider.
     egui::Frame::new()
         .inner_margin(egui::Margin {
@@ -312,8 +307,7 @@ pub(crate) fn right_pane(
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_space(PANE_INSET);
             if let Some(result) = highlighted {
-                let entry = &history.entries()[result.entry_index()];
-                ui.label(entry_metadata(age_and_count(entry, now), ui));
+                ui.label(entry_metadata(age_and_count(result.entry(), now), ui));
             }
             ui.add_space(PANE_INSET);
             let mut area = egui::ScrollArea::vertical()
@@ -334,7 +328,7 @@ pub(crate) fn right_pane(
         });
 }
 
-fn rich_text(ui: &egui::Ui, result: &FilterResult<'_>, hints: WhiteSpaceHints) -> WidgetText {
+fn rich_text(ui: &egui::Ui, result: &PickerResult<'_>, hints: WhiteSpaceHints) -> WidgetText {
     let segments = display_segments(result.text(), result.ranges(), hints);
     let color = ui.visuals().widgets.inactive.fg_stroke.color;
     WidgetText::LayoutJob(content_job(&segments, ui, color).into())

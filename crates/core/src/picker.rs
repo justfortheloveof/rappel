@@ -2,7 +2,7 @@
 //! entry that the normal view shows over it.
 
 use crate::commands::Navigation;
-use crate::filter::{Filter, FilterResult, MatchRange};
+use crate::filter::{Filter, FilterHit, MatchRange};
 use crate::history::{
     Capture, Entry, EntryId, History, HistoryLimits, Promotion, RecencyTime, Selection,
 };
@@ -120,7 +120,7 @@ impl Picker {
     /// Selects the Highlighted entry at `now`, promoting it to newest and
     /// refiltering so the results show the History as it now is.
     pub fn select(&mut self, now: RecencyTime) -> Option<Promotion> {
-        let index = self.filter.highlighted()?.entry_index();
+        let index = self.filter.highlighted()?.entry_index;
         self.change_history(|history| history.select(Selection::new(index, now)).ok())
     }
 
@@ -135,16 +135,12 @@ impl Picker {
     }
 
     pub fn highlighted(&self) -> Option<PickerResult<'_>> {
-        self.filter
-            .highlighted()
-            .map(|result| self.result_of(result))
+        self.filter.highlighted().map(|hit| self.result_of(hit))
     }
 
     /// All results in display order, newest first for an empty query.
     pub fn results(&self) -> impl Iterator<Item = PickerResult<'_>> {
-        self.filter
-            .iter_results()
-            .map(|result| self.result_of(result))
+        self.filter.results().map(|hit| self.result_of(hit))
     }
 
     /// Applies a History change and refilters, keeping the Highlighted entry
@@ -163,13 +159,12 @@ impl Picker {
         self.results().position(|result| result.id() == id)
     }
 
-    fn result_of<'a>(&'a self, result: FilterResult<'a>) -> PickerResult<'a> {
-        let index = result.entry_index();
+    fn result_of<'a>(&'a self, hit: FilterHit<'a>) -> PickerResult<'a> {
         PickerResult {
-            id: self.history.ids()[index],
-            entry: &self.history.entries()[index],
-            text: result.text(),
-            ranges: result.ranges(),
+            id: self.history.ids()[hit.entry_index],
+            entry: &self.history.entries()[hit.entry_index],
+            text: hit.text,
+            ranges: hit.ranges,
         }
     }
 }

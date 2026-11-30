@@ -26,7 +26,7 @@ impl RecencyTime {
 
 /// Core policy bounding history by entry count, text bytes and rolling age.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct HistoryLimits {
+pub(crate) struct HistoryLimits {
     pub max_entries: usize,
     pub size_budget: SizeBudget,
     pub age_window: Duration,
@@ -104,7 +104,7 @@ impl Capture {
 
 /// The user's choice of an entry, expressed as its position and time.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Selection {
+pub(crate) struct Selection {
     pub index: usize,
     pub recency: RecencyTime,
 }
@@ -124,14 +124,14 @@ pub struct Promotion {
 
 /// Whether a text is byte-for-byte identical to the newest entry's text.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Duplicate {
+pub(crate) enum Duplicate {
     No,
     Yes,
 }
 
 /// An entry position outside the history.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SelectionError;
+pub(crate) struct SelectionError;
 
 /// Whether an entry's age has reached the window at the supplied time.
 fn is_expired(recency: RecencyTime, now: RecencyTime, window: Duration) -> bool {
@@ -145,34 +145,14 @@ fn line_ending_equivalent(left: &str, right: &str) -> bool {
 
 /// The ordered set of entries available to the user, newest first.
 #[derive(Clone, Debug)]
-pub struct History {
+pub(crate) struct History {
     entries: Vec<Entry>,
     /// The identity of each Entry, at the same position as in `entries`.
     ids: Vec<EntryId>,
     limits: HistoryLimits,
 }
 
-/// Two histories are equal when they hold the same entries under the same
-/// limits; the identities the core assigned to those entries do not count.
-impl PartialEq for History {
-    fn eq(&self, other: &Self) -> bool {
-        self.entries == other.entries && self.limits == other.limits
-    }
-}
-
-impl Eq for History {}
-
-impl Default for History {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl History {
-    pub fn new() -> Self {
-        Self::with_limits(HistoryLimits::from(&Settings::default()))
-    }
-
     pub fn with_limits(limits: HistoryLimits) -> Self {
         Self {
             entries: Vec::new(),
@@ -267,14 +247,6 @@ impl History {
     /// The identity of each Entry, in the same order as `entries`.
     pub(crate) fn ids(&self) -> &[EntryId] {
         &self.ids
-    }
-
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
     }
 
     pub fn duplicate_of_head(&self, text: &str) -> Duplicate {

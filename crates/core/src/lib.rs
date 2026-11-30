@@ -17,11 +17,8 @@ pub use commands::{
     AppAction, ClipboardWrite, Focus, FocusDirection, Key, KeyCommand, KeyContext, Keyboard,
     Modifiers, Navigation,
 };
-pub use filter::{Filter, FilterResult, MatchRange};
-pub use history::{
-    Capture, Duplicate, Entry, EntryId, History, HistoryLimits, Promotion, RecencyTime, Selection,
-    SelectionError,
-};
+pub use filter::MatchRange;
+pub use history::{Capture, Entry, EntryId, Promotion, RecencyTime};
 pub use picker::{Picker, PickerResult};
 pub use settings::{
     FilterMode, Keybind, KeybindField, KeybindRegistration, LeftPaneMetadata,

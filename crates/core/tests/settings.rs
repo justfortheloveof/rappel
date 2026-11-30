@@ -4,8 +4,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use rappel_core::{
-    Capture, FilterMode, History, Keybind, KeybindField, KeybindRegistration, LeftPaneMetadata,
-    Picker, RecencyTime, Settings, SettingsError, SettingsStore, SettingsStoreError, SizeBudget,
+    Capture, FilterMode, Keybind, KeybindField, KeybindRegistration, LeftPaneMetadata, Picker,
+    RecencyTime, Settings, SettingsError, SettingsStore, SettingsStoreError, SizeBudget,
     WhiteSpaceHints,
 };
 use tempfile::tempdir;
@@ -358,8 +358,8 @@ fn history_is_never_written_to_the_settings_file() {
     let store = store_in(dir.path());
     store.save(&Settings::default()).expect("save settings");
 
-    let mut history = History::new();
-    history.capture(Capture::new(
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::new(
         "secret clipboard value",
         RecencyTime::new(Duration::from_secs(1)),
     ));

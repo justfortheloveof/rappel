@@ -12,7 +12,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use eframe::egui;
-use rappel_core::{History, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, SettingsStore};
+use rappel_core::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, SettingsStore};
 use rappel_ui_shell::UiShell;
 
 #[cfg(target_os = "windows")]
@@ -223,8 +223,8 @@ fn main() -> eframe::Result {
 
             let origin = Instant::now();
             let shell = match store {
-                Some(store) => UiShell::with_store(History::new(), settings.clone(), store, origin),
-                None => UiShell::with_origin(History::new(), settings.clone(), origin),
+                Some(store) => UiShell::with_store(settings.clone(), store, origin),
+                None => UiShell::with_origin(settings.clone(), origin),
             };
 
             #[cfg(target_os = "windows")]

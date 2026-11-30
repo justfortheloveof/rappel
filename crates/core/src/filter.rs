@@ -11,8 +11,8 @@ use nucleo_matcher::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::commands::Navigation;
-use crate::history::EntryId;
-use crate::{FilterMode, History};
+use crate::history::{EntryId, History};
+use crate::settings::FilterMode;
 
 /// Upper bound on the Matches recorded for one Entry.
 ///
@@ -40,41 +40,13 @@ impl AsRef<str> for Haystack<'_> {
     }
 }
 
-/// One result of a filter run, in the order it should be displayed.
-///
-/// The text and ranges are borrowed from the run that produced this value, so
-/// a result cannot outlive that run. This is the whole reason the interface is
-/// safe: there is no handle into state a later query can invalidate.
-///
-/// ```compile_fail
-/// use rappel_core::{Filter, FilterMode};
-/// let mut filter = Filter::new(FilterMode::Fuzzy);
-/// let result = filter.highlighted();
-/// filter.set_query("x");
-/// let _ = result.unwrap().text();
-/// ```
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct FilterResult<'a> {
-    entry_index: usize,
-    text: &'a str,
-    ranges: &'a [MatchRange],
-}
-
-impl<'a> FilterResult<'a> {
-    /// Position of the matching Entry in the History.
-    pub const fn entry_index(&self) -> usize {
-        self.entry_index
-    }
-
-    /// The CRLF-normalised text these ranges index into.
-    pub const fn text(&self) -> &'a str {
-        self.text
-    }
-
-    /// Byte ranges to render in bold; empty when nothing was matched.
-    pub const fn ranges(&self) -> &'a [MatchRange] {
-        self.ranges
-    }
+/// One result of a filter run, borrowed from that run, with the position of
+/// its Entry in the History the filter was last given.
+#[derive(Clone, Copy)]
+pub(crate) struct FilterHit<'a> {
+    pub entry_index: usize,
+    pub text: &'a str,
+    pub ranges: &'a [MatchRange],
 }
 
 /// One Entry's text prepared for matching, kept while that Entry stays in
@@ -117,9 +89,9 @@ impl PreparedEntry {
 /// An owned, reusable filter over History entry texts.
 ///
 /// This is the one place the low-level `nucleo-matcher` API is allowed in the
-/// core: it is a pure matching library, and no nucleo type appears in this
-/// module's public interface. Adapters see only plain core types.
-pub struct Filter {
+/// core: it is a pure matching library, and no nucleo type leaves this
+/// module.
+pub(crate) struct Filter {
     mode: FilterMode,
     query: String,
     /// One per Entry, in History order.
@@ -212,10 +184,9 @@ impl Filter {
     }
 
     /// The highlighted result, if any.
-    pub fn highlighted(&self) -> Option<FilterResult<'_>> {
-        let rank = self.highlight?;
-        let (entry_index, ranges) = self.results.get(rank)?;
-        Some(self.result_of(*entry_index, ranges.clone()))
+    pub fn highlighted(&self) -> Option<FilterHit<'_>> {
+        let (entry_index, ranges) = self.results.get(self.highlight?)?;
+        Some(self.hit(*entry_index, ranges.clone()))
     }
 
     /// Clamps to the last result; an empty result list leaves no highlight.
@@ -247,18 +218,14 @@ impl Filter {
     }
 
     /// All results in display order, newest-first for an empty query.
-    pub fn results(&self) -> Vec<FilterResult<'_>> {
-        self.iter_results().collect()
-    }
-
-    pub(crate) fn iter_results(&self) -> impl Iterator<Item = FilterResult<'_>> {
+    pub fn results(&self) -> impl Iterator<Item = FilterHit<'_>> {
         self.results
             .iter()
-            .map(|(entry_index, ranges)| self.result_of(*entry_index, ranges.clone()))
+            .map(|(entry_index, ranges)| self.hit(*entry_index, ranges.clone()))
     }
 
-    fn result_of(&self, entry_index: usize, ranges: Range<usize>) -> FilterResult<'_> {
-        FilterResult {
+    fn hit(&self, entry_index: usize, ranges: Range<usize>) -> FilterHit<'_> {
+        FilterHit {
             entry_index,
             text: &self.prepared[entry_index].haystack,
             ranges: &self.match_ranges[ranges],
