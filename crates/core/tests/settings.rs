@@ -4,9 +4,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use rappel_core::{
-    Capture, Filter, FilterMode, History, HistoryLimits, Keybind, KeybindField,
-    KeybindRegistration, LeftPaneMetadata, RecencyTime, Settings, SettingsError, SettingsStore,
-    SettingsStoreError, SizeBudget, WhiteSpaceHints,
+    Capture, FilterMode, History, Keybind, KeybindField, KeybindRegistration, LeftPaneMetadata,
+    Picker, RecencyTime, Settings, SettingsError, SettingsStore, SettingsStoreError, SizeBudget,
+    WhiteSpaceHints,
 };
 use tempfile::tempdir;
 
@@ -383,16 +383,16 @@ fn saved_limit_change_is_visible_on_the_next_window_open() {
     let store = store_in(dir.path());
     store.save(&Settings::default()).expect("save defaults");
 
-    let mut history = History::new();
-    history.capture(Capture::new(
+    let mut picker = Picker::new(&store.load());
+    picker.capture(Capture::new(
         "alpha",
         RecencyTime::new(Duration::from_secs(1)),
     ));
-    history.capture(Capture::new(
+    picker.capture(Capture::new(
         "beta",
         RecencyTime::new(Duration::from_secs(2)),
     ));
-    assert_eq!(history.len(), 2);
+    assert_eq!(picker.results().count(), 2);
 
     let tighter = Settings {
         max_entries: 1,
@@ -400,11 +400,10 @@ fn saved_limit_change_is_visible_on_the_next_window_open() {
     };
     store.save(&tighter).expect("save tighter limit");
     let loaded = store.load();
-    history.set_limits(HistoryLimits::from(&loaded));
-    history.open_window(RecencyTime::new(Duration::from_secs(3)));
+    picker.apply_settings(&loaded, RecencyTime::new(Duration::from_secs(3)));
 
-    assert_eq!(history.len(), 1);
-    assert_eq!(history.entries()[0].text(), "beta");
+    let texts: Vec<&str> = picker.results().map(|result| result.text()).collect();
+    assert_eq!(texts, ["beta"]);
 }
 
 #[test]
@@ -418,21 +417,19 @@ fn saved_filter_mode_flips_the_active_filter_and_reruns_the_query() {
     store.save(&settings).expect("save filter mode");
 
     let loaded = store.load();
-    let mut history = History::new();
-    history.capture(Capture::new("ab", RecencyTime::new(Duration::from_secs(1))));
-    history.capture(Capture::new(
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::new("ab", RecencyTime::new(Duration::from_secs(1))));
+    picker.capture(Capture::new(
         "zzab",
         RecencyTime::new(Duration::from_secs(2)),
     ));
 
-    let mut filter = Filter::new(FilterMode::Fuzzy);
-    filter.set_history(&history);
-    filter.set_query("ab");
-    let results = filter.results();
-    assert_eq!(results[0].text(), "ab");
+    picker.set_query("ab");
+    let first = picker.results().next().map(|result| result.text());
+    assert_eq!(first, Some("ab"));
 
-    filter.set_mode(loaded.filter_mode);
-    assert_eq!(filter.mode(), FilterMode::Substring);
-    let results = filter.results();
-    assert_eq!(results[0].text(), "zzab");
+    picker.apply_settings(&loaded, RecencyTime::new(Duration::from_secs(3)));
+    assert_eq!(picker.mode(), FilterMode::Substring);
+    let first = picker.results().next().map(|result| result.text());
+    assert_eq!(first, Some("zzab"));
 }

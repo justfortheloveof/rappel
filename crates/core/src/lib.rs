@@ -9,6 +9,7 @@
 mod commands;
 mod filter;
 mod history;
+mod picker;
 mod settings;
 mod settings_store;
 
@@ -18,9 +19,10 @@ pub use commands::{
 };
 pub use filter::{Filter, FilterResult, MatchRange};
 pub use history::{
-    Capture, Duplicate, Entry, History, HistoryLimits, Promotion, RecencyTime, Selection,
+    Capture, Duplicate, Entry, EntryId, History, HistoryLimits, Promotion, RecencyTime, Selection,
     SelectionError,
 };
+pub use picker::{Picker, PickerResult};
 pub use settings::{
     FilterMode, Keybind, KeybindField, KeybindRegistration, LeftPaneMetadata,
     MAX_LEFT_PANE_PERCENT, MIN_AGE_WINDOW_DAYS, MIN_LEFT_PANE_PERCENT, MIN_MAX_ENTRIES,

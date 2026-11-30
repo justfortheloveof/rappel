@@ -1,0 +1,175 @@
+//! The History together with the query, filter mode, results and Highlighted
+//! entry that the normal view shows over it.
+
+use crate::commands::Navigation;
+use crate::filter::{Filter, FilterResult, MatchRange};
+use crate::history::{
+    Capture, Entry, EntryId, History, HistoryLimits, Promotion, RecencyTime, Selection,
+};
+use crate::settings::{FilterMode, Settings};
+
+/// One result in display order, borrowed from the Picker that produced it.
+///
+/// A result cannot outlive the state it was read from, so no later query,
+/// Capture or Selection can leave it pointing at another Entry.
+///
+/// ```compile_fail
+/// use rappel_core::{Picker, Settings};
+/// let mut picker = Picker::new(&Settings::default());
+/// let result = picker.highlighted();
+/// picker.set_query("x");
+/// let _ = result.unwrap().text();
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PickerResult<'a> {
+    id: EntryId,
+    entry: &'a Entry,
+    text: &'a str,
+    ranges: &'a [MatchRange],
+}
+
+impl<'a> PickerResult<'a> {
+    pub const fn id(&self) -> EntryId {
+        self.id
+    }
+
+    pub const fn entry(&self) -> &'a Entry {
+        self.entry
+    }
+
+    /// The CRLF-normalised text these ranges index into.
+    pub const fn text(&self) -> &'a str {
+        self.text
+    }
+
+    /// The Matches to render in bold; empty when nothing was matched.
+    pub const fn ranges(&self) -> &'a [MatchRange] {
+        self.ranges
+    }
+}
+
+/// Owns the History and keeps its filtered results and Highlighted entry in
+/// step with every change to it.
+pub struct Picker {
+    history: History,
+    filter: Filter,
+}
+
+impl Picker {
+    pub fn new(settings: &Settings) -> Self {
+        let history = History::with_limits(HistoryLimits::from(settings));
+        let mut filter = Filter::new(settings.filter_mode);
+        filter.set_history(&history);
+        Self { history, filter }
+    }
+
+    /// Adds a Capture; the Highlighted entry stays on its Entry at its new
+    /// rank, or moves to the first result if that Entry was evicted.
+    pub fn capture(&mut self, capture: Capture) {
+        self.change_history(|history| history.capture(capture));
+    }
+
+    /// Enforces the limits when the window opens at `now`, keeping the query
+    /// and moving the highlight to the first result.
+    pub fn open_window(&mut self, now: RecencyTime) {
+        self.history.open_window(now);
+        self.filter.set_history(&self.history);
+    }
+
+    /// Applies the limits and filter mode in `settings`, each only if it
+    /// changed. New limits are enforced at `now` and the Highlighted entry
+    /// stays on its Entry; a new mode moves it to the first result.
+    pub fn apply_settings(&mut self, settings: &Settings, now: RecencyTime) {
+        let limits = HistoryLimits::from(settings);
+        if limits != self.history.limits() {
+            self.change_history(|history| {
+                history.set_limits(limits);
+                history.open_window(now);
+            });
+        }
+        if settings.filter_mode != self.filter.mode() {
+            self.filter.set_mode(settings.filter_mode);
+        }
+    }
+
+    /// Re-runs the filter and moves the highlight to the first result, unless
+    /// the query is unchanged.
+    pub fn set_query(&mut self, query: &str) {
+        if query != self.filter.query() {
+            self.filter.set_query(query);
+        }
+    }
+
+    pub fn mode(&self) -> FilterMode {
+        self.filter.mode()
+    }
+
+    /// Re-runs the unchanged query in the other mode, moving the highlight to
+    /// the first result, and returns the mode it ends up in.
+    pub fn toggle_mode(&mut self) -> FilterMode {
+        self.filter.toggle_mode();
+        self.filter.mode()
+    }
+
+    /// Moves the highlight by one step or one page of `page_size` results,
+    /// clamped at both ends without wrapping.
+    pub fn move_highlight(&mut self, navigation: Navigation, page_size: usize) {
+        self.filter.move_highlight(navigation, page_size);
+    }
+
+    /// Selects the Highlighted entry at `now`, promoting it to newest and
+    /// refiltering so the results show the History as it now is.
+    pub fn select(&mut self, now: RecencyTime) -> Option<Promotion> {
+        let index = self.filter.highlighted()?.entry_index();
+        self.change_history(|history| history.select(Selection::new(index, now)).ok())
+    }
+
+    /// Highlights the result at `rank`, clamped to the last result.
+    pub fn highlight_rank(&mut self, rank: usize) {
+        self.filter.set_highlight(rank);
+    }
+
+    /// Rank of the Highlighted entry, or None when there are no results.
+    pub fn highlight(&self) -> Option<usize> {
+        self.filter.highlight()
+    }
+
+    pub fn highlighted(&self) -> Option<PickerResult<'_>> {
+        self.filter
+            .highlighted()
+            .map(|result| self.result_of(result))
+    }
+
+    /// All results in display order, newest first for an empty query.
+    pub fn results(&self) -> impl Iterator<Item = PickerResult<'_>> {
+        self.filter
+            .iter_results()
+            .map(|result| self.result_of(result))
+    }
+
+    /// Applies a History change and refilters, keeping the Highlighted entry
+    /// on its Entry when that Entry is still a result.
+    fn change_history<T>(&mut self, change: impl FnOnce(&mut History) -> T) -> T {
+        let followed = self.highlighted().map(|result| result.id());
+        let outcome = change(&mut self.history);
+        self.filter.set_history(&self.history);
+        if let Some(rank) = followed.and_then(|id| self.rank_of(id)) {
+            self.filter.set_highlight(rank);
+        }
+        outcome
+    }
+
+    fn rank_of(&self, id: EntryId) -> Option<usize> {
+        self.results().position(|result| result.id() == id)
+    }
+
+    fn result_of<'a>(&'a self, result: FilterResult<'a>) -> PickerResult<'a> {
+        let index = result.entry_index();
+        PickerResult {
+            id: self.history.ids()[index],
+            entry: &self.history.entries()[index],
+            text: result.text(),
+            ranges: result.ranges(),
+        }
+    }
+}

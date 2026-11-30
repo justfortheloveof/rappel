@@ -1,5 +1,6 @@
 //! History and its entries: the in-memory, newest-first collection of captures.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::settings::{Settings, SizeBudget};
@@ -70,6 +71,21 @@ impl Entry {
     }
 }
 
+/// An opaque identity the core assigns to each Entry when it is captured.
+///
+/// It survives promotion and is never reused, even across History values,
+/// so it can follow an Entry while its position changes and always names the
+/// same text.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct EntryId(u64);
+
+impl EntryId {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// A plain-text value observed on the clipboard at a caller-supplied time.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Capture {
@@ -128,11 +144,23 @@ fn line_ending_equivalent(left: &str, right: &str) -> bool {
 }
 
 /// The ordered set of entries available to the user, newest first.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct History {
     entries: Vec<Entry>,
+    /// The identity of each Entry, at the same position as in `entries`.
+    ids: Vec<EntryId>,
     limits: HistoryLimits,
 }
+
+/// Two histories are equal when they hold the same entries under the same
+/// limits; the identities the core assigned to those entries do not count.
+impl PartialEq for History {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries && self.limits == other.limits
+    }
+}
+
+impl Eq for History {}
 
 impl Default for History {
     fn default() -> Self {
@@ -148,6 +176,7 @@ impl History {
     pub fn with_limits(limits: HistoryLimits) -> Self {
         Self {
             entries: Vec::new(),
+            ids: Vec::new(),
             limits,
         }
     }
@@ -166,12 +195,17 @@ impl History {
         }
         self.entries
             .insert(0, Entry::new(capture.text, capture.recency));
+        self.ids.insert(0, EntryId::next());
         self.enforce(capture.recency);
     }
 
     /// Replaces the limits applied on the next capture or window open.
     pub fn set_limits(&mut self, limits: HistoryLimits) {
         self.limits = limits;
+    }
+
+    pub(crate) const fn limits(&self) -> HistoryLimits {
+        self.limits
     }
 
     /// Enforces the current limits when the window opens at a caller-supplied time.
@@ -185,6 +219,7 @@ impl History {
         while let Some(index) = self.eviction_index(now, bytes) {
             bytes -= self.entries[index].byte_len();
             self.entries.remove(index);
+            self.ids.remove(index);
         }
     }
 
@@ -219,12 +254,19 @@ impl History {
             recency: entry.recency,
         };
         self.entries.insert(0, entry);
+        let id = self.ids.remove(selection.index);
+        self.ids.insert(0, id);
         Ok(promoted)
     }
 
     /// Entries in recency order, newest first.
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    /// The identity of each Entry, in the same order as `entries`.
+    pub(crate) fn ids(&self) -> &[EntryId] {
+        &self.ids
     }
 
     pub fn len(&self) -> usize {

@@ -1,0 +1,935 @@
+use std::time::{Duration, Instant};
+
+use rappel_core::{
+    Capture, Entry, EntryId, FilterMode, MatchRange, Navigation, Picker, Promotion, RecencyTime,
+    Settings, SizeBudget,
+};
+
+fn at(seconds: u64) -> RecencyTime {
+    RecencyTime::new(Duration::from_secs(seconds))
+}
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn settings_with_limits(max_entries: u32, size_budget: u64, age_window_days: u32) -> Settings {
+    Settings {
+        max_entries,
+        size_budget: SizeBudget::new(size_budget),
+        age_window_days,
+        ..Settings::default()
+    }
+}
+
+fn settings_with_mode(filter_mode: FilterMode) -> Settings {
+    Settings {
+        filter_mode,
+        ..Settings::default()
+    }
+}
+
+/// Captures `texts` oldest first, then opens the window as a summon would.
+fn picker_with(texts: &[&str]) -> Picker {
+    let mut picker = Picker::new(&Settings::default());
+    for (index, text) in texts.iter().enumerate() {
+        picker.capture(Capture::new(*text, at(index as u64 + 1)));
+    }
+    picker.open_window(at(texts.len() as u64 + 1));
+    picker
+}
+
+/// The History, newest first, as read through an empty query.
+fn entries(picker: &Picker) -> Vec<&Entry> {
+    picker.results().map(|result| result.entry()).collect()
+}
+
+fn texts(picker: &Picker) -> Vec<&str> {
+    entries(picker).into_iter().map(Entry::text).collect()
+}
+
+fn recencies(picker: &Picker) -> Vec<RecencyTime> {
+    entries(picker).into_iter().map(Entry::recency).collect()
+}
+
+fn result_texts(picker: &Picker) -> Vec<&str> {
+    picker.results().map(|result| result.text()).collect()
+}
+
+fn result_ranges(picker: &Picker) -> Vec<&[MatchRange]> {
+    picker.results().map(|result| result.ranges()).collect()
+}
+
+fn result_snapshot(picker: &Picker) -> Vec<(EntryId, String, Vec<MatchRange>)> {
+    picker
+        .results()
+        .map(|result| {
+            (
+                result.id(),
+                result.text().to_owned(),
+                result.ranges().to_vec(),
+            )
+        })
+        .collect()
+}
+
+fn highlighted_text(picker: &Picker) -> Option<&str> {
+    picker.highlighted().map(|result| result.text())
+}
+
+#[test]
+fn capture_builds_a_history_ordered_newest_first() {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::new("alpha", at(1)));
+    picker.capture(Capture::new("beta", at(2)));
+    picker.capture(Capture::new("alpha", at(3)));
+
+    let entries = entries(&picker);
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].text(), "alpha");
+    assert_eq!(entries[0].recency(), at(3));
+    assert_eq!(entries[1].text(), "beta");
+    assert_eq!(entries[1].recency(), at(2));
+    assert_eq!(entries[2].text(), "alpha");
+    assert_eq!(entries[2].recency(), at(1));
+}
+
+#[test]
+fn capture_ignores_a_zero_byte_text() {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::new("", at(1)));
+    assert!(entries(&picker).is_empty());
+}
+
+#[test]
+fn capture_stores_whitespace_only_text() {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::new(" \t\n", at(2)));
+    let entries = entries(&picker);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].text(), " \t\n");
+    assert_eq!(entries[0].recency(), at(2));
+}
+
+#[test]
+fn entry_byte_len_counts_utf8_bytes_of_text_only() {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::new("é😀", at(1)));
+    assert_eq!(entries(&picker)[0].byte_len(), 6);
+}
+
+#[test]
+fn capture_ignores_a_consecutive_duplicate_without_refreshing_recency() {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::new("alpha", at(1)));
+    picker.capture(Capture::new("alpha", at(5)));
+
+    let entries = entries(&picker);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].text(), "alpha");
+    assert_eq!(entries[0].recency(), at(1));
+}
+
+#[test]
+fn capture_drops_a_line_ending_equivalent_capture_keeping_the_crlf_head() {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::new("a\r\nb", at(1)));
+    picker.capture(Capture::new("a\nb", at(5)));
+
+    assert_eq!(texts(&picker), ["a\r\nb"]);
+    assert_eq!(recencies(&picker), [at(1)]);
+    assert_eq!(entries(&picker)[0].byte_len(), 4);
+}
+
+#[test]
+fn capture_drops_a_line_ending_equivalent_capture_keeping_the_lf_head() {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::new("a\nb", at(1)));
+    picker.capture(Capture::new("a\r\nb", at(5)));
+
+    assert_eq!(texts(&picker), ["a\nb"]);
+    assert_eq!(recencies(&picker), [at(1)]);
+    assert_eq!(entries(&picker)[0].byte_len(), 3);
+}
+
+#[test]
+fn capture_still_drops_a_byte_identical_multiline_candidate() {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::new("a\r\nb", at(1)));
+    picker.capture(Capture::new("a\r\nb", at(5)));
+
+    assert_eq!(texts(&picker), ["a\r\nb"]);
+    assert_eq!(recencies(&picker), [at(1)]);
+}
+
+#[test]
+fn capture_accepts_a_line_ending_equivalent_text_on_a_non_head_entry() {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::new("a\r\nb", at(1)));
+    picker.capture(Capture::new("between", at(2)));
+    picker.capture(Capture::new("a\nb", at(3)));
+
+    assert_eq!(texts(&picker), ["a\nb", "between", "a\r\nb"]);
+    assert_eq!(recencies(&picker), [at(3), at(2), at(1)]);
+    assert_eq!(entries(&picker)[2].byte_len(), 4);
+}
+
+#[test]
+fn a_dropped_line_ending_equivalent_capture_does_not_enforce_limits() {
+    let mut picker = Picker::new(&settings_with_limits(10, 1_000, 1));
+    picker.capture(Capture::new("a\r\nb", at(1)));
+    // This time would expire the head if the dropped candidate reached enforce.
+    picker.capture(Capture::new("a\nb", at(1 + DAY.as_secs())));
+
+    assert_eq!(texts(&picker), ["a\r\nb"]);
+    assert_eq!(recencies(&picker), [at(1)]);
+}
+
+#[test]
+fn capture_compares_text_byte_for_byte_without_case_folding_normalising_or_trimming() {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::new("alpha", at(1)));
+    picker.capture(Capture::new("alpha ", at(2)));
+    picker.capture(Capture::new("Alpha", at(3)));
+    picker.capture(Capture::new("e\u{301}", at(4)));
+    picker.capture(Capture::new("\u{e9}", at(5)));
+
+    let texts = texts(&picker);
+    assert_eq!(texts, ["\u{e9}", "e\u{301}", "Alpha", "alpha ", "alpha"]);
+}
+
+#[test]
+fn selection_promotes_entry_and_refreshes_recency() {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::new("alpha", at(1)));
+    picker.capture(Capture::new("beta", at(2)));
+    picker.capture(Capture::new("gamma", at(3)));
+
+    picker.highlight_rank(2);
+    let promoted: Promotion = picker.select(at(9)).expect("a highlighted entry");
+
+    let texts = texts(&picker);
+    assert_eq!(texts, ["alpha", "gamma", "beta"]);
+    assert_eq!(promoted.text, "alpha");
+    assert_eq!(promoted.recency, at(9));
+    assert_eq!(entries(&picker)[0].recency(), at(9));
+}
+
+#[test]
+fn selection_of_the_newest_entry_refreshes_its_recency() {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::new("alpha", at(1)));
+    picker.capture(Capture::new("beta", at(2)));
+
+    picker.highlight_rank(0);
+    picker.select(at(9)).expect("a highlighted entry");
+
+    let texts = texts(&picker);
+    assert_eq!(texts, ["beta", "alpha"]);
+    assert_eq!(entries(&picker).len(), 2);
+    assert_eq!(entries(&picker)[0].recency(), at(9));
+}
+
+#[test]
+fn selection_preserves_adjacent_identical_entries() {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::new("alpha", at(1)));
+    picker.capture(Capture::new("beta", at(2)));
+    picker.capture(Capture::new("alpha", at(3)));
+
+    picker.highlight_rank(2);
+    picker.select(at(9)).expect("a highlighted entry");
+
+    let texts = texts(&picker);
+    assert_eq!(texts, ["alpha", "alpha", "beta"]);
+    let recencies = recencies(&picker);
+    assert_eq!(recencies, [at(9), at(3), at(2)]);
+}
+
+#[test]
+fn history_limits_derive_from_settings_with_age_window_in_days() {
+    let two_days = Settings {
+        age_window_days: 2,
+        ..Settings::default()
+    };
+
+    let mut younger = Picker::new(&Settings::default());
+    younger.capture(Capture::new("boundary", at(100)));
+    younger.apply_settings(&two_days, at(100 + 2 * DAY.as_secs() - 1));
+    assert_eq!(texts(&younger), ["boundary"]);
+
+    let mut expired = Picker::new(&Settings::default());
+    expired.capture(Capture::new("boundary", at(100)));
+    expired.apply_settings(&two_days, at(100 + 2 * DAY.as_secs()));
+    assert!(texts(&expired).is_empty());
+}
+
+#[test]
+fn capture_evicts_oldest_entries_down_to_configured_count() {
+    let mut picker = Picker::new(&settings_with_limits(2, 1_000, 1));
+    picker.capture(Capture::new("alpha", at(1)));
+    picker.capture(Capture::new("beta", at(2)));
+    picker.capture(Capture::new("gamma", at(3)));
+
+    assert_eq!(texts(&picker), ["gamma", "beta"]);
+}
+
+#[test]
+fn budget_counts_ascii_text_bytes_and_ignores_metadata() {
+    let mut picker = Picker::new(&settings_with_limits(10, 9, 1));
+    picker.capture(Capture::new("aaa", at(1)));
+    picker.capture(Capture::new("bbb", at(2)));
+    picker.capture(Capture::new("ccc", at(3)));
+    assert_eq!(texts(&picker), ["ccc", "bbb", "aaa"]);
+
+    picker.capture(Capture::new("dddd", at(4)));
+    assert_eq!(texts(&picker), ["dddd", "ccc"]);
+}
+
+#[test]
+fn budget_counts_one_thousand_ascii_characters_as_one_thousand_bytes() {
+    let mut picker = Picker::new(&settings_with_limits(10, 1_000, 1));
+    picker.capture(Capture::new("a".repeat(1_000), at(1)));
+    assert_eq!(entries(&picker).len(), 1);
+
+    picker.capture(Capture::new("b", at(2)));
+    assert_eq!(texts(&picker), ["b"]);
+}
+
+#[test]
+fn budget_counts_an_emoji_as_four_bytes_not_two_utf16_units() {
+    let mut picker = Picker::new(&settings_with_limits(10, 3, 1));
+    picker.capture(Capture::new("😀", at(1)));
+    assert_eq!(entries(&picker).len(), 1);
+    assert_eq!(entries(&picker)[0].text(), "😀");
+
+    picker.capture(Capture::new("x", at(2)));
+    assert_eq!(texts(&picker), ["x"]);
+}
+
+#[test]
+fn oversized_capture_is_kept_whole_as_the_only_entry() {
+    let mut picker = Picker::new(&settings_with_limits(10, 10, 1));
+    picker.capture(Capture::new("small", at(1)));
+    picker.capture(Capture::new("x".repeat(40), at(2)));
+    assert_eq!(entries(&picker).len(), 1);
+    assert_eq!(entries(&picker)[0].text(), "x".repeat(40));
+
+    picker.capture(Capture::new("y".repeat(40), at(3)));
+    assert_eq!(entries(&picker).len(), 1);
+    assert_eq!(entries(&picker)[0].text(), "y".repeat(40));
+}
+
+#[test]
+fn entry_expires_when_age_reaches_window_and_younger_survives() {
+    let mut picker = Picker::new(&settings_with_limits(10, 1_000, 1));
+    picker.capture(Capture::new("boundary", at(100)));
+
+    picker.open_window(at(100 + DAY.as_secs() - 1));
+    assert_eq!(texts(&picker), ["boundary"]);
+
+    picker.open_window(at(100 + DAY.as_secs()));
+    assert!(entries(&picker).is_empty());
+}
+
+#[test]
+fn expired_only_entry_leaves_empty_history_on_window_open() {
+    let mut picker = Picker::new(&settings_with_limits(10, 1_000, 1));
+    picker.capture(Capture::new("solo", at(0)));
+
+    picker.open_window(at(DAY.as_secs()));
+    assert!(entries(&picker).is_empty());
+
+    picker.capture(Capture::new("fresh", at(DAY.as_secs())));
+    assert_eq!(texts(&picker), ["fresh"]);
+}
+
+#[test]
+fn expired_entries_are_dropped_on_next_capture_after_idling() {
+    let mut picker = Picker::new(&settings_with_limits(10, 1_000, 1));
+    picker.capture(Capture::new("stale", at(0)));
+    picker.capture(Capture::new("fresh", at(DAY.as_secs())));
+
+    assert_eq!(texts(&picker), ["fresh"]);
+}
+
+#[test]
+fn changed_limits_apply_when_settings_are_applied_and_on_window_open() {
+    let mut picker = Picker::new(&settings_with_limits(10, 1_000, 1));
+    picker.capture(Capture::new("alpha", at(1)));
+    picker.capture(Capture::new("beta", at(2)));
+
+    picker.apply_settings(&settings_with_limits(1, 1_000, 1), at(3));
+    assert_eq!(texts(&picker), ["beta"]);
+
+    picker.apply_settings(&settings_with_limits(3, 1_000, 1), at(4));
+    picker.capture(Capture::new("gamma", at(4)));
+    assert_eq!(texts(&picker), ["gamma", "beta"]);
+
+    picker.open_window(at(2 + DAY.as_secs()));
+    assert_eq!(texts(&picker), ["gamma"]);
+}
+
+#[test]
+fn eviction_removes_oldest_when_all_limits_are_exceeded() {
+    let mut picker = Picker::new(&settings_with_limits(1, 3, 1));
+    picker.capture(Capture::new("a", at(0)));
+    picker.capture(Capture::new("bb", at(1)));
+    picker.capture(Capture::new("ccc", at(2)));
+
+    assert_eq!(texts(&picker), ["ccc"]);
+
+    picker.open_window(at(DAY.as_secs() + 2));
+    assert!(entries(&picker).is_empty());
+}
+
+#[test]
+fn an_expired_oldest_entry_is_dropped_on_capture_even_while_count_and_bytes_fit() {
+    let mut picker = Picker::new(&settings_with_limits(3, 4, 1));
+    picker.capture(Capture::new("aaaa", at(0)));
+
+    picker.capture(Capture::new("b", at(DAY.as_secs())));
+    assert_eq!(texts(&picker), ["b"]);
+
+    picker.capture(Capture::new("c", at(DAY.as_secs() + 1)));
+    assert_eq!(texts(&picker), ["c", "b"]);
+}
+
+#[test]
+fn pinned_capture_examples_hold_under_configured_limits() {
+    let mut distinct = Picker::new(&settings_with_limits(10, 1_000, 1));
+    distinct.capture(Capture::new("alpha", at(1)));
+    distinct.capture(Capture::new("beta", at(2)));
+    distinct.capture(Capture::new("alpha", at(3)));
+    assert_eq!(texts(&distinct), ["alpha", "beta", "alpha"]);
+
+    let mut collapsed = Picker::new(&settings_with_limits(10, 1_000, 1));
+    collapsed.capture(Capture::new("alpha", at(1)));
+    collapsed.capture(Capture::new("alpha", at(2)));
+    assert_eq!(texts(&collapsed), ["alpha"]);
+
+    collapsed.capture(Capture::new("alpha ", at(3)));
+    assert_eq!(texts(&collapsed), ["alpha ", "alpha"]);
+}
+
+#[test]
+fn fuzzy_filter_keeps_subsequence_matches_and_breaks_score_ties_by_recency() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+    picker.capture(Capture::new("ab1", at(1)));
+    picker.capture(Capture::new("ab2", at(2)));
+    picker.capture(Capture::new("ab3", at(3)));
+    picker.capture(Capture::new("xyz", at(4)));
+
+    picker.set_query("ab");
+
+    let texts = result_texts(&picker);
+    assert_eq!(texts, ["ab3", "ab2", "ab1"]);
+}
+
+#[test]
+fn substring_filter_keeps_case_folded_contiguous_matches_in_recency_order() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
+    picker.capture(Capture::new("AbX", at(1)));
+    picker.capture(Capture::new("zzabzz", at(2)));
+    picker.capture(Capture::new("AB", at(3)));
+    picker.capture(Capture::new("axby", at(4)));
+
+    picker.set_query("ab");
+
+    let texts = result_texts(&picker);
+    assert_eq!(texts, ["AB", "zzabzz", "AbX"]);
+}
+
+#[test]
+fn empty_or_whitespace_query_shows_the_whole_history_in_recency_order() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+    picker.capture(Capture::new("alpha", at(1)));
+    picker.capture(Capture::new("beta", at(2)));
+    picker.capture(Capture::new("gamma", at(3)));
+
+    picker.set_query(" \t ");
+
+    let texts = result_texts(&picker);
+    assert_eq!(texts, ["gamma", "beta", "alpha"]);
+    assert!(picker.results().all(|result| result.ranges().is_empty()));
+}
+
+#[test]
+fn substring_positions_mark_the_contiguous_match() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
+    picker.capture(Capture::new("foo AB bar", at(1)));
+
+    picker.set_query("ab");
+
+    let ranges = result_ranges(&picker);
+    assert_eq!(ranges[0], &[MatchRange { start: 4, end: 6 }]);
+}
+
+#[test]
+fn fuzzy_query_is_one_literal_needle_with_significant_spaces() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+    picker.capture(Capture::new("bar foo", at(1)));
+    picker.capture(Capture::new("foobar", at(2)));
+    picker.capture(Capture::new("foo bar", at(3)));
+
+    picker.set_query("foo bar");
+
+    let texts = result_texts(&picker);
+    assert_eq!(texts, ["foo bar"]);
+}
+
+#[test]
+fn a_non_ascii_query_with_spaces_is_still_one_literal_needle() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+    picker.capture(Capture::new("au café lait", at(1)));
+    picker.capture(Capture::new("café au lait", at(2)));
+
+    picker.set_query("café au");
+
+    let texts = result_texts(&picker);
+    assert_eq!(texts, ["café au lait"]);
+}
+
+#[test]
+fn fuzzy_filter_ranks_by_score_before_recency() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+    picker.capture(Capture::new("zzab", at(1)));
+    picker.capture(Capture::new("ab", at(2)));
+
+    picker.set_query("ab");
+
+    let texts = result_texts(&picker);
+    assert_eq!(texts, ["ab", "zzab"]);
+}
+
+#[test]
+fn both_modes_ignore_case_even_when_the_query_has_capitals() {
+    let mut fuzzy = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+    fuzzy.capture(Capture::new("Foo Bar", at(1)));
+    fuzzy.capture(Capture::new("foo BAR", at(2)));
+    fuzzy.set_query("fOO bAr");
+    let fuzzy_texts = result_texts(&fuzzy);
+    assert_eq!(fuzzy_texts, ["foo BAR", "Foo Bar"]);
+
+    let mut substring = Picker::new(&settings_with_mode(FilterMode::Substring));
+    substring.capture(Capture::new("Foo Bar", at(1)));
+    substring.capture(Capture::new("foo BAR", at(2)));
+    substring.set_query("fOO bAr");
+    let substring_texts = result_texts(&substring);
+    assert_eq!(substring_texts, ["foo BAR", "Foo Bar"]);
+}
+
+#[test]
+fn matching_does_not_apply_smart_unicode_normalisation() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+    picker.capture(Capture::new("e\u{301}", at(1)));
+    picker.capture(Capture::new("\u{e9}", at(2)));
+
+    picker.set_query("\u{e9}");
+
+    let texts = result_texts(&picker);
+    assert_eq!(texts, ["\u{e9}"]);
+}
+
+#[test]
+fn match_positions_cover_whole_graphemes_in_crlf_normalised_text() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+    picker.capture(Capture::new("foo\r\nbar😀baz", at(1)));
+
+    picker.set_query("bar");
+    assert_eq!(result_texts(&picker)[0], "foo\nbar😀baz");
+    assert_eq!(
+        result_ranges(&picker)[0],
+        &[MatchRange { start: 4, end: 7 }]
+    );
+
+    picker.set_query("😀");
+    assert_eq!(
+        result_ranges(&picker)[0],
+        &[MatchRange { start: 7, end: 11 }]
+    );
+}
+
+#[test]
+fn a_match_on_a_decomposed_character_bolds_the_whole_grapheme() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+    picker.capture(Capture::new("e\u{301}clair", at(1)));
+
+    picker.set_query("e");
+
+    assert_eq!(
+        result_ranges(&picker)[0],
+        &[MatchRange { start: 0, end: 3 }]
+    );
+}
+
+#[test]
+fn fuzzy_positions_map_a_matched_grapheme_to_its_byte_span() {
+    // "e\u{301}" is one grapheme covering bytes 0..3, so the fourth grapheme
+    // 'a' starts at byte 5. Matching always uses grapheme ordinals; the
+    // rendered range is the matched grapheme's byte span.
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+    picker.capture(Capture::new("e\u{301}clair", at(1)));
+
+    picker.set_query("a");
+
+    assert_eq!(
+        result_ranges(&picker)[0],
+        &[MatchRange { start: 5, end: 6 }]
+    );
+}
+
+#[test]
+fn substring_bolds_every_occurrence_and_treats_overlaps_as_one_match() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
+    picker.capture(Capture::new("foo AB bar AB baz", at(1)));
+    picker.capture(Capture::new("aaa", at(2)));
+
+    picker.set_query("ab");
+    assert_eq!(
+        result_ranges(&picker)[0],
+        &[
+            MatchRange { start: 4, end: 6 },
+            MatchRange { start: 11, end: 13 },
+        ]
+    );
+
+    picker.set_query("aa");
+    assert_eq!(
+        result_ranges(&picker)[0],
+        &[MatchRange { start: 0, end: 2 }]
+    );
+}
+
+#[test]
+fn fuzzy_bolds_every_occurrence_of_the_query() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+    picker.capture(Capture::new("cat catXXXcat", at(1)));
+
+    picker.set_query("cat");
+
+    assert_eq!(
+        result_ranges(&picker)[0],
+        &[
+            MatchRange { start: 0, end: 3 },
+            MatchRange { start: 4, end: 7 },
+            MatchRange { start: 10, end: 13 },
+        ]
+    );
+}
+
+#[test]
+fn both_modes_cap_the_matches_recorded_for_one_entry() {
+    let mut fuzzy = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+    fuzzy.capture(Capture::new("cat ".repeat(40), at(1)));
+    fuzzy.set_query("cat");
+    assert_eq!(result_ranges(&fuzzy)[0].len(), 32);
+
+    let mut substring = Picker::new(&settings_with_mode(FilterMode::Substring));
+    substring.capture(Capture::new("cat ".repeat(40), at(1)));
+    substring.set_query("cat");
+    assert_eq!(result_ranges(&substring)[0].len(), 32);
+}
+
+#[test]
+fn toggling_mode_preserves_the_query_and_reruns_the_search_from_scratch() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+    picker.capture(Capture::new("ab", at(1)));
+    picker.capture(Capture::new("zzab", at(2)));
+
+    picker.set_query("ab");
+    let texts = result_texts(&picker);
+    assert_eq!(texts, ["ab", "zzab"]);
+
+    assert_eq!(picker.toggle_mode(), FilterMode::Substring);
+    assert_eq!(picker.mode(), FilterMode::Substring);
+    let texts = result_texts(&picker);
+    assert_eq!(texts, ["zzab", "ab"]);
+
+    assert_eq!(picker.toggle_mode(), FilterMode::Fuzzy);
+    assert_eq!(picker.mode(), FilterMode::Fuzzy);
+    let texts = result_texts(&picker);
+    assert_eq!(texts, ["ab", "zzab"]);
+}
+
+#[test]
+fn query_edits_and_mode_toggles_reset_the_highlight_and_navigation_clamps() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+    picker.capture(Capture::new("ab1", at(1)));
+    picker.capture(Capture::new("ab2", at(2)));
+
+    picker.set_query("ab");
+    assert_eq!(picker.highlight(), Some(0));
+    assert_eq!(highlighted_text(&picker), Some("ab2"));
+
+    picker.highlight_rank(1);
+    assert_eq!(picker.highlight(), Some(1));
+    picker.highlight_rank(99);
+    assert_eq!(picker.highlight(), Some(1));
+
+    picker.set_query("b");
+    assert_eq!(picker.highlight(), Some(0));
+    picker.highlight_rank(1);
+    picker.toggle_mode();
+    assert_eq!(picker.highlight(), Some(0));
+
+    picker.set_query("absent");
+    assert!(picker.results().next().is_none());
+    assert_eq!(picker.highlight(), None);
+    assert!(picker.highlighted().is_none());
+    picker.highlight_rank(5);
+    assert_eq!(picker.highlight(), None);
+}
+
+#[test]
+fn a_large_history_filters_within_a_generous_frame_budget() {
+    let mut picker = Picker::new(&settings_with_limits(2_000, 1_000_000, 1));
+    for index in 0..1_000 {
+        picker.capture(Capture::new(
+            format!("entry {index:04} alpha beta gamma filler text for the haystack"),
+            at(index + 1),
+        ));
+    }
+
+    let started = Instant::now();
+    picker.set_query("alpha gamma");
+    let elapsed = started.elapsed();
+
+    assert_eq!(picker.results().count(), 1_000);
+    // `match_list` blocks the calling thread, so its cost must stay small
+    // enough for a typical history to fit a frame. This budget test runs
+    // 1,000 entries — ten times the default cap — with a generous 500 ms
+    // ceiling (0.5 ms per entry at the ceiling). The bound is loose because
+    // debug builds and CI vary, but it still catches an accidental quadratic
+    // or alloc-per-entry regression.
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "matching 1,000 entries took {elapsed:?}"
+    );
+}
+
+#[test]
+fn history_starts_empty_and_is_not_shared_between_instances() {
+    let configured = settings_with_limits(10, 1_000, 1);
+    let first = Picker::new(&configured);
+    assert!(entries(&first).is_empty());
+    assert!(entries(&Picker::new(&Settings::default())).is_empty());
+
+    let mut used = Picker::new(&configured);
+    used.capture(Capture::new("alpha", at(1)));
+    assert_eq!(texts(&used), ["alpha"]);
+    assert!(entries(&Picker::new(&configured)).is_empty());
+}
+
+#[test]
+fn moving_the_highlight_clamps_at_both_ends_without_wrapping() {
+    let mut picker = picker_with(&["one", "two", "three"]);
+
+    assert_eq!(picker.highlight(), Some(0));
+    picker.move_highlight(Navigation::Previous, 1);
+    assert_eq!(picker.highlight(), Some(0), "Up clamps at the first result");
+
+    for expected in [1, 2] {
+        picker.move_highlight(Navigation::Next, 1);
+        assert_eq!(picker.highlight(), Some(expected));
+    }
+    picker.move_highlight(Navigation::Next, 1);
+    assert_eq!(
+        picker.highlight(),
+        Some(2),
+        "Down clamps at the last result"
+    );
+
+    assert_eq!(picker.results().count(), 3);
+}
+
+#[test]
+fn paging_moves_the_highlight_by_page_size_without_rerunning_the_filter() {
+    let mut picker = picker_with(&["a", "b", "c", "d", "e", "f", "g"]);
+    picker.set_query(" ");
+    let snapshot = |picker: &Picker| {
+        picker
+            .results()
+            .map(|result| (result.text().to_owned(), result.ranges().to_vec()))
+            .collect::<Vec<_>>()
+    };
+    let results = snapshot(&picker);
+
+    for expected in [3, 6, 6] {
+        picker.move_highlight(Navigation::PageDown, 3);
+        assert_eq!(picker.highlight(), Some(expected));
+    }
+    for expected in [3, 0, 0] {
+        picker.move_highlight(Navigation::PageUp, 3);
+        assert_eq!(picker.highlight(), Some(expected));
+    }
+
+    assert_eq!(snapshot(&picker), results);
+}
+
+#[test]
+fn a_query_change_resets_the_highlight() {
+    let mut picker = picker_with(&["alpha", "beta", "gamma"]);
+    picker.highlight_rank(2);
+    assert_eq!(picker.highlight(), Some(2));
+
+    picker.set_query("a");
+
+    assert_eq!(
+        picker.highlight(),
+        Some(0),
+        "a query change resets the highlight"
+    );
+}
+
+#[test]
+fn an_unchanged_query_leaves_the_results_and_highlight_untouched() {
+    let mut picker = picker_with(&["alpha", "beta"]);
+    picker.set_query("a");
+    picker.highlight_rank(1);
+    let results = result_snapshot(&picker);
+    let highlight = picker.highlight();
+
+    picker.set_query("a");
+
+    assert_eq!(result_snapshot(&picker), results);
+    assert_eq!(picker.highlight(), highlight);
+}
+
+#[test]
+fn without_a_highlighted_entry_navigation_and_selection_are_no_ops() {
+    let mut picker = Picker::new(&Settings::default());
+    assert!(picker.results().next().is_none());
+    assert_eq!(picker.highlight(), None);
+    assert!(picker.highlighted().is_none());
+
+    for navigation in [
+        Navigation::Previous,
+        Navigation::Next,
+        Navigation::PageUp,
+        Navigation::PageDown,
+    ] {
+        picker.move_highlight(navigation, 3);
+    }
+    assert!(picker.select(at(1)).is_none());
+
+    assert!(picker.results().next().is_none());
+    assert_eq!(picker.highlight(), None);
+}
+
+#[test]
+fn a_capture_while_open_keeps_the_highlighted_entry_at_its_new_rank() {
+    let mut picker = picker_with(&["alpha", "beta", "gamma"]);
+    picker.highlight_rank(1);
+    assert_eq!(highlighted_text(&picker), Some("beta"));
+
+    picker.capture(Capture::new("delta", at(4)));
+
+    assert_eq!(picker.highlight(), Some(2));
+    assert_eq!(highlighted_text(&picker), Some("beta"));
+}
+
+#[test]
+fn a_capture_that_evicts_the_highlighted_entry_falls_back_to_the_first_result() {
+    let mut picker = Picker::new(&settings_with_limits(3, 1_000, 1));
+    picker.capture(Capture::new("alpha", at(1)));
+    picker.capture(Capture::new("beta", at(2)));
+    picker.capture(Capture::new("gamma", at(3)));
+    picker.highlight_rank(2);
+    assert_eq!(highlighted_text(&picker), Some("alpha"));
+
+    picker.capture(Capture::new("delta", at(4)));
+
+    assert_eq!(texts(&picker), ["delta", "gamma", "beta"]);
+    assert_eq!(picker.highlight(), Some(0));
+    assert_eq!(highlighted_text(&picker), Some("delta"));
+}
+
+#[test]
+fn applying_a_tighter_limit_keeps_a_surviving_highlighted_entry() {
+    let mut picker = Picker::new(&settings_with_limits(10, 1_000, 1));
+    for (index, text) in ["alpha", "beta", "gamma", "delta"].into_iter().enumerate() {
+        picker.capture(Capture::new(text, at(index as u64 + 1)));
+    }
+    picker.highlight_rank(1);
+    assert_eq!(highlighted_text(&picker), Some("gamma"));
+
+    picker.apply_settings(&settings_with_limits(2, 1_000, 1), at(5));
+
+    assert_eq!(texts(&picker), ["delta", "gamma"]);
+    assert_eq!(picker.highlight(), Some(1));
+    assert_eq!(highlighted_text(&picker), Some("gamma"));
+}
+
+#[test]
+fn applying_a_changed_mode_resets_the_highlight_and_unchanged_settings_are_a_no_op() {
+    let settings = settings_with_limits(10, 1_000, 1);
+    let mut picker = Picker::new(&settings);
+    picker.capture(Capture::new("ab", at(1)));
+    picker.capture(Capture::new("zzab", at(2)));
+    picker.set_query("ab");
+    picker.highlight_rank(1);
+    assert_eq!(result_texts(&picker), ["ab", "zzab"]);
+
+    // Enforcing at this time would expire both Entries.
+    picker.apply_settings(&settings, at(2 + DAY.as_secs()));
+    assert_eq!(picker.mode(), FilterMode::Fuzzy);
+    assert_eq!(result_texts(&picker), ["ab", "zzab"]);
+    assert_eq!(picker.highlight(), Some(1));
+
+    let substring = Settings {
+        filter_mode: FilterMode::Substring,
+        ..settings
+    };
+    picker.apply_settings(&substring, at(3));
+    assert_eq!(picker.mode(), FilterMode::Substring);
+    assert_eq!(result_texts(&picker), ["zzab", "ab"]);
+    assert_eq!(picker.highlight(), Some(0));
+}
+
+#[test]
+fn setting_the_same_query_keeps_the_highlight() {
+    let mut picker = picker_with(&["ab1", "ab2"]);
+    picker.set_query("ab");
+    picker.highlight_rank(1);
+
+    picker.set_query("ab");
+
+    assert_eq!(picker.highlight(), Some(1));
+    assert_eq!(highlighted_text(&picker), Some("ab1"));
+}
+
+#[test]
+fn opening_the_window_resets_the_highlight_to_the_first_result() {
+    let mut picker = Picker::new(&settings_with_limits(10, 1_000, 1));
+    picker.capture(Capture::new("ab1", at(1)));
+    picker.capture(Capture::new("ab2", at(2)));
+    picker.capture(Capture::new("ab3", at(3)));
+    picker.capture(Capture::new("xyz", at(4)));
+    picker.set_query("ab");
+    picker.highlight_rank(1);
+    assert_eq!(highlighted_text(&picker), Some("ab2"));
+
+    picker.open_window(at(1 + DAY.as_secs()));
+
+    assert_eq!(
+        result_texts(&picker),
+        ["ab3", "ab2"],
+        "query kept, limits enforced"
+    );
+    assert_eq!(picker.highlight(), Some(0));
+    assert_eq!(highlighted_text(&picker), Some("ab3"));
+}
+
+#[test]
+fn after_a_selection_the_promoted_entry_is_first_and_results_agree_with_their_entries() {
+    let mut picker = picker_with(&["alpha", "beta", "gamma"]);
+    picker.highlight_rank(2);
+
+    let promoted = picker.select(at(9)).expect("a highlighted entry");
+
+    assert_eq!(promoted.text, "alpha");
+    assert_eq!(result_texts(&picker), ["alpha", "gamma", "beta"]);
+    assert_eq!(entries(&picker)[0].recency(), at(9));
+    for result in picker.results() {
+        assert_eq!(result.entry().text(), result.text());
+    }
+}

@@ -1,5 +1,6 @@
 //! Reusable filtering of the whole History into an ordered result list.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use nucleo_matcher::{
@@ -10,6 +11,7 @@ use nucleo_matcher::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::commands::Navigation;
+use crate::history::EntryId;
 use crate::{FilterMode, History};
 
 /// Upper bound on the Matches recorded for one Entry.
@@ -75,6 +77,43 @@ impl<'a> FilterResult<'a> {
     }
 }
 
+/// One Entry's text prepared for matching, kept while that Entry stays in
+/// the History so a refilter only prepares the Entries it has not seen.
+struct PreparedEntry {
+    id: EntryId,
+    /// The CRLF-normalised text that results show and ranges index into.
+    haystack: String,
+    /// One representative codepoint per grapheme, used for match positions.
+    chars: Vec<char>,
+    /// Byte offset of each grapheme, with the text length as the final entry.
+    offsets: Vec<usize>,
+    folded: Vec<char>,
+}
+
+impl PreparedEntry {
+    /// nucleo 0.3.1 treats CRLF as one grapheme, so an unnormalised haystack
+    /// would shift every index after the line break by one. Positions are
+    /// derived from one explicit grapheme buffer per entry, so there is a
+    /// single index space: ordinals into that buffer.
+    fn new(id: EntryId, text: &str) -> Self {
+        let haystack = text.replace("\r\n", "\n");
+        let chars: Vec<char> = graphemes(&haystack).collect();
+        let mut offsets: Vec<usize> = haystack
+            .grapheme_indices(true)
+            .map(|(start, _)| start)
+            .collect();
+        offsets.push(haystack.len());
+        let folded = chars.iter().copied().map(to_lower_case).collect();
+        Self {
+            id,
+            haystack,
+            chars,
+            offsets,
+            folded,
+        }
+    }
+}
+
 /// An owned, reusable filter over History entry texts.
 ///
 /// This is the one place the low-level `nucleo-matcher` API is allowed in the
@@ -83,12 +122,8 @@ impl<'a> FilterResult<'a> {
 pub struct Filter {
     mode: FilterMode,
     query: String,
-    haystacks: Vec<String>,
-    /// One representative codepoint per grapheme, used for match positions.
-    chars: Vec<Vec<char>>,
-    /// Byte offset of each grapheme, with the text length as the final entry.
-    offsets: Vec<Vec<usize>>,
-    folded: Vec<Vec<char>>,
+    /// One per Entry, in History order.
+    prepared: Vec<PreparedEntry>,
     needle: Vec<char>,
     indices: Vec<u32>,
     match_ranges: Vec<MatchRange>,
@@ -108,10 +143,7 @@ impl Filter {
         Self {
             mode,
             query: String::new(),
-            haystacks: Vec::new(),
-            chars: Vec::new(),
-            offsets: Vec::new(),
-            folded: Vec::new(),
+            prepared: Vec::new(),
             needle: Vec::new(),
             indices: Vec::new(),
             match_ranges: Vec::new(),
@@ -122,32 +154,26 @@ impl Filter {
         }
     }
 
-    /// Snapshots the History as whole-entry haystacks, normalising CRLF to LF.
-    ///
-    /// nucleo 0.3.1 treats CRLF as one grapheme, so an unnormalised haystack
-    /// would shift every index after the line break by one. Positions are
-    /// derived from one explicit grapheme buffer per entry, so there is a
-    /// single index space: ordinals into that buffer. Re-runs the query and
-    /// resets the highlight to the first result.
+    /// Takes the History's entries as whole-entry haystacks, normalising CRLF
+    /// to LF and preparing only the Entries not already held. Re-runs the
+    /// query and resets the highlight to the first result.
     pub fn set_history(&mut self, history: &History) {
-        self.haystacks.clear();
-        self.chars.clear();
-        self.offsets.clear();
-        self.folded.clear();
-        for entry in history.entries() {
-            let haystack = entry.text().replace("\r\n", "\n");
-            let chars: Vec<char> = graphemes(&haystack).collect();
-            let mut offsets: Vec<usize> = haystack
-                .grapheme_indices(true)
-                .map(|(start, _)| start)
-                .collect();
-            offsets.push(haystack.len());
-            self.folded
-                .push(chars.iter().copied().map(to_lower_case).collect());
-            self.chars.push(chars);
-            self.offsets.push(offsets);
-            self.haystacks.push(haystack);
-        }
+        let mut previous: HashMap<EntryId, PreparedEntry> = self
+            .prepared
+            .drain(..)
+            .map(|prepared| (prepared.id, prepared))
+            .collect();
+        self.prepared.extend(
+            history
+                .entries()
+                .iter()
+                .zip(history.ids())
+                .map(|(entry, &id)| {
+                    previous
+                        .remove(&id)
+                        .unwrap_or_else(|| PreparedEntry::new(id, entry.text()))
+                }),
+        );
         self.run();
     }
 
@@ -222,16 +248,19 @@ impl Filter {
 
     /// All results in display order, newest-first for an empty query.
     pub fn results(&self) -> Vec<FilterResult<'_>> {
+        self.iter_results().collect()
+    }
+
+    pub(crate) fn iter_results(&self) -> impl Iterator<Item = FilterResult<'_>> {
         self.results
             .iter()
             .map(|(entry_index, ranges)| self.result_of(*entry_index, ranges.clone()))
-            .collect()
     }
 
     fn result_of(&self, entry_index: usize, ranges: Range<usize>) -> FilterResult<'_> {
         FilterResult {
             entry_index,
-            text: &self.haystacks[entry_index],
+            text: &self.prepared[entry_index].haystack,
             ranges: &self.match_ranges[ranges],
         }
     }
@@ -281,7 +310,7 @@ impl Filter {
         self.results.clear();
         self.match_ranges.clear();
         if self.query.trim().is_empty() {
-            for index in 0..self.haystacks.len() {
+            for index in 0..self.prepared.len() {
                 self.add_result(index, self.match_ranges.len());
             }
         } else {
@@ -317,10 +346,13 @@ impl Filter {
         self.ranked.extend(
             pattern
                 .match_list(
-                    self.haystacks
+                    self.prepared
                         .iter()
                         .enumerate()
-                        .map(|(index, text)| Haystack { index, text }),
+                        .map(|(index, prepared)| Haystack {
+                            index,
+                            text: &prepared.haystack,
+                        }),
                     &mut self.matcher,
                 )
                 .into_iter()
@@ -330,7 +362,7 @@ impl Filter {
         let mask_char = Self::mask_char(&self.query);
         for rank in 0..self.ranked.len() {
             let entry_index = self.ranked[rank];
-            let mut masked = self.chars[entry_index].clone();
+            let mut masked = self.prepared[entry_index].chars.clone();
             let mut ordinals: Vec<usize> = Vec::new();
             let ranges_start = self.match_ranges.len();
             for _ in 0..MAX_MATCHES_PER_ENTRY {
@@ -354,7 +386,7 @@ impl Filter {
                 }
             }
             Self::append_ranges(
-                &self.offsets[entry_index],
+                &self.prepared[entry_index].offsets,
                 &mut ordinals,
                 &mut self.match_ranges,
             );
@@ -369,8 +401,8 @@ impl Filter {
         if self.needle.is_empty() {
             return;
         }
-        for index in 0..self.folded.len() {
-            let folded = &self.folded[index];
+        for index in 0..self.prepared.len() {
+            let folded = &self.prepared[index].folded;
             let mut ordinals: Vec<usize> = Vec::new();
             let mut start = 0;
             while start + self.needle.len() <= folded.len()
@@ -388,7 +420,11 @@ impl Filter {
                 continue;
             }
             let ranges_start = self.match_ranges.len();
-            Self::append_ranges(&self.offsets[index], &mut ordinals, &mut self.match_ranges);
+            Self::append_ranges(
+                &self.prepared[index].offsets,
+                &mut ordinals,
+                &mut self.match_ranges,
+            );
             self.add_result(index, ranges_start);
         }
     }
