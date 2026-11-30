@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use rappel_core::{
     AppAction, Capture, Entry, Filter, FilterMode, FocusDirection, History, HistoryLimits, Hotkey,
     Key, KeyCommand, KeyContext, Keyboard, LeftPaneMetadata, MatchRange, Modifiers, Navigation,
-    Promotion, RecencyTime, Selection, Settings, SettingsError, SizeBudget,
+    Promotion, RecencyTime, Selection, Settings, SettingsError, SizeBudget, WhiteSpaceHints,
 };
 
 fn at(seconds: u64) -> RecencyTime {
@@ -217,6 +217,7 @@ fn settings_ship_the_shipped_defaults() {
     assert_eq!(settings.window_width, 800);
     assert_eq!(settings.window_height, 600);
     assert_eq!(settings.hotkey, Hotkey::new("alt+backquote"));
+    assert_eq!(settings.white_space_hints, WhiteSpaceHints::all());
     assert_eq!(settings.validate(), Ok(()));
 }
 

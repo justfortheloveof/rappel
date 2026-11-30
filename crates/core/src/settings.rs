@@ -140,6 +140,68 @@ pub enum LeftPaneMetadata {
     Both,
 }
 
+/// The hintable whitespace runs selected for display.
+///
+/// A set of flags rather than a second enum: `All` is simply every flag and
+/// `None` is empty, so a multi-select can toggle one flag without tracking an
+/// exclusive mode separately.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WhiteSpaceHints(u8);
+
+impl WhiteSpaceHints {
+    const WHITE_SPACE_ONLY: u8 = 1 << 0;
+    const LEADING_WHITE_SPACE: u8 = 1 << 1;
+    const TRAILING_WHITE_SPACE: u8 = 1 << 2;
+    const CONSECUTIVE_WHITE_SPACE: u8 = 1 << 3;
+    const ALL_FLAGS: u8 = Self::WHITE_SPACE_ONLY
+        | Self::LEADING_WHITE_SPACE
+        | Self::TRAILING_WHITE_SPACE
+        | Self::CONSECUTIVE_WHITE_SPACE;
+
+    pub const fn none() -> Self {
+        Self(0)
+    }
+
+    pub const fn all() -> Self {
+        Self(Self::ALL_FLAGS)
+    }
+
+    pub const fn white_space_only() -> Self {
+        Self(Self::WHITE_SPACE_ONLY)
+    }
+
+    pub const fn leading_white_space() -> Self {
+        Self(Self::LEADING_WHITE_SPACE)
+    }
+
+    pub const fn trailing_white_space() -> Self {
+        Self(Self::TRAILING_WHITE_SPACE)
+    }
+
+    pub const fn consecutive_white_space() -> Self {
+        Self(Self::CONSECUTIVE_WHITE_SPACE)
+    }
+
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    /// True when every flag in `other` is present.
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl Default for WhiteSpaceHints {
+    fn default() -> Self {
+        Self::all()
+    }
+}
+
 /// The complete set of user knobs, independent of any storage format.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Settings {
@@ -152,6 +214,7 @@ pub struct Settings {
     pub size_budget: SizeBudget,
     pub age_window_days: u32,
     pub filter_mode: FilterMode,
+    pub white_space_hints: WhiteSpaceHints,
 }
 
 impl Default for Settings {
@@ -166,6 +229,7 @@ impl Default for Settings {
             size_budget: SizeBudget::default(),
             age_window_days: 30,
             filter_mode: FilterMode::Fuzzy,
+            white_space_hints: WhiteSpaceHints::all(),
         }
     }
 }
@@ -206,4 +270,26 @@ pub enum SettingsError {
     InvalidLeftPanePercent,
     InvalidWindowWidth,
     InvalidWindowHeight,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WhiteSpaceHints;
+
+    #[test]
+    fn hint_flags_union_and_toggle_without_duplicates() {
+        let leading = WhiteSpaceHints::leading_white_space();
+        let trailing = WhiteSpaceHints::trailing_white_space();
+        let both = leading.union(trailing);
+
+        assert_eq!(WhiteSpaceHints::default(), WhiteSpaceHints::all());
+        assert_eq!(WhiteSpaceHints::none().union(leading), leading);
+        assert_eq!(both.union(leading), both);
+        assert!(both.contains(leading));
+        assert!(both.contains(trailing));
+        assert!(!both.contains(WhiteSpaceHints::white_space_only()));
+        assert!(!WhiteSpaceHints::none().contains(leading));
+        assert_eq!(both.without(leading), trailing);
+        assert_eq!(both.without(both), WhiteSpaceHints::none());
+    }
 }

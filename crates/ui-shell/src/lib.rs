@@ -416,6 +416,10 @@ impl UiShell {
             }
             SettingsEvent::RightPane(visible) => self.set_right_pane_visible(visible),
             SettingsEvent::FilterMode(mode) => self.apply_filter_mode(mode),
+            SettingsEvent::WhiteSpaceHints(hints) => {
+                self.settings.white_space_hints = hints;
+                self.save_settings();
+            }
             SettingsEvent::StartCapture => self.start_capture(),
         }
     }
@@ -857,9 +861,10 @@ mod tests {
     use rappel_core::{Capture, ClipboardWrite};
 
     use eframe::egui::{Rect, pos2, vec2};
-    use rappel_core::{AppAction, FilterMode, Focus, Hotkey, HotkeyRegistration};
+    use rappel_core::{AppAction, FilterMode, Focus, Hotkey, HotkeyRegistration, WhiteSpaceHints};
 
     use super::settings_form::NumberField;
+    use super::settings_view::SettingsEvent;
     use super::{DragState, HotkeyChange, RecencyTime, Settings, UiShell};
 
     #[test]
@@ -1166,6 +1171,7 @@ mod tests {
             left_pane_percent: 90,
             filter_mode: FilterMode::Substring,
             hotkey: Hotkey::new("ctrl+k"),
+            white_space_hints: WhiteSpaceHints::none(),
             ..Settings::default()
         };
         let mut shell = UiShell::new(rappel_core::History::new(), settings);
@@ -1183,6 +1189,20 @@ mod tests {
             shell.take_hotkey_change().unwrap().previous.as_str(),
             "ctrl+k"
         );
+    }
+
+    #[test]
+    fn a_white_space_hints_event_updates_the_saved_setting() {
+        let mut shell = shell_with_two_entries();
+        let hints = WhiteSpaceHints::leading_white_space()
+            .union(WhiteSpaceHints::consecutive_white_space());
+
+        shell.handle_settings_event(
+            &eframe::egui::Context::default(),
+            SettingsEvent::WhiteSpaceHints(hints),
+        );
+
+        assert_eq!(shell.settings().white_space_hints, hints);
     }
 
     #[test]

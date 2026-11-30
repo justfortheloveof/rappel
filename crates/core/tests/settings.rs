@@ -6,7 +6,7 @@ use std::time::Duration;
 use rappel_core::{
     Capture, Filter, FilterMode, History, HistoryLimits, Hotkey, HotkeyField, HotkeyRegistration,
     LeftPaneMetadata, RecencyTime, Settings, SettingsError, SettingsStore, SettingsStoreError,
-    SizeBudget,
+    SizeBudget, WhiteSpaceHints,
 };
 use tempfile::tempdir;
 
@@ -25,6 +25,8 @@ fn customized() -> Settings {
         size_budget: SizeBudget::new(123_456),
         age_window_days: 7,
         filter_mode: FilterMode::Substring,
+        white_space_hints: WhiteSpaceHints::leading_white_space()
+            .union(WhiteSpaceHints::trailing_white_space()),
     }
 }
 
@@ -143,6 +145,78 @@ fn save_then_load_round_trips_every_knob() {
     assert!(text.contains("left_pane_percent = 55"));
     assert!(text.contains("window_width = 640"));
     assert!(text.contains("window_height = 480"));
+    assert!(text.contains("white_space_hints = \"leading_white_space+trailing_white_space\""));
+}
+
+#[test]
+fn every_canonical_white_space_hint_string_survives_a_file_round_trip() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    let cases = [
+        ("none", WhiteSpaceHints::none()),
+        ("white_space_only", WhiteSpaceHints::white_space_only()),
+        (
+            "leading_white_space",
+            WhiteSpaceHints::leading_white_space(),
+        ),
+        (
+            "trailing_white_space",
+            WhiteSpaceHints::trailing_white_space(),
+        ),
+        (
+            "consecutive_white_space",
+            WhiteSpaceHints::consecutive_white_space(),
+        ),
+        ("all", WhiteSpaceHints::all()),
+        (
+            "leading_white_space+trailing_white_space",
+            WhiteSpaceHints::leading_white_space().union(WhiteSpaceHints::trailing_white_space()),
+        ),
+    ];
+
+    for (text, expected) in cases {
+        fs::write(store.path(), format!("white_space_hints = \"{text}\"\n"))
+            .expect("write hints by hand");
+        assert_eq!(store.load().white_space_hints, expected, "decode {text}");
+
+        let settings = Settings {
+            white_space_hints: expected,
+            ..Settings::default()
+        };
+        store.save(&settings).expect("save hints");
+        let saved = fs::read_to_string(store.path()).expect("read saved file");
+        assert!(
+            saved.contains(&format!("white_space_hints = \"{text}\"")),
+            "encode {text}"
+        );
+        assert_eq!(
+            store.load().white_space_hints,
+            expected,
+            "round trip {text}"
+        );
+    }
+}
+
+#[test]
+fn unreadable_white_space_hints_fall_back_to_all() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+
+    for text in [
+        "white_space_hints = 42",
+        "white_space_hints = \"\"",
+        "white_space_hints = \"unknown\"",
+    ] {
+        fs::write(store.path(), format!("{text}\n")).expect("write bad hints");
+        assert_eq!(
+            store.load().white_space_hints,
+            WhiteSpaceHints::all(),
+            "{text}"
+        );
+    }
+
+    fs::write(store.path(), "max_entries = 12\n").expect("write file without hints");
+    assert_eq!(store.load().white_space_hints, WhiteSpaceHints::all());
 }
 
 #[test]

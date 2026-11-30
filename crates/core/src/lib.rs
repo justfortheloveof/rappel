@@ -24,6 +24,6 @@ pub use history::{
 pub use settings::{
     FilterMode, Hotkey, HotkeyField, HotkeyRegistration, LeftPaneMetadata, MAX_LEFT_PANE_PERCENT,
     MIN_AGE_WINDOW_DAYS, MIN_LEFT_PANE_PERCENT, MIN_MAX_ENTRIES, MIN_SIZE_BUDGET_BYTES,
-    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, Settings, SettingsError, SizeBudget,
+    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, Settings, SettingsError, SizeBudget, WhiteSpaceHints,
 };
 pub use settings_store::{SettingsStore, SettingsStoreError};
