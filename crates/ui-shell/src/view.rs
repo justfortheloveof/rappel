@@ -5,7 +5,7 @@ use eframe::egui::{
     Stroke, StrokeKind, TextStyle, Vec2, WidgetText, text::LayoutJob,
 };
 use rappel_core::{
-    Entry, Filter, FilterMode, FilterResult, History, LeftPaneMetadata, RecencyTime,
+    Entry, Filter, FilterMode, FilterResult, Focus, History, LeftPaneMetadata, RecencyTime,
     WhiteSpaceHints,
 };
 
@@ -55,6 +55,7 @@ pub(crate) fn filter_row(
     mode: FilterMode,
     filter_id: Id,
     gear_id: Id,
+    focus: Focus,
 ) -> bool {
     // The hint names the active mode, so it doubles as a live mode indicator.
     let hint = match mode {
@@ -89,13 +90,13 @@ pub(crate) fn filter_row(
                     escape: true,
                 }),
         );
-        gear(ui, gear_id, filter_response.rect.center().y)
+        gear(ui, gear_id, filter_response.rect.center().y, focus)
     })
     .inner
 }
 
 /// A borderless gear glyph in ACCENT with a translucent accent hover fill.
-fn gear(ui: &mut egui::Ui, id: Id, center_y: f32) -> bool {
+fn gear(ui: &mut egui::Ui, id: Id, center_y: f32, focus: Focus) -> bool {
     let allocation = ui.allocate_rect(
         Rect::from_center_size(
             egui::pos2(ui.cursor().min.x + GEAR_SIZE / 2.0, center_y),
@@ -103,7 +104,7 @@ fn gear(ui: &mut egui::Ui, id: Id, center_y: f32) -> bool {
         ),
         Sense::hover(),
     );
-    let response = ui.interact(allocation.rect, id, Sense::click());
+    let response = ui.interact(allocation.rect, id, Sense::CLICK);
     let painter = ui.painter();
     if response.hovered() {
         painter.rect_filled(allocation.rect, 4.0, accent_fill());
@@ -116,7 +117,9 @@ fn gear(ui: &mut egui::Ui, id: Id, center_y: f32) -> bool {
         FontId::proportional(GEAR_FONT_SIZE),
         ACCENT,
     );
-    if response.has_focus() {
+    // Core focus is the source of truth: a non-focusable sense cannot report
+    // egui focus, and native navigation must stay off the normal screen.
+    if focus == Focus::Gear {
         painter.rect_stroke(
             allocation.rect,
             4.0,
@@ -184,7 +187,7 @@ pub(crate) fn left_pane(
                                         ui.add(
                                             egui::Label::new(content)
                                                 .truncate()
-                                                .sense(Sense::click())
+                                                .sense(Sense::CLICK)
                                                 .halign(Align::LEFT)
                                                 .show_tooltip_when_elided(false),
                                         );
@@ -208,7 +211,7 @@ pub(crate) fn left_pane(
                         let response = ui.interact(
                             row_rect,
                             ui.scope_id().with(("left_row", rank)),
-                            Sense::click(),
+                            Sense::CLICK,
                         );
                         if filter.highlight() == Some(rank) {
                             ui.painter().rect_filled(response.rect, 3.0, accent_fill());

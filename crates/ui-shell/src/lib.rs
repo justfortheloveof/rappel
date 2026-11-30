@@ -736,13 +736,12 @@ impl eframe::App for UiShell {
                 }
             }
 
+            // The filter is the only widget holding egui focus on this screen.
+            // Its event filter swallows raw Tab, so native navigation never
+            // arms and the core focus state drives the gear ring on its own.
             let focus = self.keyboard.focus();
-            if self.applied_focus != Some(focus) {
-                let id = match focus {
-                    Focus::Filter => self.filter_id,
-                    Focus::Gear => self.gear_id,
-                };
-                ctx.memory_mut(|memory| memory.request_focus(id));
+            if focus == Focus::Filter && self.applied_focus != Some(focus) {
+                ctx.memory_mut(|memory| memory.request_focus(self.filter_id));
                 self.applied_focus = Some(focus);
             }
         }
@@ -808,6 +807,7 @@ impl eframe::App for UiShell {
                             self.filter.mode(),
                             self.filter_id,
                             self.gear_id,
+                            self.keyboard.focus(),
                         );
                     });
                     strip.cell(|ui| {
