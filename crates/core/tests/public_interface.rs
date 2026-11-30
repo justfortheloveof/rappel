@@ -87,6 +87,61 @@ fn capture_ignores_a_consecutive_duplicate_without_refreshing_recency() {
 }
 
 #[test]
+fn capture_drops_a_line_ending_equivalent_capture_keeping_the_crlf_head() {
+    let mut history = History::new();
+    history.capture(Capture::new("a\r\nb", at(1)));
+    history.capture(Capture::new("a\nb", at(5)));
+
+    assert_eq!(texts(&history), ["a\r\nb"]);
+    assert_eq!(recencies(&history), [at(1)]);
+    assert_eq!(history.entries()[0].byte_len(), 4);
+}
+
+#[test]
+fn capture_drops_a_line_ending_equivalent_capture_keeping_the_lf_head() {
+    let mut history = History::new();
+    history.capture(Capture::new("a\nb", at(1)));
+    history.capture(Capture::new("a\r\nb", at(5)));
+
+    assert_eq!(texts(&history), ["a\nb"]);
+    assert_eq!(recencies(&history), [at(1)]);
+    assert_eq!(history.entries()[0].byte_len(), 3);
+}
+
+#[test]
+fn capture_still_drops_a_byte_identical_multiline_candidate() {
+    let mut history = History::new();
+    history.capture(Capture::new("a\r\nb", at(1)));
+    history.capture(Capture::new("a\r\nb", at(5)));
+
+    assert_eq!(texts(&history), ["a\r\nb"]);
+    assert_eq!(recencies(&history), [at(1)]);
+}
+
+#[test]
+fn capture_accepts_a_line_ending_equivalent_text_on_a_non_head_entry() {
+    let mut history = History::new();
+    history.capture(Capture::new("a\r\nb", at(1)));
+    history.capture(Capture::new("between", at(2)));
+    history.capture(Capture::new("a\nb", at(3)));
+
+    assert_eq!(texts(&history), ["a\nb", "between", "a\r\nb"]);
+    assert_eq!(recencies(&history), [at(3), at(2), at(1)]);
+    assert_eq!(history.entries()[2].byte_len(), 4);
+}
+
+#[test]
+fn a_dropped_line_ending_equivalent_capture_does_not_enforce_limits() {
+    let mut history = History::with_limits(limits(10, 1_000, DAY));
+    history.capture(Capture::new("a\r\nb", at(1)));
+    // This time would expire the head if the dropped candidate reached enforce.
+    history.capture(Capture::new("a\nb", at(1 + DAY.as_secs())));
+
+    assert_eq!(texts(&history), ["a\r\nb"]);
+    assert_eq!(recencies(&history), [at(1)]);
+}
+
+#[test]
 fn capture_compares_text_byte_for_byte_without_case_folding_normalising_or_trimming() {
     let mut history = History::new();
     history.capture(Capture::new("alpha", at(1)));

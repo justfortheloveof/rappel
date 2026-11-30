@@ -122,6 +122,11 @@ fn is_expired(recency: RecencyTime, now: RecencyTime, window: Duration) -> bool 
     now.get().saturating_sub(recency.get()) >= window
 }
 
+/// Whether two texts compare equal after folding `\r\n` to `\n` on both sides.
+fn line_ending_equivalent(left: &str, right: &str) -> bool {
+    left.replace("\r\n", "\n") == right.replace("\r\n", "\n")
+}
+
 /// The ordered set of entries available to the user, newest first.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct History {
@@ -147,9 +152,16 @@ impl History {
         }
     }
 
-    /// Adds a non-empty capture as the newest entry unless it repeats the newest.
+    /// Adds a non-empty capture as the newest entry unless it repeats the newest
+    /// or is dropped as line-ending-equivalent to it.
     pub fn capture(&mut self, capture: Capture) {
-        if capture.text.is_empty() || self.duplicate_of_head(&capture.text) == Duplicate::Yes {
+        if capture.text.is_empty()
+            || self.duplicate_of_head(&capture.text) == Duplicate::Yes
+            || self
+                .entries
+                .first()
+                .is_some_and(|head| line_ending_equivalent(head.text(), &capture.text))
+        {
             return;
         }
         self.entries
