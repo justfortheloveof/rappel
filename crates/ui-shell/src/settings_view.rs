@@ -54,7 +54,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
             egui::Grid::new("rappel_settings_grid")
                 .num_columns(2)
                 .striped(false)
-                .spacing(Vec2::new(8.0, 5.0))
+                .spacing(Vec2::new(8.0, 8.0))
                 .show(ui, |ui| {
                     ui.label(RichText::new("Global Hotkey").strong());
                     hotkey_field(ui, view.hotkey_field, view.capturing, &mut events);
