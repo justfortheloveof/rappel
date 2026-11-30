@@ -428,9 +428,10 @@ pub(crate) fn pill_widget(
     height: f32,
     selected: bool,
 ) -> egui::Response {
-    let rect = Rect::from_min_size(ui.cursor().min, Vec2::new(pill_width(label), height));
+    // Allocate through the layout so wrapping rows can move a pill to the next
+    // line; a hand-placed rect bypasses wrapping entirely.
+    let (_, rect) = ui.allocate_space(Vec2::new(pill_width(label), height));
     let response = ui.interact(rect, id, Sense::click());
-    ui.advance_cursor_after_rect(rect);
     let radius = height / 2.0;
     let focused = response.has_focus();
     let (fill, text_color) = if selected {

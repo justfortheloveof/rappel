@@ -162,19 +162,31 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
 
                     spacer_row(ui, 10.0);
                     right_column_row(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        let restore_label = "Restore defaults";
+                        let done_label = "Done";
+                        let buttons_fit = ui.available_width()
+                            >= button_width(restore_label)
+                                + ui.spacing().item_spacing.x
+                                + button_width(done_label);
+                        ui.horizontal_wrapped(|ui| {
                             if outlined_button(
                                 ui,
                                 Id::unique("rappel_settings_defaults"),
-                                "Restore defaults",
+                                restore_label,
                             )
                             .clicked()
                             {
                                 events.push(SettingsEvent::RestoreDefaults);
                             }
-                            let gap = (ui.available_width() - button_width("Done")).max(0.0);
-                            ui.add_space(gap);
-                            if primary_button(ui, Id::unique("rappel_settings_done"), "Done")
+                            if buttons_fit {
+                                // A wrapping layout's `available_width` is the whole cell;
+                                // the pre-wrap rect is what shrinks along the current line.
+                                let gap = (ui.available_rect_before_wrap().width()
+                                    - button_width(done_label))
+                                .max(0.0);
+                                ui.add_space(gap);
+                            }
+                            if primary_button(ui, Id::unique("rappel_settings_done"), done_label)
                                 .clicked()
                             {
                                 events.push(SettingsEvent::Done);
@@ -267,7 +279,7 @@ fn number(
     events: &mut Vec<SettingsEvent>,
 ) {
     ui.label(label_for(field));
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = INLINE_GAP;
         let response = ui
             .scope(|ui| {
@@ -294,17 +306,10 @@ fn number(
             ui.label(unit);
         }
         if let Some(message) = form.validation_message(field) {
-            let text_x = ui.cursor().min.x;
-            let clip = egui::Rect::from_x_y_ranges(
-                text_x..=ui.max_rect().right(),
-                response.rect.min.y..=response.rect.max.y,
-            );
-            ui.painter().with_clip_rect(clip).text(
-                egui::pos2(text_x, response.rect.center().y),
-                Align2::LEFT_CENTER,
-                message,
-                FontId::proportional(VALIDATION_FONT_SIZE),
-                Color32::RED,
+            ui.label(
+                RichText::new(message)
+                    .size(VALIDATION_FONT_SIZE)
+                    .color(Color32::RED),
             );
         }
     });
@@ -328,7 +333,7 @@ fn pill_selector<T: Copy + Eq>(
     selected: T,
 ) -> Option<T> {
     let mut picked = None;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for (value, label) in options {
             let response = choice_pill(ui, id.with(label), label, *value == selected);
             if response.clicked() {
@@ -439,12 +444,10 @@ fn primary_button(ui: &mut egui::Ui, id: Id, label: &str) -> egui::Response {
 }
 
 fn button(ui: &mut egui::Ui, id: Id, label: &str, treatment: ButtonTreatment) -> egui::Response {
-    let rect = egui::Rect::from_min_size(
-        ui.cursor().min,
-        Vec2::new(button_width(label), BUTTON_HEIGHT),
-    );
+    // Allocate through the layout so a wrapping row can move the button to the
+    // next line; a hand-placed rect bypasses wrapping entirely.
+    let (_, rect) = ui.allocate_space(Vec2::new(button_width(label), BUTTON_HEIGHT));
     let response = ui.interact(rect, id, Sense::click());
-    ui.advance_cursor_after_rect(rect);
     let (fill, stroke, text_color) = match treatment {
         ButtonTreatment::Primary => (ACCENT, None, Color32::WHITE),
         ButtonTreatment::Secondary => (
