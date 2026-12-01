@@ -1,116 +1,332 @@
-//! Translating egui key events into core commands.
+//! Translating egui events into core commands.
 //!
-//! The classifier in `rappel-core` owns every decision; this module only
-//! picks which egui events to surrender to it and cleans up egui's modified
-//! shortcut text leak. Applying commands to the panes belongs to the
-//! interaction slice; focus is applied here because it drives the outline
-//! required by the window shell.
+//! Core's classifier owns every keyboard decision; this module maps the
+//! frame's events to its keys, applies the verdict to those events and hands
+//! back the actions to carry out. Native filter edits stay in the event list
+//! for egui's `TextEdit`.
 
-use eframe::egui::{self, Event, Key as EguiKey, Modifiers as EguiModifiers};
-use rappel_core::{Key as CoreKey, KeyCommand, KeyContext, Keyboard, Modifiers as CoreModifiers};
+use eframe::egui::{Event, Key as EguiKey, Modifiers as EguiModifiers};
+use rappel_core::{
+    AppAction, Key as CoreKey, KeyCommand, KeyContext, Keyboard, Modifiers as CoreModifiers,
+};
 
-/// A key the view surrenders to core policy instead of the filter widget.
-struct CommandKey {
-    egui: (EguiModifiers, EguiKey),
-    core: (CoreKey, CoreModifiers),
-    /// `consume_key` leaves the character of a modified shortcut behind as a
-    /// `Text` event, which would otherwise be typed into the filter.
-    companion_char: Option<char>,
+/// What core claimed from this frame's keyboard events.
+pub(crate) struct Routed {
+    pub actions: Vec<AppAction>,
 }
 
-fn command_keys() -> [CommandKey; 9] {
-    let plain = CoreModifiers::default();
-    let ctrl = CoreModifiers {
-        ctrl: true,
-        ..plain
-    };
-    let shift = CoreModifiers {
-        shift: true,
-        ..plain
-    };
-    [
-        CommandKey {
-            egui: (EguiModifiers::NONE, EguiKey::ArrowUp),
-            core: (CoreKey::Up, plain),
-            companion_char: None,
-        },
-        CommandKey {
-            egui: (EguiModifiers::NONE, EguiKey::ArrowDown),
-            core: (CoreKey::Down, plain),
-            companion_char: None,
-        },
-        CommandKey {
-            egui: (EguiModifiers::NONE, EguiKey::PageUp),
-            core: (CoreKey::PageUp, plain),
-            companion_char: None,
-        },
-        CommandKey {
-            egui: (EguiModifiers::NONE, EguiKey::PageDown),
-            core: (CoreKey::PageDown, plain),
-            companion_char: None,
-        },
-        CommandKey {
-            egui: (EguiModifiers::NONE, EguiKey::Enter),
-            core: (CoreKey::Enter, plain),
-            companion_char: None,
-        },
-        CommandKey {
-            egui: (EguiModifiers::NONE, EguiKey::Escape),
-            core: (CoreKey::Escape, plain),
-            companion_char: None,
-        },
-        CommandKey {
-            egui: (EguiModifiers::NONE, EguiKey::Tab),
-            core: (CoreKey::Tab, plain),
-            companion_char: None,
-        },
-        CommandKey {
-            egui: (EguiModifiers::SHIFT, EguiKey::Tab),
-            core: (CoreKey::Tab, shift),
-            companion_char: None,
-        },
-        CommandKey {
-            egui: (EguiModifiers::CTRL, EguiKey::F),
-            core: (CoreKey::Char('f'), ctrl),
-            companion_char: Some('f'),
-        },
-    ]
-}
-
-pub(crate) fn classify(
-    ctx: &egui::Context,
+/// Applies core's verdict to every keyboard event on the normal screen.
+///
+/// Action and ignored events are removed; filter edits stay for the widget.
+pub(crate) fn route(
+    events: &mut Vec<Event>,
     keyboard: &mut Keyboard,
-    has_highlight: bool,
-) -> Vec<KeyCommand> {
-    let context = KeyContext { has_highlight };
-    let mut commands = Vec::new();
+    context: KeyContext,
+) -> Routed {
+    let mut actions = Vec::new();
+    let mut index = 0;
+    while index < events.len() {
+        let Some(input) = key_input(&events[index]) else {
+            index += 1;
+            continue;
+        };
+        match keyboard.handle(input.key, input.modifiers, context) {
+            KeyCommand::Action(action) => actions.push(action),
+            KeyCommand::FilterEdit => {
+                index += 1;
+                continue;
+            }
+            KeyCommand::Ignored => {}
+        }
+        events.remove(index);
+        discard_companion_text(events, index, input.companion);
+    }
+    Routed { actions }
+}
 
-    for command_key in command_keys() {
-        let (modifiers, key) = command_key.egui;
-        let consumed = ctx.input_mut(|input| {
-            if !input.consume_key(modifiers, key) {
-                return false;
-            }
-            if let Some(character) = command_key.companion_char {
-                discard_companion_text(input, character);
-            }
-            true
-        });
-        if consumed {
-            let (key, modifiers) = command_key.core;
-            commands.push(keyboard.handle(key, modifiers, context));
+/// A key event reduced to what core classifies, plus the character egui may
+/// have left behind as a `Text` event after the key press.
+struct KeyInput {
+    key: CoreKey,
+    modifiers: CoreModifiers,
+    companion: Option<char>,
+}
+
+impl KeyInput {
+    fn new(key: CoreKey) -> Self {
+        Self {
+            key,
+            modifiers: CoreModifiers::default(),
+            companion: None,
         }
     }
-    commands
 }
 
-fn discard_companion_text(input: &mut egui::InputState, character: char) {
-    let text = character.to_string();
-    let position = input
-        .events
-        .iter()
-        .position(|event| matches!(event, Event::Text(value) if value.eq_ignore_ascii_case(&text)));
-    if let Some(position) = position {
-        input.events.remove(position);
+fn key_input(event: &Event) -> Option<KeyInput> {
+    match event {
+        Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } => Some(KeyInput {
+            key: core_key(*key),
+            modifiers: core_modifiers(*modifiers),
+            companion: typed_char(*key),
+        }),
+        Event::Copy => Some(KeyInput::new(CoreKey::Copy)),
+        Event::Cut => Some(KeyInput::new(CoreKey::Cut)),
+        Event::Paste(_) => Some(KeyInput::new(CoreKey::Paste)),
+        Event::Text(_) | Event::Ime(_) => Some(KeyInput::new(CoreKey::Text)),
+        _ => None,
+    }
+}
+
+fn core_modifiers(modifiers: EguiModifiers) -> CoreModifiers {
+    CoreModifiers {
+        ctrl: modifiers.ctrl || modifiers.command || modifiers.mac_cmd,
+        shift: modifiers.shift,
+        alt: modifiers.alt,
+    }
+}
+
+fn core_key(key: EguiKey) -> CoreKey {
+    match key {
+        EguiKey::Enter => CoreKey::Enter,
+        EguiKey::Escape => CoreKey::Escape,
+        EguiKey::Tab => CoreKey::Tab,
+        EguiKey::ArrowUp => CoreKey::Up,
+        EguiKey::ArrowDown => CoreKey::Down,
+        EguiKey::ArrowLeft => CoreKey::Left,
+        EguiKey::ArrowRight => CoreKey::Right,
+        EguiKey::PageUp => CoreKey::PageUp,
+        EguiKey::PageDown => CoreKey::PageDown,
+        EguiKey::Home => CoreKey::Home,
+        EguiKey::End => CoreKey::End,
+        EguiKey::Backspace => CoreKey::Backspace,
+        EguiKey::Delete => CoreKey::Delete,
+        EguiKey::Insert => CoreKey::Insert,
+        EguiKey::Copy => CoreKey::Copy,
+        EguiKey::Cut => CoreKey::Cut,
+        EguiKey::Paste => CoreKey::Paste,
+        _ => function_number(key).map_or_else(
+            || typed_char(key).map_or(CoreKey::Other, CoreKey::Char),
+            CoreKey::Function,
+        ),
+    }
+}
+
+fn function_number(key: EguiKey) -> Option<u8> {
+    key.name()
+        .strip_prefix('F')
+        .filter(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|digits| digits.parse().ok())
+}
+
+/// The character a named key types, if any. It also names the `Text` event egui
+/// can leave behind when a modified key press is consumed.
+fn typed_char(key: EguiKey) -> Option<char> {
+    let character = match key {
+        EguiKey::Space => ' ',
+        EguiKey::Colon => ':',
+        EguiKey::Comma => ',',
+        EguiKey::Backslash => '\\',
+        EguiKey::Slash => '/',
+        EguiKey::Pipe => '|',
+        EguiKey::Questionmark => '?',
+        EguiKey::Exclamationmark => '!',
+        EguiKey::OpenBracket => '[',
+        EguiKey::CloseBracket => ']',
+        EguiKey::OpenCurlyBracket => '{',
+        EguiKey::CloseCurlyBracket => '}',
+        EguiKey::Backtick => '`',
+        EguiKey::Minus => '-',
+        EguiKey::Period => '.',
+        EguiKey::Plus => '+',
+        EguiKey::Equals => '=',
+        EguiKey::Semicolon => ';',
+        EguiKey::Quote => '\'',
+        _ => {
+            // egui names letters and digits with a single ASCII character.
+            let mut name = key.name().chars();
+            return match (name.next(), name.next()) {
+                (Some(c), None) if c.is_ascii_alphanumeric() => Some(c.to_ascii_lowercase()),
+                _ => None,
+            };
+        }
+    };
+    Some(character)
+}
+
+fn discard_companion_text(events: &mut Vec<Event>, index: usize, companion: Option<char>) {
+    let Some(character) = companion else {
+        return;
+    };
+    let is_companion = matches!(
+        events.get(index),
+        Some(Event::Text(text)) if text.to_lowercase() == character.to_lowercase().to_string()
+    );
+    if is_companion {
+        events.remove(index);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{Event, ImeEvent, Key as EguiKey, Modifiers as EguiModifiers};
+    use rappel_core::{AppAction, KeyContext, Keyboard, Modifiers, Navigation};
+
+    use super::route;
+
+    fn press(key: EguiKey, modifiers: EguiModifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn gear_focused() -> Keyboard {
+        let mut keyboard = Keyboard::new();
+        keyboard.handle(
+            rappel_core::Key::Tab,
+            Modifiers::default(),
+            KeyContext::default(),
+        );
+        keyboard
+    }
+
+    #[test]
+    fn an_ignored_key_and_its_companion_text_are_removed() {
+        let mut events = vec![
+            press(EguiKey::A, EguiModifiers::ALT),
+            Event::Text("a".to_owned()),
+        ];
+
+        let routed = route(&mut events, &mut Keyboard::new(), KeyContext::default());
+
+        assert!(routed.actions.is_empty());
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn filter_edits_stay_for_the_widget() {
+        let mut events = vec![
+            press(EguiKey::A, EguiModifiers::NONE),
+            Event::Text("a".to_owned()),
+            press(EguiKey::Backspace, EguiModifiers::CTRL),
+            press(
+                EguiKey::ArrowLeft,
+                EguiModifiers::CTRL | EguiModifiers::SHIFT,
+            ),
+            press(EguiKey::A, EguiModifiers::CTRL),
+            Event::Copy,
+            Event::Cut,
+            Event::Paste("line\nbreak".to_owned()),
+        ];
+        let expected = events.clone();
+
+        let routed = route(&mut events, &mut Keyboard::new(), KeyContext::default());
+
+        assert!(routed.actions.is_empty());
+        assert_eq!(events, expected);
+    }
+
+    #[test]
+    fn gear_focus_removes_text_ime_and_clipboard_events() {
+        let mut events = vec![
+            Event::Text("typed".to_owned()),
+            Event::Ime(ImeEvent::Commit("composition".to_owned())),
+            Event::Copy,
+            Event::Cut,
+            Event::Paste("pasted".to_owned()),
+        ];
+
+        let routed = route(&mut events, &mut gear_focused(), KeyContext::default());
+
+        assert!(routed.actions.is_empty());
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn action_keys_are_removed_and_returned_in_order() {
+        let context = KeyContext {
+            has_highlight: true,
+        };
+        let mut events = vec![
+            press(EguiKey::ArrowUp, EguiModifiers::NONE),
+            press(EguiKey::F, EguiModifiers::CTRL),
+            Event::Text("f".to_owned()),
+            press(EguiKey::Enter, EguiModifiers::NONE),
+        ];
+
+        let routed = route(&mut events, &mut Keyboard::new(), context);
+
+        assert_eq!(
+            routed.actions,
+            vec![
+                AppAction::MoveHighlight(Navigation::Previous),
+                AppAction::ToggleFilterMode,
+                AppAction::Select,
+            ]
+        );
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn a_lone_text_event_stays_while_the_filter_is_focused() {
+        let mut events = vec![Event::Text("typed".to_owned())];
+        let expected = events.clone();
+
+        let routed = route(&mut events, &mut Keyboard::new(), KeyContext::default());
+
+        assert!(routed.actions.is_empty());
+        assert_eq!(events, expected);
+    }
+
+    #[test]
+    fn shift_up_navigates_with_a_highlight_only() {
+        let mut events = vec![press(EguiKey::ArrowUp, EguiModifiers::SHIFT)];
+
+        let without_highlight = route(&mut events, &mut Keyboard::new(), KeyContext::default());
+        assert!(without_highlight.actions.is_empty());
+        assert!(events.is_empty());
+
+        let mut events = vec![press(EguiKey::ArrowUp, EguiModifiers::SHIFT)];
+        let with_highlight = route(
+            &mut events,
+            &mut Keyboard::new(),
+            KeyContext {
+                has_highlight: true,
+            },
+        );
+
+        assert_eq!(
+            with_highlight.actions,
+            vec![AppAction::MoveHighlight(Navigation::Previous)]
+        );
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn key_releases_and_window_focus_pass_through() {
+        let mut events = vec![
+            Event::Key {
+                key: EguiKey::A,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: EguiModifiers::NONE,
+            },
+            Event::WindowFocused(false),
+        ];
+        let expected = events.clone();
+
+        let routed = route(&mut events, &mut Keyboard::new(), KeyContext::default());
+
+        assert!(routed.actions.is_empty());
+        assert_eq!(events, expected);
     }
 }

@@ -16,7 +16,7 @@ use std::time::Instant;
 use eframe::egui;
 use egui_extras::{Size, StripBuilder};
 use rappel_core::{
-    AppAction, Capture, ClipboardWrite, EntryId, Focus, KeyCommand, Keybind, KeybindChange,
+    AppAction, Capture, ClipboardWrite, EntryId, Focus, KeyContext, Keybind, KeybindChange,
     KeybindRegistration, Keyboard, Picker, RecencyTime, SettingChange, Settings, SettingsEffects,
     SettingsKeeper, WindowSize,
 };
@@ -514,11 +514,13 @@ impl eframe::App for UiShell {
         } else {
             self.sync_window_size(ctx);
 
-            let has_highlight = self.picker.highlight().is_some();
-            for command in input::classify(ctx, &mut self.keyboard, has_highlight) {
-                if let KeyCommand::Action(action) = command {
-                    self.apply_action(ctx, action);
-                }
+            let context = KeyContext {
+                has_highlight: self.picker.highlight().is_some(),
+            };
+            let routed =
+                ctx.input_mut(|input| input::route(&mut input.events, &mut self.keyboard, context));
+            for action in routed.actions {
+                self.apply_action(ctx, action);
             }
 
             // The filter is the only widget holding egui focus on this screen.
