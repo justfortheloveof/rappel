@@ -13,6 +13,9 @@ use rappel_core::{
 /// What core claimed from this frame's keyboard events.
 pub(crate) struct Routed {
     pub actions: Vec<AppAction>,
+    /// A filter edit other than Copy or Cut passed through this frame, so the
+    /// query is the text selected most recently and a label selection goes.
+    pub clear_label_selection: bool,
 }
 
 /// Applies core's verdict to every keyboard event on the normal screen.
@@ -24,6 +27,7 @@ pub(crate) fn route(
     context: KeyContext,
 ) -> Routed {
     let mut actions = Vec::new();
+    let mut clear_label_selection = false;
     let mut index = 0;
     while index < events.len() {
         let Some(input) = key_input(&events[index]) else {
@@ -33,6 +37,11 @@ pub(crate) fn route(
         match keyboard.handle(input.key, input.modifiers, context) {
             KeyCommand::Action(action) => actions.push(action),
             KeyCommand::FilterEdit => {
+                // Copy and Cut act on the query selection without invalidating
+                // a label one; every other filter edit supersedes it.
+                if !matches!(input.key, CoreKey::Copy | CoreKey::Cut) {
+                    clear_label_selection = true;
+                }
                 index += 1;
                 continue;
             }
@@ -41,7 +50,10 @@ pub(crate) fn route(
         events.remove(index);
         discard_companion_text(events, index, input.companion);
     }
-    Routed { actions }
+    Routed {
+        actions,
+        clear_label_selection,
+    }
 }
 
 /// A key event reduced to what core classifies, plus the character egui may
@@ -308,6 +320,28 @@ mod tests {
             vec![AppAction::MoveHighlight(Navigation::Previous)]
         );
         assert!(events.is_empty());
+    }
+
+    #[test]
+    fn paste_and_backspace_clear_the_label_selection() {
+        let mut events = vec![Event::Paste("pasted".to_owned())];
+        assert!(
+            route(&mut events, &mut Keyboard::new(), KeyContext::default()).clear_label_selection
+        );
+
+        let mut events = vec![press(EguiKey::Backspace, EguiModifiers::NONE)];
+        assert!(
+            route(&mut events, &mut Keyboard::new(), KeyContext::default()).clear_label_selection
+        );
+    }
+
+    #[test]
+    fn copy_and_cut_keep_the_label_selection() {
+        let mut events = vec![Event::Copy, Event::Cut];
+
+        assert!(
+            !route(&mut events, &mut Keyboard::new(), KeyContext::default()).clear_label_selection
+        );
     }
 
     #[test]

@@ -25,6 +25,16 @@ pub(crate) const PANE_INSET: f32 = 8.0;
 pub(crate) enum PaneEvent {
     EntryClicked(usize),
     EntryDoubleClicked(usize),
+    /// A primary press in the pane, for returning focus to the filter.
+    PanePressed,
+}
+
+/// What the filter row reported from this frame, for the shell to apply.
+pub(crate) struct FilterRowReport {
+    /// A primary press inside the filter field.
+    pub pressed: bool,
+    /// A click on the gear, which opens the settings.
+    pub gear_clicked: bool,
 }
 
 /// A gesture on the divider or the edge grip, with pointer x in window space.
@@ -48,6 +58,19 @@ pub(crate) struct GestureKinds {
     pub drag_end: PaneGesture,
 }
 
+/// A primary press inside `rect` this frame, read from the raw pointer state:
+/// registering another `interact` over the rect would steal the labels'
+/// drag-to-select sense.
+fn pressed_inside(ctx: &egui::Context, rect: Rect) -> bool {
+    ctx.input(|input| {
+        input.pointer.button_pressed(egui::PointerButton::Primary)
+            && input
+                .pointer
+                .interact_pos()
+                .is_some_and(|pos| rect.contains(pos))
+    })
+}
+
 pub(crate) fn filter_row(
     ui: &mut egui::Ui,
     query: &mut String,
@@ -55,7 +78,7 @@ pub(crate) fn filter_row(
     filter_id: Id,
     gear_id: Id,
     focus: Focus,
-) -> bool {
+) -> FilterRowReport {
     // The hint names the active mode, so it doubles as a live mode indicator.
     let hint = match mode {
         FilterMode::Fuzzy => "Filter… (fuzzy)",
@@ -89,7 +112,11 @@ pub(crate) fn filter_row(
                     escape: true,
                 }),
         );
-        gear(ui, gear_id, filter_response.rect.center().y, focus)
+        let pressed = pressed_inside(ui.ctx(), filter_response.rect);
+        FilterRowReport {
+            pressed,
+            gear_clicked: gear(ui, gear_id, filter_response.rect.center().y, focus),
+        }
     })
     .inner
 }
@@ -151,100 +178,101 @@ pub(crate) fn left_pane(
     let mut events = Vec::new();
 
     // Invisible frame: keeps the right edge of every row off the divider.
-    let row_measure = egui::Frame::new()
-        .inner_margin(egui::Margin {
-            right: PANE_INSET as i8,
-            ..Default::default()
-        })
-        .show(ui, |ui| {
-            ui.add_space(PANE_INSET);
-            let row_height = ui.spacing().interact_size.y;
-            let scroll = egui::ScrollArea::vertical()
-                .id_salt("left_pane")
-                .auto_shrink([false, false])
-                .max_height(ui.available_height() - PANE_INSET)
-                .show(ui, |ui| {
-                    if picker.results().next().is_none() {
-                        ui.label(EMPTY_LEFT);
-                        return None;
-                    }
-                    let mut drawn_row_height = None;
-                    for (rank, result) in picker.results().enumerate() {
-                        let (content, details) =
-                            left_row_parts(ui, &result, now, metadata, white_space_hints);
-                        let row_origin = ui.cursor().min;
-                        let row_width = ui.available_width();
-                        let allocated_height = egui::Frame::new()
-                            .inner_margin(egui::Margin::symmetric(PANE_INSET as i8, 0))
-                            .show(ui, |ui| {
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(ui.available_width(), row_height),
-                                    egui::Layout::centered_and_justified(egui::Direction::TopDown)
-                                        .with_cross_align(Align::LEFT),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.y = 0.0;
+    let frame = egui::Frame::new().inner_margin(egui::Margin {
+        right: PANE_INSET as i8,
+        ..Default::default()
+    });
+    let drawn = frame.show(ui, |ui| {
+        ui.add_space(PANE_INSET);
+        let row_height = ui.spacing().interact_size.y;
+        let scroll = egui::ScrollArea::vertical()
+            .id_salt("left_pane")
+            .auto_shrink([false, false])
+            .max_height(ui.available_height() - PANE_INSET)
+            .show(ui, |ui| {
+                if picker.results().next().is_none() {
+                    ui.label(EMPTY_LEFT);
+                    return None;
+                }
+                let mut drawn_row_height = None;
+                for (rank, result) in picker.results().enumerate() {
+                    let (content, details) =
+                        left_row_parts(ui, &result, now, metadata, white_space_hints);
+                    let row_origin = ui.cursor().min;
+                    let row_width = ui.available_width();
+                    let allocated_height = egui::Frame::new()
+                        .inner_margin(egui::Margin::symmetric(PANE_INSET as i8, 0))
+                        .show(ui, |ui| {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(ui.available_width(), row_height),
+                                egui::Layout::centered_and_justified(egui::Direction::TopDown)
+                                    .with_cross_align(Align::LEFT),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    ui.add(
+                                        egui::Label::new(content)
+                                            .truncate()
+                                            .sense(Sense::CLICK)
+                                            .halign(Align::LEFT)
+                                            .show_tooltip_when_elided(false),
+                                    );
+                                    if let Some(details) = details {
                                         ui.add(
-                                            egui::Label::new(content)
-                                                .truncate()
-                                                .sense(Sense::CLICK)
-                                                .halign(Align::LEFT)
-                                                .show_tooltip_when_elided(false),
+                                            egui::Label::new(entry_metadata(details, ui))
+                                                .halign(Align::LEFT),
                                         );
-                                        if let Some(details) = details {
-                                            ui.add(
-                                                egui::Label::new(entry_metadata(details, ui))
-                                                    .halign(Align::LEFT),
-                                            );
-                                        }
-                                    },
-                                );
-                            })
-                            .response
-                            .rect
-                            .height();
-                        drawn_row_height.get_or_insert(allocated_height);
-                        let row_rect = Rect::from_min_size(
-                            row_origin,
-                            Vec2::new(row_width, allocated_height.max(row_height)),
-                        );
-                        // Registered after the frame so the full-width row, not the
-                        // inset label, stays the click target.
-                        let response = ui.interact(
-                            row_rect,
-                            ui.scope_id().with(("left_row", rank)),
-                            Sense::CLICK,
-                        );
-                        if picker.highlight() == Some(rank) {
-                            ui.painter().rect_filled(response.rect, 3.0, accent_fill());
-                            ui.painter().rect_filled(
-                                Rect::from_min_size(
-                                    response.rect.min,
-                                    Vec2::new(3.0, response.rect.height()),
-                                ),
-                                3.0,
-                                ACCENT,
+                                    }
+                                },
                             );
-                        }
-                        if response.double_clicked() {
-                            events.push(PaneEvent::EntryDoubleClicked(rank));
-                        } else if response.clicked() {
-                            events.push(PaneEvent::EntryClicked(rank));
-                        }
-                        // `None` aligns means the smallest move that reveals the row.
-                        if scroll_to_highlight && picker.highlight() == Some(rank) {
-                            response.scroll_to_me(None);
-                        }
+                        })
+                        .response
+                        .rect
+                        .height();
+                    drawn_row_height.get_or_insert(allocated_height);
+                    let row_rect = Rect::from_min_size(
+                        row_origin,
+                        Vec2::new(row_width, allocated_height.max(row_height)),
+                    );
+                    // Registered after the frame so the full-width row, not the
+                    // inset label, stays the click target.
+                    let response = ui.interact(
+                        row_rect,
+                        ui.scope_id().with(("left_row", rank)),
+                        Sense::CLICK,
+                    );
+                    if picker.highlight() == Some(rank) {
+                        ui.painter().rect_filled(response.rect, 3.0, accent_fill());
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(
+                                response.rect.min,
+                                Vec2::new(3.0, response.rect.height()),
+                            ),
+                            3.0,
+                            ACCENT,
+                        );
                     }
-                    drawn_row_height
-                });
-            scroll.inner.map(|drawn_row_height| RowMeasure {
-                viewport: scroll.inner_rect.height(),
-                row_height: drawn_row_height,
-                spacing: ui.spacing().item_spacing.y,
-            })
+                    if response.double_clicked() {
+                        events.push(PaneEvent::EntryDoubleClicked(rank));
+                    } else if response.clicked() {
+                        events.push(PaneEvent::EntryClicked(rank));
+                    }
+                    // `None` aligns means the smallest move that reveals the row.
+                    if scroll_to_highlight && picker.highlight() == Some(rank) {
+                        response.scroll_to_me(None);
+                    }
+                }
+                drawn_row_height
+            });
+        scroll.inner.map(|drawn_row_height| RowMeasure {
+            viewport: scroll.inner_rect.height(),
+            row_height: drawn_row_height,
+            spacing: ui.spacing().item_spacing.y,
         })
-        .inner;
-    (events, row_measure)
+    });
+    if pressed_inside(ui.ctx(), drawn.response.rect) {
+        events.push(PaneEvent::PanePressed);
+    }
+    (events, drawn.inner)
 }
 
 /// Builds the two display lines separately so the second can be omitted when
@@ -308,39 +336,39 @@ pub(crate) fn right_pane(
     now: RecencyTime,
     hints: WhiteSpaceHints,
     scroll_to_top: bool,
-) {
+) -> Option<PaneEvent> {
     let highlighted = picker.highlighted();
     // Invisible frame: keeps the metadata line and content off the divider.
-    egui::Frame::new()
-        .inner_margin(egui::Margin {
-            left: PANE_INSET as i8,
-            ..Default::default()
-        })
-        .show(ui, |ui| {
-            // Only this pane suppresses item spacing, so the explicit gap
-            // below the metadata line measures exactly one pane inset.
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.add_space(PANE_INSET);
-            if let Some(result) = highlighted {
-                ui.label(entry_metadata(age_and_count(&result, now), ui));
-            }
-            ui.add_space(PANE_INSET);
-            let mut area = egui::ScrollArea::vertical()
-                .id_salt("right_pane")
-                .auto_shrink([false, false])
-                .max_height(ui.available_height() - PANE_INSET);
-            if scroll_to_top {
-                area = area.vertical_scroll_offset(0.0);
-            }
-            area.show(ui, |ui| {
-                let Some(result) = highlighted else {
-                    ui.label(EMPTY_RIGHT);
-                    return;
-                };
-                let text = rich_text(ui, &result, hints);
-                ui.add(egui::Label::new(text).wrap());
-            });
+    let frame = egui::Frame::new().inner_margin(egui::Margin {
+        left: PANE_INSET as i8,
+        ..Default::default()
+    });
+    let drawn = frame.show(ui, |ui| {
+        // Only this pane suppresses item spacing, so the explicit gap
+        // below the metadata line measures exactly one pane inset.
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.add_space(PANE_INSET);
+        if let Some(result) = highlighted {
+            ui.label(entry_metadata(age_and_count(&result, now), ui));
+        }
+        ui.add_space(PANE_INSET);
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt("right_pane")
+            .auto_shrink([false, false])
+            .max_height(ui.available_height() - PANE_INSET);
+        if scroll_to_top {
+            area = area.vertical_scroll_offset(0.0);
+        }
+        area.show(ui, |ui| {
+            let Some(result) = highlighted else {
+                ui.label(EMPTY_RIGHT);
+                return;
+            };
+            let text = rich_text(ui, &result, hints);
+            ui.add(egui::Label::new(text).wrap());
         });
+    });
+    pressed_inside(ui.ctx(), drawn.response.rect).then_some(PaneEvent::PanePressed)
 }
 
 fn rich_text(ui: &egui::Ui, result: &PickerResult<'_>, hints: WhiteSpaceHints) -> WidgetText {

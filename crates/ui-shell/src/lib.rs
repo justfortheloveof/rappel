@@ -24,7 +24,7 @@ use rappel_core::{
 use crate::layout::{PaneSplit, RowMeasure};
 use crate::settings_form::SettingsForm;
 use crate::settings_view::{CaptureOutcome, SettingsEvent, SettingsView, take_capture_key};
-use crate::view::{LeftPaneView, PaneEvent, PaneGesture};
+use crate::view::{FilterRowReport, LeftPaneView, PaneEvent, PaneGesture};
 use crate::window_size::WindowSizeWatch;
 
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x78, 0x50, 0xef);
@@ -128,7 +128,6 @@ pub struct UiShell {
     started: Instant,
     filter_id: egui::Id,
     gear_id: egui::Id,
-    applied_focus: Option<Focus>,
     window_size_watch: WindowSizeWatch,
     pending_write: Option<PendingWrite>,
     pane_split: PaneSplit,
@@ -164,7 +163,6 @@ impl UiShell {
             started: origin,
             filter_id: egui::Id::unique("rappel_filter"),
             gear_id: egui::Id::unique("rappel_gear"),
-            applied_focus: None,
             window_size_watch: WindowSizeWatch::default(),
             pending_write: None,
             pane_split: PaneSplit::default(),
@@ -214,7 +212,6 @@ impl UiShell {
     pub fn keybind_pressed(&mut self, ctx: &egui::Context) {
         self.close_settings();
         self.keyboard.focus_filter();
-        self.applied_focus = None;
         self.picker.open_window(self.now());
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -272,7 +269,6 @@ impl UiShell {
         self.screen = Screen::Normal;
         self.capturing_keybind = false;
         self.keyboard.focus_filter();
-        self.applied_focus = None;
         let now = self.now();
         self.picker.apply_settings(self.keeper.values(), now);
     }
@@ -474,6 +470,19 @@ impl UiShell {
                 self.picker.highlight_rank(rank);
                 self.select_and_close(ctx);
             }
+            PaneEvent::PanePressed => {
+                self.keyboard.focus_filter();
+                self.collapse_filter_selection(ctx);
+            }
+        }
+    }
+
+    /// Collapses the query's selection to its cursor, so the label selection
+    /// the press starts is the only one when egui copies at frame end.
+    fn collapse_filter_selection(&self, ctx: &egui::Context) {
+        if let Some(mut state) = egui::text_edit::TextEditState::load(ctx, self.filter_id) {
+            state.cursor.set_char_range(None);
+            state.store(ctx, self.filter_id);
         }
     }
 
@@ -504,6 +513,17 @@ impl UiShell {
         );
         self.apply_left_pane_percent(ctx, percent);
     }
+
+    /// egui surrenders filter focus on a click anywhere on the screen, so core
+    /// focus on the filter is requested again on every frame egui no longer
+    /// has it. The request never fires on a frame the filter already holds,
+    /// where it would interrupt an in-progress IME composition.
+    fn keep_filter_focused(&self, ctx: &egui::Context) {
+        let has_focus = ctx.memory(|memory| memory.has_focus(self.filter_id));
+        if self.keyboard.focus() == Focus::Filter && !has_focus {
+            ctx.memory_mut(|memory| memory.request_focus(self.filter_id));
+        }
+    }
 }
 
 impl eframe::App for UiShell {
@@ -522,15 +542,16 @@ impl eframe::App for UiShell {
             for action in routed.actions {
                 self.apply_action(ctx, action);
             }
-
-            // The filter is the only widget holding egui focus on this screen.
-            // Its event filter swallows raw Tab, so native navigation never
-            // arms and the core focus state drives the gear ring on its own.
-            let focus = self.keyboard.focus();
-            if focus == Focus::Filter && self.applied_focus != Some(focus) {
-                ctx.memory_mut(|memory| memory.request_focus(self.filter_id));
-                self.applied_focus = Some(focus);
+            // A filter edit other than Copy or Cut made the query the most
+            // recently selected text, so a label selection goes: the two must
+            // never coexist, because egui copies a label selection at frame end
+            // regardless of focus.
+            if routed.clear_label_selection {
+                ctx.plugin::<egui::text_selection::LabelSelectionState>()
+                    .lock()
+                    .clear_selection();
             }
+            self.keep_filter_focused(ctx);
         }
 
         let snapshot = self.highlight_snapshot();
@@ -573,7 +594,7 @@ impl eframe::App for UiShell {
         let layout = self.pane_split.layout(panes_width, stored_left_percent);
         let mut events = Vec::new();
         let mut gesture: Option<PaneGesture> = None;
-        let mut gear_clicked = false;
+        let mut filter_row: Option<FilterRowReport> = None;
         let mut panes_left = 0.0;
 
         let panel = egui::CentralPanel::default().frame(panel_frame(ui));
@@ -583,14 +604,14 @@ impl eframe::App for UiShell {
                 .size(Size::remainder())
                 .vertical(|mut strip| {
                     strip.cell(|ui| {
-                        gear_clicked = view::filter_row(
+                        filter_row = Some(view::filter_row(
                             ui,
                             &mut self.query,
                             self.picker.mode(),
                             self.filter_id,
                             self.gear_id,
                             self.keyboard.focus(),
-                        );
+                        ));
                     });
                     strip.cell(|ui| {
                         let area = ui.available_rect_before_wrap();
@@ -617,13 +638,15 @@ impl eframe::App for UiShell {
                             });
                             if layout.right_visible {
                                 strip.cell(|ui| {
-                                    view::right_pane(
+                                    if let Some(event) = view::right_pane(
                                         ui,
                                         &self.picker,
                                         now,
                                         self.keeper.values().white_space_hints,
                                         self.scroll_right_top,
-                                    );
+                                    ) {
+                                        events.push(event);
+                                    }
                                 });
                             }
                         });
@@ -638,8 +661,13 @@ impl eframe::App for UiShell {
         if let Some(gesture) = gesture {
             self.handle_gesture(ui.ctx(), gesture, panes_left, panes_width);
         }
-        if gear_clicked {
-            self.open_settings();
+        if let Some(row) = filter_row {
+            if row.pressed {
+                self.keyboard.focus_filter();
+            }
+            if row.gear_clicked {
+                self.open_settings();
+            }
         }
         self.scroll_left = false;
         self.scroll_right_top = false;
@@ -665,7 +693,7 @@ mod tests {
 
     use super::settings_form::NumberField;
     use super::settings_view::SettingsEvent;
-    use super::{PaneGesture, RecencyTime, RowMeasure, Settings, UiShell};
+    use super::{PaneEvent, PaneGesture, RecencyTime, RowMeasure, Settings, UiShell};
 
     const PANES_LEFT: f32 = 8.0;
     const PANES_WIDTH: f32 = 784.0;
@@ -837,7 +865,6 @@ mod tests {
         assert_eq!(shell.picker.highlight(), Some(1));
         assert_eq!(shell.picker.highlighted().unwrap().id(), selected);
         assert_eq!(shell.keyboard.focus(), Focus::Filter);
-        assert_eq!(shell.applied_focus, None);
     }
 
     #[test]
@@ -919,6 +946,23 @@ mod tests {
         shell.keybind_pressed_while_open(&eframe::egui::Context::default());
 
         assert!(shell.take_hidden_request());
+    }
+
+    #[test]
+    fn a_pane_press_while_the_gear_is_focused_returns_focus_to_the_filter() {
+        let mut shell = shell_with_two_entries();
+        shell.keyboard.handle(
+            rappel_core::Key::Tab,
+            rappel_core::Modifiers::default(),
+            rappel_core::KeyContext {
+                has_highlight: true,
+            },
+        );
+        assert_eq!(shell.keyboard.focus(), Focus::Gear);
+
+        shell.handle_pane_event(&eframe::egui::Context::default(), PaneEvent::PanePressed);
+
+        assert_eq!(shell.keyboard.focus(), Focus::Filter);
     }
 
     #[test]
