@@ -196,8 +196,9 @@ pub(crate) fn left_pane(
                 }
                 let mut drawn_row_height = None;
                 for (rank, result) in picker.results().enumerate() {
+                    let highlighted = picker.highlight() == Some(rank);
                     let (content, details) =
-                        left_row_parts(ui, &result, now, metadata, white_space_hints);
+                        left_row_parts(ui, &result, now, metadata, white_space_hints, highlighted);
                     let row_origin = ui.cursor().min;
                     let row_width = ui.available_width();
                     let allocated_height = egui::Frame::new()
@@ -240,7 +241,7 @@ pub(crate) fn left_pane(
                         ui.scope_id().with(("left_row", rank)),
                         Sense::CLICK,
                     );
-                    if picker.highlight() == Some(rank) {
+                    if highlighted {
                         ui.painter().rect_filled(response.rect, 3.0, accent_fill());
                         ui.painter().rect_filled(
                             Rect::from_min_size(
@@ -257,7 +258,7 @@ pub(crate) fn left_pane(
                         events.push(PaneEvent::EntryClicked(rank));
                     }
                     // `None` aligns means the smallest move that reveals the row.
-                    if scroll_to_highlight && picker.highlight() == Some(rank) {
+                    if scroll_to_highlight && highlighted {
                         response.scroll_to_me(None);
                     }
                 }
@@ -283,6 +284,7 @@ fn left_row_parts(
     now: RecencyTime,
     metadata: LeftPaneMetadata,
     hints: WhiteSpaceHints,
+    highlighted: bool,
 ) -> (WidgetText, Option<String>) {
     // Hints precede single_line so the spaces substituted for newlines stay plain.
     let segments: Vec<DisplaySegment> = display_segments(result.text(), result.ranges(), hints)
@@ -292,7 +294,14 @@ fn left_row_parts(
             ..segment
         })
         .collect();
-    let job = content_job(&segments, ui, ui.visuals().widgets.inactive.fg_stroke.color);
+    // The accent wash paints over the row, so the highlighted row inks its
+    // content with the brighter token to stay as bright as the other rows.
+    let foreground = if highlighted {
+        ui.visuals().widgets.hovered.fg_stroke.color
+    } else {
+        ui.visuals().widgets.inactive.fg_stroke.color
+    };
+    let job = content_job(&segments, ui, foreground);
     let details = metadata_details(metadata, result, now);
     (
         WidgetText::LayoutJob(job.into()),
