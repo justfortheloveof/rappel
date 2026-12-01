@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use eframe::egui;
 use rappel_core::{SettingsKeeper, SettingsStore, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE};
-use rappel_ui_shell::UiShell;
+use rappel_ui_shell::{UiShell, WindowEvents};
 
 #[cfg(target_os = "windows")]
 use rappel_windows_shell::{ClipboardWriteRequest, WakeSignal, WindowsShell, clock_since};
@@ -33,28 +33,9 @@ struct App {
     shell: UiShell,
     #[cfg(target_os = "windows")]
     windows: WindowsShell,
-    #[cfg(target_os = "windows")]
-    hidden: bool,
 }
 
 impl App {
-    /// Moves OS events into core state. The OS side stays here; the decisions
-    /// live in the core and in [`UiShell`].
-    #[cfg(target_os = "windows")]
-    fn drain_os_events(&mut self, ctx: &egui::Context) {
-        if self.windows.try_take_keybind() {
-            if self.hidden {
-                self.shell.keybind_pressed(ctx);
-                self.hidden = false;
-            } else {
-                self.shell.keybind_pressed_while_open(ctx);
-            }
-        }
-        while let Some(capture) = self.windows.try_take_capture() {
-            self.shell.accept_capture(capture.into());
-        }
-    }
-
     #[cfg(target_os = "windows")]
     fn flush_writes(&mut self) {
         while let Some(write) = self.shell.take_pending_write() {
@@ -85,30 +66,36 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        self.shell.logic(ctx, frame);
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(target_os = "windows")]
         {
-            // The pre-keybind `hidden` value discards focus events left over
-            // from Rappel's own hide/show; only a fresh deactivation counts.
-            if !self.hidden && ctx.input(|input| focus_lost(&input.events)) {
-                self.shell.hide_window(ctx);
+            // Captures land before the window events, so a summon in the same
+            // frame still highlights the newest entry.
+            while let Some(capture) = self.windows.try_take_capture() {
+                self.shell.accept_capture(capture.into());
             }
-            self.drain_os_events(ctx);
-            if self.shell.take_hidden_request() {
-                self.hidden = true;
-            }
-            if self.hidden {
+            self.shell.logic(
+                ctx,
+                WindowEvents {
+                    keybind_pressed: self.windows.try_take_keybind(),
+                    focus_lost: ctx.input(|input| focus_lost(&input.events)),
+                },
+            );
+            if self.shell.is_hidden() {
                 // Hidden windows are painted at a throttled rate; keep asking
                 // for frames so the global keybind is still polled.
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
             self.flush_shell_commands();
         }
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.shell.logic(ctx, WindowEvents::default());
+        }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.shell.ui(ui, frame);
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.shell.ui(ui);
         #[cfg(target_os = "windows")]
         self.flush_shell_commands();
     }
@@ -239,11 +226,7 @@ fn main() -> eframe::Result {
                 let mut shell = UiShell::with_origin(keeper, origin);
                 shell.report_keybind_registration(registration);
 
-                Ok(Box::new(App {
-                    shell,
-                    windows,
-                    hidden: false,
-                }))
+                Ok(Box::new(App { shell, windows }))
             }
             #[cfg(not(target_os = "windows"))]
             {

@@ -9,6 +9,7 @@ mod layout;
 mod settings_form;
 mod settings_view;
 mod view;
+mod visibility;
 mod window_size;
 
 use std::time::Instant;
@@ -25,6 +26,7 @@ use crate::layout::{PaneSplit, RowMeasure};
 use crate::settings_form::SettingsForm;
 use crate::settings_view::{CaptureOutcome, SettingsEvent, SettingsView, take_capture_key};
 use crate::view::{FilterRowReport, LeftPaneView, PaneEvent, PaneGesture};
+use crate::visibility::{Step, Visibility};
 use crate::window_size::WindowSizeWatch;
 
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x78, 0x50, 0xef);
@@ -94,6 +96,16 @@ pub struct PendingWrite {
     pub kind: ClipboardWrite,
 }
 
+/// The window-level events a frame carries, judged against the visibility
+/// the frame started with.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct WindowEvents {
+    /// The registered keybind was pressed.
+    pub keybind_pressed: bool,
+    /// The window lost focus, for example on an Alt-Tab.
+    pub focus_lost: bool,
+}
+
 /// Which whole-window view is currently on screen.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum Screen {
@@ -141,7 +153,7 @@ pub struct UiShell {
     settings_form: SettingsForm,
     capturing_keybind: bool,
     pending_keybind_change: Option<KeybindChange>,
-    hidden_requested: bool,
+    visibility: Visibility,
 }
 
 impl UiShell {
@@ -174,7 +186,7 @@ impl UiShell {
             settings_form,
             capturing_keybind: false,
             pending_keybind_change: None,
-            hidden_requested: false,
+            visibility: Visibility::new(),
         }
     }
 
@@ -209,7 +221,7 @@ impl UiShell {
 
     /// The registered keybind summons the window, leaves settings and enforces
     /// limits for this opening, then restores focus to the filter.
-    pub fn keybind_pressed(&mut self, ctx: &egui::Context) {
+    fn summon(&mut self, ctx: &egui::Context) {
         self.close_settings();
         self.keyboard.focus_filter();
         self.picker.open_window(self.now());
@@ -217,16 +229,16 @@ impl UiShell {
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
-    /// While the window is open the registered keybind mirrors Escape on the
-    /// current screen, without going through key classification or focus.
-    pub fn keybind_pressed_while_open(&mut self, ctx: &egui::Context) {
-        self.handle_escape(ctx);
-    }
-
     /// A Close action hides the window instead of ending the process: the app
     /// stays resident so the global keybind can summon it again.
-    pub fn hide_window(&mut self, ctx: &egui::Context) {
-        self.hidden_requested = true;
+    fn hide(&mut self, ctx: &egui::Context) {
+        if self.visibility.request_hide() {
+            self.hide_viewport(ctx);
+        }
+    }
+
+    /// The one `Visible(false)` command.
+    fn hide_viewport(&mut self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
     }
 
@@ -237,14 +249,26 @@ impl UiShell {
         } else if self.settings_open() {
             self.close_settings();
         } else {
-            self.hide_window(ctx);
+            self.hide(ctx);
         }
     }
 
-    /// Takes the hide request raised by a Close action, if any. The composition
-    /// root uses it to keep polling adapters while the window is hidden.
-    pub fn take_hidden_request(&mut self) -> bool {
-        std::mem::take(&mut self.hidden_requested)
+    /// True while the window is hidden.
+    pub fn is_hidden(&self) -> bool {
+        self.visibility.is_hidden()
+    }
+
+    /// Carries out one visibility step.
+    fn carry_out_step(&mut self, ctx: &egui::Context, step: Step) {
+        match step {
+            Step::None => {}
+            Step::Summon => self.summon(ctx),
+            Step::Hide => {
+                // The state already moved to hidden when the steps were judged.
+                self.hide_viewport(ctx);
+            }
+            Step::KeybindAsEscape => self.handle_escape(ctx),
+        }
     }
 
     fn settings_open(&self) -> bool {
@@ -429,7 +453,7 @@ impl UiShell {
             }
             AppAction::ToggleFilterMode => self.toggle_filter_mode(ctx),
             AppAction::Select => self.select_and_close(ctx),
-            AppAction::Close => self.hide_window(ctx),
+            AppAction::Close => self.hide(ctx),
             AppAction::OpenSettings => self.open_settings(),
             // Focus is already moved by the core classifier and applied below.
             _ => {}
@@ -439,7 +463,7 @@ impl UiShell {
     /// Commits the highlighted entry and closes the window on success.
     fn select_and_close(&mut self, ctx: &egui::Context) {
         if self.commit_highlighted() {
-            self.hide_window(ctx);
+            self.hide(ctx);
         }
     }
 
@@ -526,8 +550,16 @@ impl UiShell {
     }
 }
 
-impl eframe::App for UiShell {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl UiShell {
+    /// One frame of shell logic.
+    ///
+    /// The frame's window events are applied first, before key routing, so
+    /// both are judged against the visibility the frame started with. Keys
+    /// in the frame that ends hidden still route as before.
+    pub fn logic(&mut self, ctx: &egui::Context, events: WindowEvents) {
+        for step in self.visibility.apply(events) {
+            self.carry_out_step(ctx, step);
+        }
         self.sync_query();
         if self.settings_open() {
             self.handle_settings_keys(ctx);
@@ -562,7 +594,7 @@ impl eframe::App for UiShell {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
         // The root Ui spans the window's inner area this frame.
         let panes_width = layout::panes_width(ui.max_rect().width());
         let stored_left_percent = self.keeper.values().left_pane_percent;
@@ -693,7 +725,7 @@ mod tests {
 
     use super::settings_form::NumberField;
     use super::settings_view::SettingsEvent;
-    use super::{PaneEvent, PaneGesture, RecencyTime, RowMeasure, Settings, UiShell};
+    use super::{PaneEvent, PaneGesture, RecencyTime, RowMeasure, Settings, UiShell, WindowEvents};
 
     const PANES_LEFT: f32 = 8.0;
     const PANES_WIDTH: f32 = 784.0;
@@ -769,15 +801,53 @@ mod tests {
     }
 
     #[test]
-    fn a_close_action_requests_a_hide_once() {
+    fn a_close_action_hides_at_once_and_a_second_close_sends_nothing() {
         let mut shell = default_shell();
         let ctx = eframe::egui::Context::default();
-        assert!(!shell.take_hidden_request());
+        assert!(!shell.is_hidden());
 
         shell.apply_action(&ctx, AppAction::Close);
 
-        assert!(shell.take_hidden_request());
-        assert!(!shell.take_hidden_request());
+        assert!(shell.is_hidden());
+        assert_eq!(hidden_commands(&ctx), 1);
+
+        shell.apply_action(&ctx, AppAction::Close);
+
+        assert_eq!(hidden_commands(&ctx), 1);
+    }
+
+    /// The queued `Visible(false)` viewport commands, for assertions.
+    fn hidden_commands(ctx: &eframe::egui::Context) -> usize {
+        ctx.viewport(|viewport| {
+            viewport
+                .commands
+                .iter()
+                .filter(|command| matches!(command, eframe::egui::ViewportCommand::Visible(false)))
+                .count()
+        })
+    }
+
+    #[test]
+    fn a_double_click_selection_hides_at_once() {
+        let mut shell = shell_with_two_entries();
+        shell.picker.highlight_rank(0);
+        let ctx = eframe::egui::Context::default();
+
+        shell.handle_pane_event(&ctx, PaneEvent::EntryDoubleClicked(0));
+
+        assert!(shell.is_hidden());
+
+        // The hide reached the visibility state in the same frame, so the
+        // next frame's keybind summons instead of closing again.
+        shell.logic(
+            &ctx,
+            WindowEvents {
+                keybind_pressed: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(!shell.is_hidden());
     }
 
     fn default_shell() -> UiShell {
@@ -873,8 +943,24 @@ mod tests {
         let ctx = eframe::egui::Context::default();
         shell.apply_action(&ctx, AppAction::OpenSettings);
         assert!(shell.settings_open());
-        shell.keybind_pressed(&ctx);
+
+        shell.logic(
+            &ctx,
+            WindowEvents {
+                focus_lost: true,
+                ..Default::default()
+            },
+        );
+        assert!(shell.is_hidden());
+        shell.logic(
+            &ctx,
+            WindowEvents {
+                keybind_pressed: true,
+                ..Default::default()
+            },
+        );
         assert!(!shell.settings_open());
+        assert!(!shell.is_hidden());
 
         shell.open_settings();
         shell.close_settings();
@@ -898,12 +984,17 @@ mod tests {
     fn keybind_while_open_requests_a_hide_from_the_normal_view() {
         let mut shell = shell_with_two_entries();
         let ctx = eframe::egui::Context::default();
-        assert!(!shell.take_hidden_request());
+        assert!(!shell.is_hidden());
 
-        shell.keybind_pressed_while_open(&ctx);
+        shell.logic(
+            &ctx,
+            WindowEvents {
+                keybind_pressed: true,
+                ..Default::default()
+            },
+        );
 
-        assert!(shell.take_hidden_request());
-        assert!(!shell.take_hidden_request());
+        assert!(shell.is_hidden());
         assert!(!shell.settings_open());
     }
 
@@ -912,10 +1003,16 @@ mod tests {
         let mut shell = shell_with_two_entries();
         shell.open_settings();
 
-        shell.keybind_pressed_while_open(&eframe::egui::Context::default());
+        shell.logic(
+            &eframe::egui::Context::default(),
+            WindowEvents {
+                keybind_pressed: true,
+                ..Default::default()
+            },
+        );
 
         assert!(!shell.settings_open());
-        assert!(!shell.take_hidden_request());
+        assert!(!shell.is_hidden());
     }
 
     #[test]
@@ -924,11 +1021,17 @@ mod tests {
         shell.open_settings();
         shell.start_capture();
 
-        shell.keybind_pressed_while_open(&eframe::egui::Context::default());
+        shell.logic(
+            &eframe::egui::Context::default(),
+            WindowEvents {
+                keybind_pressed: true,
+                ..Default::default()
+            },
+        );
 
         assert!(!shell.capturing_keybind);
         assert!(shell.settings_open());
-        assert!(!shell.take_hidden_request());
+        assert!(!shell.is_hidden());
     }
 
     #[test]
@@ -943,9 +1046,15 @@ mod tests {
         );
         assert_eq!(shell.keyboard.focus(), Focus::Gear);
 
-        shell.keybind_pressed_while_open(&eframe::egui::Context::default());
+        shell.logic(
+            &eframe::egui::Context::default(),
+            WindowEvents {
+                keybind_pressed: true,
+                ..Default::default()
+            },
+        );
 
-        assert!(shell.take_hidden_request());
+        assert!(shell.is_hidden());
     }
 
     #[test]
