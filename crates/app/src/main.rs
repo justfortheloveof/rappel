@@ -9,14 +9,13 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "windows")]
 use std::time::Duration;
-use std::time::Instant;
 
 use eframe::egui;
 use rappel_core::{SettingsKeeper, SettingsStore, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE};
-use rappel_ui_shell::{UiShell, WindowEvents};
+use rappel_ui_shell::{FrameEvents, UiShell};
 
 #[cfg(target_os = "windows")]
-use rappel_windows_shell::{WakeSignal, WindowsShell, clock_since};
+use rappel_windows_shell::{WakeSignal, WindowsShell};
 #[cfg(target_os = "windows")]
 use std::sync::Arc;
 
@@ -48,9 +47,7 @@ impl App {
     #[cfg(target_os = "windows")]
     fn flush_keybind_changes(&mut self) {
         while let Some(change) = self.shell.take_keybind_change() {
-            let registration = self
-                .windows
-                .rebind_keybind(&change.previous, &change.current);
+            let registration = self.windows.rebind_keybind(&change);
             self.shell.report_keybind_registration(registration);
         }
     }
@@ -68,14 +65,14 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(target_os = "windows")]
         {
-            // Captures land before the window events, so a summon in the same
-            // frame still highlights the newest entry.
-            while let Some(capture) = self.windows.try_take_capture() {
-                self.shell.accept_capture(capture.into());
+            let mut captures = Vec::new();
+            while let Some(text) = self.windows.try_take_capture() {
+                captures.push(text);
             }
             self.shell.logic(
                 ctx,
-                WindowEvents {
+                FrameEvents {
+                    captures,
                     keybind_pressed: self.windows.try_take_keybind(),
                     focus_lost: ctx.input(|input| focus_lost(&input.events)),
                 },
@@ -89,7 +86,7 @@ impl eframe::App for App {
         }
         #[cfg(not(target_os = "windows"))]
         {
-            self.shell.logic(ctx, WindowEvents::default());
+            self.shell.logic(ctx, FrameEvents::default());
         }
     }
 
@@ -211,25 +208,23 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             rappel_ui_shell::install_fonts(&cc.egui_ctx);
 
-            let origin = Instant::now();
-
             #[cfg(target_os = "windows")]
             {
-                let mut windows = WindowsShell::new(keeper.values().clone(), clock_since(origin));
+                let mut windows = WindowsShell::new();
                 let ctx = cc.egui_ctx.clone();
                 let wake: WakeSignal = Arc::new(move || ctx.request_repaint());
                 if let Err(error) = windows.start(wake) {
                     tracing::error!("clipboard monitor did not start: {error}");
                 }
                 let registration = windows.start_keybind(&keeper.values().keybind);
-                let mut shell = UiShell::with_origin(keeper, origin);
+                let mut shell = UiShell::new(keeper);
                 shell.report_keybind_registration(registration);
 
                 Ok(Box::new(App { shell, windows }))
             }
             #[cfg(not(target_os = "windows"))]
             {
-                let shell = UiShell::with_origin(keeper, origin);
+                let shell = UiShell::new(keeper);
                 Ok(Box::new(App { shell }))
             }
         }),

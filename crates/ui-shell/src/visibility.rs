@@ -6,7 +6,7 @@
 //! once, so a keybind press right after a hide summons, and no duplicate
 //! hide command is sent.
 
-use crate::WindowEvents;
+use crate::FrameEvents;
 
 /// The one copy of the window's shown/hidden state, owned by
 /// [`UiShell`](crate::UiShell).
@@ -39,10 +39,10 @@ impl Visibility {
         !self.shown
     }
 
-    /// Judges a frame's window events against the state the frame started
-    /// with, updates the state the steps leave it in, and returns the steps
-    /// to carry out, in order.
-    pub(crate) fn apply(&mut self, events: WindowEvents) -> [Step; 2] {
+    /// Judges a frame's input against the state the frame started with, updates
+    /// the state the steps leave it in, and returns the steps to carry out, in
+    /// order.
+    pub(crate) fn apply(&mut self, events: FrameEvents) -> [Step; 2] {
         // Judged against the frame-start state: a focus loss left over from a
         // summon frame cannot undo the summon, and a keybind pressed in the
         // frame right after a hide summons instead of closing.
@@ -81,12 +81,13 @@ fn step_if(occurred: bool, step: Step) -> Step {
 
 #[cfg(test)]
 mod tests {
-    use super::{Step, Visibility, WindowEvents};
+    use super::{FrameEvents, Step, Visibility};
 
-    fn events(keybind_pressed: bool, focus_lost: bool) -> WindowEvents {
-        WindowEvents {
+    fn events(keybind_pressed: bool, focus_lost: bool) -> FrameEvents {
+        FrameEvents {
             keybind_pressed,
             focus_lost,
+            ..Default::default()
         }
     }
 

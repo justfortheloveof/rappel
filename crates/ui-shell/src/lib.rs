@@ -88,10 +88,12 @@ pub fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-/// The window-level events a frame carries, judged against the visibility
-/// the frame started with.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct WindowEvents {
+/// The input a frame carries, judged against the visibility the frame started
+/// with.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct FrameEvents {
+    /// The plain text of the captures queued since the last frame.
+    pub captures: Vec<String>,
     /// The registered keybind was pressed.
     pub keybind_pressed: bool,
     /// The window lost focus, for example on an Alt-Tab.
@@ -149,14 +151,8 @@ pub struct UiShell {
 }
 
 impl UiShell {
-    /// A shell for callers without an adapter; selections start from now.
+    /// The clock starts at construction and stamps both captures and selections.
     pub fn new(keeper: SettingsKeeper) -> Self {
-        Self::with_origin(keeper, Instant::now())
-    }
-
-    /// Shares one recency origin with the clipboard adapter's captures. The
-    /// origin is fixed at construction so it cannot be set too late.
-    pub fn with_origin(keeper: SettingsKeeper, origin: Instant) -> Self {
         let picker = Picker::new(keeper.values());
         let settings_form = SettingsForm::from_settings(keeper.values());
         Self {
@@ -164,7 +160,7 @@ impl UiShell {
             keeper,
             keyboard: Keyboard::new(),
             query: String::new(),
-            started: origin,
+            started: Instant::now(),
             filter_id: egui::Id::unique("rappel_filter"),
             gear_id: egui::Id::unique("rappel_gear"),
             window_size_watch: WindowSizeWatch::default(),
@@ -184,12 +180,6 @@ impl UiShell {
 
     pub fn settings(&self) -> &Settings {
         self.keeper.values()
-    }
-
-    /// Applies a Capture from the clipboard adapter through core policy, so
-    /// the new entry is visible on the next frame.
-    pub fn accept_capture(&mut self, capture: Capture) {
-        self.picker.capture(capture);
     }
 
     /// The write staged by Enter or a double click, for the OS adapter.
@@ -541,10 +531,18 @@ impl UiShell {
 impl UiShell {
     /// One frame of shell logic.
     ///
-    /// The frame's window events are applied first, before key routing, so
-    /// both are judged against the visibility the frame started with. Keys
-    /// in the frame that ends hidden still route as before.
-    pub fn logic(&mut self, ctx: &egui::Context, events: WindowEvents) {
+    /// The frame's captures are applied first, then its window events, then key
+    /// routing. Captures always land before the window events: a capture in a
+    /// summon frame arrives before the window opens, so the summon highlights
+    /// the newest entry. The window events are judged against the visibility the
+    /// frame started with, and keys in the frame that ends hidden still route as
+    /// before.
+    pub fn logic(&mut self, ctx: &egui::Context, mut events: FrameEvents) {
+        // Each capture is stamped with its own `now()`, so recencies stay
+        // monotonic in the order the clipboard queued them.
+        for text in std::mem::take(&mut events.captures) {
+            self.picker.capture(Capture::new(text, self.now()));
+        }
         for step in self.visibility.apply(events) {
             self.carry_out_step(ctx, step);
         }
@@ -703,7 +701,7 @@ fn panel_frame(ui: &egui::Ui) -> egui::Frame {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use rappel_core::Capture;
 
@@ -713,7 +711,7 @@ mod tests {
 
     use super::settings_form::NumberField;
     use super::settings_view::SettingsEvent;
-    use super::{PaneEvent, PaneGesture, RecencyTime, RowMeasure, Settings, UiShell, WindowEvents};
+    use super::{FrameEvents, PaneEvent, PaneGesture, RecencyTime, RowMeasure, Settings, UiShell};
 
     const PANES_LEFT: f32 = 8.0;
     const PANES_WIDTH: f32 = 784.0;
@@ -745,7 +743,7 @@ mod tests {
         let mut shell = shell_with_two_entries();
         shell.picker.highlight_rank(1);
 
-        shell.accept_capture(Capture::new(
+        shell.picker.capture(Capture::new(
             "gamma",
             RecencyTime::new(Duration::from_secs(3)),
         ));
@@ -765,26 +763,6 @@ mod tests {
         for result in shell.picker.results() {
             assert_eq!(result.entry().text(), result.text());
         }
-    }
-
-    #[test]
-    fn a_shared_recency_origin_dates_selections_from_that_origin() {
-        let origin = Instant::now() - Duration::from_secs(10);
-        let mut shell = UiShell::with_origin(SettingsKeeper::load(None), origin);
-        shell.accept_capture(Capture::new(
-            "alpha",
-            RecencyTime::new(Duration::from_secs(1)),
-        ));
-        shell.accept_capture(Capture::new(
-            "beta",
-            RecencyTime::new(Duration::from_secs(2)),
-        ));
-        shell.picker.highlight_rank(0);
-
-        assert!(shell.commit_highlighted());
-
-        let newest = shell.picker.results().next().unwrap().entry();
-        assert!(newest.recency().get() >= Duration::from_secs(10));
     }
 
     #[test]
@@ -828,13 +806,34 @@ mod tests {
         // next frame's keybind summons instead of closing again.
         shell.logic(
             &ctx,
-            WindowEvents {
+            FrameEvents {
                 keybind_pressed: true,
                 ..Default::default()
             },
         );
 
         assert!(!shell.is_hidden());
+    }
+
+    #[test]
+    fn captures_in_a_summon_frame_are_applied_before_the_summon() {
+        let mut shell = shell_with_two_entries();
+        let ctx = eframe::egui::Context::default();
+        shell.apply_action(&ctx, AppAction::Close);
+        assert!(shell.is_hidden());
+
+        shell.logic(
+            &ctx,
+            FrameEvents {
+                captures: vec!["new".into()],
+                keybind_pressed: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(!shell.is_hidden());
+        assert_eq!(shell.picker.highlight(), Some(0));
+        assert_eq!(shell.picker.highlighted().unwrap().text(), "new");
     }
 
     fn default_shell() -> UiShell {
@@ -873,11 +872,11 @@ mod tests {
 
     fn shell_with_two_entries() -> UiShell {
         let mut shell = default_shell();
-        shell.accept_capture(Capture::new(
+        shell.picker.capture(Capture::new(
             "alpha",
             RecencyTime::new(Duration::from_secs(1)),
         ));
-        shell.accept_capture(Capture::new(
+        shell.picker.capture(Capture::new(
             "beta",
             RecencyTime::new(Duration::from_secs(2)),
         ));
@@ -887,7 +886,7 @@ mod tests {
     /// Two entries matching the query "a", plus a newer one it filters out.
     fn shell_filtered_by_a() -> UiShell {
         let mut shell = shell_with_two_entries();
-        shell.accept_capture(Capture::new(
+        shell.picker.capture(Capture::new(
             "zed",
             RecencyTime::new(Duration::from_secs(3)),
         ));
@@ -933,7 +932,7 @@ mod tests {
 
         shell.logic(
             &ctx,
-            WindowEvents {
+            FrameEvents {
                 focus_lost: true,
                 ..Default::default()
             },
@@ -941,7 +940,7 @@ mod tests {
         assert!(shell.is_hidden());
         shell.logic(
             &ctx,
-            WindowEvents {
+            FrameEvents {
                 keybind_pressed: true,
                 ..Default::default()
             },
@@ -975,7 +974,7 @@ mod tests {
 
         shell.logic(
             &ctx,
-            WindowEvents {
+            FrameEvents {
                 keybind_pressed: true,
                 ..Default::default()
             },
@@ -992,7 +991,7 @@ mod tests {
 
         shell.logic(
             &eframe::egui::Context::default(),
-            WindowEvents {
+            FrameEvents {
                 keybind_pressed: true,
                 ..Default::default()
             },
@@ -1010,7 +1009,7 @@ mod tests {
 
         shell.logic(
             &eframe::egui::Context::default(),
-            WindowEvents {
+            FrameEvents {
                 keybind_pressed: true,
                 ..Default::default()
             },
@@ -1035,7 +1034,7 @@ mod tests {
 
         shell.logic(
             &eframe::egui::Context::default(),
-            WindowEvents {
+            FrameEvents {
                 keybind_pressed: true,
                 ..Default::default()
             },
@@ -1235,7 +1234,7 @@ mod tests {
     #[test]
     fn a_tighter_entry_limit_is_enforced_when_settings_close() {
         let mut shell = shell_with_two_entries();
-        shell.accept_capture(Capture::new(
+        shell.picker.capture(Capture::new(
             "gamma",
             RecencyTime::new(Duration::from_secs(3)),
         ));

@@ -9,7 +9,7 @@ use clipboard_win::monitor::{Monitor, Shutdown};
 use clipboard_win::raw::seq_num;
 
 use crate::echo::{EchoGuard, Observation, Sequence};
-use crate::{ClipboardCapture, ClipboardError, Clock, WakeSignal};
+use crate::{ClipboardError, WakeSignal};
 
 const READ_ATTEMPTS: usize = 8;
 const READ_BACKOFF: Duration = Duration::from_millis(20);
@@ -27,7 +27,7 @@ enum ClipboardCommand {
 /// The OS handles and threads behind the front-end in [`crate::WindowsShell`].
 pub(crate) struct ClipboardAdapter {
     commands: Sender<ClipboardCommand>,
-    captures: Receiver<ClipboardCapture>,
+    captures: Receiver<String>,
     shutdown: Option<Shutdown>,
     monitor: Option<JoinHandle<()>>,
     owner: Option<JoinHandle<()>>,
@@ -47,7 +47,7 @@ impl Drop for ClipboardAdapter {
 }
 
 impl ClipboardAdapter {
-    pub(crate) fn start(clock: Clock, wake: WakeSignal) -> Result<Self, ClipboardError> {
+    pub(crate) fn start(wake: WakeSignal) -> Result<Self, ClipboardError> {
         let (commands, command_rx) = mpsc::channel();
         let (capture_tx, captures) = mpsc::channel();
 
@@ -66,7 +66,7 @@ impl ClipboardAdapter {
         let (owner_ready_tx, owner_ready_rx) = mpsc::sync_channel(1);
         let owner = thread::Builder::new()
             .name("rappel-clipboard-owner".to_owned())
-            .spawn(move || run_owner(command_rx, capture_tx, clock, wake, owner_ready_tx))
+            .spawn(move || run_owner(command_rx, capture_tx, wake, owner_ready_tx))
             .map_err(|err| ClipboardError::Clipboard(err.to_string()))?;
 
         match await_ready(&owner_ready_rx, ClipboardError::Clipboard)? {
@@ -89,7 +89,7 @@ impl ClipboardAdapter {
             .map_err(|_| ClipboardError::Stopped)
     }
 
-    pub(crate) fn try_take_capture(&mut self) -> Option<ClipboardCapture> {
+    pub(crate) fn try_take_capture(&mut self) -> Option<String> {
         self.captures.try_recv().ok()
     }
 }
@@ -137,8 +137,7 @@ fn run_monitor(commands: Sender<ClipboardCommand>, ready: SyncSender<Result<Shut
 /// Only this thread calls into `arboard` or reads the clipboard sequence number.
 fn run_owner(
     commands: Receiver<ClipboardCommand>,
-    captures: Sender<ClipboardCapture>,
-    clock: Clock,
+    captures: Sender<String>,
     wake: WakeSignal,
     ready: SyncSender<Result<(), String>>,
 ) {
@@ -157,9 +156,7 @@ fn run_owner(
     while let Ok(command) = commands.recv() {
         match command {
             ClipboardCommand::Write(text) => write(&mut clipboard, &mut guard, text),
-            ClipboardCommand::Changed => {
-                observe(&mut clipboard, &clock, &wake, &captures, &mut guard)
-            }
+            ClipboardCommand::Changed => observe(&mut clipboard, &wake, &captures, &mut guard),
             ClipboardCommand::Stop => break,
         }
     }
@@ -177,9 +174,8 @@ fn write(clipboard: &mut Clipboard, guard: &mut EchoGuard, text: String) {
 
 fn observe(
     clipboard: &mut Clipboard,
-    clock: &Clock,
     wake: &WakeSignal,
-    captures: &Sender<ClipboardCapture>,
+    captures: &Sender<String>,
     guard: &mut EchoGuard,
 ) {
     let text = read_text_with_retry(clipboard);
@@ -187,11 +183,7 @@ fn observe(
     match guard.observe(text, sequence) {
         Observation::Echo | Observation::Ignored => {}
         Observation::Capture(text) => {
-            let capture = ClipboardCapture {
-                text,
-                recency: (clock)(),
-            };
-            if captures.send(capture).is_ok() {
+            if captures.send(text).is_ok() {
                 wake();
             }
         }

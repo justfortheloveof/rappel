@@ -5,9 +5,6 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::Instant;
-
-use rappel_core::{Capture, RecencyTime, Settings};
 
 #[cfg(any(target_os = "windows", test))]
 mod echo;
@@ -19,38 +16,10 @@ mod keybind;
 mod platform;
 
 #[cfg(target_os = "windows")]
-use rappel_core::{Keybind, KeybindRegistration};
-
-/// Supplies the recency origin for captures, shared with the UI by the caller.
-///
-/// The core never reads a clock; passing a function lets one origin serve every
-/// capture and selection in a run.
-pub type Clock = Arc<dyn Fn() -> RecencyTime + Send + Sync>;
+use rappel_core::{Keybind, KeybindChange, KeybindRegistration};
 
 /// Wakes the UI thread after a capture is queued from the clipboard thread.
 pub type WakeSignal = Arc<dyn Fn() + Send + Sync>;
-
-/// Builds a clock from one origin so captures and selections share a timeline.
-pub fn clock_since(origin: Instant) -> Clock {
-    let origin = Arc::new(origin);
-    Arc::new(move || RecencyTime::new(origin.elapsed()))
-}
-
-/// Plain text observed on the clipboard, ready for core capture.
-///
-/// Converting to [`Capture`] hands the value to the policy that owns dedup and
-/// lazy limit enforcement.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ClipboardCapture {
-    pub text: String,
-    pub recency: RecencyTime,
-}
-
-impl From<ClipboardCapture> for Capture {
-    fn from(capture: ClipboardCapture) -> Self {
-        Self::new(capture.text, capture.recency)
-    }
-}
 
 /// Failure to start or use the clipboard adapter.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -72,10 +41,9 @@ impl fmt::Display for ClipboardError {
 
 impl std::error::Error for ClipboardError {}
 
-/// Shell that holds the Windows clipboard adapter and its policy inputs.
+/// Shell that holds the Windows clipboard adapter and the global keybind.
+#[derive(Default)]
 pub struct WindowsShell {
-    settings: Settings,
-    clock: Clock,
     #[cfg(target_os = "windows")]
     adapter: Option<platform::ClipboardAdapter>,
     #[cfg(target_os = "windows")]
@@ -83,23 +51,8 @@ pub struct WindowsShell {
 }
 
 impl WindowsShell {
-    pub fn new(settings: Settings, clock: Clock) -> Self {
-        Self {
-            settings,
-            clock,
-            #[cfg(target_os = "windows")]
-            adapter: None,
-            #[cfg(target_os = "windows")]
-            keybind_adapter: None,
-        }
-    }
-
-    pub fn settings(&self) -> &Settings {
-        &self.settings
-    }
-
-    pub fn clock(&self) -> &Clock {
-        &self.clock
+    pub fn new() -> Self {
+        Self::default()
     }
 }
 
@@ -107,10 +60,7 @@ impl WindowsShell {
 impl WindowsShell {
     /// Starts the monitor and clipboard owner threads.
     pub fn start(&mut self, wake: WakeSignal) -> Result<(), ClipboardError> {
-        self.adapter = Some(platform::ClipboardAdapter::start(
-            Arc::clone(&self.clock),
-            wake,
-        )?);
+        self.adapter = Some(platform::ClipboardAdapter::start(wake)?);
         Ok(())
     }
 
@@ -123,7 +73,7 @@ impl WindowsShell {
     }
 
     /// Takes one capture queued by the clipboard owner, if any.
-    pub fn try_take_capture(&mut self) -> Option<ClipboardCapture> {
+    pub fn try_take_capture(&mut self) -> Option<String> {
         self.adapter.as_mut()?.try_take_capture()
     }
 
@@ -141,16 +91,17 @@ impl WindowsShell {
     }
 
     /// Applies a rebind by unregistering the active combo before registering
-    /// `current` (`previous` is the fallback when nothing was bound).
+    /// the change's new combo (its previous combo is the fallback when nothing
+    /// was bound).
     ///
     /// At most one combo is ever active. The result only reports the OS call:
     /// it is not a promise that the keystroke will arrive, and a failure leaves
     /// the caller's saved combo untouched for a later attempt.
-    pub fn rebind_keybind(&mut self, previous: &Keybind, current: &Keybind) -> KeybindRegistration {
+    pub fn rebind_keybind(&mut self, change: &KeybindChange) -> KeybindRegistration {
         if let Some(adapter) = self.keybind_adapter.as_mut() {
-            return adapter.rebind(previous, current);
+            return adapter.rebind(&change.previous, &change.current);
         }
-        self.start_keybind(current)
+        self.start_keybind(&change.current)
     }
 
     /// Takes one press of the active global keybind, if any.
