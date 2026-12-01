@@ -106,7 +106,6 @@ fn classified_keys_become_actions_ignored_keys_or_filter_edits() {
     let mut keyboard = Keyboard::new();
     let context = KeyContext {
         has_highlight: true,
-        selected_bytes: 3,
     };
     let none = Modifiers::default();
     assert_eq!(
@@ -136,10 +135,14 @@ fn classified_keys_become_actions_ignored_keys_or_filter_edits() {
     );
     assert_eq!(
         keyboard.handle(Key::Char('c'), ctrl, context),
-        KeyCommand::Action(AppAction::CopyText)
+        KeyCommand::FilterEdit
     );
     assert_eq!(
         keyboard.handle(Key::Char('w'), ctrl, context),
+        KeyCommand::FilterEdit
+    );
+    assert_eq!(
+        keyboard.handle(Key::Char('n'), ctrl, context),
         KeyCommand::Ignored
     );
 

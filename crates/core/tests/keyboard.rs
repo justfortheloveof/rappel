@@ -1,6 +1,5 @@
 use rappel_core::{
-    AppAction, ClipboardWrite, Focus, FocusDirection, Key, KeyCommand, KeyContext, Keyboard,
-    Modifiers, Navigation,
+    AppAction, Focus, FocusDirection, Key, KeyCommand, KeyContext, Keyboard, Modifiers, Navigation,
 };
 
 fn no_modifiers() -> Modifiers {
@@ -8,70 +7,164 @@ fn no_modifiers() -> Modifiers {
 }
 
 fn context(has_highlight: bool) -> KeyContext {
-    KeyContext {
-        has_highlight,
-        selected_bytes: 0,
-    }
-}
-
-fn action_of(command: KeyCommand, label: &str) -> AppAction {
-    match command {
-        KeyCommand::Action(action) => action,
-        other => panic!("{label} must be an action, got {other:?}"),
-    }
+    KeyContext { has_highlight }
 }
 
 #[test]
 fn up_and_down_move_the_highlight_and_clamp_without_wrapping() {
     let mut keyboard = Keyboard::new();
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    };
+    let alt_shift = Modifiers {
+        alt: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
+    let ctrl_shift = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+    let ctrl_alt = Modifiers {
+        ctrl: true,
+        alt: true,
+        ..Modifiers::default()
+    };
+
+    for modifiers in [no_modifiers(), shift, alt, alt_shift] {
+        assert_eq!(
+            keyboard.handle(Key::Up, modifiers, context(true)),
+            KeyCommand::Action(AppAction::MoveHighlight(Navigation::Previous)),
+            "Up {modifiers:?} must navigate"
+        );
+        assert_eq!(
+            keyboard.handle(Key::Down, modifiers, context(true)),
+            KeyCommand::Action(AppAction::MoveHighlight(Navigation::Next)),
+            "Down {modifiers:?} must navigate"
+        );
+    }
+
+    for modifiers in [ctrl, ctrl_shift] {
+        assert_eq!(
+            keyboard.handle(Key::Up, modifiers, context(true)),
+            KeyCommand::FilterEdit,
+            "Up {modifiers:?} is a native filter edit"
+        );
+        assert_eq!(
+            keyboard.handle(Key::Down, modifiers, context(true)),
+            KeyCommand::FilterEdit,
+            "Down {modifiers:?} is a native filter edit"
+        );
+    }
 
     assert_eq!(
-        keyboard.handle(Key::Up, no_modifiers(), context(true)),
-        KeyCommand::Action(AppAction::MoveHighlight(Navigation::Previous))
-    );
-
-    assert_eq!(
-        keyboard.handle(Key::Down, no_modifiers(), context(true)),
-        KeyCommand::Action(AppAction::MoveHighlight(Navigation::Next))
+        keyboard.handle(Key::Up, ctrl_alt, context(true)),
+        KeyCommand::Ignored,
+        "Ctrl+Alt+Up is not one of the native edits"
     );
 }
 
 #[test]
 fn paging_moves_one_viewport_without_rerunning_the_filter() {
     let mut keyboard = Keyboard::new();
-
-    assert_eq!(
-        keyboard.handle(Key::PageDown, no_modifiers(), context(true)),
-        KeyCommand::Action(AppAction::MoveHighlight(Navigation::PageDown))
-    );
-    assert_eq!(
-        keyboard.handle(Key::PageUp, no_modifiers(), context(true)),
-        KeyCommand::Action(AppAction::MoveHighlight(Navigation::PageUp))
-    );
-}
-
-#[test]
-fn enter_selects_a_guarded_write_while_escape_and_ctrl_f_only_signal() {
-    let mut keyboard = Keyboard::new();
-
-    let select = keyboard.handle(Key::Enter, no_modifiers(), context(true));
-    assert_eq!(select, KeyCommand::Action(AppAction::Select));
-    assert_eq!(
-        action_of(select, "Enter").clipboard_write_kind(),
-        Some(ClipboardWrite::Guarded)
-    );
-
-    let close = keyboard.handle(Key::Escape, no_modifiers(), context(true));
-    assert_eq!(close, KeyCommand::Action(AppAction::Close));
-    assert_eq!(action_of(close, "Escape").clipboard_write_kind(), None);
-
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    };
     let ctrl = Modifiers {
         ctrl: true,
         ..Modifiers::default()
     };
-    let toggle = keyboard.handle(Key::Char('f'), ctrl, context(true));
-    assert_eq!(toggle, KeyCommand::Action(AppAction::ToggleFilterMode));
-    assert_eq!(action_of(toggle, "Ctrl+F").clipboard_write_kind(), None);
+
+    for modifiers in [no_modifiers(), shift, alt] {
+        assert_eq!(
+            keyboard.handle(Key::PageDown, modifiers, context(true)),
+            KeyCommand::Action(AppAction::MoveHighlight(Navigation::PageDown)),
+            "PageDown {modifiers:?} must page"
+        );
+        assert_eq!(
+            keyboard.handle(Key::PageUp, modifiers, context(true)),
+            KeyCommand::Action(AppAction::MoveHighlight(Navigation::PageUp)),
+            "PageUp {modifiers:?} must page"
+        );
+    }
+
+    for key in [Key::PageUp, Key::PageDown] {
+        assert_eq!(
+            keyboard.handle(key, ctrl, context(true)),
+            KeyCommand::Ignored,
+            "Ctrl+{key:?} is not one of the native edits"
+        );
+    }
+}
+
+#[test]
+fn enter_selects_while_escape_and_ctrl_f_only_signal() {
+    let mut keyboard = Keyboard::new();
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    };
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
+    let ctrl_shift = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+    let ctrl_alt = Modifiers {
+        ctrl: true,
+        alt: true,
+        ..Modifiers::default()
+    };
+
+    for modifiers in [no_modifiers(), shift, alt] {
+        assert_eq!(
+            keyboard.handle(Key::Enter, modifiers, context(true)),
+            KeyCommand::Action(AppAction::Select),
+            "Enter {modifiers:?} must select"
+        );
+    }
+    for modifiers in [no_modifiers(), shift, alt] {
+        assert_eq!(
+            keyboard.handle(Key::Escape, modifiers, context(true)),
+            KeyCommand::Action(AppAction::Close),
+            "Escape {modifiers:?} must close"
+        );
+    }
+
+    for modifiers in [ctrl, ctrl_shift, ctrl_alt] {
+        assert_eq!(
+            keyboard.handle(Key::Char('f'), modifiers, context(true)),
+            KeyCommand::Action(AppAction::ToggleFilterMode),
+            "Ctrl+F {modifiers:?} must toggle the filter mode"
+        );
+    }
+    assert_eq!(
+        keyboard.handle(Key::Enter, ctrl, context(true)),
+        KeyCommand::Ignored,
+        "Ctrl+Enter is not a Selection"
+    );
 
     assert_eq!(
         keyboard.handle(Key::Enter, no_modifiers(), context(false)),
@@ -153,9 +246,16 @@ fn gear_focus_handles_only_tabs_enter_and_escape() {
     keyboard.handle(Key::Tab, no_modifiers(), context(true));
     for (key, modifiers) in [
         (Key::Char('a'), no_modifiers()),
+        (Key::Text, no_modifiers()),
+        (Key::Backspace, no_modifiers()),
+        (Key::Delete, no_modifiers()),
+        (Key::Copy, no_modifiers()),
+        (Key::Cut, ctrl),
+        (Key::Paste, ctrl),
         (Key::Char('c'), ctrl),
         (Key::Char('x'), ctrl),
         (Key::Char('v'), ctrl),
+        (Key::Char('f'), ctrl),
         (Key::Up, no_modifiers()),
         (Key::Down, no_modifiers()),
         (Key::PageDown, no_modifiers()),
@@ -176,100 +276,134 @@ fn gear_focus_handles_only_tabs_enter_and_escape() {
 #[test]
 fn native_filter_edits_are_left_to_the_widget_and_a_query_change_resets_highlight() {
     let mut keyboard = Keyboard::new();
+    let none = no_modifiers();
+    let shift = Modifiers {
+        shift: true,
+        ..none
+    };
+    let ctrl = Modifiers { ctrl: true, ..none };
+    let ctrl_shift = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..none
+    };
+    let alt = Modifiers { alt: true, ..none };
+    let alt_shift = Modifiers {
+        alt: true,
+        shift: true,
+        ..none
+    };
+    let ctrl_alt = Modifiers {
+        ctrl: true,
+        alt: true,
+        ..none
+    };
+
+    let mut assert_edits = |entries: &[(Key, Modifiers)]| {
+        for &(key, modifiers) in entries {
+            assert_eq!(
+                keyboard.handle(key, modifiers, context(true)),
+                KeyCommand::FilterEdit,
+                "{key:?} {modifiers:?} must stay a native filter edit"
+            );
+        }
+    };
+
+    // Typed characters, including Space, and the caret keys, with no modifier
+    // or Shift alone.
+    for modifiers in [none, shift] {
+        assert_edits(&[
+            (Key::Char('a'), modifiers),
+            (Key::Char(' '), modifiers),
+            (Key::Backspace, modifiers),
+            (Key::Delete, modifiers),
+            (Key::Home, modifiers),
+            (Key::End, modifiers),
+            (Key::Left, modifiers),
+            (Key::Right, modifiers),
+        ]);
+    }
+
+    // Ctrl, with or without Shift: movement inside the query.
+    for modifiers in [ctrl, ctrl_shift] {
+        assert_edits(&[
+            (Key::Backspace, modifiers),
+            (Key::Delete, modifiers),
+            (Key::Left, modifiers),
+            (Key::Right, modifiers),
+            (Key::Home, modifiers),
+            (Key::End, modifiers),
+            (Key::Up, modifiers),
+            (Key::Down, modifiers),
+        ]);
+    }
+
+    for modifiers in [alt, alt_shift] {
+        assert_edits(&[(Key::Left, modifiers), (Key::Right, modifiers)]);
+    }
+    assert_edits(&[(Key::Backspace, alt), (Key::Delete, alt)]);
+
+    for modifiers in [ctrl, ctrl_shift] {
+        for letter in [
+            'a', 'h', 'k', 'u', 'w', 'y', 'z', 'A', 'H', 'K', 'U', 'W', 'Y', 'Z',
+        ] {
+            assert_edits(&[(Key::Char(letter), modifiers)]);
+        }
+    }
+
+    // Ctrl+Alt has a shorter set than Ctrl alone: the redo letter is not one.
+    for letter in ['a', 'h', 'k', 'u', 'w', 'y'] {
+        assert_edits(&[(Key::Char(letter), ctrl_alt)]);
+    }
+    assert_edits(&[(Key::Text, none)]);
+
+    assert_eq!(
+        keyboard.handle(Key::Char('z'), ctrl_alt, context(true)),
+        KeyCommand::Ignored,
+        "Ctrl+Alt+Z is not a native edit"
+    );
+}
+
+#[test]
+fn clipboard_gestures_edit_the_filter_and_are_inert_on_the_gear() {
+    let mut keyboard = Keyboard::new();
     let ctrl = Modifiers {
         ctrl: true,
         ..Modifiers::default()
     };
-    let ctrl_shift = Modifiers {
-        ctrl: true,
+    let shift = Modifiers {
         shift: true,
         ..Modifiers::default()
     };
+
     for (key, modifiers) in [
-        (Key::Delete, no_modifiers()),
-        (Key::Home, no_modifiers()),
-        (Key::End, no_modifiers()),
-        (Key::Left, no_modifiers()),
-        (Key::Right, no_modifiers()),
-        (Key::Char('a'), ctrl),
-        (Key::Char('z'), ctrl),
-        (Key::Char('y'), ctrl),
-        (Key::Char('z'), ctrl_shift),
+        (Key::Copy, no_modifiers()),
+        (Key::Copy, ctrl),
+        (Key::Cut, ctrl),
+        (Key::Paste, ctrl),
+        (Key::Copy, shift),
     ] {
         assert_eq!(
             keyboard.handle(key, modifiers, context(true)),
             KeyCommand::FilterEdit,
-            "{key:?} {modifiers:?} must stay a native filter edit"
-        );
-    }
-}
-
-#[test]
-fn copy_and_cut_require_a_selection_while_paste_does_not() {
-    let mut keyboard = Keyboard::new();
-    let ctrl = Modifiers {
-        ctrl: true,
-        ..Modifiers::default()
-    };
-    let no_selection = KeyContext {
-        has_highlight: true,
-        selected_bytes: 0,
-    };
-    let with_selection = KeyContext {
-        has_highlight: true,
-        selected_bytes: 3,
-    };
-
-    for key in [Key::Char('c'), Key::Char('x')] {
-        assert_eq!(
-            keyboard.handle(key, ctrl, no_selection),
-            KeyCommand::Ignored,
-            "no selection means no clipboard write for {key:?}"
+            "{key:?} {modifiers:?} must be a native filter edit"
         );
     }
 
-    for (key, expected) in [
-        (Key::Char('c'), AppAction::CopyText),
-        (Key::Char('x'), AppAction::CutText),
+    keyboard.handle(Key::Tab, no_modifiers(), context(true));
+    assert_eq!(keyboard.focus(), Focus::Gear);
+    for (key, modifiers) in [
+        (Key::Copy, no_modifiers()),
+        (Key::Cut, ctrl),
+        (Key::Paste, ctrl),
     ] {
-        let command = keyboard.handle(key, ctrl, with_selection);
-        assert_eq!(command, KeyCommand::Action(expected));
         assert_eq!(
-            action_of(command, "copy/cut").clipboard_write_kind(),
-            Some(ClipboardWrite::Capturable)
+            keyboard.handle(key, modifiers, context(true)),
+            KeyCommand::Ignored,
+            "gear focus must ignore {key:?} {modifiers:?}"
         );
+        assert_eq!(keyboard.focus(), Focus::Gear);
     }
-
-    let paste = keyboard.handle(Key::Char('v'), ctrl, no_selection);
-    assert_eq!(paste, KeyCommand::Action(AppAction::Paste));
-    assert_eq!(action_of(paste, "paste").clipboard_write_kind(), None);
-}
-
-#[test]
-fn capturable_copy_uses_normal_capture_rules_and_leaves_the_guard_policy_intact() {
-    let mut keyboard = Keyboard::new();
-    let selected = KeyContext {
-        has_highlight: true,
-        selected_bytes: 5,
-    };
-    let ctrl = Modifiers {
-        ctrl: true,
-        ..Modifiers::default()
-    };
-
-    let command = keyboard.handle(Key::Char('c'), ctrl, selected);
-    assert_eq!(
-        action_of(command, "Ctrl+C").clipboard_write_kind(),
-        Some(ClipboardWrite::Capturable)
-    );
-
-    // A capturable write must not consume the echo guard policy of a later
-    // Selection: that distinction is still reported for Enter.
-    let command = keyboard.handle(Key::Enter, no_modifiers(), context(true));
-    assert_eq!(
-        action_of(command, "Enter").clipboard_write_kind(),
-        Some(ClipboardWrite::Guarded)
-    );
 }
 
 #[test]
@@ -283,17 +417,31 @@ fn ignored_keys_leave_the_query_results_highlight_and_focus_untouched() {
         alt: true,
         ..Modifiers::default()
     };
+    let alt_shift = Modifiers {
+        alt: true,
+        shift: true,
+        ..Modifiers::default()
+    };
 
     for (key, modifiers) in [
-        (Key::Char('w'), ctrl),
         (Key::Char('n'), ctrl),
         (Key::Char('s'), ctrl),
         (Key::Char('p'), ctrl),
-        (Key::Function(4), no_modifiers()),
+        (Key::Char('q'), ctrl),
+        (Key::Char('b'), ctrl),
+        (Key::Char('c'), alt),
+        (Key::Char('c'), alt_shift),
+        (Key::Char('z'), alt),
+        (Key::Insert, no_modifiers()),
+        (Key::Insert, ctrl),
+        (Key::Function(1), no_modifiers()),
         (Key::Function(5), ctrl),
         (Key::Function(4), alt),
-        (Key::Char('q'), ctrl),
-        (Key::Char('c'), alt),
+        (Key::Tab, ctrl),
+        (Key::Char(' '), ctrl),
+        (Key::Other, no_modifiers()),
+        (Key::Other, ctrl),
+        (Key::Other, alt),
     ] {
         assert_eq!(
             keyboard.handle(key, modifiers, context(true)),

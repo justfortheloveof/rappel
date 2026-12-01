@@ -82,11 +82,7 @@ pub(crate) fn classify(
     keyboard: &mut Keyboard,
     has_highlight: bool,
 ) -> Vec<KeyCommand> {
-    let context = KeyContext {
-        has_highlight,
-        // No selected filter text until clipboard keys are wired.
-        selected_bytes: 0,
-    };
+    let context = KeyContext { has_highlight };
     let mut commands = Vec::new();
 
     for command_key in command_keys() {

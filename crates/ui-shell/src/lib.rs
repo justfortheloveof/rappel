@@ -452,13 +452,10 @@ impl UiShell {
         let Some(promotion) = self.picker.select(self.now()) else {
             return false;
         };
-        let kind = AppAction::Select
-            .clipboard_write_kind()
-            .expect("Select is always guarded");
         self.pending_write = Some(PendingWrite {
             text: promotion.text,
             recency: promotion.recency,
-            kind,
+            kind: ClipboardWrite::Guarded,
         });
         true
     }
@@ -911,7 +908,9 @@ mod tests {
         shell.keyboard.handle(
             rappel_core::Key::Tab,
             rappel_core::Modifiers::default(),
-            rappel_core::KeyContext::default(),
+            rappel_core::KeyContext {
+                has_highlight: true,
+            },
         );
         assert_eq!(shell.keyboard.focus(), Focus::Gear);
 

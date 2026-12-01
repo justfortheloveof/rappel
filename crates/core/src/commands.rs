@@ -15,8 +15,17 @@ pub enum Key {
     Right,
     Home,
     End,
+    Backspace,
     Delete,
+    Insert,
+    Copy,
+    Cut,
+    Paste,
+    /// Typed or IME text that arrives without a key press of its own.
+    Text,
     Function(u8),
+    /// A key with no closer match in this list.
+    Other,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -61,22 +70,8 @@ pub enum AppAction {
     ToggleFilterMode,
     MoveHighlight(Navigation),
     CycleFocus(FocusDirection),
-    CopyText,
-    CutText,
-    Paste,
     OpenSettings,
     ReturnFocusToFilter,
-}
-
-impl AppAction {
-    /// The clipboard write this action requires, if it writes at all.
-    pub const fn clipboard_write_kind(self) -> Option<ClipboardWrite> {
-        match self {
-            Self::Select => Some(ClipboardWrite::Guarded),
-            Self::CopyText | Self::CutText => Some(ClipboardWrite::Capturable),
-            _ => None,
-        }
-    }
 }
 
 /// The three-way outcome of classifying a key.
@@ -109,8 +104,6 @@ impl Focus {
 pub struct KeyContext {
     /// Whether a result is highlighted.
     pub has_highlight: bool,
-    /// UTF-8 bytes in the filter field's selected text; zero means no selection.
-    pub selected_bytes: usize,
 }
 
 /// Owns keyboard focus and classifies keys against the current context.
@@ -156,11 +149,6 @@ impl Keyboard {
             {
                 KeyCommand::Ignored
             }
-            KeyCommand::Action(AppAction::CopyText | AppAction::CutText)
-                if context.selected_bytes == 0 =>
-            {
-                KeyCommand::Ignored
-            }
             KeyCommand::Action(AppAction::CycleFocus(_)) => {
                 self.toggle_focus();
                 command
@@ -175,13 +163,8 @@ impl Keyboard {
         }
         match key {
             Key::Tab => {
-                let direction = if modifiers.shift {
-                    FocusDirection::Backward
-                } else {
-                    FocusDirection::Forward
-                };
                 self.toggle_focus();
-                KeyCommand::Action(AppAction::CycleFocus(direction))
+                KeyCommand::Action(AppAction::CycleFocus(focus_direction(modifiers.shift)))
             }
             Key::Enter => KeyCommand::Action(AppAction::OpenSettings),
             Key::Escape => {
@@ -199,13 +182,18 @@ impl Default for Keyboard {
     }
 }
 
+fn focus_direction(shift: bool) -> FocusDirection {
+    if shift {
+        FocusDirection::Backward
+    } else {
+        FocusDirection::Forward
+    }
+}
+
 /// Plain key-to-intent mapping for the filter-focused normal view.
 ///
 /// Focus and context rules are applied by `Keyboard`, never by an adapter.
 fn classify(key: Key, modifiers: Modifiers) -> KeyCommand {
-    if modifiers.alt {
-        return KeyCommand::Ignored;
-    }
     if let Some(action) = app_action(key, modifiers) {
         return KeyCommand::Action(action);
     }
@@ -215,12 +203,14 @@ fn classify(key: Key, modifiers: Modifiers) -> KeyCommand {
     KeyCommand::Ignored
 }
 
+/// Shift and Alt do not change the action keys; Ctrl reserves them for native
+/// filter edits, except F.
 fn app_action(key: Key, modifiers: Modifiers) -> Option<AppAction> {
-    if modifiers == Modifiers::default() {
+    if !modifiers.ctrl {
         return match key {
             Key::Enter => Some(AppAction::Select),
             Key::Escape => Some(AppAction::Close),
-            Key::Tab => Some(AppAction::CycleFocus(FocusDirection::Forward)),
+            Key::Tab => Some(AppAction::CycleFocus(focus_direction(modifiers.shift))),
             Key::Up => Some(AppAction::MoveHighlight(Navigation::Previous)),
             Key::Down => Some(AppAction::MoveHighlight(Navigation::Next)),
             Key::PageUp => Some(AppAction::MoveHighlight(Navigation::PageUp)),
@@ -229,34 +219,60 @@ fn app_action(key: Key, modifiers: Modifiers) -> Option<AppAction> {
         };
     }
 
-    if modifiers.shift && !modifiers.ctrl && !modifiers.alt && key == Key::Tab {
-        return Some(AppAction::CycleFocus(FocusDirection::Backward));
+    match key {
+        Key::Char(c) if c.eq_ignore_ascii_case(&'f') => Some(AppAction::ToggleFilterMode),
+        _ => None,
     }
-
-    if modifiers.ctrl && !modifiers.shift && !modifiers.alt {
-        return match key {
-            Key::Char('f') => Some(AppAction::ToggleFilterMode),
-            Key::Char('c') => Some(AppAction::CopyText),
-            Key::Char('x') => Some(AppAction::CutText),
-            Key::Char('v') => Some(AppAction::Paste),
-            _ => None,
-        };
-    }
-
-    None
 }
 
-/// Only the documented filter-field gestures remain native edits; every other
-/// unhandled combination is inert rather than typed into the query.
+const CTRL_EDIT_LETTERS: &[char] = &['a', 'c', 'h', 'k', 'u', 'v', 'w', 'x', 'y', 'z'];
+const CTRL_ALT_EDIT_LETTERS: &[char] = &['a', 'h', 'k', 'u', 'w', 'y'];
+
+/// The filter's native editing gestures. Every combination not listed here is
+/// inert rather than typed into the query.
 fn is_native_edit(key: Key, modifiers: Modifiers) -> bool {
-    if modifiers.ctrl {
-        return matches!(
-            (key, modifiers.shift),
-            (Key::Char('a' | 'y' | 'z'), false) | (Key::Char('z'), true)
-        );
+    if matches!(key, Key::Copy | Key::Cut | Key::Paste) {
+        return true;
     }
-    matches!(
-        key,
-        Key::Char(_) | Key::Delete | Key::Home | Key::End | Key::Left | Key::Right
-    )
+    // Typed text arrives without a key press of its own, so no gesture can
+    // carry a modifier into it.
+    if key == Key::Text {
+        return !modifiers.ctrl && !modifiers.alt && !modifiers.shift;
+    }
+    match (modifiers.ctrl, modifiers.alt, modifiers.shift) {
+        (false, false, _) => matches!(
+            key,
+            Key::Char(_)
+                | Key::Backspace
+                | Key::Delete
+                | Key::Home
+                | Key::End
+                | Key::Left
+                | Key::Right
+        ),
+        (true, false, _) => {
+            is_edit_letter(key, CTRL_EDIT_LETTERS)
+                || matches!(
+                    key,
+                    Key::Backspace
+                        | Key::Delete
+                        | Key::Left
+                        | Key::Right
+                        | Key::Home
+                        | Key::End
+                        | Key::Up
+                        | Key::Down
+                )
+        }
+        (false, true, false) => {
+            matches!(key, Key::Left | Key::Right | Key::Backspace | Key::Delete)
+        }
+        (false, true, true) => matches!(key, Key::Left | Key::Right),
+        (true, true, false) => is_edit_letter(key, CTRL_ALT_EDIT_LETTERS),
+        (true, true, true) => false,
+    }
+}
+
+fn is_edit_letter(key: Key, letters: &[char]) -> bool {
+    matches!(key, Key::Char(c) if letters.contains(&c.to_ascii_lowercase()))
 }
