@@ -292,7 +292,7 @@ fn left_row_parts(
             ..segment
         })
         .collect();
-    let job = content_job(&segments, ui, ui.visuals().text_color());
+    let job = content_job(&segments, ui, ui.visuals().widgets.inactive.fg_stroke.color);
     let details = metadata_details(metadata, result, now);
     (
         WidgetText::LayoutJob(job.into()),
