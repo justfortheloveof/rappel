@@ -1,8 +1,8 @@
 //! The one owner of the settings values, their file and the Keybind field.
 
 use crate::settings::{
-    FilterMode, Keybind, KeybindField, KeybindRegistration, LeftPaneMetadata, Settings,
-    SettingsError, SizeBudget, WhiteSpaceHints, WindowSize,
+    FilterMode, HIDDEN_PERCENT, Keybind, KeybindField, KeybindRegistration, LeftPaneMetadata,
+    Settings, SettingsError, SizeBudget, WhiteSpaceHints, WindowSize,
 };
 use crate::settings_store::{SettingsStore, SettingsStoreError};
 
@@ -71,6 +71,8 @@ pub struct SettingsKeeper {
     settings: Settings,
     store: Option<SettingsStore>,
     keybind_field: KeybindField,
+    /// Kept in memory only: a restart with the right pane hidden forgets it.
+    restore_left_pane_percent: u8,
 }
 
 impl SettingsKeeper {
@@ -82,11 +84,14 @@ impl SettingsKeeper {
 
     pub fn new(settings: Settings, store: Option<SettingsStore>) -> Self {
         let keybind_field = KeybindField::new(settings.keybind.clone());
-        Self {
+        let mut keeper = Self {
             settings,
             store,
             keybind_field,
-        }
+            restore_left_pane_percent: Settings::default().left_pane_percent,
+        };
+        keeper.remember_left_pane_percent();
+        keeper
     }
 
     /// Validates, applies and persists one change. An invalid value changes
@@ -100,6 +105,7 @@ impl SettingsKeeper {
         change.write_to(&mut candidate);
         candidate.validate()?;
         let previous = std::mem::replace(&mut self.settings, candidate);
+        self.remember_left_pane_percent();
         let changed = previous != self.settings;
         Ok(SettingsEffects {
             resize: resizes.then(|| self.window_size()),
@@ -112,6 +118,7 @@ impl SettingsKeeper {
     /// default window size and the default keybind.
     pub fn restore_defaults(&mut self) -> SettingsEffects {
         let previous = std::mem::take(&mut self.settings);
+        self.remember_left_pane_percent();
         SettingsEffects {
             resize: Some(self.window_size()),
             rebind: Some(self.rebind_from(previous.keybind)),
@@ -130,6 +137,18 @@ impl SettingsKeeper {
 
     pub fn keybind_field(&self) -> &KeybindField {
         &self.keybind_field
+    }
+
+    /// The left-pane percent that shows the right pane again: the last one
+    /// that left it room, or the default when there was none.
+    pub fn restore_left_pane_percent(&self) -> u8 {
+        self.restore_left_pane_percent
+    }
+
+    fn remember_left_pane_percent(&mut self) {
+        if self.settings.left_pane_percent < HIDDEN_PERCENT {
+            self.restore_left_pane_percent = self.settings.left_pane_percent;
+        }
     }
 
     /// Shows the current combo as registered until the OS reports otherwise.

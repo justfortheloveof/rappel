@@ -164,6 +164,12 @@ impl SettingsForm {
     pub(crate) fn commit_window_size(&mut self, size: WindowSize) {
         self.committed_window = size;
     }
+
+    /// Shows a left-pane percent that was stored without this form, such as
+    /// by the right-pane visibility pill.
+    pub(crate) fn show_left_pane_percent(&mut self, percent: u8) {
+        self.left_pane_percent = i64::from(percent);
+    }
 }
 
 fn whole_range<T: Copy + Into<f64>>(range: &RangeInclusive<T>) -> RangeInclusive<f64> {

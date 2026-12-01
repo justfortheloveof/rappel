@@ -186,6 +186,69 @@ fn recapturing_the_same_keybind_rebinds_without_saving() {
 }
 
 #[test]
+fn a_left_pane_percent_below_100_is_remembered_for_restoring_the_right_pane() {
+    let mut keeper = SettingsKeeper::load(None);
+
+    keeper
+        .apply(SettingChange::LeftPanePercent(50))
+        .expect("valid change");
+
+    assert_eq!(keeper.restore_left_pane_percent(), 50);
+}
+
+#[test]
+fn hiding_the_right_pane_keeps_the_remembered_percent() {
+    let mut keeper = SettingsKeeper::load(None);
+    keeper
+        .apply(SettingChange::LeftPanePercent(50))
+        .expect("valid change");
+
+    keeper
+        .apply(SettingChange::LeftPanePercent(100))
+        .expect("valid change");
+
+    assert_eq!(keeper.values().left_pane_percent, 100);
+    assert_eq!(keeper.restore_left_pane_percent(), 50);
+}
+
+#[test]
+fn a_stored_hidden_right_pane_restores_to_the_default_percent() {
+    let hidden = Settings {
+        left_pane_percent: 100,
+        ..Settings::default()
+    };
+    assert_eq!(
+        SettingsKeeper::new(hidden, None).restore_left_pane_percent(),
+        34
+    );
+
+    let half = Settings {
+        left_pane_percent: 50,
+        ..Settings::default()
+    };
+    assert_eq!(
+        SettingsKeeper::new(half, None).restore_left_pane_percent(),
+        50
+    );
+}
+
+#[test]
+fn restore_defaults_resets_the_remembered_percent() {
+    let half = Settings {
+        left_pane_percent: 50,
+        ..Settings::default()
+    };
+    let mut keeper = SettingsKeeper::new(half, None);
+    keeper
+        .apply(SettingChange::LeftPanePercent(100))
+        .expect("valid change");
+
+    keeper.restore_defaults();
+
+    assert_eq!(keeper.restore_left_pane_percent(), 34);
+}
+
+#[test]
 fn restore_defaults_resets_every_knob_and_derived_state() {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());

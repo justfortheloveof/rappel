@@ -1,10 +1,15 @@
 //! Pure pane geometry and paging, derived from window width, the left-pane
 //! knob and the measured left-pane rows.
 
-use rappel_core::LEFT_PANE_PERCENT_RANGE;
+use rappel_core::{HIDDEN_PERCENT, LEFT_PANE_PERCENT_RANGE};
 
+use crate::DragState;
+use crate::view::PaneGesture;
+
+/// The margin a screen's panel keeps on each side of its content.
+pub(crate) const PANEL_MARGIN: f32 = 8.0;
 /// Neither pane may be squeezed below this width.
-pub(crate) const MIN_PANE_WIDTH: f32 = 160.0;
+const MIN_PANE_WIDTH: f32 = 160.0;
 
 /// The computed widths of the two panes in a horizontal strip.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -14,49 +19,175 @@ pub(crate) struct PaneLayout {
     pub right_visible: bool,
 }
 
-/// Computes pane widths from the window width and the stored left-pane percent.
+/// The width both panes share inside a window of this inner width.
+pub(crate) fn panes_width(window_width: f32) -> f32 {
+    (window_width - 2.0 * PANEL_MARGIN).max(0.0)
+}
+
+/// Computes pane widths from the panes width and the stored left-pane percent.
 ///
 /// A hidden pane leaves the strip entirely: it takes no width at all. When the
 /// requested left width would leave less than `MIN_PANE_WIDTH` for the right
-/// pane, the right pane hides and the left takes the whole window. Re-expanding
-/// simply clears the collapse flag, so the stored percent is the width
-/// remembered from before hiding.
-pub(crate) fn pane_layout(window_width: f32, left_percent: u8, collapsed: bool) -> PaneLayout {
-    let window = window_width.max(0.0);
-    let desired = width_from_percent(window, left_percent);
-    if collapsed || desired > window - MIN_PANE_WIDTH {
+/// pane, the right pane hides and the left takes the whole width.
+pub(crate) fn pane_layout(panes_width: f32, left_percent: u8) -> PaneLayout {
+    let width = panes_width.max(0.0);
+    let left = width_from_percent(width, left_percent).max(MIN_PANE_WIDTH);
+    if left > width - MIN_PANE_WIDTH {
         return PaneLayout {
-            left: window,
-            right: 0.0,
-            right_visible: false,
-        };
-    }
-    let left = desired.max(MIN_PANE_WIDTH).min(window);
-    if left > window - MIN_PANE_WIDTH {
-        return PaneLayout {
-            left: window,
+            left: width,
             right: 0.0,
             right_visible: false,
         };
     }
     PaneLayout {
         left,
-        right: window - left,
+        right: width - left,
         right_visible: true,
     }
 }
 
-/// The left-pane width the stored percent asks for at this window width.
-pub(crate) fn width_from_percent(window_width: f32, left_percent: u8) -> f32 {
-    window_width.max(0.0) * f32::from(left_percent) / 100.0
+/// The left-pane percent that shows or hides the right pane, or `None` when
+/// it already is in that state. Showing it restores the remembered percent,
+/// lowered when needed so the right pane fits.
+pub(crate) fn visibility_percent(
+    visible: bool,
+    panes_width: f32,
+    stored: u8,
+    remembered: u8,
+) -> Option<u8> {
+    if pane_layout(panes_width, stored).right_visible == visible {
+        return None;
+    }
+    if visible {
+        Some(remembered.min(max_visible_percent(panes_width)))
+    } else {
+        Some(HIDDEN_PERCENT)
+    }
+}
+
+/// The largest left-pane percent that still leaves the right pane its minimum.
+fn max_visible_percent(panes_width: f32) -> u8 {
+    let percent = ((panes_width - MIN_PANE_WIDTH) * 100.0 / panes_width).floor();
+    (percent as u8).clamp(
+        *LEFT_PANE_PERCENT_RANGE.start(),
+        *LEFT_PANE_PERCENT_RANGE.end(),
+    )
+}
+
+/// Which grip a drag holds.
+#[derive(Clone, Copy, Debug)]
+enum Grip {
+    Divider,
+    Edge,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Drag {
+    grip: Grip,
+    left_percent: u8,
+}
+
+/// The split between the two panes while the divider or the edge grip is
+/// dragged; the stored percent rules otherwise.
+#[derive(Debug, Default)]
+pub(crate) struct PaneSplit {
+    drag: Option<Drag>,
+}
+
+impl PaneSplit {
+    /// The pane widths on screen: an in-progress drag wins over the stored percent.
+    pub(crate) fn layout(&self, panes_width: f32, stored: u8) -> PaneLayout {
+        pane_layout(panes_width, self.left_percent(stored))
+    }
+
+    pub(crate) fn drag_state(&self) -> DragState {
+        match self.drag.map(|drag| drag.grip) {
+            None => DragState::None,
+            Some(Grip::Divider) => DragState::Divider,
+            Some(Grip::Edge) => DragState::Grip,
+        }
+    }
+
+    /// Follows one gesture and returns the left-pane percent it applies, if
+    /// any. A drag applies its percent once, on release.
+    pub(crate) fn gesture(
+        &mut self,
+        gesture: PaneGesture,
+        panes_left: f32,
+        panes_width: f32,
+        stored: u8,
+        remembered: u8,
+    ) -> Option<u8> {
+        match gesture {
+            PaneGesture::DividerDoubleClick => {
+                visibility_percent(false, panes_width, stored, remembered)
+            }
+            PaneGesture::GripDoubleClick => {
+                visibility_percent(true, panes_width, stored, remembered)
+            }
+            PaneGesture::DividerDragStart => {
+                self.start_drag(Grip::Divider, stored);
+                None
+            }
+            PaneGesture::GripDragStart => {
+                self.start_drag(Grip::Edge, stored);
+                None
+            }
+            PaneGesture::DividerDrag(pointer_x) => {
+                self.drag_to(Grip::Divider, pointer_x - panes_left, panes_width, stored);
+                None
+            }
+            PaneGesture::GripDrag(pointer_x) => {
+                self.drag_to(Grip::Edge, pointer_x - panes_left, panes_width, stored);
+                None
+            }
+            PaneGesture::DividerDragEnd | PaneGesture::GripDragEnd => {
+                self.drag.take().map(|drag| drag.left_percent)
+            }
+        }
+    }
+
+    fn left_percent(&self, stored: u8) -> u8 {
+        self.drag.map_or(stored, |drag| drag.left_percent)
+    }
+
+    fn start_drag(&mut self, grip: Grip, stored: u8) {
+        self.drag = Some(Drag {
+            grip,
+            left_percent: stored,
+        });
+    }
+
+    /// A cell too narrow for two panes keeps the percent the drag had.
+    fn drag_to(&mut self, grip: Grip, left_width: f32, panes_width: f32, stored: u8) {
+        let left_percent =
+            dragged_percent(left_width, panes_width).unwrap_or(self.left_percent(stored));
+        self.drag = Some(Drag { grip, left_percent });
+    }
+}
+
+/// The percent a drag to this left width asks for, clamped so both panes keep
+/// their minimum, or `None` when the panes cell cannot hold two panes.
+fn dragged_percent(left_width: f32, panes_width: f32) -> Option<u8> {
+    let max_left = panes_width - MIN_PANE_WIDTH;
+    if max_left < MIN_PANE_WIDTH {
+        return None;
+    }
+    let left = left_width.clamp(MIN_PANE_WIDTH, max_left);
+    Some(percent_from_width(panes_width, left).min(max_visible_percent(panes_width)))
+}
+
+/// The left-pane width the stored percent asks for at this panes width.
+fn width_from_percent(panes_width: f32, left_percent: u8) -> f32 {
+    panes_width.max(0.0) * f32::from(left_percent) / 100.0
 }
 
 /// Converts a dragged pixel width back into the persisted percent knob.
-pub(crate) fn percent_from_width(window_width: f32, left_width: f32) -> u8 {
-    if window_width <= 0.0 {
+fn percent_from_width(panes_width: f32, left_width: f32) -> u8 {
+    if panes_width <= 0.0 {
         return 34;
     }
-    let percent = (left_width * 100.0 / window_width).round();
+    let percent = (left_width * 100.0 / panes_width).round();
     (percent as u8).clamp(
         *LEFT_PANE_PERCENT_RANGE.start(),
         *LEFT_PANE_PERCENT_RANGE.end(),
@@ -86,9 +217,10 @@ pub(crate) fn rows_per_page(rows: RowMeasure) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use super::{DragState, PaneGesture};
     use super::{
-        MIN_PANE_WIDTH, RowMeasure, pane_layout, percent_from_width, rows_per_page,
-        width_from_percent,
+        PaneSplit, RowMeasure, pane_layout, panes_width, percent_from_width, rows_per_page,
+        visibility_percent, width_from_percent,
     };
 
     fn rows(viewport: f32, row_height: f32, spacing: f32) -> RowMeasure {
@@ -120,9 +252,14 @@ mod tests {
     }
 
     #[test]
+    fn panes_width_leaves_a_panel_margin_on_each_side() {
+        assert_eq!(panes_width(800.0), 784.0);
+    }
+
+    #[test]
     fn default_split_shows_both_panes_at_800px() {
         assert_eq!(
-            pane_layout(800.0, 34, false),
+            pane_layout(800.0, 34),
             super::PaneLayout {
                 left: 272.0,
                 right: 528.0,
@@ -132,8 +269,8 @@ mod tests {
     }
 
     #[test]
-    fn a_collapsed_pane_takes_no_width_at_all() {
-        let layout = pane_layout(800.0, 34, true);
+    fn a_stored_100_takes_the_full_width() {
+        let layout = pane_layout(800.0, 100);
         assert_eq!(layout.left, 800.0);
         assert_eq!(layout.right, 0.0);
         assert!(!layout.right_visible);
@@ -141,7 +278,7 @@ mod tests {
 
     #[test]
     fn auto_hides_when_left_leaves_under_160px_for_right() {
-        let layout = pane_layout(320.0, 80, false);
+        let layout = pane_layout(320.0, 80);
         assert_eq!(layout.left, 320.0);
         assert_eq!(layout.right, 0.0);
         assert!(!layout.right_visible);
@@ -150,7 +287,7 @@ mod tests {
     #[test]
     fn exactly_enough_room_keeps_both_panes_visible() {
         assert_eq!(
-            pane_layout(320.0, 50, false),
+            pane_layout(320.0, 50),
             super::PaneLayout {
                 left: 160.0,
                 right: 160.0,
@@ -162,9 +299,9 @@ mod tests {
     #[test]
     fn small_percent_clamps_left_to_the_minimum() {
         assert_eq!(
-            pane_layout(800.0, 1, false),
+            pane_layout(800.0, 1),
             super::PaneLayout {
-                left: MIN_PANE_WIDTH,
+                left: 160.0,
                 right: 640.0,
                 right_visible: true,
             }
@@ -173,14 +310,14 @@ mod tests {
 
     #[test]
     fn re_expanding_restores_the_remembered_width() {
-        let hidden = pane_layout(800.0, 34, true);
-        assert!(!hidden.right_visible);
-        assert_eq!(pane_layout(800.0, 34, false).left, 272.0);
+        assert!(!pane_layout(800.0, 100).right_visible);
+        assert_eq!(visibility_percent(true, 800.0, 100, 50), Some(50));
+        assert_eq!(pane_layout(800.0, 50).left, 400.0);
     }
 
     #[test]
     fn a_window_too_narrow_for_two_panes_hides_the_right_one() {
-        let layout = pane_layout(200.0, 34, false);
+        let layout = pane_layout(200.0, 34);
         assert_eq!(layout.left, 200.0);
         assert!(!layout.right_visible);
     }
@@ -192,5 +329,116 @@ mod tests {
         assert_eq!(percent_from_width(800.0, 0.0), 1);
         assert_eq!(percent_from_width(800.0, 800.0), 100);
         assert_eq!(percent_from_width(0.0, 272.0), 34);
+    }
+
+    #[test]
+    fn settings_visibility_hides_and_restores_the_remembered_width() {
+        assert_eq!(visibility_percent(false, 784.0, 34, 34), Some(100));
+        assert_eq!(visibility_percent(true, 784.0, 100, 34), Some(34));
+    }
+
+    #[test]
+    fn visible_keeps_room_for_the_right_pane_at_any_remembered_width() {
+        assert_eq!(visibility_percent(true, 784.0, 100, 85), Some(79));
+        assert!(pane_layout(784.0, 79).right_visible);
+    }
+
+    #[test]
+    fn requesting_the_current_visibility_changes_nothing() {
+        assert_eq!(visibility_percent(true, 784.0, 34, 34), None);
+        assert_eq!(visibility_percent(false, 784.0, 100, 34), None);
+    }
+
+    const PANES_LEFT: f32 = 8.0;
+    const PANES_WIDTH: f32 = 784.0;
+
+    fn gesture(split: &mut PaneSplit, gesture: PaneGesture, stored: u8) -> Option<u8> {
+        split.gesture(gesture, PANES_LEFT, PANES_WIDTH, stored, 34)
+    }
+
+    /// Drags the divider to `pointer_x` and returns what its release applies.
+    fn divider_drag_to(pointer_x: f32, stored: u8) -> Option<u8> {
+        let mut split = PaneSplit::default();
+        assert_eq!(
+            gesture(&mut split, PaneGesture::DividerDragStart, stored),
+            None
+        );
+        assert_eq!(
+            gesture(&mut split, PaneGesture::DividerDrag(pointer_x), stored),
+            None
+        );
+        gesture(&mut split, PaneGesture::DividerDragEnd, stored)
+    }
+
+    #[test]
+    fn a_far_right_drag_clamps_to_the_pane_minimum_without_collapsing() {
+        assert_eq!(divider_drag_to(800.0, 34), Some(79));
+        assert!(pane_layout(PANES_WIDTH, 79).right_visible);
+    }
+
+    #[test]
+    fn dragging_left_restores_and_stores_the_new_width() {
+        let mut split = PaneSplit::default();
+        gesture(&mut split, PaneGesture::GripDragStart, 100);
+        gesture(&mut split, PaneGesture::GripDrag(400.0), 100);
+        assert_eq!(gesture(&mut split, PaneGesture::GripDragEnd, 100), Some(50));
+        assert!(pane_layout(PANES_WIDTH, 50).right_visible);
+    }
+
+    #[test]
+    fn a_drag_never_stores_a_width_below_the_pane_minimum() {
+        assert_eq!(divider_drag_to(100.0, 34), Some(20));
+        assert_eq!(pane_layout(PANES_WIDTH, 20).left, 160.0);
+    }
+
+    #[test]
+    fn toggling_right_pane_restores_the_remembered_width() {
+        let mut split = PaneSplit::default();
+        assert_eq!(
+            gesture(&mut split, PaneGesture::DividerDoubleClick, 34),
+            Some(100)
+        );
+        assert_eq!(
+            gesture(&mut split, PaneGesture::GripDoubleClick, 100),
+            Some(34)
+        );
+    }
+
+    #[test]
+    fn drag_state_tracks_which_grip_is_active() {
+        let mut split = PaneSplit::default();
+        assert_eq!(split.drag_state(), DragState::None);
+        gesture(&mut split, PaneGesture::DividerDragStart, 34);
+        assert_eq!(split.drag_state(), DragState::Divider);
+        gesture(&mut split, PaneGesture::DividerDragEnd, 34);
+        assert_eq!(split.drag_state(), DragState::None);
+        gesture(&mut split, PaneGesture::GripDragStart, 100);
+        assert_eq!(split.drag_state(), DragState::Grip);
+        gesture(&mut split, PaneGesture::GripDragEnd, 100);
+        assert_eq!(split.drag_state(), DragState::None);
+    }
+
+    #[test]
+    fn a_drag_shows_its_width_but_returns_it_only_once_on_release() {
+        let mut split = PaneSplit::default();
+        gesture(&mut split, PaneGesture::GripDragStart, 34);
+        assert_eq!(gesture(&mut split, PaneGesture::GripDrag(400.0), 34), None);
+        assert_eq!(split.layout(PANES_WIDTH, 34).left, 392.0);
+
+        assert_eq!(gesture(&mut split, PaneGesture::GripDragEnd, 34), Some(50));
+        assert_eq!(gesture(&mut split, PaneGesture::GripDragEnd, 34), None);
+        assert_eq!(split.layout(PANES_WIDTH, 34), pane_layout(PANES_WIDTH, 34));
+    }
+
+    #[test]
+    fn a_drag_in_a_cell_too_narrow_for_two_panes_keeps_the_stored_width() {
+        let mut split = PaneSplit::default();
+        split.gesture(PaneGesture::DividerDragStart, PANES_LEFT, 300.0, 34, 34);
+        split.gesture(PaneGesture::DividerDrag(200.0), PANES_LEFT, 300.0, 34, 34);
+        assert_eq!(split.layout(300.0, 34), pane_layout(300.0, 34));
+        assert_eq!(
+            split.gesture(PaneGesture::DividerDragEnd, PANES_LEFT, 300.0, 34, 34),
+            Some(34)
+        );
     }
 }

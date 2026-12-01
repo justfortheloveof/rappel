@@ -22,7 +22,7 @@ pub use filter::MatchRange;
 pub use history::{Capture, Entry, EntryId, Promotion, RecencyTime};
 pub use picker::{Picker, PickerResult};
 pub use settings::{
-    AGE_WINDOW_DAYS_RANGE, FilterMode, Keybind, KeybindField, KeybindRegistration,
+    AGE_WINDOW_DAYS_RANGE, FilterMode, HIDDEN_PERCENT, Keybind, KeybindField, KeybindRegistration,
     LEFT_PANE_PERCENT_RANGE, LeftPaneMetadata, MAX_ENTRIES_RANGE, SIZE_BUDGET_BYTES_RANGE,
     Settings, SettingsError, SizeBudget, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WhiteSpaceHints,
     WindowSize,

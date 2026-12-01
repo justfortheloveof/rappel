@@ -21,7 +21,7 @@ use rappel_core::{
     SettingsKeeper, WindowSize,
 };
 
-use crate::layout::{MIN_PANE_WIDTH, RowMeasure};
+use crate::layout::{PaneSplit, RowMeasure};
 use crate::settings_form::SettingsForm;
 use crate::settings_view::{CaptureOutcome, SettingsEvent, SettingsView, take_capture_key};
 use crate::view::{LeftPaneView, PaneEvent, PaneGesture};
@@ -131,10 +131,7 @@ pub struct UiShell {
     applied_focus: Option<Focus>,
     window_size_watch: WindowSizeWatch,
     pending_write: Option<PendingWrite>,
-    right_collapsed: bool,
-    drag: DragState,
-    /// The left-pane percent while a pane is dragged; saved once on release.
-    dragged_left_percent: Option<u8>,
+    pane_split: PaneSplit,
     /// The left pane's rows as the last frame that drew one measured them:
     /// `logic()` runs before `ui()`, so paging reads the previous frame.
     row_measure: Option<RowMeasure>,
@@ -170,9 +167,7 @@ impl UiShell {
             applied_focus: None,
             window_size_watch: WindowSizeWatch::default(),
             pending_write: None,
-            right_collapsed: false,
-            drag: DragState::None,
-            dragged_left_percent: None,
+            pane_split: PaneSplit::default(),
             row_measure: None,
             previous_highlight: HighlightSnapshot::default(),
             scroll_left: false,
@@ -314,7 +309,12 @@ impl UiShell {
         }
     }
 
-    fn handle_settings_event(&mut self, ctx: &egui::Context, event: SettingsEvent) {
+    fn handle_settings_event(
+        &mut self,
+        ctx: &egui::Context,
+        event: SettingsEvent,
+        panes_width: f32,
+    ) {
         match event {
             SettingsEvent::Done => self.close_settings(),
             SettingsEvent::RestoreDefaults => self.restore_defaults(ctx),
@@ -326,7 +326,15 @@ impl UiShell {
             SettingsEvent::Metadata(metadata) => {
                 self.apply_setting(ctx, SettingChange::Metadata(metadata));
             }
-            SettingsEvent::RightPane(visible) => self.set_right_pane_visible(ctx, visible),
+            SettingsEvent::RightPane(visible) => {
+                let percent = layout::visibility_percent(
+                    visible,
+                    panes_width,
+                    self.keeper.values().left_pane_percent,
+                    self.keeper.restore_left_pane_percent(),
+                );
+                self.apply_left_pane_percent(ctx, percent);
+            }
             SettingsEvent::FilterMode(mode) => {
                 self.apply_setting(ctx, SettingChange::FilterMode(mode));
             }
@@ -344,21 +352,9 @@ impl UiShell {
         self.apply_setting(ctx, SettingChange::FilterMode(mode));
     }
 
-    fn set_right_pane_visible(&mut self, ctx: &egui::Context, visible: bool) {
-        let area = self.settings_area();
-        if layout::pane_layout(area.width(), self.left_pane_percent(), self.right_collapsed)
-            .right_visible
-            == visible
-        {
-            return;
-        }
-        self.toggle_right_pane(ctx, area);
-    }
-
     fn restore_defaults(&mut self, ctx: &egui::Context) {
         let effects = self.keeper.restore_defaults();
         self.carry_out(ctx, effects);
-        self.right_collapsed = false;
         self.capturing_keybind = false;
         self.settings_form = SettingsForm::from_settings(self.keeper.values());
     }
@@ -389,20 +385,6 @@ impl UiShell {
             size.width as f32,
             size.height as f32,
         )));
-    }
-
-    fn settings_area(&self) -> egui::Rect {
-        let settings = self.keeper.values();
-        egui::Rect::from_min_size(
-            egui::pos2(0.0, 0.0),
-            egui::vec2(settings.window_width as f32, settings.window_height as f32),
-        )
-    }
-
-    /// The left-pane percent on screen: the dragged one while a drag lasts.
-    fn left_pane_percent(&self) -> u8 {
-        self.dragged_left_percent
-            .unwrap_or(self.keeper.values().left_pane_percent)
     }
 
     fn now(&self) -> RecencyTime {
@@ -498,65 +480,32 @@ impl UiShell {
         }
     }
 
-    fn toggle_right_pane(&mut self, ctx: &egui::Context, area: egui::Rect) {
-        let left_percent = self.left_pane_percent();
-        let visible =
-            layout::pane_layout(area.width(), left_percent, self.right_collapsed).right_visible;
-        if visible {
-            self.right_collapsed = true;
+    /// Applies the left-pane percent a pane gesture or the visibility pill
+    /// asked for, and shows the stored result in the form.
+    fn apply_left_pane_percent(&mut self, ctx: &egui::Context, percent: Option<u8>) {
+        let Some(percent) = percent else {
             return;
-        }
-        self.right_collapsed = false;
-        let max_left_percent =
-            layout::percent_from_width((area.width() - MIN_PANE_WIDTH).max(0.0), area.width());
-        if left_percent > max_left_percent {
-            self.apply_setting(ctx, SettingChange::LeftPanePercent(max_left_percent));
-        }
+        };
+        self.apply_setting(ctx, SettingChange::LeftPanePercent(percent));
+        self.settings_form
+            .show_left_pane_percent(self.keeper.values().left_pane_percent);
     }
 
     fn handle_gesture(
         &mut self,
         ctx: &egui::Context,
-        gesture: Option<PaneGesture>,
-        area: egui::Rect,
+        gesture: PaneGesture,
+        panes_left: f32,
+        panes_width: f32,
     ) {
-        let Some(gesture) = gesture else {
-            return;
-        };
-        match gesture {
-            PaneGesture::DividerDoubleClick => self.right_collapsed = true,
-            PaneGesture::DividerDragStart => self.drag = DragState::Divider,
-            PaneGesture::DividerDrag(pointer_x) => {
-                self.drag = DragState::Divider;
-                self.drag_pane(pointer_x, area);
-            }
-            PaneGesture::GripDoubleClick => self.right_collapsed = false,
-            PaneGesture::GripDragStart => self.drag = DragState::Grip,
-            PaneGesture::GripDrag(pointer_x) => {
-                self.drag = DragState::Grip;
-                self.drag_pane(pointer_x, area);
-            }
-            PaneGesture::DividerDragEnd | PaneGesture::GripDragEnd => self.end_drag(ctx),
-        }
-    }
-
-    fn drag_pane(&mut self, pointer_x: f32, area: egui::Rect) {
-        let candidate = pointer_x - area.left();
-        let max_left = area.width() - MIN_PANE_WIDTH;
-        if max_left < MIN_PANE_WIDTH {
-            self.right_collapsed = true;
-            return;
-        }
-        self.right_collapsed = false;
-        let left = candidate.clamp(MIN_PANE_WIDTH, max_left);
-        self.dragged_left_percent = Some(layout::percent_from_width(area.width(), left));
-    }
-
-    fn end_drag(&mut self, ctx: &egui::Context) {
-        self.drag = DragState::None;
-        if let Some(percent) = self.dragged_left_percent.take() {
-            self.apply_setting(ctx, SettingChange::LeftPanePercent(percent));
-        }
+        let percent = self.pane_split.gesture(
+            gesture,
+            panes_left,
+            panes_width,
+            self.keeper.values().left_pane_percent,
+            self.keeper.restore_left_pane_percent(),
+        );
+        self.apply_left_pane_percent(ctx, percent);
     }
 }
 
@@ -594,17 +543,13 @@ impl eframe::App for UiShell {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // The root Ui spans the window's inner area this frame.
+        let panes_width = layout::panes_width(ui.max_rect().width());
+        let stored_left_percent = self.keeper.values().left_pane_percent;
         if self.settings_open() {
-            let area = self.settings_area();
-            let right_visible =
-                layout::pane_layout(area.width(), self.left_pane_percent(), self.right_collapsed)
-                    .right_visible;
+            let right_visible = layout::pane_layout(panes_width, stored_left_percent).right_visible;
             let response = egui::CentralPanel::default()
-                .frame(
-                    egui::Frame::new()
-                        .inner_margin(8.0)
-                        .fill(ui.visuals().panel_fill),
-                )
+                .frame(panel_frame(ui))
                 .show(ui, |ui| {
                     settings_view::show(
                         ui,
@@ -618,7 +563,7 @@ impl eframe::App for UiShell {
                     )
                 });
             for event in response.inner {
-                self.handle_settings_event(ui.ctx(), event);
+                self.handle_settings_event(ui.ctx(), event, panes_width);
             }
             self.scroll_left = false;
             self.scroll_right_top = false;
@@ -626,13 +571,14 @@ impl eframe::App for UiShell {
         }
 
         let now = self.now();
-        let left_percent = self.left_pane_percent();
+        let layout = self.pane_split.layout(panes_width, stored_left_percent);
         let mut events = Vec::new();
         let mut gesture: Option<PaneGesture> = None;
         let mut gear_clicked = false;
-        let mut area = egui::Rect::ZERO;
+        let mut panes_left = 0.0;
 
-        egui::CentralPanel::default_margins().show(ui, |ui| {
+        let panel = egui::CentralPanel::default().frame(panel_frame(ui));
+        panel.show(ui, |ui| {
             StripBuilder::new(ui)
                 .size(Size::exact(FILTER_ROW_HEIGHT))
                 .size(Size::remainder())
@@ -648,9 +594,8 @@ impl eframe::App for UiShell {
                         );
                     });
                     strip.cell(|ui| {
-                        area = ui.available_rect_before_wrap();
-                        let layout =
-                            layout::pane_layout(area.width(), left_percent, self.right_collapsed);
+                        let area = ui.available_rect_before_wrap();
+                        panes_left = area.left();
                         ui.spacing_mut().item_spacing.x = 0.0;
                         let mut builder = StripBuilder::new(ui).size(Size::exact(layout.left));
                         if layout.right_visible {
@@ -683,7 +628,7 @@ impl eframe::App for UiShell {
                                 });
                             }
                         });
-                        gesture = view::pane_grip(ui, area, layout, self.drag);
+                        gesture = view::pane_grip(ui, area, layout, self.pane_split.drag_state());
                     });
                 });
         });
@@ -691,7 +636,9 @@ impl eframe::App for UiShell {
         for event in events {
             self.handle_pane_event(ui.ctx(), event);
         }
-        self.handle_gesture(ui.ctx(), gesture, area);
+        if let Some(gesture) = gesture {
+            self.handle_gesture(ui.ctx(), gesture, panes_left, panes_width);
+        }
         if gear_clicked {
             self.open_settings();
         }
@@ -700,20 +647,29 @@ impl eframe::App for UiShell {
     }
 }
 
+/// The frame both screens draw in, so they share one panes width.
+fn panel_frame(ui: &egui::Ui) -> egui::Frame {
+    egui::Frame::new()
+        .inner_margin(layout::PANEL_MARGIN)
+        .fill(ui.visuals().panel_fill)
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
 
     use rappel_core::{Capture, ClipboardWrite};
 
-    use eframe::egui::{Rect, pos2, vec2};
     use rappel_core::{
         AppAction, FilterMode, Focus, Keybind, KeybindChange, KeybindRegistration, SettingsKeeper,
     };
 
     use super::settings_form::NumberField;
     use super::settings_view::SettingsEvent;
-    use super::{DragState, PaneGesture, RecencyTime, RowMeasure, Settings, UiShell};
+    use super::{PaneGesture, RecencyTime, RowMeasure, Settings, UiShell};
+
+    const PANES_LEFT: f32 = 8.0;
+    const PANES_WIDTH: f32 = 784.0;
 
     #[test]
     fn selection_stages_one_guarded_write_and_promotes_once() {
@@ -801,10 +757,6 @@ mod tests {
         UiShell::new(SettingsKeeper::load(None))
     }
 
-    fn window_area() -> Rect {
-        Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))
-    }
-
     #[test]
     fn page_size_is_one_row_until_a_frame_measures_a_row() {
         let shell = default_shell();
@@ -824,74 +776,15 @@ mod tests {
     }
 
     #[test]
-    fn a_far_right_drag_clamps_to_the_pane_minimum_without_collapsing() {
-        let mut shell = default_shell();
-        drag_to(&mut shell, 780.0);
-        assert!(!shell.right_collapsed);
-        assert_eq!(shell.settings().left_pane_percent, 80);
-    }
-
-    #[test]
-    fn dragging_left_restores_and_stores_the_new_width() {
-        let mut shell = default_shell();
-        shell.right_collapsed = true;
-        drag_to(&mut shell, 400.0);
-        assert!(!shell.right_collapsed);
-        assert_eq!(shell.settings().left_pane_percent, 50);
-    }
-
-    #[test]
-    fn a_drag_never_stores_a_width_below_the_pane_minimum() {
-        let mut shell = default_shell();
-        drag_to(&mut shell, 100.0);
-        assert_eq!(shell.settings().left_pane_percent, 20);
-    }
-
-    /// Drags the divider to `pointer_x` and releases it, which saves the width.
-    fn drag_to(shell: &mut UiShell, pointer_x: f32) {
-        let ctx = eframe::egui::Context::default();
-        for gesture in [
-            PaneGesture::DividerDragStart,
-            PaneGesture::DividerDrag(pointer_x),
-            PaneGesture::DividerDragEnd,
-        ] {
-            shell.handle_gesture(&ctx, Some(gesture), window_area());
-        }
-    }
-
-    #[test]
-    fn a_drag_shows_its_width_but_saves_it_only_on_release() {
+    fn a_pane_drag_is_saved_only_on_release() {
         let mut shell = default_shell();
         let ctx = eframe::egui::Context::default();
-        shell.handle_gesture(&ctx, Some(PaneGesture::GripDrag(400.0)), window_area());
-        assert_eq!(shell.left_pane_percent(), 50);
+        shell.handle_gesture(&ctx, PaneGesture::GripDragStart, PANES_LEFT, PANES_WIDTH);
+        shell.handle_gesture(&ctx, PaneGesture::GripDrag(400.0), PANES_LEFT, PANES_WIDTH);
         assert_eq!(shell.settings().left_pane_percent, 34);
 
-        shell.handle_gesture(&ctx, Some(PaneGesture::GripDragEnd), window_area());
-        assert_eq!(shell.left_pane_percent(), 50);
+        shell.handle_gesture(&ctx, PaneGesture::GripDragEnd, PANES_LEFT, PANES_WIDTH);
         assert_eq!(shell.settings().left_pane_percent, 50);
-    }
-
-    #[test]
-    fn toggling_right_pane_restores_the_remembered_width() {
-        let mut shell = default_shell();
-        let ctx = eframe::egui::Context::default();
-        let area = window_area();
-        shell.toggle_right_pane(&ctx, area);
-        assert!(shell.right_collapsed);
-        shell.toggle_right_pane(&ctx, area);
-        assert!(!shell.right_collapsed);
-        assert_eq!(shell.settings().left_pane_percent, 34);
-    }
-
-    #[test]
-    fn drag_state_tracks_which_grip_is_active() {
-        let mut shell = default_shell();
-        let ctx = eframe::egui::Context::default();
-        shell.handle_gesture(&ctx, Some(PaneGesture::DividerDragStart), window_area());
-        assert_eq!(shell.drag, DragState::Divider);
-        shell.handle_gesture(&ctx, Some(PaneGesture::DividerDragEnd), window_area());
-        assert_eq!(shell.drag, DragState::None);
     }
 
     fn shell_with_two_entries() -> UiShell {
@@ -1074,14 +967,12 @@ mod tests {
             ..Settings::default()
         };
         let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
-        shell.right_collapsed = true;
         shell.open_settings();
         shell.start_capture();
 
         shell.restore_defaults(&eframe::egui::Context::default());
 
         assert_eq!(shell.settings(), &Settings::default());
-        assert!(!shell.right_collapsed);
         assert!(!shell.capturing_keybind);
         assert_eq!(shell.settings_form.draft(NumberField::MaxEntries), 1000.0);
         assert_eq!(
@@ -1101,7 +992,11 @@ mod tests {
         shell.open_settings();
 
         shell.settings_form.set_draft(NumberField::WindowWidth, 100);
-        shell.handle_settings_event(&ctx, SettingsEvent::Number(NumberField::WindowWidth));
+        shell.handle_settings_event(
+            &ctx,
+            SettingsEvent::Number(NumberField::WindowWidth),
+            PANES_WIDTH,
+        );
         assert_eq!(shell.settings().window_width, 800);
         assert!(
             shell
@@ -1111,7 +1006,11 @@ mod tests {
         );
 
         shell.settings_form.set_draft(NumberField::WindowWidth, 900);
-        shell.handle_settings_event(&ctx, SettingsEvent::Number(NumberField::WindowWidth));
+        shell.handle_settings_event(
+            &ctx,
+            SettingsEvent::Number(NumberField::WindowWidth),
+            PANES_WIDTH,
+        );
         assert_eq!(shell.settings().window_width, 900);
         assert!(
             shell
@@ -1154,7 +1053,11 @@ mod tests {
         shell.picker.highlight_rank(1);
 
         shell.open_settings();
-        shell.handle_settings_event(&ctx, SettingsEvent::FilterMode(FilterMode::Substring));
+        shell.handle_settings_event(
+            &ctx,
+            SettingsEvent::FilterMode(FilterMode::Substring),
+            PANES_WIDTH,
+        );
 
         assert_eq!(shell.settings().filter_mode, FilterMode::Substring);
 
@@ -1168,16 +1071,24 @@ mod tests {
     }
 
     #[test]
-    fn settings_visibility_hides_and_restores_the_remembered_width() {
+    fn the_visibility_pill_stores_its_percent_and_shows_it_in_the_form() {
         let mut shell = shell_with_two_entries();
         let ctx = eframe::egui::Context::default();
-        shell.set_right_pane_visible(&ctx, false);
-        assert!(shell.right_collapsed);
-        assert_eq!(shell.settings().left_pane_percent, 34);
+        shell.open_settings();
 
-        shell.set_right_pane_visible(&ctx, true);
-        assert!(!shell.right_collapsed);
+        shell.handle_settings_event(&ctx, SettingsEvent::RightPane(false), PANES_WIDTH);
+        assert_eq!(shell.settings().left_pane_percent, 100);
+        assert_eq!(
+            shell.settings_form.draft(NumberField::LeftPanePercent),
+            100.0
+        );
+
+        shell.handle_settings_event(&ctx, SettingsEvent::RightPane(true), PANES_WIDTH);
         assert_eq!(shell.settings().left_pane_percent, 34);
+        assert_eq!(
+            shell.settings_form.draft(NumberField::LeftPanePercent),
+            34.0
+        );
     }
 
     #[test]
@@ -1192,7 +1103,11 @@ mod tests {
         shell.open_settings();
         shell.settings_form.set_draft(NumberField::MaxEntries, 2);
 
-        shell.handle_settings_event(&ctx, SettingsEvent::Number(NumberField::MaxEntries));
+        shell.handle_settings_event(
+            &ctx,
+            SettingsEvent::Number(NumberField::MaxEntries),
+            PANES_WIDTH,
+        );
         assert_eq!(shell.settings().max_entries, 2);
         assert_eq!(result_texts(&shell), ["gamma", "beta", "alpha"]);
         shell.close_settings();

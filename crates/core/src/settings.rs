@@ -3,6 +3,8 @@
 use std::ops::RangeInclusive;
 
 pub const LEFT_PANE_PERCENT_RANGE: RangeInclusive<u8> = 1..=100;
+/// The left-pane percent that leaves no room for the right pane at any width.
+pub const HIDDEN_PERCENT: u8 = *LEFT_PANE_PERCENT_RANGE.end();
 pub const WINDOW_WIDTH_RANGE: RangeInclusive<u32> = 500..=u32::MAX;
 pub const WINDOW_HEIGHT_RANGE: RangeInclusive<u32> = 300..=u32::MAX;
 pub const MAX_ENTRIES_RANGE: RangeInclusive<u32> = 1..=u32::MAX;
