@@ -289,12 +289,12 @@ impl UiShell {
         self.capturing_keybind = false;
     }
 
-    fn finish_capture(&mut self, ctx: &egui::Context, combo: impl Into<String>) {
+    fn finish_capture(&mut self, ctx: &egui::Context, combo: Keybind) {
         if !self.capturing_keybind {
             return;
         }
         self.capturing_keybind = false;
-        self.apply_setting(ctx, SettingChange::Keybind(Keybind::new(combo)));
+        self.apply_setting(ctx, SettingChange::Keybind(combo));
     }
 
     fn handle_settings_keys(&mut self, ctx: &egui::Context) {
@@ -706,7 +706,8 @@ mod tests {
     use rappel_core::Capture;
 
     use rappel_core::{
-        AppAction, FilterMode, Focus, Keybind, KeybindChange, KeybindRegistration, SettingsKeeper,
+        AppAction, FilterMode, Focus, Keybind, KeybindChange, KeybindKey, KeybindModifiers,
+        KeybindRegistration, SettingsKeeper,
     };
 
     use super::settings_form::NumberField;
@@ -715,6 +716,16 @@ mod tests {
 
     const PANES_LEFT: f32 = 8.0;
     const PANES_WIDTH: f32 = 784.0;
+
+    fn ctrl_k() -> Keybind {
+        Keybind::new(
+            KeybindModifiers {
+                ctrl: true,
+                ..KeybindModifiers::default()
+            },
+            KeybindKey::KeyK,
+        )
+    }
 
     #[test]
     fn selection_stages_one_write_and_promotes_once() {
@@ -1065,19 +1076,19 @@ mod tests {
         let mut shell = shell_with_two_entries();
         let ctx = eframe::egui::Context::default();
         shell.open_settings();
-        shell.finish_capture(&ctx, "ctrl+k");
+        shell.finish_capture(&ctx, ctrl_k());
         assert!(shell.take_keybind_change().is_none());
 
         shell.start_capture();
-        shell.finish_capture(&ctx, "ctrl+k");
+        shell.finish_capture(&ctx, ctrl_k());
 
-        assert_eq!(shell.settings().keybind.as_str(), "ctrl+k");
+        assert_eq!(shell.settings().keybind, ctrl_k());
         assert!(!shell.capturing_keybind);
         assert_eq!(
             shell.take_keybind_change(),
             Some(KeybindChange {
                 previous: Keybind::default(),
-                current: Keybind::new("ctrl+k"),
+                current: ctrl_k(),
             })
         );
         assert!(shell.take_keybind_change().is_none());
@@ -1103,7 +1114,7 @@ mod tests {
             max_entries: 7,
             left_pane_percent: 90,
             filter_mode: FilterMode::Substring,
-            keybind: Keybind::new("ctrl+k"),
+            keybind: ctrl_k(),
             ..Settings::default()
         };
         let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
@@ -1119,10 +1130,7 @@ mod tests {
             shell.settings_form.draft(NumberField::LeftPanePercent),
             34.0
         );
-        assert_eq!(
-            shell.take_keybind_change().unwrap().previous.as_str(),
-            "ctrl+k"
-        );
+        assert_eq!(shell.take_keybind_change().unwrap().previous, ctrl_k());
     }
 
     #[test]

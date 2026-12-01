@@ -1,8 +1,9 @@
 //! The one owner of the settings values, their file and the Keybind field.
 
+use crate::keybind::{Keybind, KeybindField, KeybindRegistration};
 use crate::settings::{
-    FilterMode, HIDDEN_PERCENT, Keybind, KeybindField, KeybindRegistration, LeftPaneMetadata,
-    Settings, SettingsError, SizeBudget, WhiteSpaceHints, WindowSize,
+    FilterMode, HIDDEN_PERCENT, LeftPaneMetadata, Settings, SettingsError, SizeBudget,
+    WhiteSpaceHints, WindowSize,
 };
 use crate::settings_store::{SettingsStore, SettingsStoreError};
 
@@ -83,7 +84,7 @@ impl SettingsKeeper {
     }
 
     pub fn new(settings: Settings, store: Option<SettingsStore>) -> Self {
-        let keybind_field = KeybindField::new(settings.keybind.clone());
+        let keybind_field = KeybindField::new(settings.keybind);
         let mut keeper = Self {
             settings,
             store,
@@ -153,8 +154,8 @@ impl SettingsKeeper {
 
     /// Shows the current combo as registered until the OS reports otherwise.
     fn rebind_from(&mut self, previous: Keybind) -> KeybindChange {
-        let current = self.settings.keybind.clone();
-        self.keybind_field = KeybindField::new(current.clone());
+        let current = self.settings.keybind;
+        self.keybind_field = KeybindField::new(current);
         KeybindChange { previous, current }
     }
 

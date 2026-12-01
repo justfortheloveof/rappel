@@ -10,14 +10,16 @@ use std::fs;
 use std::io;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use directories::BaseDirs;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use toml::Table;
 
+use crate::keybind::Keybind;
 use crate::settings::{
-    AGE_WINDOW_DAYS_RANGE, FilterMode, Keybind, LEFT_PANE_PERCENT_RANGE, LeftPaneMetadata,
+    AGE_WINDOW_DAYS_RANGE, FilterMode, LEFT_PANE_PERCENT_RANGE, LeftPaneMetadata,
     MAX_ENTRIES_RANGE, SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError, SizeBudget,
     WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WhiteSpaceHints,
 };
@@ -66,8 +68,7 @@ impl SettingsStore {
         let defaults = Settings::default();
         Settings {
             keybind: decode::<String>(&table, "keybind")
-                .map(Keybind::new)
-                .filter(|keybind| !keybind.is_empty())
+                .and_then(|text| Keybind::from_str(&text).ok())
                 .unwrap_or(defaults.keybind),
             left_pane_metadata: decode::<StoredLeftPaneMetadata>(&table, "left_pane_metadata")
                 .map(LeftPaneMetadata::from)
@@ -221,7 +222,7 @@ struct StoredSettings {
 impl From<&Settings> for StoredSettings {
     fn from(settings: &Settings) -> Self {
         Self {
-            keybind: settings.keybind.as_str().to_owned(),
+            keybind: settings.keybind.to_string(),
             left_pane_metadata: settings.left_pane_metadata.into(),
             left_pane_percent: settings.left_pane_percent,
             window_width: settings.window_width,

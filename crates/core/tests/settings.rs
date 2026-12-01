@@ -4,9 +4,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use rappel_core::{
-    Capture, FilterMode, Keybind, KeybindField, KeybindRegistration, LeftPaneMetadata, Picker,
-    RecencyTime, Settings, SettingsError, SettingsStore, SettingsStoreError, SizeBudget,
-    WhiteSpaceHints,
+    Capture, FilterMode, Keybind, KeybindField, KeybindKey, KeybindModifiers, KeybindRegistration,
+    LeftPaneMetadata, Picker, RecencyTime, Settings, SettingsError, SettingsStore,
+    SettingsStoreError, SizeBudget, WhiteSpaceHints,
 };
 use tempfile::tempdir;
 
@@ -16,7 +16,14 @@ fn store_in(dir: &Path) -> SettingsStore {
 
 fn customized() -> Settings {
     Settings {
-        keybind: Keybind::new("ctrl+shift+k"),
+        keybind: Keybind::new(
+            KeybindModifiers {
+                ctrl: true,
+                shift: true,
+                ..KeybindModifiers::default()
+            },
+            KeybindKey::KeyK,
+        ),
         left_pane_metadata: LeftPaneMetadata::Both,
         left_pane_percent: 55,
         window_width: 640,
@@ -72,7 +79,16 @@ window_height = 9999
 
     let loaded = store.load();
     let defaults = Settings::default();
-    assert_eq!(loaded.keybind, Keybind::new("ctrl+k"));
+    assert_eq!(
+        loaded.keybind,
+        Keybind::new(
+            KeybindModifiers {
+                ctrl: true,
+                ..KeybindModifiers::default()
+            },
+            KeybindKey::KeyK
+        )
+    );
     assert_eq!(loaded.max_entries, defaults.max_entries);
     assert_eq!(loaded.size_budget, defaults.size_budget);
     assert_eq!(loaded.age_window_days, 7);
@@ -126,8 +142,8 @@ window_height = 500
 }
 
 #[test]
-fn an_empty_or_whitespace_keybind_in_the_file_falls_back_to_the_default() {
-    for stored in ["", "  \t "] {
+fn an_unreadable_keybind_in_the_file_falls_back_to_the_default() {
+    for stored in ["", "  \t ", "ctrl+equals", "menu", "super+k", "alt+ctrl+k"] {
         let dir = tempdir().expect("temporary directory");
         let store = store_in(dir.path());
         fs::write(store.path(), format!("keybind = \"{stored}\"\n"))
@@ -240,13 +256,6 @@ fn save_rejects_invalid_settings_and_leaves_the_file_untouched() {
     let invalid = [
         (
             Settings {
-                keybind: Keybind::new(""),
-                ..valid.clone()
-            },
-            SettingsError::EmptyKeybind,
-        ),
-        (
-            Settings {
                 max_entries: 0,
                 ..valid.clone()
             },
@@ -297,23 +306,29 @@ fn save_rejects_invalid_settings_and_leaves_the_file_untouched() {
     }
 }
 
+fn ctrl_k() -> Keybind {
+    Keybind::new(
+        KeybindModifiers {
+            ctrl: true,
+            ..KeybindModifiers::default()
+        },
+        KeybindKey::KeyK,
+    )
+}
+
 #[test]
 fn registration_failure_shows_an_empty_required_field_retaining_the_saved_combo() {
-    let mut field = KeybindField::new(Keybind::new("alt+backquote"));
+    let mut field = KeybindField::new(Keybind::default());
     assert_eq!(field.displayed(), "alt+backquote");
     assert!(!field.is_required());
 
     field.set_registration(KeybindRegistration::Failed);
     assert_eq!(field.displayed(), "");
     assert!(field.is_required());
-    assert_eq!(field.saved(), &Keybind::new("alt+backquote"));
+    assert_eq!(field.saved(), &Keybind::default());
 
-    assert!(field.rebind("").is_err());
-    assert!(field.is_required());
-    assert_eq!(field.saved(), &Keybind::new("alt+backquote"));
-
-    field.rebind("ctrl+k").expect("non-empty rebind");
-    assert_eq!(field.saved(), &Keybind::new("ctrl+k"));
+    field.rebind(ctrl_k());
+    assert_eq!(field.saved(), &ctrl_k());
     // The marker stays until the new combo actually registers.
     assert!(field.is_required());
     assert_eq!(field.displayed(), "");
@@ -325,28 +340,10 @@ fn registration_failure_shows_an_empty_required_field_retaining_the_saved_combo(
 
 #[test]
 fn a_saved_combo_rejected_on_launch_starts_in_the_failed_state() {
-    let field = KeybindField::failed(Keybind::new("ctrl+k"));
-    assert_eq!(field.saved(), &Keybind::new("ctrl+k"));
+    let field = KeybindField::failed(ctrl_k());
+    assert_eq!(field.saved(), &ctrl_k());
     assert_eq!(field.displayed(), "");
     assert!(field.is_required());
-}
-
-#[test]
-fn whitespace_only_keybind_cannot_be_saved_or_bound() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-    let mut settings = customized();
-    settings.keybind = Keybind::new(" \t ");
-    assert_eq!(settings.validate(), Err(SettingsError::EmptyKeybind));
-    assert!(matches!(
-        store.save(&settings),
-        Err(SettingsStoreError::Invalid(SettingsError::EmptyKeybind))
-    ));
-    assert!(!store.path().exists());
-
-    let mut field = KeybindField::new(Keybind::new("ctrl+k"));
-    assert_eq!(field.rebind("   "), Err(SettingsError::EmptyKeybind));
-    assert_eq!(field.saved(), &Keybind::new("ctrl+k"));
 }
 
 #[test]

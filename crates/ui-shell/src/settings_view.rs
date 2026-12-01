@@ -5,7 +5,10 @@ use eframe::egui::{
     self, Align2, Color32, Event, FontId, Id, InputState, Key as EguiKey,
     Modifiers as EguiModifiers, RichText, Sense, Stroke, StrokeKind, Vec2,
 };
-use rappel_core::{FilterMode, KeybindField, LeftPaneMetadata, Settings, WhiteSpaceHints};
+use rappel_core::{
+    FilterMode, Keybind, KeybindField, KeybindKey, KeybindModifiers, LeftPaneMetadata, Settings,
+    WhiteSpaceHints,
+};
 
 use crate::ACCENT;
 use crate::settings_form::{NumberField, SIZE_BUDGET_DECIMALS, SettingsForm};
@@ -239,7 +242,7 @@ fn keybind_field(
     let text = if capturing || saved.is_empty() {
         CAPTURE_PLACEHOLDER
     } else {
-        saved
+        saved.as_str()
     };
     let text_color = if capturing || saved.is_empty() {
         ui.visuals().weak_text_color()
@@ -506,27 +509,32 @@ fn button(ui: &mut egui::Ui, id: Id, label: &str, treatment: ButtonTreatment) ->
     response
 }
 
-/// A key press while capturing, reduced to the combo text or a cancellation.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// A key press while capturing, reduced to the combo or a cancellation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CaptureOutcome {
     None,
     Cancelled,
-    Captured(String),
+    Captured(Keybind),
 }
 
 pub(crate) fn take_capture_key(input: &mut InputState) -> CaptureOutcome {
+    // Read before the retain: the closure must not borrow `input` twice.
+    let win = input.key_down(EguiKey::SuperLeft) || input.key_down(EguiKey::SuperRight);
     let mut outcome = CaptureOutcome::None;
     input.events.retain(|event| match event {
         Event::Key {
             key,
+            physical_key,
             pressed: true,
             modifiers,
             ..
         } => {
+            let keybind =
+                (*physical_key).and_then(|physical| keybind_from(physical, *modifiers, win));
             if *key == EguiKey::Escape {
                 outcome = CaptureOutcome::Cancelled;
-            } else if let Some(combo) = keybind_combo(*key, *modifiers) {
-                outcome = CaptureOutcome::Captured(combo);
+            } else if let Some(keybind) = keybind {
+                outcome = CaptureOutcome::Captured(keybind);
             }
             false
         }
@@ -536,54 +544,192 @@ pub(crate) fn take_capture_key(input: &mut InputState) -> CaptureOutcome {
     outcome
 }
 
-fn keybind_combo(key: EguiKey, modifiers: EguiModifiers) -> Option<String> {
-    if matches!(
-        key,
-        EguiKey::ShiftLeft
-            | EguiKey::ShiftRight
-            | EguiKey::ControlLeft
-            | EguiKey::ControlRight
-            | EguiKey::AltLeft
-            | EguiKey::AltRight
-            | EguiKey::SuperLeft
-            | EguiKey::SuperRight
-            | EguiKey::Escape
-    ) {
-        return None;
-    }
-    let base = match key {
-        EguiKey::Backtick => "backquote".to_owned(),
-        _ => key.name().to_ascii_lowercase(),
+/// The keybind for a physical key press, or `None` for a key that cannot be
+/// bound; the event stays consumed either way.
+fn keybind_from(physical: EguiKey, modifiers: EguiModifiers, win: bool) -> Option<Keybind> {
+    let key = match physical {
+        EguiKey::ArrowUp => KeybindKey::ArrowUp,
+        EguiKey::ArrowDown => KeybindKey::ArrowDown,
+        EguiKey::ArrowLeft => KeybindKey::ArrowLeft,
+        EguiKey::ArrowRight => KeybindKey::ArrowRight,
+        EguiKey::Tab => KeybindKey::Tab,
+        EguiKey::Backspace => KeybindKey::Backspace,
+        EguiKey::Enter => KeybindKey::Enter,
+        EguiKey::Space => KeybindKey::Space,
+        EguiKey::Insert => KeybindKey::Insert,
+        EguiKey::Delete => KeybindKey::Delete,
+        EguiKey::Home => KeybindKey::Home,
+        EguiKey::End => KeybindKey::End,
+        EguiKey::PageUp => KeybindKey::PageUp,
+        EguiKey::PageDown => KeybindKey::PageDown,
+        EguiKey::Comma => KeybindKey::Comma,
+        EguiKey::Backslash => KeybindKey::Backslash,
+        EguiKey::Slash => KeybindKey::Slash,
+        EguiKey::OpenBracket => KeybindKey::BracketLeft,
+        EguiKey::CloseBracket => KeybindKey::BracketRight,
+        EguiKey::Backtick => KeybindKey::Backquote,
+        EguiKey::Minus => KeybindKey::Minus,
+        EguiKey::Period => KeybindKey::Period,
+        EguiKey::Plus => KeybindKey::NumpadAdd,
+        EguiKey::Equals => KeybindKey::Equal,
+        EguiKey::Semicolon => KeybindKey::Semicolon,
+        EguiKey::Quote => KeybindKey::Quote,
+        EguiKey::Num0 => KeybindKey::Digit0,
+        EguiKey::Num1 => KeybindKey::Digit1,
+        EguiKey::Num2 => KeybindKey::Digit2,
+        EguiKey::Num3 => KeybindKey::Digit3,
+        EguiKey::Num4 => KeybindKey::Digit4,
+        EguiKey::Num5 => KeybindKey::Digit5,
+        EguiKey::Num6 => KeybindKey::Digit6,
+        EguiKey::Num7 => KeybindKey::Digit7,
+        EguiKey::Num8 => KeybindKey::Digit8,
+        EguiKey::Num9 => KeybindKey::Digit9,
+        EguiKey::A => KeybindKey::KeyA,
+        EguiKey::B => KeybindKey::KeyB,
+        EguiKey::C => KeybindKey::KeyC,
+        EguiKey::D => KeybindKey::KeyD,
+        EguiKey::E => KeybindKey::KeyE,
+        EguiKey::F => KeybindKey::KeyF,
+        EguiKey::G => KeybindKey::KeyG,
+        EguiKey::H => KeybindKey::KeyH,
+        EguiKey::I => KeybindKey::KeyI,
+        EguiKey::J => KeybindKey::KeyJ,
+        EguiKey::K => KeybindKey::KeyK,
+        EguiKey::L => KeybindKey::KeyL,
+        EguiKey::M => KeybindKey::KeyM,
+        EguiKey::N => KeybindKey::KeyN,
+        EguiKey::O => KeybindKey::KeyO,
+        EguiKey::P => KeybindKey::KeyP,
+        EguiKey::Q => KeybindKey::KeyQ,
+        EguiKey::R => KeybindKey::KeyR,
+        EguiKey::S => KeybindKey::KeyS,
+        EguiKey::T => KeybindKey::KeyT,
+        EguiKey::U => KeybindKey::KeyU,
+        EguiKey::V => KeybindKey::KeyV,
+        EguiKey::W => KeybindKey::KeyW,
+        EguiKey::X => KeybindKey::KeyX,
+        EguiKey::Y => KeybindKey::KeyY,
+        EguiKey::Z => KeybindKey::KeyZ,
+        EguiKey::F1 => KeybindKey::F1,
+        EguiKey::F2 => KeybindKey::F2,
+        EguiKey::F3 => KeybindKey::F3,
+        EguiKey::F4 => KeybindKey::F4,
+        EguiKey::F5 => KeybindKey::F5,
+        EguiKey::F6 => KeybindKey::F6,
+        EguiKey::F7 => KeybindKey::F7,
+        EguiKey::F8 => KeybindKey::F8,
+        EguiKey::F9 => KeybindKey::F9,
+        EguiKey::F10 => KeybindKey::F10,
+        EguiKey::F11 => KeybindKey::F11,
+        EguiKey::F12 => KeybindKey::F12,
+        EguiKey::F13 => KeybindKey::F13,
+        EguiKey::F14 => KeybindKey::F14,
+        EguiKey::F15 => KeybindKey::F15,
+        EguiKey::F16 => KeybindKey::F16,
+        EguiKey::F17 => KeybindKey::F17,
+        EguiKey::F18 => KeybindKey::F18,
+        EguiKey::F19 => KeybindKey::F19,
+        EguiKey::F20 => KeybindKey::F20,
+        EguiKey::F21 => KeybindKey::F21,
+        EguiKey::F22 => KeybindKey::F22,
+        EguiKey::F23 => KeybindKey::F23,
+        EguiKey::F24 => KeybindKey::F24,
+        EguiKey::BrowserBack => KeybindKey::BrowserBack,
+        EguiKey::BrowserForward => KeybindKey::BrowserForward,
+        EguiKey::BrowserRefresh => KeybindKey::BrowserRefresh,
+        EguiKey::BrowserSearch => KeybindKey::BrowserSearch,
+        EguiKey::BrowserHome => KeybindKey::BrowserHome,
+        EguiKey::BrowserFavorites => KeybindKey::BrowserFavorites,
+        EguiKey::BrowserStop => KeybindKey::BrowserStop,
+        EguiKey::MediaPlayPause => KeybindKey::MediaPlayPause,
+        EguiKey::MediaTrackNext => KeybindKey::MediaTrackNext,
+        EguiKey::MediaTrackPrevious => KeybindKey::MediaTrackPrevious,
+        EguiKey::MediaStop => KeybindKey::MediaStop,
+        EguiKey::AudioVolumeMute => KeybindKey::AudioVolumeMute,
+        EguiKey::AudioVolumeDown => KeybindKey::AudioVolumeDown,
+        EguiKey::AudioVolumeUp => KeybindKey::AudioVolumeUp,
+        EguiKey::LaunchMail => KeybindKey::LaunchMail,
+        EguiKey::LaunchApp1 => KeybindKey::LaunchApp1,
+        EguiKey::LaunchApp2 => KeybindKey::LaunchApp2,
+        EguiKey::IntlBackslash => KeybindKey::IntlBackslash,
+        EguiKey::CapsLock => KeybindKey::CapsLock,
+        EguiKey::NumLock => KeybindKey::NumLock,
+        EguiKey::ScrollLock => KeybindKey::ScrollLock,
+        EguiKey::PrintScreen => KeybindKey::PrintScreen,
+        EguiKey::Pause => KeybindKey::Pause,
+        EguiKey::Menu => KeybindKey::ContextMenu,
+        EguiKey::Help => KeybindKey::Help,
+        EguiKey::Sleep => KeybindKey::Sleep,
+        EguiKey::Escape
+        | EguiKey::Copy
+        | EguiKey::Cut
+        | EguiKey::Paste
+        | EguiKey::Colon
+        | EguiKey::Pipe
+        | EguiKey::Questionmark
+        | EguiKey::Exclamationmark
+        | EguiKey::OpenCurlyBracket
+        | EguiKey::CloseCurlyBracket
+        | EguiKey::F25
+        | EguiKey::F26
+        | EguiKey::F27
+        | EguiKey::F28
+        | EguiKey::F29
+        | EguiKey::F30
+        | EguiKey::F31
+        | EguiKey::F32
+        | EguiKey::F33
+        | EguiKey::F34
+        | EguiKey::F35
+        | EguiKey::Fn
+        | EguiKey::Eject
+        | EguiKey::Power
+        | EguiKey::Clear
+        | EguiKey::ShiftLeft
+        | EguiKey::ShiftRight
+        | EguiKey::ControlLeft
+        | EguiKey::ControlRight
+        | EguiKey::AltLeft
+        | EguiKey::AltRight
+        | EguiKey::SuperLeft
+        | EguiKey::SuperRight => return None,
     };
-    let mut parts = Vec::new();
-    if modifiers.ctrl {
-        parts.push("ctrl".to_owned());
-    }
-    if modifiers.alt {
-        parts.push("alt".to_owned());
-    }
-    if modifiers.shift {
-        parts.push("shift".to_owned());
-    }
-    parts.push(base);
-    Some(parts.join("+"))
+    Some(Keybind::new(
+        KeybindModifiers {
+            ctrl: modifiers.ctrl,
+            alt: modifiers.alt,
+            shift: modifiers.shift,
+            win,
+        },
+        key,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use eframe::egui::{Event, InputState, Key, Modifiers, pos2};
-    use rappel_core::WhiteSpaceHints;
+    use rappel_core::{Keybind, KeybindKey, KeybindModifiers, WhiteSpaceHints};
 
-    use super::{CaptureOutcome, keybind_combo, pick_white_space_hints, take_capture_key};
+    use super::{CaptureOutcome, keybind_from, pick_white_space_hints, take_capture_key};
 
     fn key_event(key: Key, modifiers: Modifiers) -> Event {
         Event::Key {
             key,
-            physical_key: None,
+            physical_key: Some(key),
             pressed: true,
             repeat: false,
             modifiers,
         }
+    }
+
+    fn ctrl_k() -> Keybind {
+        Keybind::new(
+            KeybindModifiers {
+                ctrl: true,
+                ..KeybindModifiers::default()
+            },
+            KeybindKey::KeyK,
+        )
     }
 
     #[test]
@@ -592,10 +738,8 @@ mod tests {
             alt: true,
             ..Modifiers::NONE
         };
-        assert_eq!(
-            keybind_combo(Key::Backtick, modifiers),
-            Some("alt+backquote".to_owned())
-        );
+        let keybind = keybind_from(Key::Backtick, modifiers, false).expect("alt+backtick");
+        assert_eq!(keybind.to_string(), "alt+backquote");
     }
 
     #[test]
@@ -606,16 +750,24 @@ mod tests {
             ..Modifiers::NONE
         };
         assert_eq!(
-            keybind_combo(Key::K, modifiers),
-            Some("ctrl+shift+k".to_owned())
+            keybind_from(Key::K, modifiers, false),
+            Some(Keybind::new(
+                KeybindModifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..KeybindModifiers::default()
+                },
+                KeybindKey::KeyK
+            ))
         );
     }
 
     #[test]
     fn modifier_keys_alone_do_not_finish_capture() {
-        assert_eq!(keybind_combo(Key::AltLeft, Modifiers::NONE), None);
-        assert_eq!(keybind_combo(Key::ShiftRight, Modifiers::NONE), None);
-        assert_eq!(keybind_combo(Key::Escape, Modifiers::NONE), None);
+        assert_eq!(keybind_from(Key::AltLeft, Modifiers::NONE, false), None);
+        assert_eq!(keybind_from(Key::ShiftRight, Modifiers::NONE, false), None);
+        assert_eq!(keybind_from(Key::SuperLeft, Modifiers::NONE, false), None);
+        assert_eq!(keybind_from(Key::Escape, Modifiers::NONE, false), None);
     }
 
     #[test]
@@ -632,7 +784,7 @@ mod tests {
         ));
         assert_eq!(
             take_capture_key(&mut input),
-            CaptureOutcome::Captured("ctrl+k".to_owned())
+            CaptureOutcome::Captured(ctrl_k())
         );
         assert_eq!(input.events, vec![Event::PointerMoved(pos2(1.0, 2.0))]);
     }
@@ -643,6 +795,107 @@ mod tests {
         input.events.push(key_event(Key::Escape, Modifiers::NONE));
         assert_eq!(take_capture_key(&mut input), CaptureOutcome::Cancelled);
         assert!(input.events.is_empty());
+    }
+
+    #[test]
+    fn capture_uses_the_physical_key() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::NONE
+        };
+        let mut input = InputState::default();
+        input.events.push(Event::Key {
+            key: Key::OpenCurlyBracket,
+            physical_key: Some(Key::OpenBracket),
+            pressed: true,
+            repeat: false,
+            modifiers: shift,
+        });
+        assert_eq!(
+            take_capture_key(&mut input),
+            CaptureOutcome::Captured(Keybind::new(
+                KeybindModifiers {
+                    shift: true,
+                    ..KeybindModifiers::default()
+                },
+                KeybindKey::BracketLeft
+            ))
+        );
+
+        let mut input = InputState::default();
+        input.events.push(Event::Key {
+            key: Key::Exclamationmark,
+            physical_key: Some(Key::Num1),
+            pressed: true,
+            repeat: false,
+            modifiers: shift,
+        });
+        assert_eq!(
+            take_capture_key(&mut input),
+            CaptureOutcome::Captured(Keybind::new(
+                KeybindModifiers {
+                    shift: true,
+                    ..KeybindModifiers::default()
+                },
+                KeybindKey::Digit1
+            ))
+        );
+    }
+
+    #[test]
+    fn a_press_outside_the_keybind_set_keeps_listening() {
+        for key in [Key::F25, Key::Fn, Key::Power, Key::Copy] {
+            let mut input = InputState::default();
+            input.events.push(key_event(key, Modifiers::NONE));
+            assert_eq!(
+                take_capture_key(&mut input),
+                CaptureOutcome::None,
+                "{key:?} was captured"
+            );
+            assert!(input.events.is_empty(), "{key:?} was not consumed");
+        }
+
+        let mut input = InputState::default();
+        input.events.push(Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        assert_eq!(take_capture_key(&mut input), CaptureOutcome::None);
+        assert!(
+            input.events.is_empty(),
+            "a press without a physical key was not consumed"
+        );
+    }
+
+    #[test]
+    fn a_held_win_key_is_recorded() {
+        let mut input = InputState::default();
+        input.keys_down.insert(Key::SuperLeft);
+        input.events.push(key_event(Key::K, Modifiers::NONE));
+        assert_eq!(
+            take_capture_key(&mut input),
+            CaptureOutcome::Captured(Keybind::new(
+                KeybindModifiers {
+                    win: true,
+                    ..KeybindModifiers::default()
+                },
+                KeybindKey::KeyK
+            ))
+        );
+    }
+
+    #[test]
+    fn every_keybind_key_is_capturable() {
+        for expected in KeybindKey::ALL {
+            let found = Key::ALL.iter().find(|&physical| {
+                keybind_from(*physical, Modifiers::NONE, false)
+                    == Some(Keybind::new(KeybindModifiers::default(), expected))
+            });
+            assert!(found.is_some(), "no egui key captures {expected:?}");
+        }
     }
 
     #[test]

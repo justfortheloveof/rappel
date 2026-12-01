@@ -1,7 +1,7 @@
 use rappel_core::{
     AGE_WINDOW_DAYS_RANGE, AppAction, FilterMode, FocusDirection, Key, KeyCommand, KeyContext,
-    Keybind, Keyboard, LEFT_PANE_PERCENT_RANGE, LeftPaneMetadata, MAX_ENTRIES_RANGE, Modifiers,
-    Navigation, SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError, SizeBudget, WINDOW_HEIGHT_RANGE,
+    Keyboard, LEFT_PANE_PERCENT_RANGE, LeftPaneMetadata, MAX_ENTRIES_RANGE, Modifiers, Navigation,
+    SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError, SizeBudget, WINDOW_HEIGHT_RANGE,
     WINDOW_WIDTH_RANGE, WhiteSpaceHints,
 };
 
@@ -16,7 +16,7 @@ fn settings_ship_the_shipped_defaults() {
     assert_eq!(settings.left_pane_metadata, LeftPaneMetadata::None);
     assert_eq!(settings.window_width, 800);
     assert_eq!(settings.window_height, 600);
-    assert_eq!(settings.keybind, Keybind::new("alt+backquote"));
+    assert_eq!(settings.keybind.to_string(), "alt+backquote");
     assert_eq!(settings.white_space_hints, WhiteSpaceHints::all());
     assert_eq!(settings.validate(), Ok(()));
 }
@@ -33,12 +33,6 @@ fn each_numeric_knob_has_one_public_range() {
 
 #[test]
 fn settings_validation_rejects_each_out_of_range_knob() {
-    let settings = Settings {
-        keybind: Keybind::new(""),
-        ..Settings::default()
-    };
-    assert_eq!(settings.validate(), Err(SettingsError::EmptyKeybind));
-
     let settings = Settings {
         max_entries: 0,
         ..Settings::default()

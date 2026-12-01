@@ -2,9 +2,9 @@ use std::fs;
 use std::path::Path;
 
 use rappel_core::{
-    FilterMode, Keybind, KeybindChange, KeybindRegistration, LeftPaneMetadata, SettingChange,
-    Settings, SettingsError, SettingsKeeper, SettingsStore, SettingsStoreError, SizeBudget,
-    WhiteSpaceHints, WindowSize,
+    FilterMode, Keybind, KeybindChange, KeybindKey, KeybindModifiers, KeybindRegistration,
+    LeftPaneMetadata, SettingChange, Settings, SettingsError, SettingsKeeper, SettingsStore,
+    SettingsStoreError, SizeBudget, WhiteSpaceHints, WindowSize,
 };
 use tempfile::tempdir;
 
@@ -12,12 +12,22 @@ fn store_in(dir: &Path) -> SettingsStore {
     SettingsStore::at(dir.join("settings.toml"))
 }
 
+fn ctrl_k() -> Keybind {
+    Keybind::new(
+        KeybindModifiers {
+            ctrl: true,
+            ..KeybindModifiers::default()
+        },
+        KeybindKey::KeyK,
+    )
+}
+
 #[test]
 fn loading_without_a_store_yields_defaults() {
     let keeper = SettingsKeeper::load(None);
 
     assert_eq!(keeper.values(), &Settings::default());
-    assert_eq!(keeper.keybind_field().displayed(), Keybind::DEFAULT_TEXT);
+    assert_eq!(keeper.keybind_field().displayed(), "alt+backquote");
     assert!(!keeper.keybind_field().is_required());
 }
 
@@ -148,21 +158,21 @@ fn rebinding_saves_the_combo_and_returns_it_for_the_os_adapter() {
     keeper.report_registration(KeybindRegistration::Failed);
 
     let effects = keeper
-        .apply(SettingChange::Keybind(Keybind::new("ctrl+k")))
+        .apply(SettingChange::Keybind(ctrl_k()))
         .expect("valid change");
 
-    assert_eq!(keeper.values().keybind.as_str(), "ctrl+k");
-    assert_eq!(keeper.keybind_field().saved().as_str(), "ctrl+k");
+    assert_eq!(keeper.values().keybind, ctrl_k());
+    assert_eq!(keeper.keybind_field().saved(), &ctrl_k());
     assert_eq!(keeper.keybind_field().displayed(), "ctrl+k");
     assert!(!keeper.keybind_field().is_required());
     assert_eq!(
         effects.rebind,
         Some(KeybindChange {
             previous: Keybind::default(),
-            current: Keybind::new("ctrl+k"),
+            current: ctrl_k(),
         })
     );
-    assert_eq!(store.load().keybind, Keybind::new("ctrl+k"));
+    assert_eq!(store.load().keybind, ctrl_k());
 }
 
 #[test]
@@ -257,7 +267,7 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
         left_pane_percent: 90,
         window_width: 1000,
         filter_mode: FilterMode::Substring,
-        keybind: Keybind::new("ctrl+k"),
+        keybind: ctrl_k(),
         white_space_hints: WhiteSpaceHints::none(),
         ..Settings::default()
     };
@@ -267,7 +277,7 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
     let effects = keeper.restore_defaults();
 
     assert_eq!(keeper.values(), &Settings::default());
-    assert_eq!(keeper.keybind_field().displayed(), Keybind::DEFAULT_TEXT);
+    assert_eq!(keeper.keybind_field().displayed(), "alt+backquote");
     assert!(!keeper.keybind_field().is_required());
     assert_eq!(
         effects.resize,
@@ -279,7 +289,7 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
     assert_eq!(
         effects.rebind,
         Some(KeybindChange {
-            previous: Keybind::new("ctrl+k"),
+            previous: ctrl_k(),
             current: Keybind::default(),
         })
     );

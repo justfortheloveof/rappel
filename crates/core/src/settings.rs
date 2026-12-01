@@ -2,6 +2,8 @@
 
 use std::ops::RangeInclusive;
 
+use crate::keybind::Keybind;
+
 pub const LEFT_PANE_PERCENT_RANGE: RangeInclusive<u8> = 1..=100;
 /// The left-pane percent that leaves no room for the right pane at any width.
 pub const HIDDEN_PERCENT: u8 = *LEFT_PANE_PERCENT_RANGE.end();
@@ -31,102 +33,6 @@ impl SizeBudget {
 impl Default for SizeBudget {
     fn default() -> Self {
         Self(Self::DEFAULT_BYTES)
-    }
-}
-
-/// A required global shortcut in plain text form.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Keybind(String);
-
-impl Keybind {
-    pub const DEFAULT_TEXT: &'static str = "alt+backquote";
-
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// A whitespace-only combo is as unusable as an empty one.
-    pub fn is_empty(&self) -> bool {
-        self.0.trim().is_empty()
-    }
-}
-
-impl Default for Keybind {
-    fn default() -> Self {
-        Self(Self::DEFAULT_TEXT.to_owned())
-    }
-}
-
-/// Outcome of registering the saved combo with the operating system.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum KeybindRegistration {
-    Registered,
-    Failed,
-}
-
-/// The keybind field shown while the saved combo is being registered.
-///
-/// A failed registration empties the displayed value and marks the field
-/// required, without discarding the combo to retry on the next launch.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct KeybindField {
-    saved: Keybind,
-    registration: KeybindRegistration,
-}
-
-impl KeybindField {
-    pub fn new(saved: Keybind) -> Self {
-        Self {
-            saved,
-            registration: KeybindRegistration::Registered,
-        }
-    }
-
-    /// Starts failed when a saved combo was rejected on launch.
-    pub fn failed(saved: Keybind) -> Self {
-        Self {
-            saved,
-            registration: KeybindRegistration::Failed,
-        }
-    }
-
-    /// The saved combo, retained even while the field displays nothing.
-    pub fn saved(&self) -> &Keybind {
-        &self.saved
-    }
-
-    /// Empty while registration failed, so the field shows its placeholder.
-    pub fn displayed(&self) -> &str {
-        match self.registration {
-            KeybindRegistration::Registered => self.saved.as_str(),
-            KeybindRegistration::Failed => "",
-        }
-    }
-
-    pub fn is_required(&self) -> bool {
-        self.registration == KeybindRegistration::Failed
-    }
-
-    /// Records the outcome of registering the saved combo.
-    ///
-    /// Rebinding leaves this state alone: only a successful registration
-    /// clears it, so a rejected combo keeps the required field visible.
-    pub fn set_registration(&mut self, registration: KeybindRegistration) {
-        self.registration = registration;
-    }
-
-    /// Accepts a non-empty rebind; the caller persists and registers it.
-    pub fn rebind(&mut self, combo: impl Into<String>) -> Result<(), SettingsError> {
-        let keybind = Keybind::new(combo);
-        if keybind.is_empty() {
-            return Err(SettingsError::EmptyKeybind);
-        }
-        self.saved = keybind;
-        Ok(())
     }
 }
 
@@ -247,9 +153,6 @@ impl Default for Settings {
 
 impl Settings {
     pub fn validate(&self) -> Result<(), SettingsError> {
-        if self.keybind.is_empty() {
-            return Err(SettingsError::EmptyKeybind);
-        }
         if !MAX_ENTRIES_RANGE.contains(&self.max_entries) {
             return Err(SettingsError::InvalidMaxEntries);
         }
@@ -274,7 +177,6 @@ impl Settings {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SettingsError {
-    EmptyKeybind,
     InvalidMaxEntries,
     InvalidSizeBudget,
     InvalidAgeWindow,
