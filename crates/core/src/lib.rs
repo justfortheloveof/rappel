@@ -20,9 +20,7 @@ pub use commands::{
 };
 pub use filter::MatchRange;
 pub use history::{Capture, Entry, EntryId, Promotion, RecencyTime};
-pub use keybind::{
-    Keybind, KeybindField, KeybindKey, KeybindModifiers, KeybindParseError, KeybindRegistration,
-};
+pub use keybind::{Keybind, KeybindKey, KeybindModifiers, KeybindParseError, KeybindRegistration};
 pub use picker::{Picker, PickerResult};
 pub use settings::{
     AGE_WINDOW_DAYS_RANGE, FilterMode, HIDDEN_PERCENT, LEFT_PANE_PERCENT_RANGE, LeftPaneMetadata,

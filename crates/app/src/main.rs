@@ -44,20 +44,23 @@ impl App {
         }
     }
 
+    /// A reported registration repaints, so a result landing after `ui`
+    /// shows without further input.
     #[cfg(target_os = "windows")]
-    fn flush_keybind_changes(&mut self) {
+    fn flush_keybind_changes(&mut self, ctx: &egui::Context) {
         while let Some(change) = self.shell.take_keybind_change() {
             let registration = self.windows.rebind_keybind(&change);
             self.shell.report_keybind_registration(registration);
+            ctx.request_repaint();
         }
     }
 
     /// Hands shell-staged commands to the adapters. Called after both `logic`
     /// and `ui` so a selection made on the frame the window hides still writes.
     #[cfg(target_os = "windows")]
-    fn flush_shell_commands(&mut self) {
+    fn flush_shell_commands(&mut self, ctx: &egui::Context) {
         self.flush_writes();
-        self.flush_keybind_changes();
+        self.flush_keybind_changes(ctx);
     }
 }
 
@@ -82,7 +85,7 @@ impl eframe::App for App {
                 // for frames so the global keybind is still polled.
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
-            self.flush_shell_commands();
+            self.flush_shell_commands(ctx);
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -93,7 +96,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.shell.ui(ui);
         #[cfg(target_os = "windows")]
-        self.flush_shell_commands();
+        self.flush_shell_commands(ui.ctx());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

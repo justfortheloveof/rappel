@@ -27,8 +27,25 @@ fn loading_without_a_store_yields_defaults() {
     let keeper = SettingsKeeper::load(None);
 
     assert_eq!(keeper.values(), &Settings::default());
-    assert_eq!(keeper.keybind_field().displayed(), "alt+backquote");
-    assert!(!keeper.keybind_field().is_required());
+    assert_eq!(
+        keeper.keybind_registration(),
+        KeybindRegistration::Registered
+    );
+}
+
+#[test]
+fn a_reported_registration_changes_only_the_registration_state() {
+    let mut keeper = SettingsKeeper::load(None);
+
+    keeper.report_registration(KeybindRegistration::Failed);
+    assert_eq!(keeper.keybind_registration(), KeybindRegistration::Failed);
+    assert_eq!(keeper.values().keybind, Keybind::default());
+
+    keeper.report_registration(KeybindRegistration::Registered);
+    assert_eq!(
+        keeper.keybind_registration(),
+        KeybindRegistration::Registered
+    );
 }
 
 #[test]
@@ -162,9 +179,7 @@ fn rebinding_saves_the_combo_and_returns_it_for_the_os_adapter() {
         .expect("valid change");
 
     assert_eq!(keeper.values().keybind, ctrl_k());
-    assert_eq!(keeper.keybind_field().saved(), &ctrl_k());
-    assert_eq!(keeper.keybind_field().displayed(), "ctrl+k");
-    assert!(!keeper.keybind_field().is_required());
+    assert_eq!(keeper.keybind_registration(), KeybindRegistration::Failed);
     assert_eq!(
         effects.rebind,
         Some(KeybindChange {
@@ -277,8 +292,7 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
     let effects = keeper.restore_defaults();
 
     assert_eq!(keeper.values(), &Settings::default());
-    assert_eq!(keeper.keybind_field().displayed(), "alt+backquote");
-    assert!(!keeper.keybind_field().is_required());
+    assert_eq!(keeper.keybind_registration(), KeybindRegistration::Failed);
     assert_eq!(
         effects.resize,
         Some(WindowSize {

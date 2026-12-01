@@ -193,7 +193,7 @@ impl UiShell {
     }
 
     /// Reports how registering the saved keybind went. A failure opens settings
-    /// with a required, empty field while keeping the saved combo for retry.
+    /// with the field marked required while keeping the saved combo for retry.
     pub fn report_keybind_registration(&mut self, registration: KeybindRegistration) {
         self.keeper.report_registration(registration);
         if registration == KeybindRegistration::Failed {
@@ -594,7 +594,8 @@ impl UiShell {
                         SettingsView {
                             form: &mut self.settings_form,
                             settings: self.keeper.values(),
-                            keybind_field: self.keeper.keybind_field(),
+                            keybind: &self.keeper.values().keybind,
+                            keybind_registration: self.keeper.keybind_registration(),
                             capturing: self.capturing_keybind,
                             right_visible,
                         },
@@ -1100,12 +1101,17 @@ mod tests {
         shell.report_keybind_registration(KeybindRegistration::Failed);
 
         assert!(shell.settings_open());
-        assert!(shell.keeper.keybind_field().is_required());
-        assert_eq!(shell.keeper.keybind_field().displayed(), "");
+        assert_eq!(
+            shell.keeper.keybind_registration(),
+            KeybindRegistration::Failed
+        );
         assert_eq!(shell.settings().keybind, Keybind::default());
 
         shell.report_keybind_registration(KeybindRegistration::Registered);
-        assert!(!shell.keeper.keybind_field().is_required());
+        assert_eq!(
+            shell.keeper.keybind_registration(),
+            KeybindRegistration::Registered
+        );
     }
 
     #[test]

@@ -4,9 +4,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use rappel_core::{
-    Capture, FilterMode, Keybind, KeybindField, KeybindKey, KeybindModifiers, KeybindRegistration,
-    LeftPaneMetadata, Picker, RecencyTime, Settings, SettingsError, SettingsStore,
-    SettingsStoreError, SizeBudget, WhiteSpaceHints,
+    Capture, FilterMode, Keybind, KeybindKey, KeybindModifiers, LeftPaneMetadata, Picker,
+    RecencyTime, Settings, SettingsError, SettingsStore, SettingsStoreError, SizeBudget,
+    WhiteSpaceHints,
 };
 use tempfile::tempdir;
 
@@ -304,46 +304,6 @@ fn save_rejects_invalid_settings_and_leaves_the_file_untouched() {
         ));
         assert_eq!(fs::read(store.path()).expect("read unchanged file"), before);
     }
-}
-
-fn ctrl_k() -> Keybind {
-    Keybind::new(
-        KeybindModifiers {
-            ctrl: true,
-            ..KeybindModifiers::default()
-        },
-        KeybindKey::KeyK,
-    )
-}
-
-#[test]
-fn registration_failure_shows_an_empty_required_field_retaining_the_saved_combo() {
-    let mut field = KeybindField::new(Keybind::default());
-    assert_eq!(field.displayed(), "alt+backquote");
-    assert!(!field.is_required());
-
-    field.set_registration(KeybindRegistration::Failed);
-    assert_eq!(field.displayed(), "");
-    assert!(field.is_required());
-    assert_eq!(field.saved(), &Keybind::default());
-
-    field.rebind(ctrl_k());
-    assert_eq!(field.saved(), &ctrl_k());
-    // The marker stays until the new combo actually registers.
-    assert!(field.is_required());
-    assert_eq!(field.displayed(), "");
-
-    field.set_registration(KeybindRegistration::Registered);
-    assert_eq!(field.displayed(), "ctrl+k");
-    assert!(!field.is_required());
-}
-
-#[test]
-fn a_saved_combo_rejected_on_launch_starts_in_the_failed_state() {
-    let field = KeybindField::failed(ctrl_k());
-    assert_eq!(field.saved(), &ctrl_k());
-    assert_eq!(field.displayed(), "");
-    assert!(field.is_required());
 }
 
 #[test]

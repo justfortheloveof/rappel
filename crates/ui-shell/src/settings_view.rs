@@ -6,8 +6,8 @@ use eframe::egui::{
     Modifiers as EguiModifiers, RichText, Sense, Stroke, StrokeKind, Vec2,
 };
 use rappel_core::{
-    FilterMode, Keybind, KeybindField, KeybindKey, KeybindModifiers, LeftPaneMetadata, Settings,
-    WhiteSpaceHints,
+    FilterMode, Keybind, KeybindKey, KeybindModifiers, KeybindRegistration, LeftPaneMetadata,
+    Settings, WhiteSpaceHints,
 };
 
 use crate::ACCENT;
@@ -44,7 +44,8 @@ pub(crate) enum SettingsEvent {
 pub(crate) struct SettingsView<'a> {
     pub form: &'a mut SettingsForm,
     pub settings: &'a Settings,
-    pub keybind_field: &'a KeybindField,
+    pub keybind: &'a Keybind,
+    pub keybind_registration: KeybindRegistration,
     pub capturing: bool,
     pub right_visible: bool,
 }
@@ -61,7 +62,13 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                 .spacing(Vec2::new(8.0, 8.0))
                 .show(ui, |ui| {
                     ui.label(RichText::new("Global Keybind").strong());
-                    keybind_field(ui, view.keybind_field, view.capturing, &mut events);
+                    keybind_field(
+                        ui,
+                        view.keybind,
+                        view.keybind_registration,
+                        view.capturing,
+                        &mut events,
+                    );
                     ui.end_row();
 
                     spaced_section_title(ui, "Layout & Window");
@@ -220,7 +227,8 @@ fn right_column_row(ui: &mut egui::Ui, control: impl FnOnce(&mut egui::Ui)) {
 
 fn keybind_field(
     ui: &mut egui::Ui,
-    field: &KeybindField,
+    keybind: &Keybind,
+    registration: KeybindRegistration,
     capturing: bool,
     events: &mut Vec<SettingsEvent>,
 ) {
@@ -238,18 +246,18 @@ fn keybind_field(
         .rect_stroke(rect, 4.0, stroke, StrokeKind::Inside);
 
     let font = FontId::proportional(13.0);
-    let saved = field.displayed();
-    let text = if capturing || saved.is_empty() {
-        CAPTURE_PLACEHOLDER
+    let failed = registration == KeybindRegistration::Failed;
+    let text = if capturing || failed {
+        CAPTURE_PLACEHOLDER.to_owned()
     } else {
-        saved.as_str()
+        keybind.to_string()
     };
-    let text_color = if capturing || saved.is_empty() {
+    let text_color = if capturing || failed {
         ui.visuals().weak_text_color()
     } else {
         ui.visuals().text_color()
     };
-    let required = field.is_required() && !capturing;
+    let required = failed && !capturing;
     let left = rect.left_center() + Vec2::new(if required { 24.0 } else { 8.0 }, 0.0);
     ui.painter()
         .text(left, Align2::LEFT_CENTER, text, font.clone(), text_color);

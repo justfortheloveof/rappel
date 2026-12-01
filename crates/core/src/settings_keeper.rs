@@ -1,6 +1,7 @@
-//! The one owner of the settings values, their file and the Keybind field.
+//! The one owner of the settings values, their file and the keybind
+//! registration state.
 
-use crate::keybind::{Keybind, KeybindField, KeybindRegistration};
+use crate::keybind::{Keybind, KeybindRegistration};
 use crate::settings::{
     FilterMode, HIDDEN_PERCENT, LeftPaneMetadata, Settings, SettingsError, SizeBudget,
     WhiteSpaceHints, WindowSize,
@@ -71,7 +72,7 @@ pub struct SettingsEffects {
 pub struct SettingsKeeper {
     settings: Settings,
     store: Option<SettingsStore>,
-    keybind_field: KeybindField,
+    keybind_registration: KeybindRegistration,
     /// Kept in memory only: a restart with the right pane hidden forgets it.
     restore_left_pane_percent: u8,
 }
@@ -84,11 +85,10 @@ impl SettingsKeeper {
     }
 
     pub fn new(settings: Settings, store: Option<SettingsStore>) -> Self {
-        let keybind_field = KeybindField::new(settings.keybind);
         let mut keeper = Self {
             settings,
             store,
-            keybind_field,
+            keybind_registration: KeybindRegistration::Registered,
             restore_left_pane_percent: Settings::default().left_pane_percent,
         };
         keeper.remember_left_pane_percent();
@@ -129,15 +129,15 @@ impl SettingsKeeper {
 
     /// Records the outcome of registering the saved combo with the OS.
     pub fn report_registration(&mut self, registration: KeybindRegistration) {
-        self.keybind_field.set_registration(registration);
+        self.keybind_registration = registration;
     }
 
     pub fn values(&self) -> &Settings {
         &self.settings
     }
 
-    pub fn keybind_field(&self) -> &KeybindField {
-        &self.keybind_field
+    pub fn keybind_registration(&self) -> KeybindRegistration {
+        self.keybind_registration
     }
 
     /// The left-pane percent that shows the right pane again: the last one
@@ -152,11 +152,11 @@ impl SettingsKeeper {
         }
     }
 
-    /// Shows the current combo as registered until the OS reports otherwise.
-    fn rebind_from(&mut self, previous: Keybind) -> KeybindChange {
-        let current = self.settings.keybind;
-        self.keybind_field = KeybindField::new(current);
-        KeybindChange { previous, current }
+    fn rebind_from(&self, previous: Keybind) -> KeybindChange {
+        KeybindChange {
+            previous,
+            current: self.settings.keybind,
+        }
     }
 
     fn window_size(&self) -> WindowSize {
