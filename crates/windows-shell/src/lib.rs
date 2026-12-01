@@ -7,7 +7,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
 
-use rappel_core::{Capture, ClipboardWrite, RecencyTime, Settings};
+use rappel_core::{Capture, RecencyTime, Settings};
 
 #[cfg(any(target_os = "windows", test))]
 mod echo;
@@ -34,22 +34,6 @@ pub type WakeSignal = Arc<dyn Fn() + Send + Sync>;
 pub fn clock_since(origin: Instant) -> Clock {
     let origin = Arc::new(origin);
     Arc::new(move || RecencyTime::new(origin.elapsed()))
-}
-
-/// A write staged by the UI for the clipboard owner to perform.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ClipboardWriteRequest {
-    pub text: String,
-    pub kind: ClipboardWrite,
-}
-
-impl ClipboardWriteRequest {
-    pub fn new(text: impl Into<String>, kind: ClipboardWrite) -> Self {
-        Self {
-            text: text.into(),
-            kind,
-        }
-    }
 }
 
 /// Plain text observed on the clipboard, ready for core capture.
@@ -131,9 +115,9 @@ impl WindowsShell {
     }
 
     /// Queues a write for the clipboard owner; no OS call happens here.
-    pub fn write(&self, request: ClipboardWriteRequest) -> Result<(), ClipboardError> {
+    pub fn write(&self, text: String) -> Result<(), ClipboardError> {
         match &self.adapter {
-            Some(adapter) => adapter.write(request),
+            Some(adapter) => adapter.write(text),
             None => Err(ClipboardError::Stopped),
         }
     }

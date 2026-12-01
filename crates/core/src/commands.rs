@@ -50,18 +50,6 @@ pub enum FocusDirection {
     Backward,
 }
 
-/// How an action's clipboard write must be handled at the OS boundary.
-///
-/// The echo guard itself belongs to the adapter; this is only the core's
-/// policy for which kind of write the adapter performs.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ClipboardWrite {
-    /// A Selection: consume the one-shot self-write echo guard and promote.
-    Guarded,
-    /// A copied or cut text value: normal Capture, leaving the guard intact.
-    Capturable,
-}
-
 /// An action the app performs instead of editing the filter.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AppAction {

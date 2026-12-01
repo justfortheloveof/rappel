@@ -9,7 +9,7 @@ use clipboard_win::monitor::{Monitor, Shutdown};
 use clipboard_win::raw::seq_num;
 
 use crate::echo::{EchoGuard, Observation, Sequence};
-use crate::{ClipboardCapture, ClipboardError, ClipboardWriteRequest, Clock, WakeSignal};
+use crate::{ClipboardCapture, ClipboardError, Clock, WakeSignal};
 
 const READ_ATTEMPTS: usize = 8;
 const READ_BACKOFF: Duration = Duration::from_millis(20);
@@ -19,7 +19,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Commands from the UI and the listener, all handled by the clipboard owner.
 enum ClipboardCommand {
-    Write(ClipboardWriteRequest),
+    Write(String),
     Changed,
     Stop,
 }
@@ -83,9 +83,9 @@ impl ClipboardAdapter {
         })
     }
 
-    pub(crate) fn write(&self, request: ClipboardWriteRequest) -> Result<(), ClipboardError> {
+    pub(crate) fn write(&self, text: String) -> Result<(), ClipboardError> {
         self.commands
-            .send(ClipboardCommand::Write(request))
+            .send(ClipboardCommand::Write(text))
             .map_err(|_| ClipboardError::Stopped)
     }
 
@@ -156,7 +156,7 @@ fn run_owner(
     let mut guard = EchoGuard::new();
     while let Ok(command) = commands.recv() {
         match command {
-            ClipboardCommand::Write(request) => write(&mut clipboard, &mut guard, request),
+            ClipboardCommand::Write(text) => write(&mut clipboard, &mut guard, text),
             ClipboardCommand::Changed => {
                 observe(&mut clipboard, &clock, &wake, &captures, &mut guard)
             }
@@ -165,14 +165,14 @@ fn run_owner(
     }
 }
 
-fn write(clipboard: &mut Clipboard, guard: &mut EchoGuard, request: ClipboardWriteRequest) {
+fn write(clipboard: &mut Clipboard, guard: &mut EchoGuard, text: String) {
     let before = sequence();
-    if set_text_with_retry(clipboard, &request.text).is_err() {
-        guard.write_failed(request.kind);
+    if set_text_with_retry(clipboard, &text).is_err() {
+        guard.write_failed();
         return;
     }
     let after = sequence();
-    guard.write(request.kind, &request.text, before, after);
+    guard.write(&text, before, after);
 }
 
 fn observe(

@@ -3,15 +3,13 @@
 //! The OS thread supplies clipboard text and sequence numbers; this module
 //! decides whether a change is our own write or a capture for core policy.
 
-use rappel_core::ClipboardWrite;
-
 /// Clipboard sequence number when `GetClipboardSequenceNumber` reports one.
 pub(crate) type Sequence = Option<u32>;
 
 /// What the clipboard owner does with one clipboard-change notification.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Observation {
-    /// The change is the echo of a guarded self-write; promotion already happened.
+    /// The change is the echo of our own write; promotion already happened.
     Echo,
     /// Text to hand to core capture.
     Capture(String),
@@ -25,7 +23,7 @@ struct ExpectedEcho {
     sequence: Sequence,
 }
 
-/// One-shot expectation of the echo of the most recent guarded write.
+/// One-shot expectation of the echo of the most recent write.
 #[derive(Debug, Default)]
 pub(crate) struct EchoGuard {
     expected: Option<ExpectedEcho>,
@@ -38,39 +36,23 @@ impl EchoGuard {
 
     /// Records the write that may produce the next echo.
     ///
-    /// A capturable write changes neither the guard nor the expectation: its
-    /// text is meant to be captured, and any guarded write still pending must
-    /// keep its expectation for exactly one notification.
-    pub(crate) fn write(
-        &mut self,
-        kind: ClipboardWrite,
-        text: &str,
-        before: Sequence,
-        after: Sequence,
-    ) {
-        match kind {
-            ClipboardWrite::Capturable => {}
-            ClipboardWrite::Guarded => {
-                // Without a sequence on both sides there is no way to tell our
-                // echo from a later identical copy, so stay disarmed. Core
-                // dedup against the head already suppresses the echo itself.
-                if before.is_none() || after.is_none() || before == after {
-                    self.expected = None;
-                    return;
-                }
-                self.expected = Some(ExpectedEcho {
-                    text: text.to_owned(),
-                    sequence: after,
-                });
-            }
+    /// A write without a sequence change on both sides stays disarmed: without
+    /// a sequence there is no way to tell our echo from a later identical copy,
+    /// and core dedup against the head already suppresses the echo itself.
+    pub(crate) fn write(&mut self, text: &str, before: Sequence, after: Sequence) {
+        if before.is_none() || after.is_none() || before == after {
+            self.expected = None;
+            return;
         }
+        self.expected = Some(ExpectedEcho {
+            text: text.to_owned(),
+            sequence: after,
+        });
     }
 
-    /// Drops the expectation of a guarded write that never reached the clipboard.
-    pub(crate) fn write_failed(&mut self, kind: ClipboardWrite) {
-        if kind == ClipboardWrite::Guarded {
-            self.expected = None;
-        }
+    /// Drops the expectation of a write that never reached the clipboard.
+    pub(crate) fn write_failed(&mut self) {
+        self.expected = None;
     }
 
     /// Consumes the expectation, if any, and classifies one clipboard change.
@@ -95,11 +77,11 @@ mod tests {
     use super::*;
 
     fn arm(guard: &mut EchoGuard, text: &str, before: Option<u32>, after: Option<u32>) {
-        guard.write(ClipboardWrite::Guarded, text, before, after);
+        guard.write(text, before, after);
     }
 
     #[test]
-    fn guarded_echo_is_suppressed_once() {
+    fn echo_is_suppressed_once() {
         let mut guard = EchoGuard::new();
         arm(&mut guard, "alpha", Some(1), Some(2));
 
@@ -110,33 +92,6 @@ mod tests {
         assert_eq!(
             guard.observe(Some("alpha".into()), Some(2)),
             Observation::Capture("alpha".into())
-        );
-    }
-
-    #[test]
-    fn capturable_write_does_not_disarm_a_pending_guard() {
-        let mut guard = EchoGuard::new();
-        arm(&mut guard, "alpha", Some(1), Some(2));
-        guard.write(ClipboardWrite::Capturable, "beta", Some(2), Some(3));
-
-        assert_eq!(
-            guard.observe(Some("alpha".into()), Some(2)),
-            Observation::Echo
-        );
-        assert_eq!(
-            guard.observe(Some("beta".into()), Some(3)),
-            Observation::Capture("beta".into())
-        );
-    }
-
-    #[test]
-    fn capturable_write_never_arms_a_guard() {
-        let mut guard = EchoGuard::new();
-        guard.write(ClipboardWrite::Capturable, "beta", Some(2), Some(3));
-
-        assert_eq!(
-            guard.observe(Some("beta".into()), Some(3)),
-            Observation::Capture("beta".into())
         );
     }
 
@@ -206,26 +161,14 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_guarded_write_clears_the_guard() {
+    fn a_failed_write_clears_the_guard() {
         let mut guard = EchoGuard::new();
         arm(&mut guard, "alpha", Some(1), Some(2));
-        guard.write_failed(ClipboardWrite::Guarded);
+        guard.write_failed();
 
         assert_eq!(
             guard.observe(Some("alpha".into()), Some(2)),
             Observation::Capture("alpha".into())
-        );
-    }
-
-    #[test]
-    fn a_failed_capturable_write_leaves_a_pending_guard_intact() {
-        let mut guard = EchoGuard::new();
-        arm(&mut guard, "alpha", Some(1), Some(2));
-        guard.write_failed(ClipboardWrite::Capturable);
-
-        assert_eq!(
-            guard.observe(Some("alpha".into()), Some(2)),
-            Observation::Echo
         );
     }
 
@@ -247,7 +190,7 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_guarded_write_replaces_the_older_expectation() {
+    fn a_newer_write_replaces_the_older_expectation() {
         let mut guard = EchoGuard::new();
         arm(&mut guard, "alpha", Some(1), Some(2));
         arm(&mut guard, "beta", Some(2), Some(3));

@@ -17,9 +17,9 @@ use std::time::Instant;
 use eframe::egui;
 use egui_extras::{Size, StripBuilder};
 use rappel_core::{
-    AppAction, Capture, ClipboardWrite, EntryId, Focus, KeyContext, Keybind, KeybindChange,
-    KeybindRegistration, Keyboard, Picker, RecencyTime, SettingChange, Settings, SettingsEffects,
-    SettingsKeeper, WindowSize,
+    AppAction, Capture, EntryId, Focus, KeyContext, Keybind, KeybindChange, KeybindRegistration,
+    Keyboard, Picker, RecencyTime, SettingChange, Settings, SettingsEffects, SettingsKeeper,
+    WindowSize,
 };
 
 use crate::layout::{PaneSplit, RowMeasure};
@@ -88,14 +88,6 @@ pub fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-/// A write the later OS adapter must perform, with the core's guard policy.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PendingWrite {
-    pub text: String,
-    pub recency: RecencyTime,
-    pub kind: ClipboardWrite,
-}
-
 /// The window-level events a frame carries, judged against the visibility
 /// the frame started with.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -141,7 +133,7 @@ pub struct UiShell {
     filter_id: egui::Id,
     gear_id: egui::Id,
     window_size_watch: WindowSizeWatch,
-    pending_write: Option<PendingWrite>,
+    pending_write: Option<String>,
     pane_split: PaneSplit,
     /// The left pane's rows as the last frame that drew one measured them:
     /// `logic()` runs before `ui()`, so paging reads the previous frame.
@@ -200,8 +192,8 @@ impl UiShell {
         self.picker.capture(capture);
     }
 
-    /// The guarded write staged by Enter or a double click, for the OS adapter.
-    pub fn take_pending_write(&mut self) -> Option<PendingWrite> {
+    /// The write staged by Enter or a double click, for the OS adapter.
+    pub fn take_pending_write(&mut self) -> Option<String> {
         self.pending_write.take()
     }
 
@@ -472,11 +464,7 @@ impl UiShell {
         let Some(promotion) = self.picker.select(self.now()) else {
             return false;
         };
-        self.pending_write = Some(PendingWrite {
-            text: promotion.text,
-            recency: promotion.recency,
-            kind: ClipboardWrite::Guarded,
-        });
+        self.pending_write = Some(promotion.text);
         true
     }
 
@@ -717,7 +705,7 @@ fn panel_frame(ui: &egui::Ui) -> egui::Frame {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use rappel_core::{Capture, ClipboardWrite};
+    use rappel_core::Capture;
 
     use rappel_core::{
         AppAction, FilterMode, Focus, Keybind, KeybindChange, KeybindRegistration, SettingsKeeper,
@@ -731,7 +719,7 @@ mod tests {
     const PANES_WIDTH: f32 = 784.0;
 
     #[test]
-    fn selection_stages_one_guarded_write_and_promotes_once() {
+    fn selection_stages_one_write_and_promotes_once() {
         let mut shell = shell_with_two_entries();
         shell.picker.highlight_rank(0);
 
@@ -739,8 +727,7 @@ mod tests {
         let write = shell
             .take_pending_write()
             .expect("selection stages a write");
-        assert_eq!(write.text, "beta");
-        assert_eq!(write.kind, ClipboardWrite::Guarded);
+        assert_eq!(write, "beta");
         assert_eq!(result_texts(&shell), ["beta", "alpha"]);
         assert!(shell.take_pending_write().is_none());
     }

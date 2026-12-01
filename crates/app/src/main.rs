@@ -16,7 +16,7 @@ use rappel_core::{SettingsKeeper, SettingsStore, WINDOW_HEIGHT_RANGE, WINDOW_WID
 use rappel_ui_shell::{UiShell, WindowEvents};
 
 #[cfg(target_os = "windows")]
-use rappel_windows_shell::{ClipboardWriteRequest, WakeSignal, WindowsShell, clock_since};
+use rappel_windows_shell::{WakeSignal, WindowsShell, clock_since};
 #[cfg(target_os = "windows")]
 use std::sync::Arc;
 
@@ -38,9 +38,8 @@ struct App {
 impl App {
     #[cfg(target_os = "windows")]
     fn flush_writes(&mut self) {
-        while let Some(write) = self.shell.take_pending_write() {
-            let request = ClipboardWriteRequest::new(write.text, write.kind);
-            if let Err(error) = self.windows.write(request) {
+        while let Some(text) = self.shell.take_pending_write() {
+            if let Err(error) = self.windows.write(text) {
                 tracing::error!("clipboard write failed: {error}");
             }
         }

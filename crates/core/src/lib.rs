@@ -15,8 +15,7 @@ mod settings_keeper;
 mod settings_store;
 
 pub use commands::{
-    AppAction, ClipboardWrite, Focus, FocusDirection, Key, KeyCommand, KeyContext, Keyboard,
-    Modifiers, Navigation,
+    AppAction, Focus, FocusDirection, Key, KeyCommand, KeyContext, Keyboard, Modifiers, Navigation,
 };
 pub use filter::MatchRange;
 pub use history::{Capture, Entry, EntryId, Promotion, RecencyTime};
