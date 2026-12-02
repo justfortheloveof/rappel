@@ -88,6 +88,10 @@ impl eframe::App for App {
                         .tray
                         .as_ref()
                         .is_some_and(tray::TrayAdapter::try_take_click),
+                    quit_requested: self
+                        .tray
+                        .as_ref()
+                        .is_some_and(tray::TrayAdapter::try_take_quit),
                 },
             );
             if self.shell.is_hidden() {

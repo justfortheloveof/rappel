@@ -1,5 +1,6 @@
 //! Permanent notification-area icon: created and held on the UI thread.
 
+use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 /// The notification-area icon for the life of the process.
@@ -21,9 +22,17 @@ impl TrayAdapter {
     pub(crate) fn start() -> Result<Self, String> {
         let icon = Icon::from_rgba(arrow_rgba().to_vec(), ICON_WIDTH, ICON_HEIGHT)
             .map_err(|error| format!("tray icon: {error}"))?;
+        // `&` is muda's accelerator marker: it makes Alt+Q pick the item while
+        // the menu is open.
+        let quit = MenuItem::with_id(MenuId::new(QUIT_ID), "&Quit", true, None);
+        let menu = Menu::with_items(&[&quit]).map_err(|error| format!("tray menu: {error}"))?;
         let icon = TrayIconBuilder::new()
             .with_icon(icon)
             .with_tooltip("Rappel")
+            // Right-click only: the menu is the Quit route, and a left-click
+            // summons the window instead of opening it.
+            .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false)
             .build()
             .map_err(|error| format!("tray icon: {error}"))?;
         Ok(Self { icon })
@@ -48,10 +57,25 @@ impl TrayAdapter {
         }
         false
     }
+
+    /// Takes the Quit item's selection, ignoring every other menu id.
+    pub(crate) fn try_take_quit(&self) -> bool {
+        while let Ok(event) = MenuEvent::receiver().try_recv() {
+            match event.id() {
+                id if *id == QUIT_ID => return true,
+                // The menu's ids are open: every other id is ignored.
+                _ => {}
+            }
+        }
+        false
+    }
 }
 
 const ICON_WIDTH: u32 = 16;
 const ICON_HEIGHT: u32 = 16;
+
+/// The menu item's id, matched against the polled menu events.
+const QUIT_ID: &str = "quit";
 
 /// The app accent, matching the UI.
 const PURPLE: [u8; 3] = [0x78, 0x50, 0xEF];

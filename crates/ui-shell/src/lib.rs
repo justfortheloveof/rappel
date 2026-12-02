@@ -100,6 +100,8 @@ pub struct FrameEvents {
     pub focus_lost: bool,
     /// The tray icon was left-clicked.
     pub tray_clicked: bool,
+    /// The tray menu's Quit item was chosen.
+    pub quit_requested: bool,
 }
 
 /// Which whole-window view is currently on screen.
@@ -224,6 +226,13 @@ impl UiShell {
     /// The one `Visible(false)` command.
     fn hide_viewport(&mut self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+    }
+
+    /// A Quit ends the process the way the window's X does: a `Close` on the
+    /// root viewport. A direct process exit would skip the exit path and its
+    /// cleanup, so it is never sent here.
+    fn quit(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     /// One screen-sensitive route shared by the open-state keybind and Escape.
@@ -533,13 +542,18 @@ impl UiShell {
 impl UiShell {
     /// One frame of shell logic.
     ///
-    /// The frame's captures are applied first, then its window events, then key
-    /// routing. Captures always land before the window events: a capture in a
-    /// summon frame arrives before the window opens, so the summon highlights
-    /// the newest entry. The window events are judged against the visibility the
-    /// frame started with, and keys in the frame that ends hidden still route as
-    /// before.
+    /// A quit request is consumed first: it only queues the `Close` the
+    /// window's X sends, and the frame's remaining input is applied as usual
+    /// before eframe acts on the command. The frame's captures are applied
+    /// next, then its window events, then key routing. Captures always land
+    /// before the window events: a capture in a summon frame arrives before the
+    /// window opens, so the summon highlights the newest entry. The window
+    /// events are judged against the visibility the frame started with, and
+    /// keys in the frame that ends hidden still route as before.
     pub fn logic(&mut self, ctx: &egui::Context, mut events: FrameEvents) {
+        if events.quit_requested {
+            self.quit(ctx);
+        }
         // Each capture is stamped with its own `now()`, so recencies stay
         // monotonic in the order the clipboard queued them.
         for text in std::mem::take(&mut events.captures) {
