@@ -1,6 +1,6 @@
 //! Permanent notification-area icon: created and held on the UI thread.
 
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 /// The notification-area icon for the life of the process.
 ///
@@ -27,6 +27,26 @@ impl TrayAdapter {
             .build()
             .map_err(|error| format!("tray icon: {error}"))?;
         Ok(Self { icon })
+    }
+
+    /// Takes a left-button-up click, ignoring press, double-click, right- and
+    /// middle-click, scroll and drag events.
+    pub(crate) fn try_take_click(&self) -> bool {
+        while let Ok(event) = TrayIconEvent::receiver().try_recv() {
+            match event {
+                TrayIconEvent::Click {
+                    button,
+                    button_state,
+                    ..
+                } if button == MouseButton::Left && button_state == MouseButtonState::Up => {
+                    return true;
+                }
+                // The event type is non-exhaustive: every other event is
+                // ignored.
+                _ => {}
+            }
+        }
+        false
     }
 }
 

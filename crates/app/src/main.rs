@@ -35,10 +35,8 @@ struct App {
     shell: UiShell,
     #[cfg(target_os = "windows")]
     windows: WindowsShell,
-    // Never read: the icon is presence-only, and dropping the adapter
-    // removes it on exit.
+    // The icon is presence-only: dropping the adapter removes it on exit.
     #[cfg(target_os = "windows")]
-    #[allow(dead_code)]
     tray: Option<tray::TrayAdapter>,
 }
 
@@ -86,6 +84,10 @@ impl eframe::App for App {
                     captures,
                     keybind_pressed: self.windows.try_take_keybind(),
                     focus_lost: ctx.input(|input| focus_lost(&input.events)),
+                    tray_clicked: self
+                        .tray
+                        .as_ref()
+                        .is_some_and(tray::TrayAdapter::try_take_click),
                 },
             );
             if self.shell.is_hidden() {

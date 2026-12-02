@@ -98,6 +98,8 @@ pub struct FrameEvents {
     pub keybind_pressed: bool,
     /// The window lost focus, for example on an Alt-Tab.
     pub focus_lost: bool,
+    /// The tray icon was left-clicked.
+    pub tray_clicked: bool,
 }
 
 /// Which whole-window view is currently on screen.

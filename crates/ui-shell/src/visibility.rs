@@ -20,7 +20,7 @@ pub(crate) struct Visibility {
 pub(crate) enum Step {
     /// Nothing to carry out.
     None,
-    /// A keybind press while hidden: show the window and focus it.
+    /// A show-and-focus request: show the window and focus it.
     Summon,
     /// A hide: hide the window.
     Hide,
@@ -45,13 +45,16 @@ impl Visibility {
     pub(crate) fn apply(&mut self, events: FrameEvents) -> [Step; 2] {
         // Judged against the frame-start state: a focus loss left over from a
         // summon frame cannot undo the summon, and a keybind pressed in the
-        // frame right after a hide summons instead of closing.
+        // frame right after a hide summons instead of closing. A click in the
+        // frame supersedes a focus loss, so a click never hides.
         let shown = self.shown;
-        let focus_loss = shown && events.focus_lost;
+        let clicked = events.tray_clicked;
+        let focus_loss = shown && events.focus_lost && !clicked;
         let keybind = events.keybind_pressed;
-        self.shown = (shown && !focus_loss) || (!shown && keybind);
-        [
-            step_if(focus_loss, Step::Hide),
+        self.shown = (shown && !focus_loss) || (!shown && keybind) || clicked;
+        let show_or_keybind = if clicked {
+            Step::Summon
+        } else {
             step_if(
                 keybind,
                 if shown {
@@ -59,8 +62,9 @@ impl Visibility {
                 } else {
                     Step::Summon
                 },
-            ),
-        ]
+            )
+        };
+        [step_if(focus_loss, Step::Hide), show_or_keybind]
     }
 
     /// Requests a hide from a Close action or a successful Selection.
@@ -83,10 +87,11 @@ fn step_if(occurred: bool, step: Step) -> Step {
 mod tests {
     use super::{FrameEvents, Step, Visibility};
 
-    fn events(keybind_pressed: bool, focus_lost: bool) -> FrameEvents {
+    fn events(keybind_pressed: bool, focus_lost: bool, tray_clicked: bool) -> FrameEvents {
         FrameEvents {
             keybind_pressed,
             focus_lost,
+            tray_clicked,
             ..Default::default()
         }
     }
@@ -102,7 +107,7 @@ mod tests {
     fn a_keybind_press_while_hidden_summons_and_shows() {
         let mut visibility = hidden();
 
-        let steps = visibility.apply(events(true, false));
+        let steps = visibility.apply(events(true, false, false));
 
         assert_eq!(steps, [Step::None, Step::Summon]);
         assert!(!visibility.is_hidden());
@@ -112,7 +117,7 @@ mod tests {
     fn a_keybind_press_while_shown_becomes_escape() {
         let mut visibility = Visibility::new();
 
-        let steps = visibility.apply(events(true, false));
+        let steps = visibility.apply(events(true, false, false));
 
         assert_eq!(steps, [Step::None, Step::KeybindAsEscape]);
         assert!(!visibility.is_hidden());
@@ -122,7 +127,7 @@ mod tests {
     fn a_focus_loss_while_shown_hides() {
         let mut visibility = Visibility::new();
 
-        let steps = visibility.apply(events(false, true));
+        let steps = visibility.apply(events(false, true, false));
 
         assert_eq!(steps, [Step::Hide, Step::None]);
         assert!(visibility.is_hidden());
@@ -132,7 +137,7 @@ mod tests {
     fn a_focus_loss_while_hidden_does_nothing() {
         let mut visibility = hidden();
 
-        let steps = visibility.apply(events(false, true));
+        let steps = visibility.apply(events(false, true, false));
 
         assert_eq!(steps, [Step::None, Step::None]);
         assert!(visibility.is_hidden());
@@ -142,7 +147,7 @@ mod tests {
     fn a_stale_focus_loss_is_discarded_on_a_summon_frame() {
         let mut visibility = hidden();
 
-        let steps = visibility.apply(events(true, true));
+        let steps = visibility.apply(events(true, true, false));
 
         assert_eq!(steps, [Step::None, Step::Summon]);
         assert!(!visibility.is_hidden());
@@ -152,9 +157,63 @@ mod tests {
     fn a_focus_loss_and_a_keybind_in_one_frame_yield_hide_then_escape() {
         let mut visibility = Visibility::new();
 
-        let steps = visibility.apply(events(true, true));
+        let steps = visibility.apply(events(true, true, false));
 
         assert_eq!(steps, [Step::Hide, Step::KeybindAsEscape]);
+        assert!(visibility.is_hidden());
+    }
+
+    #[test]
+    fn a_tray_click_while_hidden_summons_and_shows() {
+        let mut visibility = hidden();
+
+        let steps = visibility.apply(events(false, false, true));
+
+        assert_eq!(steps, [Step::None, Step::Summon]);
+        assert!(!visibility.is_hidden());
+    }
+
+    #[test]
+    fn a_tray_click_while_shown_re_summons_and_never_hides() {
+        let mut visibility = Visibility::new();
+
+        let steps = visibility.apply(events(false, false, true));
+
+        assert_eq!(steps, [Step::None, Step::Summon]);
+        assert!(!visibility.is_hidden());
+    }
+
+    #[test]
+    fn a_tray_click_and_a_keybind_in_one_frame_summon_rather_than_escape() {
+        let mut visibility = Visibility::new();
+
+        let steps = visibility.apply(events(true, false, true));
+
+        assert_eq!(steps, [Step::None, Step::Summon]);
+        assert!(!visibility.is_hidden());
+    }
+
+    #[test]
+    fn a_stale_focus_loss_is_discarded_on_a_click_frame() {
+        let mut visibility = Visibility::new();
+
+        let steps = visibility.apply(events(false, true, true));
+
+        assert_eq!(steps, [Step::None, Step::Summon]);
+        assert!(!visibility.is_hidden());
+    }
+
+    #[test]
+    fn a_genuine_focus_loss_in_a_later_frame_still_hides() {
+        let mut visibility = Visibility::new();
+        assert_eq!(
+            visibility.apply(events(false, false, true)),
+            [Step::None, Step::Summon]
+        );
+
+        let steps = visibility.apply(events(false, true, false));
+
+        assert_eq!(steps, [Step::Hide, Step::None]);
         assert!(visibility.is_hidden());
     }
 
