@@ -19,6 +19,9 @@ use rappel_windows_shell::{WakeSignal, WindowsShell};
 #[cfg(target_os = "windows")]
 use std::sync::Arc;
 
+#[cfg(target_os = "windows")]
+mod tray;
+
 /// The OS window-deactivation edge, read from this frame's events rather than
 /// from a focused level flag.
 #[cfg(any(target_os = "windows", test))]
@@ -32,6 +35,11 @@ struct App {
     shell: UiShell,
     #[cfg(target_os = "windows")]
     windows: WindowsShell,
+    // Never read: the icon is presence-only, and dropping the adapter
+    // removes it on exit.
+    #[cfg(target_os = "windows")]
+    #[allow(dead_code)]
+    tray: Option<tray::TrayAdapter>,
 }
 
 impl App {
@@ -224,8 +232,19 @@ fn main() -> eframe::Result {
                 let registration = windows.start_keybind(&keeper.values().keybind);
                 let mut shell = UiShell::new(keeper);
                 shell.report_keybind_registration(registration);
+                let tray = match tray::TrayAdapter::start() {
+                    Ok(adapter) => Some(adapter),
+                    Err(error) => {
+                        tracing::error!("tray icon did not start: {error}");
+                        None
+                    }
+                };
 
-                Ok(Box::new(App { shell, windows }))
+                Ok(Box::new(App {
+                    shell,
+                    windows,
+                    tray,
+                }))
             }
             #[cfg(not(target_os = "windows"))]
             {
