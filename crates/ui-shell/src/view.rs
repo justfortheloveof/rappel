@@ -19,6 +19,12 @@ const EMPTY_LEFT: &str = "No matches";
 const EMPTY_RIGHT: &str = "No entry selected";
 /// Shared fixed band between a pane's content and the window/divider edges.
 pub(crate) const PANE_INSET: f32 = 8.0;
+/// The vertical gap between adjacent Entries in the history list.
+const ROW_GAP: f32 = 8.0;
+/// The vertical padding each Entry keeps between its content and its row edge.
+const ROW_PADDING: f32 = 4.0;
+/// The metadata line's face, quieter than the 13 px content it accompanies.
+const METADATA_FONT_SIZE: f32 = 11.0;
 
 /// A widget-only intent; core policy is applied by the shell.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -184,7 +190,9 @@ pub(crate) fn left_pane(
     });
     let drawn = frame.show(ui, |ui| {
         ui.add_space(PANE_INSET);
-        let row_height = ui.spacing().interact_size.y;
+        // One read per frame: the metadata setting is global, so every row
+        // has the same content height.
+        let row_height = row_content_height(ui, metadata);
         let scroll = egui::ScrollArea::vertical()
             .id_salt("left_pane")
             .auto_shrink([false, false])
@@ -194,6 +202,10 @@ pub(crate) fn left_pane(
                     ui.label(EMPTY_LEFT);
                     return None;
                 }
+                // Local to the list: the gap between Entries. It must not be
+                // set on the outer frame, where it would also widen the space
+                // above the scroll area and move the list's frame.
+                ui.spacing_mut().item_spacing.y = ROW_GAP;
                 let mut drawn_row_height = None;
                 for (rank, result) in picker.results().enumerate() {
                     let highlighted = picker.highlight() == Some(rank);
@@ -202,7 +214,7 @@ pub(crate) fn left_pane(
                     let row_origin = ui.cursor().min;
                     let row_width = ui.available_width();
                     let allocated_height = egui::Frame::new()
-                        .inner_margin(egui::Margin::symmetric(PANE_INSET as i8, 0))
+                        .inner_margin(egui::Margin::symmetric(PANE_INSET as i8, ROW_PADDING as i8))
                         .show(ui, |ui| {
                             ui.allocate_ui_with_layout(
                                 Vec2::new(ui.available_width(), row_height),
@@ -267,13 +279,34 @@ pub(crate) fn left_pane(
         scroll.inner.map(|drawn_row_height| RowMeasure {
             viewport: scroll.inner_rect.height(),
             row_height: drawn_row_height,
-            spacing: ui.spacing().item_spacing.y,
+            // The constant, not a spacing read: this scope still carries the
+            // inherited 3 px default, the 8 px set in the scroll closure does
+            // not propagate up.
+            spacing: ROW_GAP,
         })
     });
     if pressed_inside(ui.ctx(), drawn.response.rect) {
         events.push(PaneEvent::PanePressed);
     }
     (events, drawn.inner)
+}
+
+/// The height one line of the installed proportional face at this size takes.
+fn line_height(ui: &egui::Ui, size: f32) -> f32 {
+    ui.painter()
+        .fonts_mut(|fonts| fonts.row_height(&FontId::new(size, FontFamily::Proportional)))
+}
+
+/// The height of the content one Entry's row holds, from the installed font's
+/// line metrics: the content line always, the metadata line when shown. The
+/// row frame then adds the padding around it.
+fn row_content_height(ui: &egui::Ui, metadata: LeftPaneMetadata) -> f32 {
+    let content = line_height(ui, TextStyle::Body.resolve(ui.style()).size);
+    if matches!(metadata, LeftPaneMetadata::None) {
+        content
+    } else {
+        content + line_height(ui, METADATA_FONT_SIZE)
+    }
 }
 
 /// Builds the two display lines separately so the second can be omitted when
@@ -390,7 +423,7 @@ fn rich_text(ui: &egui::Ui, result: &PickerResult<'_>, hints: WhiteSpaceHints) -
 /// style in one place leaves every content section at Body 13 px.
 fn entry_metadata(text: String, ui: &egui::Ui) -> RichText {
     RichText::new(text)
-        .size(11.0)
+        .size(METADATA_FONT_SIZE)
         .color(ui.visuals().weak_text_color())
 }
 

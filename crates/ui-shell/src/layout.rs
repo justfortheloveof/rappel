@@ -246,9 +246,9 @@ mod tests {
     }
 
     #[test]
-    fn rows_per_page_steps_23_rows_without_metadata_or_14_with_it() {
-        assert_eq!(rows_per_page(rows(529.0, 20.0, 3.0)), 23);
-        assert_eq!(rows_per_page(rows(529.0, 35.0, 3.0)), 14);
+    fn rows_per_page_steps_16_rows_without_metadata_or_11_with_it() {
+        assert_eq!(rows_per_page(rows(529.0, 25.2, 8.0)), 16);
+        assert_eq!(rows_per_page(rows(529.0, 39.7, 8.0)), 11);
     }
 
     #[test]

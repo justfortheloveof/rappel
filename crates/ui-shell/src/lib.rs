@@ -713,7 +713,10 @@ mod tests {
 
     use super::settings_form::NumberField;
     use super::settings_view::SettingsEvent;
-    use super::{FrameEvents, PaneEvent, PaneGesture, RecencyTime, RowMeasure, Settings, UiShell};
+    use super::{
+        FrameEvents, PaneEvent, PaneGesture, RecencyTime, RowMeasure, Settings, UiShell,
+        install_fonts,
+    };
 
     const PANES_LEFT: f32 = 8.0;
     const PANES_WIDTH: f32 = 784.0;
@@ -868,6 +871,34 @@ mod tests {
             spacing: 3.0,
         });
         assert_eq!(shell.page_size(), 14);
+    }
+
+    /// The line heights the bundled font reports for the 13 px content face
+    /// and the 11 px metadata face. Guards the history list's row-height
+    /// derivation against bundled-font drift.
+    #[test]
+    fn the_bundled_font_reports_its_line_heights() {
+        let ctx = eframe::egui::Context::default();
+        install_fonts(&ctx);
+        let mut measured = None;
+        let output = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+            measured = Some(ui.painter().fonts_mut(|fonts| {
+                (
+                    fonts.row_height(&eframe::egui::FontId::new(
+                        13.0,
+                        eframe::egui::FontFamily::Proportional,
+                    )),
+                    fonts.row_height(&eframe::egui::FontId::new(
+                        11.0,
+                        eframe::egui::FontFamily::Proportional,
+                    )),
+                )
+            }));
+        });
+        output.drop_without_applying_deltas();
+        let (content, metadata) = measured.expect("the pass measures the fonts");
+        assert!((content - 17.2).abs() < 0.1);
+        assert!((metadata - 14.5).abs() < 0.1);
     }
 
     #[test]
