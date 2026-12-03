@@ -24,14 +24,12 @@ fn a_cursor_monitor_is_a_work_area_with_a_scale_factor() {
 
 #[test]
 fn a_window_is_centered_in_the_work_area() {
-    // Center (960, 516) minus half of 800 x 600.
     let point = placement(WORK_AREA, WINDOW);
     assert_eq!(point, Point { x: 560.0, y: 216.0 });
 }
 
 #[test]
 fn a_window_larger_than_the_work_area_is_centered_anyway_with_a_negative_top_left() {
-    // No clamping: center (960, 516) minus half of 2400 x 1200.
     let point = placement(
         WORK_AREA,
         Size {
@@ -50,7 +48,6 @@ fn a_window_larger_than_the_work_area_is_centered_anyway_with_a_negative_top_lef
 
 #[test]
 fn a_non_integer_work_area_center_stays_fractional() {
-    // An odd extent makes the center fractional: (500.5, 375.5) minus half of 800 x 600.
     let work_area = WorkArea {
         left: 0.0,
         top: 0.0,
@@ -63,7 +60,6 @@ fn a_non_integer_work_area_center_stays_fractional() {
 
 #[test]
 fn a_zero_size_lands_on_the_work_area_center() {
-    // Center (960, 516) minus half of 0 x 0.
     let point = placement(
         WORK_AREA,
         Size {
