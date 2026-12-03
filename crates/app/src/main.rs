@@ -92,6 +92,7 @@ impl eframe::App for App {
                         .tray
                         .as_ref()
                         .is_some_and(tray::TrayAdapter::try_take_quit),
+                    cursor_monitor: self.windows.cursor_monitor(),
                 },
             );
             if self.shell.is_hidden() {

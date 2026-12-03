@@ -17,9 +17,9 @@ use std::time::Instant;
 use eframe::egui;
 use egui_extras::{Size, StripBuilder};
 use rappel_core::{
-    AppAction, Capture, EntryId, Focus, KeyContext, Keybind, KeybindChange, KeybindRegistration,
-    Keyboard, Picker, RecencyTime, SettingChange, Settings, SettingsEffects, SettingsKeeper,
-    WindowSize,
+    AppAction, Capture, CursorMonitor, EntryId, Focus, KeyContext, Keybind, KeybindChange,
+    KeybindRegistration, Keyboard, Picker, RecencyTime, SettingChange, Settings, SettingsEffects,
+    SettingsKeeper, WindowSize, placement,
 };
 
 use crate::layout::{PaneSplit, RowMeasure};
@@ -90,7 +90,7 @@ pub fn install_fonts(ctx: &egui::Context) {
 
 /// The input a frame carries, judged against the visibility the frame started
 /// with.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FrameEvents {
     /// The plain text of the captures queued since the last frame.
     pub captures: Vec<String>,
@@ -102,6 +102,8 @@ pub struct FrameEvents {
     pub tray_clicked: bool,
     /// The tray menu's Quit item was chosen.
     pub quit_requested: bool,
+    /// The monitor under the cursor, read on Windows each frame.
+    pub cursor_monitor: Option<CursorMonitor>,
 }
 
 /// Which whole-window view is currently on screen.
@@ -152,6 +154,27 @@ pub struct UiShell {
     capturing_keybind: bool,
     pending_keybind_change: Option<KeybindChange>,
     visibility: Visibility,
+}
+
+/// Centers the outer frame in the cursor monitor's work area before the
+/// window is shown. A minimized window reports no outer rect, so there is
+/// nothing to place and the summon shows it where it last sat.
+fn place_on_cursor_monitor(ctx: &egui::Context, cursor_monitor: CursorMonitor) {
+    let Some(outer_rect) = ctx.input(|input| input.viewport().outer_rect) else {
+        return;
+    };
+    let size = rappel_core::Size {
+        width: outer_rect.width() as f64 * cursor_monitor.scale_factor,
+        height: outer_rect.height() as f64 * cursor_monitor.scale_factor,
+    };
+    let top_left = placement(cursor_monitor.work_area, size);
+    // The backend multiplies by this same factor, so the division cancels
+    // and the OS receives the absolute physical-pixel target.
+    let pixels_per_point = ctx.pixels_per_point() as f64;
+    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+        (top_left.x / pixels_per_point) as f32,
+        (top_left.y / pixels_per_point) as f32,
+    )));
 }
 
 impl UiShell {
@@ -207,10 +230,14 @@ impl UiShell {
 
     /// The registered keybind summons the window, leaves settings and enforces
     /// limits for this opening, then restores focus to the filter.
-    fn summon(&mut self, ctx: &egui::Context) {
+    fn summon(&mut self, ctx: &egui::Context, cursor_monitor: Option<CursorMonitor>) {
         self.close_settings();
         self.keyboard.focus_filter();
         self.picker.open_window(self.now());
+
+        if let Some(cursor_monitor) = cursor_monitor {
+            place_on_cursor_monitor(ctx, cursor_monitor);
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
@@ -252,10 +279,15 @@ impl UiShell {
     }
 
     /// Carries out one visibility step.
-    fn carry_out_step(&mut self, ctx: &egui::Context, step: Step) {
+    fn carry_out_step(
+        &mut self,
+        ctx: &egui::Context,
+        step: Step,
+        cursor_monitor: Option<CursorMonitor>,
+    ) {
         match step {
             Step::None => {}
-            Step::Summon => self.summon(ctx),
+            Step::Summon => self.summon(ctx, cursor_monitor),
             Step::Hide => {
                 // The state already moved to hidden when the steps were judged.
                 self.hide_viewport(ctx);
@@ -551,6 +583,9 @@ impl UiShell {
     /// events are judged against the visibility the frame started with, and
     /// keys in the frame that ends hidden still route as before.
     pub fn logic(&mut self, ctx: &egui::Context, mut events: FrameEvents) {
+        // `apply` consumes the events; the monitor is Copy and a summon step
+        // still needs it.
+        let cursor_monitor = events.cursor_monitor;
         if events.quit_requested {
             self.quit(ctx);
         }
@@ -560,7 +595,7 @@ impl UiShell {
             self.picker.capture(Capture::new(text, self.now()));
         }
         for step in self.visibility.apply(events) {
-            self.carry_out_step(ctx, step);
+            self.carry_out_step(ctx, step, cursor_monitor);
         }
         self.sync_query();
         if self.settings_open() {
@@ -720,11 +755,13 @@ fn panel_frame(ui: &egui::Ui) -> egui::Frame {
 mod tests {
     use std::time::Duration;
 
+    use eframe::egui::{Rect, ViewportCommand, pos2};
+
     use rappel_core::Capture;
 
     use rappel_core::{
-        AppAction, FilterMode, Focus, Keybind, KeybindChange, KeybindKey, KeybindModifiers,
-        KeybindRegistration, SettingsKeeper,
+        AppAction, CursorMonitor, FilterMode, Focus, Keybind, KeybindChange, KeybindKey,
+        KeybindModifiers, KeybindRegistration, SettingsKeeper, WorkArea,
     };
 
     use super::settings_form::NumberField;
@@ -736,6 +773,12 @@ mod tests {
 
     const PANES_LEFT: f32 = 8.0;
     const PANES_WIDTH: f32 = 784.0;
+    const PRIMARY_WORK_AREA: WorkArea = WorkArea {
+        left: 0.0,
+        top: 0.0,
+        right: 1920.0,
+        bottom: 1032.0,
+    };
 
     fn ctrl_k() -> Keybind {
         Keybind::new(
@@ -865,6 +908,154 @@ mod tests {
         assert!(!shell.is_hidden());
         assert_eq!(shell.picker.highlight(), Some(0));
         assert_eq!(shell.picker.highlighted().unwrap().text(), "new");
+    }
+
+    /// A shell taken to hidden through a Close on a separate context, so the
+    /// commands queued by the summon under test stand alone.
+    fn hidden_shell() -> UiShell {
+        let mut shell = default_shell();
+        shell.apply_action(&eframe::egui::Context::default(), AppAction::Close);
+        assert!(shell.is_hidden());
+        shell
+    }
+
+    fn viewport_commands(ctx: &eframe::egui::Context) -> Vec<ViewportCommand> {
+        ctx.viewport(|viewport| viewport.commands.clone())
+    }
+
+    /// Seeds the headless context's viewport info for the frame under test.
+    fn seed_viewport(ctx: &eframe::egui::Context, outer_rect: Option<Rect>, pixels_per_point: f32) {
+        ctx.input_mut(|input| {
+            let info = input
+                .raw
+                .viewports
+                .get_mut(&eframe::egui::ViewportId::ROOT)
+                .expect("the headless root viewport");
+            info.outer_rect = outer_rect;
+            info.native_pixels_per_point = Some(pixels_per_point);
+            input.pixels_per_point = pixels_per_point;
+        });
+    }
+
+    fn cursor_monitor(work_area: WorkArea, scale_factor: f64) -> CursorMonitor {
+        CursorMonitor {
+            work_area,
+            scale_factor,
+        }
+    }
+
+    fn window_rect() -> Rect {
+        Rect::from_min_size(pos2(0.0, 0.0), eframe::egui::vec2(800.0, 600.0))
+    }
+
+    fn summon_events(cursor_monitor: Option<CursorMonitor>) -> FrameEvents {
+        FrameEvents {
+            keybind_pressed: true,
+            cursor_monitor,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_keybind_summon_moves_the_hidden_window_before_showing_and_focusing_it() {
+        let mut shell = hidden_shell();
+        let ctx = eframe::egui::Context::default();
+        seed_viewport(&ctx, Some(window_rect()), 1.0);
+
+        shell.logic(
+            &ctx,
+            summon_events(Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0))),
+        );
+
+        assert_eq!(
+            viewport_commands(&ctx),
+            vec![
+                ViewportCommand::OuterPosition(pos2(560.0, 216.0)),
+                ViewportCommand::Visible(true),
+                ViewportCommand::Focus,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_summon_without_a_cursor_monitor_only_shows_and_focuses() {
+        let mut shell = hidden_shell();
+        let ctx = eframe::egui::Context::default();
+        seed_viewport(&ctx, Some(window_rect()), 1.0);
+
+        shell.logic(&ctx, summon_events(None));
+
+        assert_eq!(
+            viewport_commands(&ctx),
+            vec![ViewportCommand::Visible(true), ViewportCommand::Focus]
+        );
+    }
+
+    #[test]
+    fn a_summon_without_an_outer_rect_only_shows_and_focuses() {
+        let mut shell = hidden_shell();
+        let ctx = eframe::egui::Context::default();
+        seed_viewport(&ctx, None, 1.0);
+
+        shell.logic(
+            &ctx,
+            summon_events(Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0))),
+        );
+
+        assert_eq!(
+            viewport_commands(&ctx),
+            vec![ViewportCommand::Visible(true), ViewportCommand::Focus]
+        );
+    }
+
+    #[test]
+    fn a_summon_divides_the_physical_placement_by_the_window_scale() {
+        let mut shell = hidden_shell();
+        let ctx = eframe::egui::Context::default();
+        seed_viewport(&ctx, Some(window_rect()), 1.5);
+
+        shell.logic(
+            &ctx,
+            summon_events(Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0))),
+        );
+
+        assert_eq!(
+            viewport_commands(&ctx),
+            vec![
+                ViewportCommand::OuterPosition(pos2((560.0 / 1.5) as f32, 144.0)),
+                ViewportCommand::Visible(true),
+                ViewportCommand::Focus,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_summon_sizes_the_window_in_the_target_monitors_physical_pixels() {
+        let mut shell = hidden_shell();
+        let ctx = eframe::egui::Context::default();
+        seed_viewport(&ctx, Some(window_rect()), 1.0);
+
+        shell.logic(
+            &ctx,
+            summon_events(Some(cursor_monitor(
+                WorkArea {
+                    left: 1920.0,
+                    top: 0.0,
+                    right: 3840.0,
+                    bottom: 1008.0,
+                },
+                1.5,
+            ))),
+        );
+
+        assert_eq!(
+            viewport_commands(&ctx),
+            vec![
+                ViewportCommand::OuterPosition(pos2(2280.0, 54.0)),
+                ViewportCommand::Visible(true),
+                ViewportCommand::Focus,
+            ]
+        );
     }
 
     fn default_shell() -> UiShell {
