@@ -153,6 +153,9 @@ pub struct UiShell {
     settings_form: SettingsForm,
     capturing_keybind: bool,
     pending_keybind_change: Option<KeybindChange>,
+    /// The first frame still needs the one-shot summon that places the
+    /// window before its first painted frame.
+    first_frame: bool,
     visibility: Visibility,
 }
 
@@ -201,6 +204,7 @@ impl UiShell {
             settings_form,
             capturing_keybind: false,
             pending_keybind_change: None,
+            first_frame: true,
             visibility: Visibility::new(),
         }
     }
@@ -579,9 +583,12 @@ impl UiShell {
     /// before eframe acts on the command. The frame's captures are applied
     /// next, then its window events, then key routing. Captures always land
     /// before the window events: a capture in a summon frame arrives before the
-    /// window opens, so the summon highlights the newest entry. The window
-    /// events are judged against the visibility the frame started with, and
-    /// keys in the frame that ends hidden still route as before.
+    /// window opens, so the summon highlights the newest entry. On the first
+    /// frame only, a one-shot summon runs after the captures and before the
+    /// window events; it leaves visibility untouched, so a keybind in that
+    /// frame still reads against the starting shown state. The window events
+    /// are judged against the visibility the frame started with, and keys in
+    /// the frame that ends hidden still route as before.
     pub fn logic(&mut self, ctx: &egui::Context, mut events: FrameEvents) {
         // `apply` consumes the events; the monitor is Copy and a summon step
         // still needs it.
@@ -593,6 +600,10 @@ impl UiShell {
         // monotonic in the order the clipboard queued them.
         for text in std::mem::take(&mut events.captures) {
             self.picker.capture(Capture::new(text, self.now()));
+        }
+        if self.first_frame {
+            self.first_frame = false;
+            self.summon(ctx, cursor_monitor);
         }
         for step in self.visibility.apply(events) {
             self.carry_out_step(ctx, step, cursor_monitor);
@@ -806,7 +817,7 @@ mod tests {
 
     #[test]
     fn selection_is_inert_without_a_highlight() {
-        let mut shell = default_shell();
+        let mut shell = settled_shell();
         assert!(!shell.commit_highlighted());
         assert!(shell.take_pending_write().is_none());
         assert!(shell.picker.highlighted().is_none());
@@ -841,7 +852,7 @@ mod tests {
 
     #[test]
     fn a_close_action_hides_at_once_and_a_second_close_sends_nothing() {
-        let mut shell = default_shell();
+        let mut shell = settled_shell();
         let ctx = eframe::egui::Context::default();
         assert!(!shell.is_hidden());
 
@@ -913,7 +924,7 @@ mod tests {
     /// A shell taken to hidden through a Close on a separate context, so the
     /// commands queued by the summon under test stand alone.
     fn hidden_shell() -> UiShell {
-        let mut shell = default_shell();
+        let mut shell = settled_shell();
         shell.apply_action(&eframe::egui::Context::default(), AppAction::Close);
         assert!(shell.is_hidden());
         shell
@@ -1058,20 +1069,150 @@ mod tests {
         );
     }
 
-    fn default_shell() -> UiShell {
+    /// A fresh shell whose first frame has not run yet, so the one-shot
+    /// summon still fires on its next `logic` pass.
+    fn unlaunched_shell() -> UiShell {
         UiShell::new(SettingsKeeper::load(None))
     }
 
     #[test]
+    fn the_first_frame_places_the_window_before_showing_and_focusing_it() {
+        let mut shell = unlaunched_shell();
+        let ctx = eframe::egui::Context::default();
+        seed_viewport(&ctx, Some(window_rect()), 1.0);
+
+        shell.logic(
+            &ctx,
+            FrameEvents {
+                cursor_monitor: Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0)),
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(
+            viewport_commands(&ctx),
+            vec![
+                ViewportCommand::OuterPosition(pos2(560.0, 216.0)),
+                ViewportCommand::Visible(true),
+                ViewportCommand::Focus,
+            ]
+        );
+        assert!(!shell.is_hidden());
+    }
+
+    #[test]
+    fn the_first_frame_without_a_cursor_monitor_only_shows_and_focuses() {
+        let mut shell = unlaunched_shell();
+        let ctx = eframe::egui::Context::default();
+        seed_viewport(&ctx, Some(window_rect()), 1.0);
+
+        shell.logic(&ctx, FrameEvents::default());
+
+        assert_eq!(
+            viewport_commands(&ctx),
+            vec![ViewportCommand::Visible(true), ViewportCommand::Focus]
+        );
+        assert!(!shell.is_hidden());
+    }
+
+    #[test]
+    fn the_first_frame_with_no_outer_rect_only_shows_and_focuses() {
+        let mut shell = unlaunched_shell();
+        let ctx = eframe::egui::Context::default();
+        seed_viewport(&ctx, None, 1.0);
+
+        shell.logic(
+            &ctx,
+            FrameEvents {
+                cursor_monitor: Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0)),
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(
+            viewport_commands(&ctx),
+            vec![ViewportCommand::Visible(true), ViewportCommand::Focus]
+        );
+        assert!(!shell.is_hidden());
+    }
+
+    #[test]
+    fn only_the_first_frame_carries_the_position_command() {
+        let mut shell = unlaunched_shell();
+        let ctx = eframe::egui::Context::default();
+        seed_viewport(&ctx, Some(window_rect()), 1.0);
+        let events = || FrameEvents {
+            cursor_monitor: Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0)),
+            ..Default::default()
+        };
+
+        shell.logic(&ctx, events());
+        assert!(
+            viewport_commands(&ctx)
+                .iter()
+                .any(|command| matches!(command, ViewportCommand::OuterPosition(_)))
+        );
+
+        // A fresh context keeps the second frame's commands separate from the
+        // first frame's, so only the frame under test is inspected.
+        let second = eframe::egui::Context::default();
+        seed_viewport(&second, Some(window_rect()), 1.0);
+        shell.logic(&second, events());
+
+        assert!(
+            viewport_commands(&second)
+                .iter()
+                .all(|command| !matches!(command, ViewportCommand::OuterPosition(_)))
+        );
+    }
+
+    #[test]
+    fn a_keybind_in_the_first_frame_reads_as_escape_while_shown() {
+        let mut shell = unlaunched_shell();
+        let ctx = eframe::egui::Context::default();
+        seed_viewport(&ctx, Some(window_rect()), 1.0);
+
+        shell.logic(
+            &ctx,
+            FrameEvents {
+                keybind_pressed: true,
+                cursor_monitor: Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0)),
+                ..Default::default()
+            },
+        );
+
+        // The one-shot places the window first; the keybind is then judged
+        // against the unchanged shown state and hides, as it does today.
+        assert!(shell.is_hidden());
+        assert_eq!(
+            viewport_commands(&ctx),
+            vec![
+                ViewportCommand::OuterPosition(pos2(560.0, 216.0)),
+                ViewportCommand::Visible(true),
+                ViewportCommand::Focus,
+                ViewportCommand::Visible(false),
+            ]
+        );
+    }
+
+    /// A shell past its first frame, so the one-shot summon cannot perturb
+    /// the viewport commands a test is asserting.
+    fn settled_shell() -> UiShell {
+        let mut shell = UiShell::new(SettingsKeeper::load(None));
+        shell.first_frame = false;
+        shell
+    }
+
+    #[test]
     fn page_size_is_one_row_until_a_frame_measures_a_row() {
-        let shell = default_shell();
+        let shell = settled_shell();
         assert!(shell.row_measure.is_none());
         assert_eq!(shell.page_size(), 1);
     }
 
     #[test]
     fn page_size_pages_by_the_rows_the_last_frame_measured() {
-        let mut shell = default_shell();
+        let mut shell = settled_shell();
         shell.row_measure = Some(RowMeasure {
             viewport: 529.0,
             row_height: 35.0,
@@ -1110,7 +1251,7 @@ mod tests {
 
     #[test]
     fn a_pane_drag_is_saved_only_on_release() {
-        let mut shell = default_shell();
+        let mut shell = settled_shell();
         let ctx = eframe::egui::Context::default();
         shell.handle_gesture(&ctx, PaneGesture::GripDragStart, PANES_LEFT, PANES_WIDTH);
         shell.handle_gesture(&ctx, PaneGesture::GripDrag(400.0), PANES_LEFT, PANES_WIDTH);
@@ -1121,7 +1262,7 @@ mod tests {
     }
 
     fn shell_with_two_entries() -> UiShell {
-        let mut shell = default_shell();
+        let mut shell = settled_shell();
         shell.picker.capture(Capture::new(
             "alpha",
             RecencyTime::new(Duration::from_secs(1)),
