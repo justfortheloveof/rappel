@@ -12,7 +12,7 @@ use rappel_core::{
 
 use crate::settings_form::{NumberField, SIZE_BUDGET_DECIMALS, SettingsForm};
 use crate::view::{accent_fill, metadata_label, pill_widget};
-use crate::{ACCENT, BOLD_FONT_NAME};
+use crate::{ACCENT, BOLD_FONT_NAME, scroll_content_margin};
 
 const CAPTURE_PLACEHOLDER: &str = "Press a key combination…";
 const NUMBER_FIELD_WIDTH: f32 = 92.0;
@@ -58,6 +58,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
     egui::ScrollArea::vertical()
         .id_salt("rappel_settings_form")
         .auto_shrink([false, false])
+        .content_margin(scroll_content_margin())
         .show(ui, |ui| {
             egui::Grid::new("rappel_settings_grid")
                 .num_columns(2)

@@ -13,6 +13,7 @@ use crate::layout::{PaneLayout, RowMeasure};
 use crate::{
     ACCENT, BOLD_FONT_NAME, DragState, FILTER_ROW_HEIGHT, GEAR_FONT_SIZE, GEAR_GLYPH, GEAR_SIZE,
     GEAR_X_OFFSET, MATCH_CHIP, MATCH_CHIP_EXPANSION, MATCH_HINT_CHIP, MATCH_HINT_INK, MATCH_INK,
+    scroll_content_margin,
 };
 
 const EMPTY_LEFT: &str = "No matches";
@@ -197,6 +198,7 @@ pub(crate) fn left_pane(
             .id_salt("left_pane")
             .auto_shrink([false, false])
             .max_height(ui.available_height() - PANE_INSET)
+            .content_margin(scroll_content_margin())
             .show(ui, |ui| {
                 if picker.results().next().is_none() {
                     ui.label(EMPTY_LEFT);
@@ -397,7 +399,8 @@ pub(crate) fn right_pane(
         let mut area = egui::ScrollArea::vertical()
             .id_salt("right_pane")
             .auto_shrink([false, false])
-            .max_height(ui.available_height() - PANE_INSET);
+            .max_height(ui.available_height() - PANE_INSET)
+            .content_margin(scroll_content_margin());
         if scroll_to_top {
             area = area.vertical_scroll_offset(0.0);
         }

@@ -229,6 +229,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             rappel_ui_shell::install_fonts(&cc.egui_ctx);
+            rappel_ui_shell::install_style(&cc.egui_ctx);
 
             #[cfg(target_os = "windows")]
             {

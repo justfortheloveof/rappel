@@ -88,6 +88,24 @@ pub fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+/// Half of the theme's neutral widget colour: the dormant thumb's opacity, so
+/// a 2 px thumb stays visible without a hover.
+const DORMANT_HANDLE_OPACITY: f32 = 0.5;
+
+/// Installs the application's egui style: the framework's floating scroll
+/// preset with exactly one field changed, the dormant thumb raised to 50% of
+/// the theme's neutral widget colour so an overflowing pane shows its 2 px
+/// thumb without a hover. Everything else stays the preset's: no track, the
+/// 10 px bar and its halo on hover, full opacity while dragged, and zero
+/// allocated width so the bar floats over the content.
+pub fn install_style(ctx: &egui::Context) {
+    // One pass over both theme styles: the scroll bar is theme-independent.
+    ctx.all_styles_mut(|style| {
+        style.spacing.scroll = egui::style::ScrollStyle::floating();
+        style.spacing.scroll.dormant_handle_opacity = DORMANT_HANDLE_OPACITY;
+    });
+}
+
 /// The input a frame carries, judged against the visibility the frame started
 /// with.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -752,6 +770,16 @@ impl UiShell {
         }
         self.scroll_left = false;
         self.scroll_right_top = false;
+    }
+}
+
+/// The right content margin every scroll area keeps: the scroll bar's band
+/// plus its gap, so the bar floats in reserved space and never touches the
+/// content.
+pub(crate) fn scroll_content_margin() -> egui::Margin {
+    egui::Margin {
+        right: layout::SCROLL_CONTENT_MARGIN as i8,
+        ..Default::default()
     }
 }
 
