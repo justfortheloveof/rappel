@@ -11,6 +11,7 @@ mod filter;
 mod history;
 mod keybind;
 mod picker;
+mod placement;
 mod settings;
 mod settings_keeper;
 mod settings_store;
@@ -22,6 +23,7 @@ pub use filter::MatchRange;
 pub use history::{Capture, Entry, EntryId, Promotion, RecencyTime};
 pub use keybind::{Keybind, KeybindKey, KeybindModifiers, KeybindParseError, KeybindRegistration};
 pub use picker::{Picker, PickerResult};
+pub use placement::{CursorMonitor, Point, Size, WorkArea, placement};
 pub use settings::{
     AGE_WINDOW_DAYS_RANGE, FilterMode, HIDDEN_PERCENT, LEFT_PANE_PERCENT_RANGE, LeftPaneMetadata,
     MAX_ENTRIES_RANGE, SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError, SizeBudget,
