@@ -2,6 +2,7 @@
 
 /// A **Work area**: the portion of a monitor not covered by the taskbar, in the
 /// virtual-screen coordinate space, in any unit.
+// `f64` is not `Eq`, so the derives stop at `PartialEq`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorkArea {
     pub left: f64,
