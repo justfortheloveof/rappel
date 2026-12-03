@@ -11,7 +11,7 @@ use rappel_core::{
 };
 
 use crate::settings_form::{NumberField, SIZE_BUDGET_DECIMALS, SettingsForm};
-use crate::view::{accent_fill, metadata_label, pill_widget};
+use crate::view::{PANE_INSET, accent_fill, metadata_label, pill_widget};
 use crate::{ACCENT, BOLD_FONT_NAME, FILTER_ROW_HEIGHT, scroll_content_margin};
 
 const CAPTURE_PLACEHOLDER: &str = "Press a key combination…";
@@ -58,6 +58,9 @@ pub(crate) struct SettingsView<'a> {
 pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEvent> {
     let mut events = Vec::new();
     header(ui, &mut events);
+    // The top inset the panes keep below the filter row, so both screens start
+    // their content the same distance from their band.
+    ui.add_space(PANE_INSET);
     egui::ScrollArea::vertical()
         .id_salt("rappel_settings_form")
         .auto_shrink([false, false])
@@ -190,8 +193,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
     events
 }
 
-/// The full-width band above the form: the screen title, the Done button, and
-/// the rule that separates the band from the form.
+/// The full-width band above the form: the screen title and the Done button.
 fn header(ui: &mut egui::Ui, events: &mut Vec<SettingsEvent>) {
     let rect = Rect::from_min_size(
         ui.cursor().min,
@@ -219,10 +221,6 @@ fn header(ui: &mut egui::Ui, events: &mut Vec<SettingsEvent>) {
         });
     });
     ui.advance_cursor_after_rect(rect);
-    ui.painter().line_segment(
-        [rect.left_bottom(), rect.right_bottom()],
-        ui.visuals().widgets.noninteractive.bg_stroke,
-    );
 }
 
 // egui debug-asserts on `add_space` inside a grid, so bands reserve space directly.
