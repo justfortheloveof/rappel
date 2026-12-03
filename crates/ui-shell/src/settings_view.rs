@@ -12,7 +12,7 @@ use rappel_core::{
 
 use crate::settings_form::{NumberField, SIZE_BUDGET_DECIMALS, SettingsForm};
 use crate::view::{accent_fill, metadata_label, pill_widget};
-use crate::{ACCENT, BOLD_FONT_NAME, scroll_content_margin};
+use crate::{ACCENT, BOLD_FONT_NAME, FILTER_ROW_HEIGHT, scroll_content_margin};
 
 const CAPTURE_PLACEHOLDER: &str = "Press a key combination…";
 const NUMBER_FIELD_WIDTH: f32 = 92.0;
@@ -26,7 +26,10 @@ const BUTTON_PADDING: f32 = 20.0;
 const BUTTON_OUTLINE_WIDTH: f32 = 1.0;
 const BUTTON_FOCUS_MARGIN: f32 = 2.0;
 const BUTTON_FOCUS_WIDTH: f32 = 2.0;
-const HEADER_HEIGHT: f32 = 56.0;
+// Must stay the Filter row's height: both screens share one panel margin and
+// draw their top band first, so the Done button centers on the gear only while
+// the two bands are equal tall.
+const HEADER_HEIGHT: f32 = FILTER_ROW_HEIGHT;
 const HEADER_FONT_SIZE: f32 = 20.0;
 
 /// An intent reported by a settings widget; never a state change itself.
@@ -197,11 +200,17 @@ fn header(ui: &mut egui::Ui, events: &mut Vec<SettingsEvent>) {
     ui.scope(|ui| {
         // The scope keeps the form's own layout free; the band owns its rect.
         ui.set_max_size(rect.size());
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Rappel Settings").font(FontId::new(
-                HEADER_FONT_SIZE,
-                FontFamily::Name(BOLD_FONT_NAME.into()),
-            )));
+        // Cross-centred: the band is the Filter row's height, so the title and
+        // the Done button must sit on its middle line.
+        ui.horizontal_centered(|ui| {
+            ui.label(
+                RichText::new("Rappel Settings")
+                    .font(FontId::new(
+                        HEADER_FONT_SIZE,
+                        FontFamily::Name(BOLD_FONT_NAME.into()),
+                    ))
+                    .color(ACCENT),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if primary_button(ui, Id::unique("rappel_settings_done"), "Done").clicked() {
                     events.push(SettingsEvent::Done);

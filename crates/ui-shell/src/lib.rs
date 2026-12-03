@@ -41,7 +41,7 @@ const MATCH_HINT_INK: egui::Color32 = egui::Color32::from_rgb(0x30, 0x8f, 0x48);
 const MATCH_HINT_CHIP: egui::Color32 = match_chip(20);
 // Layout-job chip padding, in points, on every side of the glyph bounds.
 const MATCH_CHIP_EXPANSION: f32 = 3.0;
-const FILTER_ROW_HEIGHT: f32 = 36.0;
+pub(crate) const FILTER_ROW_HEIGHT: f32 = 36.0;
 const GEAR_SIZE: f32 = 22.0;
 // U+EB51 (nf-cod-settings_gear) is supplied by the bundled Regular face.
 const GEAR_GLYPH: &str = "\u{EB51}";
@@ -794,7 +794,9 @@ fn panel_frame(ui: &egui::Ui) -> egui::Frame {
 mod tests {
     use std::time::Duration;
 
-    use eframe::egui::{Rect, ViewportCommand, pos2};
+    use eframe::egui::{
+        Color32, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, ViewportCommand, pos2,
+    };
 
     use rappel_core::Capture;
 
@@ -806,8 +808,8 @@ mod tests {
     use super::settings_form::NumberField;
     use super::settings_view::SettingsEvent;
     use super::{
-        FrameEvents, PaneEvent, PaneGesture, RecencyTime, RowMeasure, Settings, UiShell,
-        install_fonts,
+        ACCENT, FrameEvents, GEAR_GLYPH, PaneEvent, PaneGesture, RecencyTime, RowMeasure, Settings,
+        UiShell, install_fonts,
     };
 
     const PANES_LEFT: f32 = 8.0;
@@ -1675,5 +1677,159 @@ mod tests {
 
         assert_eq!(result_texts(&shell), ["gamma", "beta"]);
         assert_eq!(shell.picker.highlighted().unwrap().text(), "beta");
+    }
+
+    /// One painted text shape: its full text, painted centre and effective
+    /// glyph colour, for geometry and colour assertions.
+    #[derive(Clone)]
+    struct PaintedText {
+        text: String,
+        centre: Pos2,
+        colour: Color32,
+    }
+
+    /// Every text shape the frame painted. The root ui paints into the
+    /// background layer, so this sees all panel content.
+    fn painted_texts(ui: &mut eframe::egui::Ui) -> Vec<PaintedText> {
+        let mut texts = Vec::new();
+        ui.painter().for_each_shape(|clipped| {
+            if let eframe::egui::Shape::Text(shape) = &clipped.shape {
+                // A colour-less RichText paints in the style colour, which the
+                // shape carries as its fallback; an explicit colour wins.
+                let colour = shape
+                    .galley
+                    .job
+                    .sections
+                    .first()
+                    .map(|section| {
+                        if section.format.color == Color32::PLACEHOLDER {
+                            shape.fallback_color
+                        } else {
+                            section.format.color
+                        }
+                    })
+                    .unwrap_or(Color32::PLACEHOLDER);
+                // The galley rect is shape-local, so the pos translates it.
+                let centre = shape.galley.rect.center();
+                texts.push(PaintedText {
+                    text: shape.galley.job.text.clone(),
+                    centre: pos2(shape.pos.x + centre.x, shape.pos.y + centre.y),
+                    colour,
+                });
+            }
+        });
+        texts
+    }
+
+    /// A fresh context with the bundled faces, so the gear glyph resolves.
+    fn frame_context() -> eframe::egui::Context {
+        let ctx = eframe::egui::Context::default();
+        install_fonts(&ctx);
+        ctx
+    }
+
+    /// Renders one frame of the shell in an 800x600 window carrying the given
+    /// events, and reports the frame's painted text shapes.
+    fn render_frame(
+        shell: &mut UiShell,
+        ctx: &eframe::egui::Context,
+        events: Vec<Event>,
+    ) -> Vec<PaintedText> {
+        let raw = RawInput {
+            screen_rect: Some(window_rect()),
+            events,
+            ..Default::default()
+        };
+        let mut texts = Vec::new();
+        let output = ctx.run_ui(raw, |ui| {
+            shell.ui(ui);
+            texts.extend(painted_texts(ui));
+        });
+        output.drop_without_applying_deltas();
+        texts
+    }
+
+    fn find_text<'a>(texts: &'a [PaintedText], content: &str) -> &'a PaintedText {
+        texts
+            .iter()
+            .find(|text| text.text == content)
+            .unwrap_or_else(|| panic!("no painted text named {content:?}"))
+    }
+
+    /// The one painted text shape named `content`, read from a fresh frame.
+    fn painted_text(
+        shell: &mut UiShell,
+        ctx: &eframe::egui::Context,
+        content: &str,
+    ) -> PaintedText {
+        find_text(&render_frame(shell, ctx, Vec::new()), content).clone()
+    }
+
+    fn click_at(pos: Pos2) -> Vec<Event> {
+        vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]
+    }
+
+    #[test]
+    fn the_settings_title_is_painted_in_the_accent() {
+        let mut shell = settled_shell();
+        shell.open_settings();
+
+        assert_eq!(
+            painted_text(&mut shell, &frame_context(), "Rappel Settings").colour,
+            ACCENT,
+            "the title is not in the accent"
+        );
+    }
+
+    #[test]
+    fn the_done_label_shares_the_gears_vertical_centre() {
+        let mut shell = settled_shell();
+
+        let gear_centre_y = painted_text(&mut shell, &frame_context(), GEAR_GLYPH)
+            .centre
+            .y;
+
+        shell.open_settings();
+        let done_centre_y = painted_text(&mut shell, &frame_context(), "Done").centre.y;
+
+        assert!(
+            (gear_centre_y - done_centre_y).abs() <= 1.0,
+            "gear centre {gear_centre_y} is not on the Done centre {done_centre_y}"
+        );
+    }
+
+    #[test]
+    fn a_click_on_the_gear_opens_settings_and_on_done_closes_it() {
+        let mut shell = settled_shell();
+        // One context for the whole workflow: egui hit-tests a frame's clicks
+        // against the widgets the previous frame painted, so a fresh context
+        // per frame would have nothing to hit.
+        let ctx = frame_context();
+
+        let gear_centre = painted_text(&mut shell, &ctx, GEAR_GLYPH).centre;
+
+        render_frame(&mut shell, &ctx, click_at(gear_centre));
+        assert!(shell.settings_open());
+
+        // One settled frame of the settings screen, so the next frame's
+        // hit-test sees Done where the gear sat.
+        render_frame(&mut shell, &ctx, Vec::new());
+
+        render_frame(&mut shell, &ctx, click_at(gear_centre));
+        assert!(!shell.settings_open());
     }
 }
