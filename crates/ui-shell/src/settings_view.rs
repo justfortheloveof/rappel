@@ -2,17 +2,17 @@
 //! core values, validation and persistence belong to the shell.
 
 use eframe::egui::{
-    self, Align2, Color32, Event, FontId, Id, InputState, Key as EguiKey,
-    Modifiers as EguiModifiers, RichText, Sense, Stroke, StrokeKind, Vec2,
+    self, Align2, Color32, Event, FontFamily, FontId, Id, InputState, Key as EguiKey,
+    Modifiers as EguiModifiers, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
 };
 use rappel_core::{
     FilterMode, Keybind, KeybindKey, KeybindModifiers, KeybindRegistration, LeftPaneMetadata,
     Settings, WhiteSpaceHints,
 };
 
-use crate::ACCENT;
 use crate::settings_form::{NumberField, SIZE_BUDGET_DECIMALS, SettingsForm};
 use crate::view::{accent_fill, metadata_label, pill_widget};
+use crate::{ACCENT, BOLD_FONT_NAME};
 
 const CAPTURE_PLACEHOLDER: &str = "Press a key combination…";
 const NUMBER_FIELD_WIDTH: f32 = 92.0;
@@ -26,6 +26,8 @@ const BUTTON_PADDING: f32 = 20.0;
 const BUTTON_OUTLINE_WIDTH: f32 = 1.0;
 const BUTTON_FOCUS_MARGIN: f32 = 2.0;
 const BUTTON_FOCUS_WIDTH: f32 = 2.0;
+const HEADER_HEIGHT: f32 = 56.0;
+const HEADER_FONT_SIZE: f32 = 20.0;
 
 /// An intent reported by a settings widget; never a state change itself.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -52,6 +54,7 @@ pub(crate) struct SettingsView<'a> {
 
 pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEvent> {
     let mut events = Vec::new();
+    header(ui, &mut events);
     egui::ScrollArea::vertical()
         .id_salt("rappel_settings_form")
         .auto_shrink([false, false])
@@ -171,41 +174,45 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     ui.end_row();
 
                     spacer_row(ui, 10.0);
-                    right_column_row(ui, |ui| {
-                        let restore_label = "Restore defaults";
-                        let done_label = "Done";
-                        let buttons_fit = ui.available_width()
-                            >= button_width(restore_label)
-                                + ui.spacing().item_spacing.x
-                                + button_width(done_label);
-                        ui.horizontal_wrapped(|ui| {
-                            if outlined_button(
-                                ui,
-                                Id::unique("rappel_settings_defaults"),
-                                restore_label,
-                            )
-                            .clicked()
-                            {
-                                events.push(SettingsEvent::RestoreDefaults);
-                            }
-                            if buttons_fit {
-                                // A wrapping layout's `available_width` is the whole cell;
-                                // the pre-wrap rect is what shrinks along the current line.
-                                let gap = (ui.available_rect_before_wrap().width()
-                                    - button_width(done_label))
-                                .max(0.0);
-                                ui.add_space(gap);
-                            }
-                            if primary_button(ui, Id::unique("rappel_settings_done"), done_label)
-                                .clicked()
-                            {
-                                events.push(SettingsEvent::Done);
-                            }
-                        });
-                    });
+                    let restore_label = "Restore defaults";
+                    if outlined_button(ui, Id::unique("rappel_settings_defaults"), restore_label)
+                        .clicked()
+                    {
+                        events.push(SettingsEvent::RestoreDefaults);
+                    }
+                    ui.end_row();
                 });
         });
     events
+}
+
+/// The full-width band above the form: the screen title, the Done button, and
+/// the rule that separates the band from the form.
+fn header(ui: &mut egui::Ui, events: &mut Vec<SettingsEvent>) {
+    let rect = Rect::from_min_size(
+        ui.cursor().min,
+        Vec2::new(ui.available_width(), HEADER_HEIGHT),
+    );
+    ui.scope(|ui| {
+        // The scope keeps the form's own layout free; the band owns its rect.
+        ui.set_max_size(rect.size());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Rappel Settings").font(FontId::new(
+                HEADER_FONT_SIZE,
+                FontFamily::Name(BOLD_FONT_NAME.into()),
+            )));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if primary_button(ui, Id::unique("rappel_settings_done"), "Done").clicked() {
+                    events.push(SettingsEvent::Done);
+                }
+            });
+        });
+    });
+    ui.advance_cursor_after_rect(rect);
+    ui.painter().line_segment(
+        [rect.left_bottom(), rect.right_bottom()],
+        ui.visuals().widgets.noninteractive.bg_stroke,
+    );
 }
 
 // egui debug-asserts on `add_space` inside a grid, so bands reserve space directly.
@@ -217,12 +224,6 @@ fn spacer_row(ui: &mut egui::Ui, height: f32) {
 fn spaced_section_title(ui: &mut egui::Ui, title: &str) {
     spacer_row(ui, 10.0);
     ui.label(RichText::new(title).strong());
-}
-
-fn right_column_row(ui: &mut egui::Ui, control: impl FnOnce(&mut egui::Ui)) {
-    ui.allocate_space(Vec2::ZERO);
-    control(ui);
-    ui.end_row();
 }
 
 fn keybind_field(

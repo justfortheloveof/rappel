@@ -208,6 +208,8 @@ fn main() -> eframe::Result {
 
     let viewport = egui::ViewportBuilder::default()
         .with_title("Rappel")
+        // The window is frameless on every platform: no OS title bar, move or resize.
+        .with_decorations(false)
         // Applied at window creation only; a later change recreates the window.
         .with_taskbar(false)
         .with_inner_size([settings.window_width as f32, settings.window_height as f32])
