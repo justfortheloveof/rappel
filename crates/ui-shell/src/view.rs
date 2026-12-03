@@ -498,7 +498,7 @@ pub(crate) fn metadata_label(metadata: LeftPaneMetadata) -> &'static str {
         LeftPaneMetadata::None => "None",
         LeftPaneMetadata::Age => "Age",
         LeftPaneMetadata::CharCount => "Char Count",
-        LeftPaneMetadata::Both => "Both",
+        LeftPaneMetadata::Both => "All",
     }
 }
 
