@@ -13,6 +13,9 @@ mod echo;
 mod keybind;
 
 #[cfg(target_os = "windows")]
+mod monitor;
+
+#[cfg(target_os = "windows")]
 mod platform;
 
 #[cfg(target_os = "windows")]
@@ -58,6 +61,11 @@ impl WindowsShell {
 
 #[cfg(target_os = "windows")]
 impl WindowsShell {
+    /// The cursor's monitor, read as a stateless query on the calling thread.
+    pub fn cursor_monitor(&self) -> Option<rappel_core::CursorMonitor> {
+        monitor::cursor_monitor()
+    }
+
     /// Starts the monitor and clipboard owner threads.
     pub fn start(&mut self, wake: WakeSignal) -> Result<(), ClipboardError> {
         self.adapter = Some(platform::ClipboardAdapter::start(wake)?);

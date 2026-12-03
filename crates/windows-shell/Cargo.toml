@@ -11,3 +11,4 @@ rappel-core = { path = "../core" }
 arboard = { version = "3.7.0", default-features = false }
 clipboard-win = { version = "5.4.3", features = ["monitor"] }
 global-hotkey = "0.10.0"
+windows-sys = { version = "0.52", features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
