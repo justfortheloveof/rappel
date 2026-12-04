@@ -304,7 +304,7 @@ fn line_height(ui: &egui::Ui, size: f32) -> f32 {
 /// row frame then adds the padding around it.
 fn row_content_height(ui: &egui::Ui, metadata: LeftPaneMetadata) -> f32 {
     let content = line_height(ui, TextStyle::Body.resolve(ui.style()).size);
-    if matches!(metadata, LeftPaneMetadata::None) {
+    if metadata == LeftPaneMetadata::none() {
         content
     } else {
         content + line_height(ui, METADATA_FONT_SIZE)
@@ -350,14 +350,14 @@ fn metadata_details(
     now: RecencyTime,
 ) -> String {
     let mut details = Vec::new();
-    if matches!(metadata, LeftPaneMetadata::Age | LeftPaneMetadata::Both) {
+    if metadata.contains(LeftPaneMetadata::age()) {
         details.push(age_text(result.entry(), now));
     }
-    if matches!(
-        metadata,
-        LeftPaneMetadata::CharCount | LeftPaneMetadata::Both
-    ) {
+    if metadata.contains(LeftPaneMetadata::char_count()) {
         details.push(count_text(result));
+    }
+    if metadata.contains(LeftPaneMetadata::line_count()) {
+        details.push(line_count_text(result));
     }
     details.join(" · ")
 }
@@ -503,15 +503,6 @@ fn append_styled_text(
 
 fn elapsed(now: RecencyTime, entry: &Entry) -> std::time::Duration {
     now.get().saturating_sub(entry.recency().get())
-}
-
-pub(crate) fn metadata_label(metadata: LeftPaneMetadata) -> &'static str {
-    match metadata {
-        LeftPaneMetadata::None => "None",
-        LeftPaneMetadata::Age => "Age",
-        LeftPaneMetadata::CharCount => "Char Count",
-        LeftPaneMetadata::Both => "All",
-    }
 }
 
 /// One accent pill shape shared with the settings form's segmented selectors.
@@ -686,9 +677,9 @@ pub(crate) fn accent_fill() -> Color32 {
 mod tests {
     use std::time::Duration;
 
-    use rappel_core::{Capture, Picker, RecencyTime, Settings};
+    use rappel_core::{Capture, LeftPaneMetadata, Picker, RecencyTime, Settings};
 
-    use super::right_pane_metadata;
+    use super::{metadata_details, right_pane_metadata};
 
     fn at(seconds: u64) -> RecencyTime {
         RecencyTime::new(Duration::from_secs(seconds))
@@ -703,9 +694,74 @@ mod tests {
         right_pane_metadata(&result, now)
     }
 
+    fn left_metadata_of(metadata: LeftPaneMetadata, text: &str, now: RecencyTime) -> String {
+        let mut picker = Picker::new(&Settings::default());
+        picker.capture(Capture::new(text, at(1)));
+        let result = picker
+            .highlighted()
+            .expect("a captured entry is highlighted");
+        metadata_details(metadata, &result, now)
+    }
+
     #[test]
     fn right_pane_metadata_always_shows_age_chars_and_lines() {
         assert_eq!(metadata_of("ab", at(3)), "2s ago · 2 chars · 1 lines");
         assert_eq!(metadata_of("a\nb\n", at(3)), "2s ago · 4 chars · 3 lines");
+    }
+
+    #[test]
+    fn left_pane_metadata_is_empty_when_no_flag_is_set() {
+        assert_eq!(
+            left_metadata_of(LeftPaneMetadata::none(), "a\nb", at(3)),
+            ""
+        );
+    }
+
+    #[test]
+    fn left_pane_metadata_joins_selected_values_in_pill_order() {
+        let age = LeftPaneMetadata::age();
+        let char_count = LeftPaneMetadata::char_count();
+        let line_count = LeftPaneMetadata::line_count();
+        let text = "a\nb";
+        let cases = [
+            (LeftPaneMetadata::none(), LeftPaneMetadata::none(), ""),
+            (age, age, "2s ago"),
+            (char_count, char_count, "3 chars"),
+            (line_count, line_count, "2 lines"),
+            (
+                age.union(char_count),
+                char_count.union(age),
+                "2s ago · 3 chars",
+            ),
+            (
+                age.union(line_count),
+                line_count.union(age),
+                "2s ago · 2 lines",
+            ),
+            (
+                char_count.union(line_count),
+                line_count.union(char_count),
+                "3 chars · 2 lines",
+            ),
+            (
+                age.union(char_count).union(line_count),
+                line_count.union(char_count).union(age),
+                "2s ago · 3 chars · 2 lines",
+            ),
+        ];
+
+        for (forward, reverse, expected) in cases {
+            assert_eq!(
+                left_metadata_of(forward, text, at(3)),
+                expected,
+                "forward {expected}"
+            );
+            assert_eq!(
+                left_metadata_of(reverse, text, at(3)),
+                expected,
+                "reverse {expected}"
+            );
+        }
+        assert_eq!(left_metadata_of(line_count, "ab", at(3)), "1 lines");
     }
 }

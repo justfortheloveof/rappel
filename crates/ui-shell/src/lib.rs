@@ -802,7 +802,7 @@ mod tests {
 
     use rappel_core::{
         AppAction, CursorMonitor, FilterMode, Focus, Keybind, KeybindChange, KeybindKey,
-        KeybindModifiers, KeybindRegistration, SettingsKeeper, WorkArea,
+        KeybindModifiers, KeybindRegistration, LeftPaneMetadata, SettingsKeeper, WorkArea,
     };
 
     use super::settings_form::NumberField;
@@ -1530,6 +1530,7 @@ mod tests {
             left_pane_percent: 90,
             filter_mode: FilterMode::Substring,
             keybind: ctrl_k(),
+            left_pane_metadata: LeftPaneMetadata::age(),
             ..Settings::default()
         };
         let mut shell = UiShell::new(SettingsKeeper::new(settings, None));

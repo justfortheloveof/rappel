@@ -11,7 +11,7 @@ use rappel_core::{
 };
 
 use crate::settings_form::{NumberField, SIZE_BUDGET_DECIMALS, SettingsForm};
-use crate::view::{PANE_INSET, accent_fill, metadata_label, pill_widget};
+use crate::view::{PANE_INSET, accent_fill, pill_widget};
 use crate::{ACCENT, BOLD_FONT_NAME, FILTER_ROW_HEIGHT, scroll_content_margin};
 
 const CAPTURE_PLACEHOLDER: &str = "Press a key combination…";
@@ -85,24 +85,9 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     ui.end_row();
 
                     ui.label("Left-Pane Metadata");
-                    if let Some(metadata) = pill_selector(
+                    if let Some(metadata) = left_pane_metadata_selector(
                         ui,
                         Id::unique("rappel_settings_metadata"),
-                        &[
-                            (
-                                LeftPaneMetadata::None,
-                                metadata_label(LeftPaneMetadata::None),
-                            ),
-                            (LeftPaneMetadata::Age, metadata_label(LeftPaneMetadata::Age)),
-                            (
-                                LeftPaneMetadata::CharCount,
-                                metadata_label(LeftPaneMetadata::CharCount),
-                            ),
-                            (
-                                LeftPaneMetadata::Both,
-                                metadata_label(LeftPaneMetadata::Both),
-                            ),
-                        ],
                         view.settings.left_pane_metadata,
                     ) {
                         events.push(SettingsEvent::Metadata(metadata));
@@ -385,6 +370,75 @@ fn pill_selector<T: Copy + Eq>(
         }
     });
     picked
+}
+
+// Flags are listed in pill order; `None` and `All` sit at the ends of the row.
+const LEFT_PANE_METADATA_FLAGS: [(&str, LeftPaneMetadata); 3] = [
+    ("Age", LeftPaneMetadata::age()),
+    ("Char Count", LeftPaneMetadata::char_count()),
+    ("Line Count", LeftPaneMetadata::line_count()),
+];
+
+fn left_pane_metadata_selector(
+    ui: &mut egui::Ui,
+    id: Id,
+    selected: LeftPaneMetadata,
+) -> Option<LeftPaneMetadata> {
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        if choice_pill(
+            ui,
+            id.with("None"),
+            "None",
+            selected == LeftPaneMetadata::none(),
+        )
+        .clicked()
+        {
+            picked = Some(pick_left_pane_metadata(selected, LeftPaneMetadata::none()));
+        }
+        for (label, flag) in LEFT_PANE_METADATA_FLAGS {
+            // All owns the whole set, so the middle pills stay unlit until a
+            // flag is picked; only one end of the row can be selected at once.
+            let lit = selected != LeftPaneMetadata::all() && selected.contains(flag);
+            if choice_pill(ui, id.with(label), label, lit).clicked() {
+                picked = Some(pick_left_pane_metadata(selected, flag));
+            }
+        }
+        if choice_pill(
+            ui,
+            id.with("All"),
+            "All",
+            selected == LeftPaneMetadata::all(),
+        )
+        .clicked()
+        {
+            picked = Some(pick_left_pane_metadata(selected, LeftPaneMetadata::all()));
+        }
+    });
+    picked
+}
+
+/// `picked` is `none()`, `all()` or one of the three flags.
+fn pick_left_pane_metadata(
+    current: LeftPaneMetadata,
+    picked: LeftPaneMetadata,
+) -> LeftPaneMetadata {
+    if picked == LeftPaneMetadata::none() {
+        return LeftPaneMetadata::none();
+    }
+    if picked == LeftPaneMetadata::all() {
+        return LeftPaneMetadata::all();
+    }
+    // All is exclusive: a middle pick starts a fresh combination instead of
+    // switching one flag off inside the full set.
+    if current == LeftPaneMetadata::all() {
+        return picked;
+    }
+    if current.contains(picked) {
+        current.without(picked)
+    } else {
+        current.union(picked)
+    }
 }
 
 // Flags are listed in pill order; `None` and `All` sit at the ends of the row.
@@ -725,9 +779,12 @@ fn keybind_from(physical: EguiKey, modifiers: EguiModifiers, win: bool) -> Optio
 #[cfg(test)]
 mod tests {
     use eframe::egui::{Event, InputState, Key, Modifiers, pos2};
-    use rappel_core::{Keybind, KeybindKey, KeybindModifiers, WhiteSpaceHints};
+    use rappel_core::{Keybind, KeybindKey, KeybindModifiers, LeftPaneMetadata, WhiteSpaceHints};
 
-    use super::{CaptureOutcome, keybind_from, pick_white_space_hints, take_capture_key};
+    use super::{
+        CaptureOutcome, keybind_from, pick_left_pane_metadata, pick_white_space_hints,
+        take_capture_key,
+    };
 
     fn key_event(key: Key, modifiers: Modifiers) -> Event {
         Event::Key {
@@ -963,6 +1020,50 @@ mod tests {
                 WhiteSpaceHints::leading_white_space()
             ),
             WhiteSpaceHints::leading_white_space()
+        );
+    }
+
+    #[test]
+    fn left_pane_none_and_all_pills_clear_or_fill_every_flag() {
+        let combined = LeftPaneMetadata::age().union(LeftPaneMetadata::line_count());
+        assert_eq!(
+            pick_left_pane_metadata(combined, LeftPaneMetadata::none()),
+            LeftPaneMetadata::none()
+        );
+        assert_eq!(
+            pick_left_pane_metadata(combined, LeftPaneMetadata::all()),
+            LeftPaneMetadata::all()
+        );
+        assert_eq!(
+            pick_left_pane_metadata(LeftPaneMetadata::none(), LeftPaneMetadata::all()),
+            LeftPaneMetadata::all()
+        );
+    }
+
+    #[test]
+    fn left_pane_middle_pills_toggle_and_combine() {
+        let age = LeftPaneMetadata::age();
+        let char_count = LeftPaneMetadata::char_count();
+        assert_eq!(pick_left_pane_metadata(LeftPaneMetadata::none(), age), age);
+        assert_eq!(
+            pick_left_pane_metadata(age, char_count),
+            age.union(char_count)
+        );
+        assert_eq!(
+            pick_left_pane_metadata(age.union(char_count), age),
+            char_count
+        );
+        assert_eq!(
+            pick_left_pane_metadata(char_count, char_count),
+            LeftPaneMetadata::none()
+        );
+    }
+
+    #[test]
+    fn left_pane_middle_pill_while_all_is_selected_leaves_only_that_pill() {
+        assert_eq!(
+            pick_left_pane_metadata(LeftPaneMetadata::all(), LeftPaneMetadata::line_count()),
+            LeftPaneMetadata::line_count()
         );
     }
 }

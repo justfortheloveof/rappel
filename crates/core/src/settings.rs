@@ -42,12 +42,55 @@ pub enum FilterMode {
     Substring,
 }
 
+/// The entry metadata shown in the History pane: a set of flags, so any mix of
+/// its values can be selected at once.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LeftPaneMetadata {
-    None,
-    Age,
-    CharCount,
-    Both,
+pub struct LeftPaneMetadata(u8);
+
+impl LeftPaneMetadata {
+    const AGE: u8 = 1 << 0;
+    const CHAR_COUNT: u8 = 1 << 1;
+    const LINE_COUNT: u8 = 1 << 2;
+    const ALL_FLAGS: u8 = Self::AGE | Self::CHAR_COUNT | Self::LINE_COUNT;
+
+    pub const fn none() -> Self {
+        Self(0)
+    }
+
+    pub const fn all() -> Self {
+        Self(Self::ALL_FLAGS)
+    }
+
+    pub const fn age() -> Self {
+        Self(Self::AGE)
+    }
+
+    pub const fn char_count() -> Self {
+        Self(Self::CHAR_COUNT)
+    }
+
+    pub const fn line_count() -> Self {
+        Self(Self::LINE_COUNT)
+    }
+
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    /// True when every flag in `other` is present.
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl Default for LeftPaneMetadata {
+    fn default() -> Self {
+        Self::none()
+    }
 }
 
 /// The hintable whitespace runs selected for display.
@@ -138,7 +181,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             keybind: Keybind::default(),
-            left_pane_metadata: LeftPaneMetadata::None,
+            left_pane_metadata: LeftPaneMetadata::none(),
             left_pane_percent: 34,
             window_width: 800,
             window_height: 600,
@@ -187,7 +230,24 @@ pub enum SettingsError {
 
 #[cfg(test)]
 mod tests {
-    use super::WhiteSpaceHints;
+    use super::{LeftPaneMetadata, WhiteSpaceHints};
+
+    #[test]
+    fn metadata_flags_union_and_toggle_without_duplicates() {
+        let age = LeftPaneMetadata::age();
+        let line_count = LeftPaneMetadata::line_count();
+        let both = age.union(line_count);
+
+        assert_eq!(LeftPaneMetadata::default(), LeftPaneMetadata::none());
+        assert_eq!(LeftPaneMetadata::none().union(age), age);
+        assert_eq!(both.union(age), both);
+        assert!(both.contains(age));
+        assert!(both.contains(line_count));
+        assert!(!both.contains(LeftPaneMetadata::char_count()));
+        assert!(!LeftPaneMetadata::none().contains(age));
+        assert_eq!(both.without(age), line_count);
+        assert_eq!(both.without(both), LeftPaneMetadata::none());
+    }
 
     #[test]
     fn hint_flags_union_and_toggle_without_duplicates() {

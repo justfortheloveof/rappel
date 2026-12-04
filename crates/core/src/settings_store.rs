@@ -70,8 +70,8 @@ impl SettingsStore {
             keybind: decode::<String>(&table, "keybind")
                 .and_then(|text| Keybind::from_str(&text).ok())
                 .unwrap_or(defaults.keybind),
-            left_pane_metadata: decode::<StoredLeftPaneMetadata>(&table, "left_pane_metadata")
-                .map(LeftPaneMetadata::from)
+            left_pane_metadata: decode::<String>(&table, "left_pane_metadata")
+                .and_then(|text| decode_left_pane_metadata(&text))
                 .unwrap_or(defaults.left_pane_metadata),
             left_pane_percent: within(
                 decode(&table, "left_pane_percent"),
@@ -205,10 +205,47 @@ fn decode_white_space_hints(text: &str) -> Option<WhiteSpaceHints> {
     Some(hints)
 }
 
+const LEFT_PANE_METADATA_FLAGS: [(LeftPaneMetadata, &str); 3] = [
+    (LeftPaneMetadata::age(), "age"),
+    (LeftPaneMetadata::char_count(), "char_count"),
+    (LeftPaneMetadata::line_count(), "line_count"),
+];
+
+fn encode_left_pane_metadata(metadata: LeftPaneMetadata) -> String {
+    if metadata == LeftPaneMetadata::none() {
+        return "none".to_owned();
+    }
+    if metadata == LeftPaneMetadata::all() {
+        return "all".to_owned();
+    }
+    LEFT_PANE_METADATA_FLAGS
+        .iter()
+        .filter(|(flag, _)| metadata.contains(*flag))
+        .map(|(_, name)| *name)
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+fn decode_left_pane_metadata(text: &str) -> Option<LeftPaneMetadata> {
+    match text {
+        "none" => return Some(LeftPaneMetadata::none()),
+        "all" => return Some(LeftPaneMetadata::all()),
+        _ => {}
+    }
+    let mut metadata = LeftPaneMetadata::none();
+    for name in text.split('+') {
+        let (flag, _) = LEFT_PANE_METADATA_FLAGS
+            .iter()
+            .find(|(_, candidate)| *candidate == name)?;
+        metadata = metadata.union(*flag);
+    }
+    Some(metadata)
+}
+
 #[derive(Serialize)]
 struct StoredSettings {
     keybind: String,
-    left_pane_metadata: StoredLeftPaneMetadata,
+    left_pane_metadata: String,
     left_pane_percent: u8,
     window_width: u32,
     window_height: u32,
@@ -223,7 +260,7 @@ impl From<&Settings> for StoredSettings {
     fn from(settings: &Settings) -> Self {
         Self {
             keybind: settings.keybind.to_string(),
-            left_pane_metadata: settings.left_pane_metadata.into(),
+            left_pane_metadata: encode_left_pane_metadata(settings.left_pane_metadata),
             left_pane_percent: settings.left_pane_percent,
             window_width: settings.window_width,
             window_height: settings.window_height,
@@ -261,41 +298,64 @@ impl From<StoredFilterMode> for FilterMode {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum StoredLeftPaneMetadata {
-    None,
-    Age,
-    CharCount,
-    Both,
-}
-
-impl From<LeftPaneMetadata> for StoredLeftPaneMetadata {
-    fn from(metadata: LeftPaneMetadata) -> Self {
-        match metadata {
-            LeftPaneMetadata::None => Self::None,
-            LeftPaneMetadata::Age => Self::Age,
-            LeftPaneMetadata::CharCount => Self::CharCount,
-            LeftPaneMetadata::Both => Self::Both,
-        }
-    }
-}
-
-impl From<StoredLeftPaneMetadata> for LeftPaneMetadata {
-    fn from(metadata: StoredLeftPaneMetadata) -> Self {
-        match metadata {
-            StoredLeftPaneMetadata::None => Self::None,
-            StoredLeftPaneMetadata::Age => Self::Age,
-            StoredLeftPaneMetadata::CharCount => Self::CharCount,
-            StoredLeftPaneMetadata::Both => Self::Both,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{decode_white_space_hints, encode_white_space_hints};
-    use crate::settings::WhiteSpaceHints;
+    use super::{
+        decode_left_pane_metadata, decode_white_space_hints, encode_left_pane_metadata,
+        encode_white_space_hints,
+    };
+    use crate::settings::{LeftPaneMetadata, WhiteSpaceHints};
+
+    #[test]
+    fn left_pane_metadata_names_round_trip_in_pill_order() {
+        let age = LeftPaneMetadata::age();
+        let char_count = LeftPaneMetadata::char_count();
+        let line_count = LeftPaneMetadata::line_count();
+        let cases = [
+            ("none", LeftPaneMetadata::none()),
+            ("age", age),
+            ("char_count", char_count),
+            ("line_count", line_count),
+            ("all", LeftPaneMetadata::all()),
+            ("age+char_count", age.union(char_count)),
+            ("age+line_count", age.union(line_count)),
+            ("char_count+line_count", char_count.union(line_count)),
+        ];
+
+        for (text, metadata) in cases {
+            assert_eq!(encode_left_pane_metadata(metadata), text, "encode {text}");
+            assert_eq!(
+                decode_left_pane_metadata(text),
+                Some(metadata),
+                "decode {text}"
+            );
+        }
+
+        let reversed = line_count.union(age);
+        assert_eq!(encode_left_pane_metadata(reversed), "age+line_count");
+
+        let every_flag = age.union(char_count).union(line_count);
+        assert_eq!(encode_left_pane_metadata(every_flag), "all");
+    }
+
+    #[test]
+    fn repeated_metadata_names_are_accepted() {
+        assert_eq!(
+            decode_left_pane_metadata("age+age"),
+            Some(LeftPaneMetadata::age())
+        );
+        assert_eq!(
+            decode_left_pane_metadata("line_count+age+line_count"),
+            Some(LeftPaneMetadata::age().union(LeftPaneMetadata::line_count()))
+        );
+    }
+
+    #[test]
+    fn unreadable_metadata_values_are_not_decoded() {
+        for text in ["", "  ", "both", "unknown", "none+age", "all+age", "age+"] {
+            assert_eq!(decode_left_pane_metadata(text), None, "decode {text}");
+        }
+    }
 
     #[test]
     fn hint_names_round_trip_in_pill_order() {

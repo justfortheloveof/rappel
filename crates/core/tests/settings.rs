@@ -24,7 +24,7 @@ fn customized() -> Settings {
             },
             KeybindKey::KeyK,
         ),
-        left_pane_metadata: LeftPaneMetadata::Both,
+        left_pane_metadata: LeftPaneMetadata::age().union(LeftPaneMetadata::line_count()),
         left_pane_percent: 55,
         window_width: 640,
         window_height: 480,
@@ -93,7 +93,7 @@ window_height = 9999
     assert_eq!(loaded.size_budget, defaults.size_budget);
     assert_eq!(loaded.age_window_days, 7);
     assert_eq!(loaded.filter_mode, FilterMode::Substring);
-    assert_eq!(loaded.left_pane_metadata, LeftPaneMetadata::Age);
+    assert_eq!(loaded.left_pane_metadata, LeftPaneMetadata::age());
     assert_eq!(loaded.left_pane_percent, defaults.left_pane_percent);
     assert_eq!(loaded.window_width, 640);
     assert_eq!(loaded.window_height, 9999);
@@ -167,7 +167,7 @@ fn save_then_load_round_trips_every_knob() {
     assert!(text.contains("size_budget_bytes = 12345678"));
     assert!(text.contains("age_window_days = 7"));
     assert!(text.contains("filter_mode = \"substring\""));
-    assert!(text.contains("left_pane_metadata = \"both\""));
+    assert!(text.contains("left_pane_metadata = \"age+line_count\""));
     assert!(text.contains("left_pane_percent = 55"));
     assert!(text.contains("window_width = 640"));
     assert!(text.contains("window_height = 480"));
@@ -219,6 +219,76 @@ fn every_canonical_white_space_hint_string_survives_a_file_round_trip() {
             store.load().white_space_hints,
             expected,
             "round trip {text}"
+        );
+    }
+}
+
+#[test]
+fn every_canonical_left_pane_metadata_string_survives_a_file_round_trip() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    let cases = [
+        ("none", LeftPaneMetadata::none()),
+        ("age", LeftPaneMetadata::age()),
+        ("char_count", LeftPaneMetadata::char_count()),
+        ("line_count", LeftPaneMetadata::line_count()),
+        (
+            "age+char_count",
+            LeftPaneMetadata::age().union(LeftPaneMetadata::char_count()),
+        ),
+        (
+            "age+line_count",
+            LeftPaneMetadata::age().union(LeftPaneMetadata::line_count()),
+        ),
+        (
+            "char_count+line_count",
+            LeftPaneMetadata::char_count().union(LeftPaneMetadata::line_count()),
+        ),
+        ("all", LeftPaneMetadata::all()),
+    ];
+
+    for (text, expected) in cases {
+        fs::write(store.path(), format!("left_pane_metadata = \"{text}\"\n"))
+            .expect("write metadata by hand");
+        assert_eq!(store.load().left_pane_metadata, expected, "decode {text}");
+
+        let settings = Settings {
+            left_pane_metadata: expected,
+            ..Settings::default()
+        };
+        store.save(&settings).expect("save metadata");
+        let saved = fs::read_to_string(store.path()).expect("read saved file");
+        assert!(
+            saved.contains(&format!("left_pane_metadata = \"{text}\"")),
+            "encode {text}"
+        );
+        assert_eq!(
+            store.load().left_pane_metadata,
+            expected,
+            "round trip {text}"
+        );
+    }
+}
+
+#[test]
+fn unreadable_left_pane_metadata_falls_back_to_none() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+
+    for text in [
+        "left_pane_metadata = \"both\"",
+        "left_pane_metadata = \"none+age\"",
+        "left_pane_metadata = \"all+age\"",
+        "left_pane_metadata = \"age+\"",
+        "left_pane_metadata = \"\"",
+        "left_pane_metadata = \"unknown\"",
+        "left_pane_metadata = 3",
+    ] {
+        fs::write(store.path(), format!("{text}\n")).expect("write bad metadata");
+        assert_eq!(
+            store.load().left_pane_metadata,
+            LeftPaneMetadata::none(),
+            "{text}"
         );
     }
 }

@@ -66,6 +66,22 @@ fn a_white_space_hints_change_survives_a_store_round_trip() {
 }
 
 #[test]
+fn a_left_pane_metadata_change_survives_a_store_round_trip() {
+    let dir = tempdir().expect("temporary directory");
+    let mut keeper = SettingsKeeper::load(Some(store_in(dir.path())));
+    let metadata = LeftPaneMetadata::age().union(LeftPaneMetadata::line_count());
+
+    let effects = keeper
+        .apply(SettingChange::Metadata(metadata))
+        .expect("valid change");
+
+    assert!(effects.save_error.is_none());
+    assert_eq!(keeper.values().left_pane_metadata, metadata);
+    let reloaded = SettingsKeeper::load(Some(store_in(dir.path())));
+    assert_eq!(reloaded.values().left_pane_metadata, metadata);
+}
+
+#[test]
 fn an_out_of_range_value_is_neither_applied_nor_persisted() {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());
@@ -96,14 +112,14 @@ fn an_unchanged_value_writes_no_file() {
     let mut keeper = SettingsKeeper::load(Some(store.clone()));
 
     let effects = keeper
-        .apply(SettingChange::Metadata(LeftPaneMetadata::None))
+        .apply(SettingChange::Metadata(LeftPaneMetadata::none()))
         .expect("valid change");
 
     assert!(effects.save_error.is_none());
     assert!(!store.path().exists());
 
     keeper
-        .apply(SettingChange::Metadata(LeftPaneMetadata::Age))
+        .apply(SettingChange::Metadata(LeftPaneMetadata::age()))
         .expect("valid change");
     assert!(store.path().exists());
 }
@@ -284,6 +300,7 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
         filter_mode: FilterMode::Substring,
         keybind: ctrl_k(),
         white_space_hints: WhiteSpaceHints::none(),
+        left_pane_metadata: LeftPaneMetadata::age(),
         ..Settings::default()
     };
     let mut keeper = SettingsKeeper::new(customized, Some(store.clone()));
