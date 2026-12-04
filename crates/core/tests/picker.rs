@@ -1,8 +1,8 @@
 use std::time::{Duration, Instant};
 
 use rappel_core::{
-    Capture, Entry, EntryId, FilterMode, MatchRange, Navigation, Picker, Promotion, RecencyTime,
-    Settings, SizeBudget,
+    Capture, ClearFilterField, Entry, EntryId, FilterMode, MatchRange, Navigation, Picker,
+    Promotion, RecencyTime, Settings, SizeBudget,
 };
 
 fn at(seconds: u64) -> RecencyTime {
@@ -25,6 +25,29 @@ fn settings_with_mode(filter_mode: FilterMode) -> Settings {
         filter_mode,
         ..Settings::default()
     }
+}
+
+fn settings_clearing(clear_filter_field: ClearFilterField) -> Settings {
+    Settings {
+        clear_filter_field,
+        ..Settings::default()
+    }
+}
+
+/// "one", "two" and "three" captured oldest first, filtered by "o" in
+/// Substring mode, so "two" and "one" are the results with "one" highlighted.
+fn picker_filtered_by_o(clear_filter_field: ClearFilterField) -> Picker {
+    let settings = Settings {
+        filter_mode: FilterMode::Substring,
+        ..settings_clearing(clear_filter_field)
+    };
+    let mut picker = Picker::new(&settings);
+    for (index, text) in ["one", "two", "three"].into_iter().enumerate() {
+        picker.capture(Capture::new(text, at(index as u64 + 1)));
+    }
+    picker.set_query("o");
+    picker.highlight_rank(1);
+    picker
 }
 
 /// Captures `texts` oldest first, then opens the window as a summon would.
@@ -1013,6 +1036,96 @@ fn selection_clears_the_query_and_highlights_the_chosen_entry_first() {
     assert!(picker.results().all(|result| result.ranges().is_empty()));
     assert_eq!(picker.highlight(), Some(0));
     assert_eq!(highlighted_text(&picker), Some("one"));
+}
+
+#[test]
+fn closing_the_window_under_always_clears_the_query_and_highlights_the_newest_entry() {
+    let mut picker = picker_filtered_by_o(ClearFilterField::Always);
+    assert_eq!(result_texts(&picker), ["two", "one"]);
+    assert_eq!(highlighted_text(&picker), Some("one"));
+
+    assert!(picker.close_window());
+
+    assert_eq!(result_texts(&picker), ["three", "two", "one"]);
+    assert!(picker.results().all(|result| result.ranges().is_empty()));
+    assert_eq!(picker.highlight(), Some(0));
+    assert_eq!(highlighted_text(&picker), Some("three"));
+}
+
+#[test]
+fn closing_the_window_under_on_selection_keeps_the_query_and_the_highlight() {
+    let mut picker = picker_filtered_by_o(ClearFilterField::OnSelection);
+
+    assert!(!picker.close_window());
+
+    assert_eq!(result_texts(&picker), ["two", "one"]);
+    assert_eq!(picker.highlight(), Some(1));
+    assert_eq!(highlighted_text(&picker), Some("one"));
+}
+
+#[test]
+fn applying_settings_sets_what_closing_the_window_does() {
+    let mut picker = picker_filtered_by_o(ClearFilterField::OnSelection);
+    let always = Settings {
+        filter_mode: FilterMode::Substring,
+        ..settings_clearing(ClearFilterField::Always)
+    };
+
+    picker.apply_settings(&always, at(4));
+    picker.close_window();
+
+    assert_eq!(result_texts(&picker), ["three", "two", "one"]);
+    assert_eq!(highlighted_text(&picker), Some("three"));
+
+    picker.set_query("o");
+    picker.highlight_rank(1);
+    let on_selection = Settings {
+        filter_mode: FilterMode::Substring,
+        ..settings_clearing(ClearFilterField::OnSelection)
+    };
+
+    picker.apply_settings(&on_selection, at(5));
+    picker.close_window();
+
+    assert_eq!(result_texts(&picker), ["two", "one"]);
+    assert_eq!(highlighted_text(&picker), Some("one"));
+}
+
+#[test]
+fn changing_the_clear_choice_leaves_the_query_and_the_highlight_alone() {
+    let mut picker = picker_filtered_by_o(ClearFilterField::OnSelection);
+
+    picker.set_clear_filter_field(ClearFilterField::Always);
+
+    assert_eq!(result_texts(&picker), ["two", "one"]);
+    assert_eq!(picker.highlight(), Some(1));
+    assert_eq!(highlighted_text(&picker), Some("one"));
+}
+
+#[test]
+fn under_always_only_closing_the_window_clears_the_query() {
+    let mut picker = picker_filtered_by_o(ClearFilterField::Always);
+
+    picker.open_window(at(4));
+    assert_eq!(result_texts(&picker), ["two", "one"]);
+
+    picker.toggle_mode();
+    assert_eq!(result_texts(&picker).len(), 2, "the query still filters");
+
+    picker.capture(Capture::new("xyz", at(5)));
+    assert_eq!(result_texts(&picker).len(), 2, "the query still filters");
+
+    picker.apply_settings(
+        &Settings {
+            max_entries: 10,
+            ..settings_clearing(ClearFilterField::Always)
+        },
+        at(6),
+    );
+    assert_eq!(result_texts(&picker).len(), 2, "the query still filters");
+
+    picker.move_highlight(Navigation::Next, 1);
+    assert_eq!(result_texts(&picker).len(), 2, "the query still filters");
 }
 
 #[test]

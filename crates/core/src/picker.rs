@@ -6,7 +6,7 @@ use crate::filter::{Filter, FilterHit, MatchRange};
 use crate::history::{
     Capture, Entry, EntryId, History, HistoryLimits, Promotion, RecencyTime, Selection,
 };
-use crate::settings::{FilterMode, Settings};
+use crate::settings::{ClearFilterField, FilterMode, Settings};
 
 /// One result in display order, borrowed from the Picker that produced it.
 ///
@@ -63,6 +63,7 @@ impl<'a> PickerResult<'a> {
 pub struct Picker {
     history: History,
     filter: Filter,
+    clear_filter_field: ClearFilterField,
 }
 
 impl Picker {
@@ -70,7 +71,11 @@ impl Picker {
         let history = History::with_limits(HistoryLimits::from(settings));
         let mut filter = Filter::new(settings.filter_mode);
         filter.set_history(&history);
-        Self { history, filter }
+        Self {
+            history,
+            filter,
+            clear_filter_field: settings.clear_filter_field,
+        }
     }
 
     /// Adds a Capture; the Highlighted entry stays on its Entry at its new
@@ -86,8 +91,19 @@ impl Picker {
         self.filter.set_history(&self.history);
     }
 
-    /// Applies the limits and filter mode in `settings`, each only if it
-    /// changed. New limits are enforced at `now` and the Highlighted entry
+    /// Clears the query when the window hides under the Always choice, so the
+    /// next opening shows the whole History. Returns true under that choice, so
+    /// the caller empties its own copy of the query in the same step.
+    pub fn close_window(&mut self) -> bool {
+        let clears = self.clear_filter_field == ClearFilterField::Always;
+        if clears {
+            self.set_query("");
+        }
+        clears
+    }
+
+    /// Applies the limits, filter mode and clear choice in `settings`, each only
+    /// if it changed. New limits are enforced at `now` and the Highlighted entry
     /// stays on its Entry; a new mode moves it to the first result.
     pub fn apply_settings(&mut self, settings: &Settings, now: RecencyTime) {
         let limits = HistoryLimits::from(settings);
@@ -100,6 +116,14 @@ impl Picker {
         if settings.filter_mode != self.filter.mode() {
             self.filter.set_mode(settings.filter_mode);
         }
+        self.set_clear_filter_field(settings.clear_filter_field);
+    }
+
+    /// Takes the choice for the next hide. Unlike `apply_settings`, it leaves
+    /// the limits and filter mode alone, so a change made in settings can take
+    /// effect at once without applying a pending one early.
+    pub fn set_clear_filter_field(&mut self, clear_filter_field: ClearFilterField) {
+        self.clear_filter_field = clear_filter_field;
     }
 
     /// Re-runs the filter and moves the highlight to the first result, unless

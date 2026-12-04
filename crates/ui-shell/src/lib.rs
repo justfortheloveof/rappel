@@ -272,9 +272,15 @@ impl UiShell {
         }
     }
 
-    /// The one `Visible(false)` command.
+    /// The one shell hide step, reached once per transition to hidden. It
+    /// sends the single `Visible(false)` command, then closes the Picker's
+    /// window and, under Always, clears the edit buffer too.
     fn hide_viewport(&mut self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        if self.picker.close_window() {
+            // The next frame's sync would copy the old text back into the query.
+            self.query.clear();
+        }
     }
 
     /// A Quit ends the process the way the window's X does: a `Close` on the
@@ -410,6 +416,7 @@ impl UiShell {
             }
             SettingsEvent::ClearFilterField(choice) => {
                 self.apply_setting(ctx, SettingChange::ClearFilterField(choice));
+                self.sync_clear_filter_field();
             }
             SettingsEvent::WhiteSpaceHints(hints) => {
                 self.apply_setting(ctx, SettingChange::WhiteSpaceHints(hints));
@@ -428,8 +435,16 @@ impl UiShell {
     fn restore_defaults(&mut self, ctx: &egui::Context) {
         let effects = self.keeper.restore_defaults();
         self.carry_out(ctx, effects);
+        self.sync_clear_filter_field();
         self.capturing_keybind = false;
         self.settings_form = SettingsForm::from_settings(self.keeper.values());
+    }
+
+    /// The Clear Filter Field choice takes effect as soon as it is saved, while
+    /// the other settings wait for settings to close.
+    fn sync_clear_filter_field(&mut self) {
+        self.picker
+            .set_clear_filter_field(self.keeper.values().clear_filter_field);
     }
 
     /// An invalid change is dropped: the form only offers in-range values.
@@ -950,10 +965,15 @@ mod tests {
 
     /// Feeds one Enter press into the next `logic` pass, as the window receives it.
     fn press_enter(shell: &mut UiShell) {
+        press_key(shell, eframe::egui::Key::Enter);
+    }
+
+    /// Feeds one key press into the next `logic` pass, as the window receives it.
+    fn press_key(shell: &mut UiShell, key: eframe::egui::Key) {
         let ctx = eframe::egui::Context::default();
         ctx.input_mut(|input| {
             input.events.push(Event::Key {
-                key: eframe::egui::Key::Enter,
+                key,
                 physical_key: None,
                 pressed: true,
                 repeat: false,
@@ -1085,6 +1105,437 @@ mod tests {
         assert!(shell.is_hidden());
         assert!(shell.settings_open());
         assert_eq!(hidden_commands(&ctx), 1);
+    }
+
+    #[test]
+    fn a_focus_loss_in_settings_empties_the_field_once_always_is_saved() {
+        let mut shell = shell_filtered_by_a();
+        let ctx = eframe::egui::Context::default();
+        shell.open_settings();
+        shell.handle_settings_event(
+            &ctx,
+            SettingsEvent::ClearFilterField(ClearFilterField::Always),
+            PANES_WIDTH,
+        );
+
+        shell.logic(
+            &ctx,
+            FrameEvents {
+                focus_lost: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(shell.is_hidden());
+        assert!(shell.settings_open());
+        assert_eq!(shell.query, "");
+        assert_eq!(result_texts(&shell), ["zed", "beta", "alpha"]);
+        assert_eq!(shell.picker.highlight(), Some(0));
+        assert_eq!(shell.picker.highlighted().unwrap().text(), "zed");
+    }
+
+    #[test]
+    fn escape_in_the_normal_view_empties_the_field_under_always() {
+        let mut shell = shell_filtered_by_a_under(ClearFilterField::Always);
+
+        press_key(&mut shell, eframe::egui::Key::Escape);
+
+        assert!(shell.is_hidden());
+        assert_field_cleared(&shell);
+    }
+
+    #[test]
+    fn escape_in_the_normal_view_keeps_the_field_under_on_selection() {
+        let mut shell = shell_filtered_by_a_under(ClearFilterField::OnSelection);
+        shell.picker.highlight_rank(1);
+
+        press_key(&mut shell, eframe::egui::Key::Escape);
+
+        assert!(shell.is_hidden());
+        assert_field_kept(&shell, ClearFilterField::OnSelection);
+    }
+
+    #[test]
+    fn a_focus_loss_empties_the_field_under_always() {
+        let mut shell = shell_filtered_by_a_under(ClearFilterField::Always);
+
+        shell.logic(
+            &eframe::egui::Context::default(),
+            FrameEvents {
+                focus_lost: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(shell.is_hidden());
+        assert_field_cleared(&shell);
+    }
+
+    #[test]
+    fn a_focus_loss_keeps_the_field_under_on_selection() {
+        let mut shell = shell_filtered_by_a_under(ClearFilterField::OnSelection);
+        shell.picker.highlight_rank(1);
+
+        shell.logic(
+            &eframe::egui::Context::default(),
+            FrameEvents {
+                focus_lost: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(shell.is_hidden());
+        assert_field_kept(&shell, ClearFilterField::OnSelection);
+    }
+
+    #[test]
+    fn a_focus_loss_in_settings_keeps_the_field_under_on_selection() {
+        let mut shell = shell_filtered_by_a_under(ClearFilterField::OnSelection);
+        shell.picker.highlight_rank(1);
+        shell.open_settings();
+
+        shell.logic(
+            &eframe::egui::Context::default(),
+            FrameEvents {
+                focus_lost: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(shell.is_hidden());
+        assert!(shell.settings_open());
+        assert_field_kept(&shell, ClearFilterField::OnSelection);
+    }
+
+    #[test]
+    fn a_keybind_while_shown_empties_the_field_under_always() {
+        let mut shell = shell_filtered_by_a_under(ClearFilterField::Always);
+
+        shell.logic(
+            &eframe::egui::Context::default(),
+            FrameEvents {
+                keybind_pressed: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(shell.is_hidden());
+        assert_field_cleared(&shell);
+    }
+
+    #[test]
+    fn a_keybind_while_shown_keeps_the_field_under_on_selection() {
+        let mut shell = shell_filtered_by_a_under(ClearFilterField::OnSelection);
+        shell.picker.highlight_rank(1);
+
+        shell.logic(
+            &eframe::egui::Context::default(),
+            FrameEvents {
+                keybind_pressed: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(shell.is_hidden());
+        assert_field_kept(&shell, ClearFilterField::OnSelection);
+    }
+
+    #[test]
+    fn a_close_action_empties_the_field_under_always() {
+        let mut shell = shell_filtered_by_a_under(ClearFilterField::Always);
+
+        shell.apply_action(&eframe::egui::Context::default(), AppAction::Close);
+
+        assert!(shell.is_hidden());
+        assert_field_cleared(&shell);
+    }
+
+    #[test]
+    fn a_close_action_keeps_the_field_under_on_selection() {
+        let mut shell = shell_filtered_by_a_under(ClearFilterField::OnSelection);
+        shell.picker.highlight_rank(1);
+
+        shell.apply_action(&eframe::egui::Context::default(), AppAction::Close);
+
+        assert!(shell.is_hidden());
+        assert_field_kept(&shell, ClearFilterField::OnSelection);
+    }
+
+    #[test]
+    fn enter_clears_the_field_under_both_choices() {
+        for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+            let mut shell = shell_filtered_by_a_under(choice);
+            shell.picker.highlight_rank(1);
+
+            press_enter(&mut shell);
+
+            assert_selection_cleared_the_query(&mut shell, "beta");
+        }
+    }
+
+    #[test]
+    fn a_double_click_selection_clears_the_field_under_both_choices() {
+        for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+            let mut shell = shell_filtered_by_a_under(choice);
+            let ctx = eframe::egui::Context::default();
+
+            shell.handle_pane_event(&ctx, PaneEvent::EntryDoubleClicked(1));
+
+            assert_selection_cleared_the_query(&mut shell, "beta");
+        }
+    }
+
+    #[test]
+    fn enter_with_no_highlight_keeps_the_field_under_both_choices() {
+        for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+            let mut shell = shell_filtered_by_a_under(choice);
+            shell.query = "zzz".to_owned();
+
+            press_enter(&mut shell);
+
+            assert!(shell.take_pending_write().is_none());
+            assert_eq!(shell.query, "zzz", "{choice:?}");
+            assert!(result_texts(&shell).is_empty(), "{choice:?}");
+            assert_eq!(shell.picker.highlight(), None, "{choice:?}");
+            assert!(!shell.is_hidden());
+        }
+    }
+
+    #[test]
+    fn done_in_settings_keeps_the_field_under_both_choices() {
+        for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+            let mut shell = shell_filtered_by_a_under(choice);
+            shell.picker.highlight_rank(1);
+            shell.open_settings();
+
+            shell.handle_settings_event(
+                &eframe::egui::Context::default(),
+                SettingsEvent::Done,
+                PANES_WIDTH,
+            );
+
+            assert!(!shell.settings_open());
+            assert!(!shell.is_hidden());
+            assert_field_kept(&shell, choice);
+        }
+    }
+
+    #[test]
+    fn escape_in_settings_keeps_the_field_under_both_choices() {
+        for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+            let mut shell = shell_filtered_by_a_under(choice);
+            shell.picker.highlight_rank(1);
+            shell.open_settings();
+
+            press_key(&mut shell, eframe::egui::Key::Escape);
+
+            assert!(!shell.settings_open());
+            assert!(!shell.is_hidden());
+            assert_field_kept(&shell, choice);
+        }
+    }
+
+    #[test]
+    fn a_keybind_in_settings_keeps_the_field_under_both_choices() {
+        for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+            let mut shell = shell_filtered_by_a_under(choice);
+            shell.picker.highlight_rank(1);
+            shell.open_settings();
+
+            shell.logic(
+                &eframe::egui::Context::default(),
+                FrameEvents {
+                    keybind_pressed: true,
+                    ..Default::default()
+                },
+            );
+
+            assert!(!shell.settings_open());
+            assert!(!shell.is_hidden());
+            assert_field_kept(&shell, choice);
+        }
+    }
+
+    #[test]
+    fn escape_on_the_gear_keeps_the_field_under_both_choices() {
+        for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+            let mut shell = shell_filtered_by_a_under(choice);
+            shell.picker.highlight_rank(1);
+            shell.keyboard.handle(
+                rappel_core::Key::Tab,
+                rappel_core::Modifiers::default(),
+                rappel_core::KeyContext {
+                    has_highlight: true,
+                },
+            );
+            assert_eq!(shell.keyboard.focus(), Focus::Gear);
+
+            press_key(&mut shell, eframe::egui::Key::Escape);
+
+            assert_eq!(shell.keyboard.focus(), Focus::Filter);
+            assert!(!shell.is_hidden());
+            assert_field_kept(&shell, choice);
+        }
+    }
+
+    #[test]
+    fn ctrl_f_keeps_the_field_under_both_choices() {
+        for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+            let mut shell = shell_filtered_by_a_under(choice);
+
+            shell.apply_action(
+                &eframe::egui::Context::default(),
+                AppAction::ToggleFilterMode,
+            );
+
+            assert_eq!(shell.query, "a", "{choice:?}");
+            assert_eq!(result_texts(&shell), ["beta", "alpha"], "{choice:?}");
+            assert_eq!(shell.picker.highlight(), Some(0), "{choice:?}");
+        }
+    }
+
+    #[test]
+    fn a_tray_click_on_a_visible_window_keeps_the_field_under_both_choices() {
+        for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+            let mut shell = shell_filtered_by_a_under(choice);
+
+            shell.logic(
+                &eframe::egui::Context::default(),
+                FrameEvents {
+                    tray_clicked: true,
+                    ..Default::default()
+                },
+            );
+
+            assert!(!shell.is_hidden());
+            assert_eq!(shell.query, "a", "{choice:?}");
+            assert_eq!(result_texts(&shell), ["alpha", "beta"], "{choice:?}");
+        }
+    }
+
+    #[test]
+    fn the_first_frame_keeps_the_field_under_both_choices() {
+        for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+            let mut shell = shell_filtered_by_a_under(choice);
+            shell.first_frame = true;
+
+            shell.logic(&eframe::egui::Context::default(), FrameEvents::default());
+
+            assert!(!shell.is_hidden());
+            assert_eq!(shell.query, "a", "{choice:?}");
+            assert_eq!(result_texts(&shell), ["alpha", "beta"], "{choice:?}");
+        }
+    }
+
+    #[test]
+    fn reopening_after_a_hide_under_always_shows_an_empty_field_and_the_whole_history() {
+        let mut shell = shell_filtered_by_a_under(ClearFilterField::Always);
+        let ctx = eframe::egui::Context::default();
+        press_key(&mut shell, eframe::egui::Key::Escape);
+        assert!(shell.is_hidden());
+
+        shell.logic(
+            &ctx,
+            FrameEvents {
+                keybind_pressed: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(!shell.is_hidden());
+        assert_field_cleared(&shell);
+    }
+
+    #[test]
+    fn reopening_after_a_hide_under_on_selection_shows_the_kept_field() {
+        let mut shell = shell_filtered_by_a_under(ClearFilterField::OnSelection);
+        press_key(&mut shell, eframe::egui::Key::Escape);
+
+        shell.logic(
+            &eframe::egui::Context::default(),
+            FrameEvents {
+                keybind_pressed: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(!shell.is_hidden());
+        assert_eq!(shell.query, "a");
+        assert_eq!(result_texts(&shell), ["alpha", "beta"]);
+    }
+
+    #[test]
+    fn restore_defaults_puts_the_on_selection_choice_into_effect_at_once() {
+        let mut shell = shell_filtered_by_a_under(ClearFilterField::Always);
+        let ctx = eframe::egui::Context::default();
+        shell.open_settings();
+
+        shell.restore_defaults(&ctx);
+        assert_eq!(
+            shell.settings().clear_filter_field,
+            ClearFilterField::OnSelection
+        );
+
+        shell.logic(
+            &ctx,
+            FrameEvents {
+                focus_lost: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(shell.is_hidden());
+        assert_eq!(shell.query, "a");
+        assert_eq!(result_texts(&shell), ["alpha", "beta"]);
+    }
+
+    #[test]
+    fn switching_to_on_selection_in_settings_keeps_the_field_and_highlight_on_focus_loss() {
+        let mut shell = shell_filtered_by_a_under(ClearFilterField::Always);
+        let ctx = eframe::egui::Context::default();
+        shell.picker.highlight_rank(1);
+        shell.open_settings();
+        shell.handle_settings_event(
+            &ctx,
+            SettingsEvent::ClearFilterField(ClearFilterField::OnSelection),
+            PANES_WIDTH,
+        );
+
+        shell.logic(
+            &ctx,
+            FrameEvents {
+                focus_lost: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(shell.is_hidden());
+        assert_field_kept(&shell, ClearFilterField::OnSelection);
+    }
+
+    #[test]
+    fn saving_the_clear_choice_leaves_a_pending_filter_mode_for_settings_close() {
+        let mut shell = shell_filtered_by_a();
+        let ctx = eframe::egui::Context::default();
+        shell.open_settings();
+        shell.handle_settings_event(
+            &ctx,
+            SettingsEvent::FilterMode(FilterMode::Substring),
+            PANES_WIDTH,
+        );
+
+        shell.handle_settings_event(
+            &ctx,
+            SettingsEvent::ClearFilterField(ClearFilterField::Always),
+            PANES_WIDTH,
+        );
+
+        assert_eq!(shell.picker.mode(), FilterMode::Fuzzy);
+        assert_eq!(result_texts(&shell), ["alpha", "beta"]);
+
+        shell.close_settings();
+
+        assert_eq!(shell.picker.mode(), FilterMode::Substring);
     }
 
     #[test]
@@ -1471,6 +1922,42 @@ mod tests {
         shell.query = "a".to_owned();
         shell.picker.set_query("a");
         shell
+    }
+
+    /// `shell_filtered_by_a` with the Clear Filter Field choice saved as
+    /// `choice` on the settings screen, which is then left.
+    fn shell_filtered_by_a_under(choice: ClearFilterField) -> UiShell {
+        let mut shell = shell_filtered_by_a();
+        shell.open_settings();
+        shell.handle_settings_event(
+            &eframe::egui::Context::default(),
+            SettingsEvent::ClearFilterField(choice),
+            PANES_WIDTH,
+        );
+        shell.close_settings();
+        shell
+    }
+
+    /// Asserts the field still reads "a", with the two results it filters to
+    /// and "beta" highlighted.
+    fn assert_field_kept(shell: &UiShell, choice: ClearFilterField) {
+        assert_eq!(shell.query, "a", "{choice:?} cleared the field");
+        assert_eq!(result_texts(shell), ["alpha", "beta"], "{choice:?}");
+        assert_eq!(shell.picker.highlight(), Some(1), "{choice:?}");
+        assert_eq!(
+            shell.picker.highlighted().unwrap().text(),
+            "beta",
+            "{choice:?}"
+        );
+    }
+
+    /// Asserts the field is empty, with the whole History shown and its
+    /// newest entry highlighted.
+    fn assert_field_cleared(shell: &UiShell) {
+        assert_eq!(shell.query, "");
+        assert_eq!(result_texts(shell), ["zed", "beta", "alpha"]);
+        assert_eq!(shell.picker.highlight(), Some(0));
+        assert_eq!(shell.picker.highlighted().unwrap().text(), "zed");
     }
 
     /// The results' Entry texts in display order: the History, newest first,
