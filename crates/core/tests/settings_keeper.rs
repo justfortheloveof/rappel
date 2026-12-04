@@ -2,9 +2,9 @@ use std::fs;
 use std::path::Path;
 
 use rappel_core::{
-    FilterMode, Keybind, KeybindChange, KeybindKey, KeybindModifiers, KeybindRegistration,
-    LeftPaneMetadata, SettingChange, Settings, SettingsError, SettingsKeeper, SettingsStore,
-    SettingsStoreError, SizeBudget, WhiteSpaceHints, WindowSize,
+    ClearFilterField, FilterMode, Keybind, KeybindChange, KeybindKey, KeybindModifiers,
+    KeybindRegistration, LeftPaneMetadata, SettingChange, Settings, SettingsError, SettingsKeeper,
+    SettingsStore, SettingsStoreError, SizeBudget, WhiteSpaceHints, WindowSize,
 };
 use tempfile::tempdir;
 
@@ -97,6 +97,24 @@ fn a_right_pane_line_numbers_change_survives_a_store_round_trip() {
 }
 
 #[test]
+fn a_clear_filter_field_change_survives_a_store_round_trip() {
+    let dir = tempdir().expect("temporary directory");
+    let mut keeper = SettingsKeeper::load(Some(store_in(dir.path())));
+
+    let effects = keeper
+        .apply(SettingChange::ClearFilterField(ClearFilterField::Always))
+        .expect("valid change");
+
+    assert!(effects.save_error.is_none());
+    assert_eq!(keeper.values().clear_filter_field, ClearFilterField::Always);
+    let reloaded = SettingsKeeper::load(Some(store_in(dir.path())));
+    assert_eq!(
+        reloaded.values().clear_filter_field,
+        ClearFilterField::Always
+    );
+}
+
+#[test]
 fn an_out_of_range_value_is_neither_applied_nor_persisted() {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());
@@ -135,6 +153,15 @@ fn an_unchanged_value_writes_no_file() {
 
     let effects = keeper
         .apply(SettingChange::RightPaneLineNumbers(true))
+        .expect("valid change");
+
+    assert!(effects.save_error.is_none());
+    assert!(!store.path().exists());
+
+    let effects = keeper
+        .apply(SettingChange::ClearFilterField(
+            ClearFilterField::OnSelection,
+        ))
         .expect("valid change");
 
     assert!(effects.save_error.is_none());
@@ -320,6 +347,7 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
         left_pane_percent: 90,
         window_width: 1000,
         filter_mode: FilterMode::Substring,
+        clear_filter_field: ClearFilterField::Always,
         keybind: ctrl_k(),
         white_space_hints: WhiteSpaceHints::none(),
         left_pane_metadata: LeftPaneMetadata::age(),

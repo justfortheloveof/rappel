@@ -19,7 +19,7 @@ use toml::Table;
 
 use crate::keybind::Keybind;
 use crate::settings::{
-    AGE_WINDOW_DAYS_RANGE, FilterMode, LEFT_PANE_PERCENT_RANGE, LeftPaneMetadata,
+    AGE_WINDOW_DAYS_RANGE, ClearFilterField, FilterMode, LEFT_PANE_PERCENT_RANGE, LeftPaneMetadata,
     MAX_ENTRIES_RANGE, SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError, SizeBudget,
     WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WhiteSpaceHints,
 };
@@ -98,6 +98,9 @@ impl SettingsStore {
             filter_mode: decode::<StoredFilterMode>(&table, "filter_mode")
                 .map(FilterMode::from)
                 .unwrap_or(defaults.filter_mode),
+            clear_filter_field: decode::<StoredClearFilterField>(&table, "clear_filter_field")
+                .map(ClearFilterField::from)
+                .unwrap_or(defaults.clear_filter_field),
             white_space_hints: decode::<String>(&table, "white_space_hints")
                 .and_then(|text| decode_white_space_hints(&text))
                 .unwrap_or(defaults.white_space_hints),
@@ -256,6 +259,7 @@ struct StoredSettings {
     size_budget_bytes: u64,
     age_window_days: u32,
     filter_mode: StoredFilterMode,
+    clear_filter_field: StoredClearFilterField,
     white_space_hints: String,
 }
 
@@ -272,6 +276,7 @@ impl From<&Settings> for StoredSettings {
             size_budget_bytes: settings.size_budget.bytes(),
             age_window_days: settings.age_window_days,
             filter_mode: settings.filter_mode.into(),
+            clear_filter_field: settings.clear_filter_field.into(),
             white_space_hints: encode_white_space_hints(settings.white_space_hints),
         }
     }
@@ -298,6 +303,31 @@ impl From<StoredFilterMode> for FilterMode {
         match mode {
             StoredFilterMode::Fuzzy => Self::Fuzzy,
             StoredFilterMode::Substring => Self::Substring,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum StoredClearFilterField {
+    Always,
+    OnSelection,
+}
+
+impl From<ClearFilterField> for StoredClearFilterField {
+    fn from(clear: ClearFilterField) -> Self {
+        match clear {
+            ClearFilterField::Always => Self::Always,
+            ClearFilterField::OnSelection => Self::OnSelection,
+        }
+    }
+}
+
+impl From<StoredClearFilterField> for ClearFilterField {
+    fn from(clear: StoredClearFilterField) -> Self {
+        match clear {
+            StoredClearFilterField::Always => Self::Always,
+            StoredClearFilterField::OnSelection => Self::OnSelection,
         }
     }
 }

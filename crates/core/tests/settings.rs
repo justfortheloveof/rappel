@@ -4,8 +4,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use rappel_core::{
-    Capture, FilterMode, Keybind, KeybindKey, KeybindModifiers, LeftPaneMetadata, Picker,
-    RecencyTime, Settings, SettingsError, SettingsStore, SettingsStoreError, SizeBudget,
+    Capture, ClearFilterField, FilterMode, Keybind, KeybindKey, KeybindModifiers, LeftPaneMetadata,
+    Picker, RecencyTime, Settings, SettingsError, SettingsStore, SettingsStoreError, SizeBudget,
     WhiteSpaceHints,
 };
 use tempfile::tempdir;
@@ -33,6 +33,7 @@ fn customized() -> Settings {
         size_budget: SizeBudget::new(12_345_678),
         age_window_days: 7,
         filter_mode: FilterMode::Substring,
+        clear_filter_field: ClearFilterField::Always,
         white_space_hints: WhiteSpaceHints::leading_white_space()
             .union(WhiteSpaceHints::trailing_white_space()),
     }
@@ -168,6 +169,7 @@ fn save_then_load_round_trips_every_knob() {
     assert!(text.contains("size_budget_bytes = 12345678"));
     assert!(text.contains("age_window_days = 7"));
     assert!(text.contains("filter_mode = \"substring\""));
+    assert!(text.contains("clear_filter_field = \"always\""));
     assert!(text.contains("left_pane_metadata = \"age+line_count\""));
     assert!(text.contains("left_pane_percent = 55"));
     assert!(text.contains("right_pane_line_numbers = false"));
@@ -349,6 +351,61 @@ fn unreadable_right_pane_line_numbers_fall_back_to_visible() {
     }
 
     fs::write(store.path(), others).expect("write file without line numbers");
+    assert_eq!(store.load(), expected, "missing key");
+}
+
+#[test]
+fn clear_filter_field_round_trips_both_values() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+
+    for (text, choice) in [
+        ("always", ClearFilterField::Always),
+        ("on_selection", ClearFilterField::OnSelection),
+    ] {
+        fs::write(store.path(), format!("clear_filter_field = \"{text}\"\n"))
+            .expect("write clear filter field by hand");
+        assert_eq!(store.load().clear_filter_field, choice, "decode {text}");
+
+        let settings = Settings {
+            clear_filter_field: choice,
+            ..Settings::default()
+        };
+        store.save(&settings).expect("save clear filter field");
+        let saved = fs::read_to_string(store.path()).expect("read saved file");
+        assert!(
+            saved.contains(&format!("clear_filter_field = \"{text}\"")),
+            "encode {text}"
+        );
+        assert_eq!(store.load().clear_filter_field, choice, "round trip {text}");
+    }
+}
+
+#[test]
+fn unreadable_clear_filter_field_falls_back_to_on_selection() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    let others = "max_entries = 12\nfilter_mode = \"substring\"\nwindow_width = 640\n";
+    let expected = Settings {
+        max_entries: 12,
+        filter_mode: FilterMode::Substring,
+        window_width: 640,
+        ..Settings::default()
+    };
+
+    for line in [
+        "clear_filter_field = \"Always\"",
+        "clear_filter_field = \"on-selection\"",
+        "clear_filter_field = \"sometimes\"",
+        "clear_filter_field = \"\"",
+        "clear_filter_field = 1",
+        "clear_filter_field = true",
+    ] {
+        fs::write(store.path(), format!("{line}\n{others}")).expect("write bad clear filter field");
+        assert_eq!(store.load(), expected, "{line}");
+    }
+
+    fs::write(store.path(), others).expect("write file without clear filter field");
     assert_eq!(store.load(), expected, "missing key");
 }
 

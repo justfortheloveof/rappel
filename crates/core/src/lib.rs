@@ -25,9 +25,9 @@ pub use keybind::{Keybind, KeybindKey, KeybindModifiers, KeybindParseError, Keyb
 pub use picker::{Picker, PickerResult};
 pub use placement::{CursorMonitor, Point, Size, WorkArea, placement};
 pub use settings::{
-    AGE_WINDOW_DAYS_RANGE, FilterMode, HIDDEN_PERCENT, LEFT_PANE_PERCENT_RANGE, LeftPaneMetadata,
-    MAX_ENTRIES_RANGE, SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError, SizeBudget,
-    WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WhiteSpaceHints, WindowSize,
+    AGE_WINDOW_DAYS_RANGE, ClearFilterField, FilterMode, HIDDEN_PERCENT, LEFT_PANE_PERCENT_RANGE,
+    LeftPaneMetadata, MAX_ENTRIES_RANGE, SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError,
+    SizeBudget, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WhiteSpaceHints, WindowSize,
 };
 pub use settings_keeper::{KeybindChange, SettingChange, SettingsEffects, SettingsKeeper};
 pub use settings_store::{SettingsStore, SettingsStoreError};

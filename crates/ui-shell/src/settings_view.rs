@@ -6,8 +6,8 @@ use eframe::egui::{
     Modifiers as EguiModifiers, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
 };
 use rappel_core::{
-    FilterMode, Keybind, KeybindKey, KeybindModifiers, KeybindRegistration, LeftPaneMetadata,
-    Settings, WhiteSpaceHints,
+    ClearFilterField, FilterMode, Keybind, KeybindKey, KeybindModifiers, KeybindRegistration,
+    LeftPaneMetadata, Settings, WhiteSpaceHints,
 };
 
 use crate::settings_form::{NumberField, SIZE_BUDGET_DECIMALS, SettingsForm};
@@ -42,6 +42,7 @@ pub(crate) enum SettingsEvent {
     RightPane(bool),
     RightPaneLineNumbers(bool),
     FilterMode(FilterMode),
+    ClearFilterField(ClearFilterField),
     WhiteSpaceHints(WhiteSpaceHints),
     StartCapture,
 }
@@ -164,6 +165,20 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                         view.settings.filter_mode,
                     ) {
                         events.push(SettingsEvent::FilterMode(mode));
+                    }
+                    ui.end_row();
+
+                    ui.label("Clear Filter Field");
+                    if let Some(clear) = pill_selector(
+                        ui,
+                        Id::unique("rappel_settings_clear_filter_field"),
+                        &[
+                            (ClearFilterField::Always, "Always"),
+                            (ClearFilterField::OnSelection, "On Selection"),
+                        ],
+                        view.settings.clear_filter_field,
+                    ) {
+                        events.push(SettingsEvent::ClearFilterField(clear));
                     }
                     ui.end_row();
 

@@ -42,6 +42,12 @@ pub enum FilterMode {
     Substring,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClearFilterField {
+    Always,
+    OnSelection,
+}
+
 /// The entry metadata shown in the History pane: a set of flags, so any mix of
 /// its values can be selected at once.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -175,6 +181,7 @@ pub struct Settings {
     pub size_budget: SizeBudget,
     pub age_window_days: u32,
     pub filter_mode: FilterMode,
+    pub clear_filter_field: ClearFilterField,
     pub white_space_hints: WhiteSpaceHints,
 }
 
@@ -191,6 +198,7 @@ impl Default for Settings {
             size_budget: SizeBudget::default(),
             age_window_days: 30,
             filter_mode: FilterMode::Fuzzy,
+            clear_filter_field: ClearFilterField::OnSelection,
             white_space_hints: WhiteSpaceHints::all(),
         }
     }

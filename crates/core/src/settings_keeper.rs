@@ -3,8 +3,8 @@
 
 use crate::keybind::{Keybind, KeybindRegistration};
 use crate::settings::{
-    FilterMode, HIDDEN_PERCENT, LeftPaneMetadata, Settings, SettingsError, SizeBudget,
-    WhiteSpaceHints, WindowSize,
+    ClearFilterField, FilterMode, HIDDEN_PERCENT, LeftPaneMetadata, Settings, SettingsError,
+    SizeBudget, WhiteSpaceHints, WindowSize,
 };
 use crate::settings_store::{SettingsStore, SettingsStoreError};
 
@@ -14,6 +14,7 @@ pub enum SettingChange {
     Metadata(LeftPaneMetadata),
     WhiteSpaceHints(WhiteSpaceHints),
     FilterMode(FilterMode),
+    ClearFilterField(ClearFilterField),
     LeftPanePercent(u8),
     RightPaneLineNumbers(bool),
     /// A size chosen in the form, which the window must be resized to.
@@ -38,6 +39,7 @@ impl SettingChange {
             Self::Metadata(metadata) => settings.left_pane_metadata = metadata,
             Self::WhiteSpaceHints(hints) => settings.white_space_hints = hints,
             Self::FilterMode(mode) => settings.filter_mode = mode,
+            Self::ClearFilterField(clear) => settings.clear_filter_field = clear,
             Self::LeftPanePercent(percent) => settings.left_pane_percent = percent,
             Self::RightPaneLineNumbers(visible) => settings.right_pane_line_numbers = visible,
             Self::WindowSize { width, height } | Self::WindowResized { width, height } => {

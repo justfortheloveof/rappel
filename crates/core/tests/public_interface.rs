@@ -1,8 +1,8 @@
 use rappel_core::{
-    AGE_WINDOW_DAYS_RANGE, AppAction, FilterMode, FocusDirection, Key, KeyCommand, KeyContext,
-    Keyboard, LEFT_PANE_PERCENT_RANGE, LeftPaneMetadata, MAX_ENTRIES_RANGE, Modifiers, Navigation,
-    SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError, SizeBudget, WINDOW_HEIGHT_RANGE,
-    WINDOW_WIDTH_RANGE, WhiteSpaceHints,
+    AGE_WINDOW_DAYS_RANGE, AppAction, ClearFilterField, FilterMode, FocusDirection, Key,
+    KeyCommand, KeyContext, Keyboard, LEFT_PANE_PERCENT_RANGE, LeftPaneMetadata, MAX_ENTRIES_RANGE,
+    Modifiers, Navigation, SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError, SizeBudget,
+    WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WhiteSpaceHints,
 };
 
 #[test]
@@ -12,6 +12,7 @@ fn settings_ship_the_shipped_defaults() {
     assert_eq!(settings.size_budget, SizeBudget::new(10_485_760));
     assert_eq!(settings.age_window_days, 30);
     assert_eq!(settings.filter_mode, FilterMode::Fuzzy);
+    assert_eq!(settings.clear_filter_field, ClearFilterField::OnSelection);
     assert_eq!(settings.left_pane_percent, 34);
     assert!(settings.right_pane_line_numbers);
     assert_eq!(settings.left_pane_metadata, LeftPaneMetadata::none());

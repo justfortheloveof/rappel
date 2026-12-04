@@ -408,6 +408,9 @@ impl UiShell {
             SettingsEvent::FilterMode(mode) => {
                 self.apply_setting(ctx, SettingChange::FilterMode(mode));
             }
+            SettingsEvent::ClearFilterField(clear) => {
+                self.apply_setting(ctx, SettingChange::ClearFilterField(clear));
+            }
             SettingsEvent::WhiteSpaceHints(hints) => {
                 self.apply_setting(ctx, SettingChange::WhiteSpaceHints(hints));
             }
@@ -815,8 +818,9 @@ mod tests {
     use rappel_core::Capture;
 
     use rappel_core::{
-        AppAction, CursorMonitor, FilterMode, Focus, Keybind, KeybindChange, KeybindKey,
-        KeybindModifiers, KeybindRegistration, LeftPaneMetadata, SettingsKeeper, WorkArea,
+        AppAction, ClearFilterField, CursorMonitor, FilterMode, Focus, Keybind, KeybindChange,
+        KeybindKey, KeybindModifiers, KeybindRegistration, LeftPaneMetadata, SettingsKeeper,
+        WorkArea,
     };
 
     use super::settings_form::NumberField;
@@ -1824,6 +1828,33 @@ mod tests {
 
         shell.handle_settings_event(&ctx, SettingsEvent::RightPaneLineNumbers(true), PANES_WIDTH);
         assert!(shell.settings().right_pane_line_numbers);
+    }
+
+    #[test]
+    fn the_clear_filter_field_choice_stores_and_applies_its_value() {
+        let mut shell = shell_with_two_entries();
+        let ctx = eframe::egui::Context::default();
+        shell.open_settings();
+
+        shell.handle_settings_event(
+            &ctx,
+            SettingsEvent::ClearFilterField(ClearFilterField::Always),
+            PANES_WIDTH,
+        );
+        assert_eq!(
+            shell.settings().clear_filter_field,
+            ClearFilterField::Always
+        );
+
+        shell.handle_settings_event(
+            &ctx,
+            SettingsEvent::ClearFilterField(ClearFilterField::OnSelection),
+            PANES_WIDTH,
+        );
+        assert_eq!(
+            shell.settings().clear_filter_field,
+            ClearFilterField::OnSelection
+        );
     }
 
     #[test]
