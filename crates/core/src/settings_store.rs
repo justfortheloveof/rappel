@@ -315,8 +315,8 @@ enum StoredClearFilterField {
 }
 
 impl From<ClearFilterField> for StoredClearFilterField {
-    fn from(clear: ClearFilterField) -> Self {
-        match clear {
+    fn from(choice: ClearFilterField) -> Self {
+        match choice {
             ClearFilterField::Always => Self::Always,
             ClearFilterField::OnSelection => Self::OnSelection,
         }
@@ -324,8 +324,8 @@ impl From<ClearFilterField> for StoredClearFilterField {
 }
 
 impl From<StoredClearFilterField> for ClearFilterField {
-    fn from(clear: StoredClearFilterField) -> Self {
-        match clear {
+    fn from(choice: StoredClearFilterField) -> Self {
+        match choice {
             StoredClearFilterField::Always => Self::Always,
             StoredClearFilterField::OnSelection => Self::OnSelection,
         }

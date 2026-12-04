@@ -169,7 +169,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     ui.end_row();
 
                     ui.label("Clear Filter Field");
-                    if let Some(clear) = pill_selector(
+                    if let Some(choice) = pill_selector(
                         ui,
                         Id::unique("rappel_settings_clear_filter_field"),
                         &[
@@ -178,7 +178,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                         ],
                         view.settings.clear_filter_field,
                     ) {
-                        events.push(SettingsEvent::ClearFilterField(clear));
+                        events.push(SettingsEvent::ClearFilterField(choice));
                     }
                     ui.end_row();
 

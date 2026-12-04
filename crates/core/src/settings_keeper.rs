@@ -39,7 +39,7 @@ impl SettingChange {
             Self::Metadata(metadata) => settings.left_pane_metadata = metadata,
             Self::WhiteSpaceHints(hints) => settings.white_space_hints = hints,
             Self::FilterMode(mode) => settings.filter_mode = mode,
-            Self::ClearFilterField(clear) => settings.clear_filter_field = clear,
+            Self::ClearFilterField(choice) => settings.clear_filter_field = choice,
             Self::LeftPanePercent(percent) => settings.left_pane_percent = percent,
             Self::RightPaneLineNumbers(visible) => settings.right_pane_line_numbers = visible,
             Self::WindowSize { width, height } | Self::WindowResized { width, height } => {

@@ -408,8 +408,8 @@ impl UiShell {
             SettingsEvent::FilterMode(mode) => {
                 self.apply_setting(ctx, SettingChange::FilterMode(mode));
             }
-            SettingsEvent::ClearFilterField(clear) => {
-                self.apply_setting(ctx, SettingChange::ClearFilterField(clear));
+            SettingsEvent::ClearFilterField(choice) => {
+                self.apply_setting(ctx, SettingChange::ClearFilterField(choice));
             }
             SettingsEvent::WhiteSpaceHints(hints) => {
                 self.apply_setting(ctx, SettingChange::WhiteSpaceHints(hints));
