@@ -268,13 +268,12 @@ impl UiShell {
     /// stays resident so the global keybind can summon it again.
     fn hide(&mut self, ctx: &egui::Context) {
         if self.visibility.request_hide() {
-            self.hide_step(ctx);
+            self.hide_viewport(ctx);
         }
     }
 
-    /// The one shell hide step, reached once per transition to hidden. It
-    /// sends the single `Visible(false)` command.
-    fn hide_step(&mut self, ctx: &egui::Context) {
+    /// The one `Visible(false)` command.
+    fn hide_viewport(&mut self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
     }
 
@@ -313,7 +312,7 @@ impl UiShell {
             Step::Summon => self.summon(ctx, cursor_monitor),
             Step::Hide => {
                 // The state already moved to hidden when the steps were judged.
-                self.hide_step(ctx);
+                self.hide_viewport(ctx);
             }
             Step::KeybindAsEscape => self.handle_escape(ctx),
         }
