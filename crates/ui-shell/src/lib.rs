@@ -268,12 +268,13 @@ impl UiShell {
     /// stays resident so the global keybind can summon it again.
     fn hide(&mut self, ctx: &egui::Context) {
         if self.visibility.request_hide() {
-            self.hide_viewport(ctx);
+            self.hide_step(ctx);
         }
     }
 
-    /// The one `Visible(false)` command.
-    fn hide_viewport(&mut self, ctx: &egui::Context) {
+    /// The one shell hide step, reached once per transition to hidden. It
+    /// sends the single `Visible(false)` command.
+    fn hide_step(&mut self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
     }
 
@@ -312,7 +313,7 @@ impl UiShell {
             Step::Summon => self.summon(ctx, cursor_monitor),
             Step::Hide => {
                 // The state already moved to hidden when the steps were judged.
-                self.hide_viewport(ctx);
+                self.hide_step(ctx);
             }
             Step::KeybindAsEscape => self.handle_escape(ctx),
         }
@@ -940,6 +941,86 @@ mod tests {
         );
 
         assert!(!shell.is_hidden());
+    }
+
+    #[test]
+    fn escape_in_the_normal_view_hides_at_once_and_a_second_escape_sends_nothing() {
+        let mut shell = settled_shell();
+        let ctx = eframe::egui::Context::default();
+
+        shell.handle_escape(&ctx);
+
+        assert!(shell.is_hidden());
+        assert_eq!(hidden_commands(&ctx), 1);
+
+        shell.handle_escape(&ctx);
+
+        assert_eq!(hidden_commands(&ctx), 1);
+    }
+
+    #[test]
+    fn a_keybind_while_the_normal_view_is_shown_hides_with_one_command() {
+        let mut shell = shell_with_two_entries();
+        let ctx = eframe::egui::Context::default();
+
+        shell.logic(
+            &ctx,
+            FrameEvents {
+                keybind_pressed: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(shell.is_hidden());
+        assert_eq!(hidden_commands(&ctx), 1);
+    }
+
+    #[test]
+    fn a_focus_loss_hides_with_one_command_and_later_hides_send_nothing() {
+        let mut shell = shell_with_two_entries();
+        let ctx = eframe::egui::Context::default();
+
+        shell.logic(
+            &ctx,
+            FrameEvents {
+                focus_lost: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(shell.is_hidden());
+        assert_eq!(hidden_commands(&ctx), 1);
+
+        shell.logic(
+            &ctx,
+            FrameEvents {
+                focus_lost: true,
+                ..Default::default()
+            },
+        );
+        shell.apply_action(&ctx, AppAction::Close);
+        shell.handle_escape(&ctx);
+
+        assert_eq!(hidden_commands(&ctx), 1);
+    }
+
+    #[test]
+    fn a_focus_loss_while_settings_is_open_hides_and_leaves_settings_open() {
+        let mut shell = shell_with_two_entries();
+        let ctx = eframe::egui::Context::default();
+        shell.open_settings();
+
+        shell.logic(
+            &ctx,
+            FrameEvents {
+                focus_lost: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(shell.is_hidden());
+        assert!(shell.settings_open());
+        assert_eq!(hidden_commands(&ctx), 1);
     }
 
     #[test]
