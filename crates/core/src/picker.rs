@@ -127,11 +127,15 @@ impl Picker {
         self.filter.move_highlight(navigation, page_size);
     }
 
-    /// Selects the Highlighted entry at `now`, promoting it to newest and
-    /// refiltering so the results show the History as it now is.
+    /// Selects the Highlighted entry at `now`, promoting it to newest, then
+    /// clears the query so the results show the whole History with that entry
+    /// first. Without a Highlighted entry nothing changes.
     pub fn select(&mut self, now: RecencyTime) -> Option<Promotion> {
         let index = self.filter.highlighted()?.entry_index;
-        self.change_history(|history| history.select(Selection::new(index, now)).ok())
+        let promotion =
+            self.change_history(|history| history.select(Selection::new(index, now)).ok())?;
+        self.set_query("");
+        Some(promotion)
     }
 
     /// Highlights the result at `rank`, clamped to the last result.

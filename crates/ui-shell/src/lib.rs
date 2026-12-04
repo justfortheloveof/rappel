@@ -524,6 +524,8 @@ impl UiShell {
             return false;
         };
         self.pending_write = Some(promotion.text);
+        // The next frame's sync would copy the old text back into the query.
+        self.query.clear();
         true
     }
 
@@ -940,6 +942,63 @@ mod tests {
             },
         );
 
+        assert!(!shell.is_hidden());
+    }
+
+    /// Feeds one Enter press into the next `logic` pass, as the window receives it.
+    fn press_enter(shell: &mut UiShell) {
+        let ctx = eframe::egui::Context::default();
+        ctx.input_mut(|input| {
+            input.events.push(Event::Key {
+                key: eframe::egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            });
+        });
+        shell.logic(&ctx, FrameEvents::default());
+    }
+
+    #[test]
+    fn enter_clears_the_query_and_the_edit_buffer_after_staging_the_chosen_entry() {
+        let mut shell = shell_filtered_by_a();
+        shell.picker.highlight_rank(1);
+
+        press_enter(&mut shell);
+
+        assert_eq!(shell.take_pending_write().as_deref(), Some("beta"));
+        assert_eq!(shell.query, "");
+        assert_eq!(result_texts(&shell), ["beta", "zed", "alpha"]);
+        assert_eq!(shell.picker.highlight(), Some(0));
+        assert_eq!(shell.picker.highlighted().unwrap().text(), "beta");
+    }
+
+    #[test]
+    fn a_double_click_selection_clears_the_query_and_the_edit_buffer() {
+        let mut shell = shell_filtered_by_a();
+        let ctx = eframe::egui::Context::default();
+
+        shell.handle_pane_event(&ctx, PaneEvent::EntryDoubleClicked(1));
+
+        assert_eq!(shell.take_pending_write().as_deref(), Some("beta"));
+        assert_eq!(shell.query, "");
+        assert_eq!(result_texts(&shell), ["beta", "zed", "alpha"]);
+        assert_eq!(shell.picker.highlight(), Some(0));
+        assert_eq!(shell.picker.highlighted().unwrap().text(), "beta");
+    }
+
+    #[test]
+    fn enter_with_no_highlight_keeps_the_query_and_the_edit_buffer() {
+        let mut shell = shell_filtered_by_a();
+        shell.query = "zzz".to_owned();
+
+        press_enter(&mut shell);
+
+        assert!(shell.take_pending_write().is_none());
+        assert_eq!(shell.query, "zzz");
+        assert!(result_texts(&shell).is_empty());
+        assert_eq!(shell.picker.highlight(), None);
         assert!(!shell.is_hidden());
     }
 

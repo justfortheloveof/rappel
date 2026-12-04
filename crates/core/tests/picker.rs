@@ -994,3 +994,37 @@ fn after_a_selection_the_promoted_entry_is_first_and_results_agree_with_their_en
         assert_eq!(result.entry().text(), result.text());
     }
 }
+
+#[test]
+fn selection_clears_the_query_and_highlights_the_chosen_entry_first() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
+    for (index, text) in ["one", "two", "three"].into_iter().enumerate() {
+        picker.capture(Capture::new(text, at(index as u64 + 1)));
+    }
+    picker.set_query("o");
+    picker.highlight_rank(1);
+    assert_eq!(highlighted_text(&picker), Some("one"));
+
+    let promoted = picker.select(at(9)).expect("a highlighted entry");
+
+    assert_eq!(promoted.text, "one");
+    assert_eq!(texts(&picker), ["one", "three", "two"]);
+    assert_eq!(result_texts(&picker), ["one", "three", "two"]);
+    assert!(picker.results().all(|result| result.ranges().is_empty()));
+    assert_eq!(picker.highlight(), Some(0));
+    assert_eq!(highlighted_text(&picker), Some("one"));
+}
+
+#[test]
+fn a_selection_without_a_highlighted_entry_keeps_the_query() {
+    let mut picker = picker_with(&["alpha", "beta"]);
+    picker.set_query("zzz");
+    assert_eq!(picker.highlight(), None);
+
+    assert!(picker.select(at(9)).is_none());
+
+    assert!(picker.results().next().is_none(), "the query still filters");
+    assert_eq!(picker.highlight(), None);
+    picker.set_query("");
+    assert_eq!(texts(&picker), ["beta", "alpha"]);
+}
