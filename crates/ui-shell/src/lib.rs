@@ -959,36 +959,38 @@ mod tests {
         shell.logic(&ctx, FrameEvents::default());
     }
 
+    /// Asserts that choosing `chosen` staged it, emptied the query, and left
+    /// the whole History with the chosen entry first and highlighted.
+    fn assert_selection_cleared_the_query(shell: &mut UiShell, chosen: &str) {
+        assert_eq!(shell.take_pending_write().as_deref(), Some(chosen));
+        assert_eq!(shell.query, "");
+        assert_eq!(result_texts(shell), [chosen, "zed", "alpha"]);
+        assert_eq!(shell.picker.highlight(), Some(0));
+        assert_eq!(shell.picker.highlighted().unwrap().text(), chosen);
+    }
+
     #[test]
-    fn enter_clears_the_query_and_the_edit_buffer_after_staging_the_chosen_entry() {
+    fn enter_clears_the_query_after_staging_the_chosen_entry() {
         let mut shell = shell_filtered_by_a();
         shell.picker.highlight_rank(1);
 
         press_enter(&mut shell);
 
-        assert_eq!(shell.take_pending_write().as_deref(), Some("beta"));
-        assert_eq!(shell.query, "");
-        assert_eq!(result_texts(&shell), ["beta", "zed", "alpha"]);
-        assert_eq!(shell.picker.highlight(), Some(0));
-        assert_eq!(shell.picker.highlighted().unwrap().text(), "beta");
+        assert_selection_cleared_the_query(&mut shell, "beta");
     }
 
     #[test]
-    fn a_double_click_selection_clears_the_query_and_the_edit_buffer() {
+    fn a_double_click_selection_clears_the_query() {
         let mut shell = shell_filtered_by_a();
         let ctx = eframe::egui::Context::default();
 
         shell.handle_pane_event(&ctx, PaneEvent::EntryDoubleClicked(1));
 
-        assert_eq!(shell.take_pending_write().as_deref(), Some("beta"));
-        assert_eq!(shell.query, "");
-        assert_eq!(result_texts(&shell), ["beta", "zed", "alpha"]);
-        assert_eq!(shell.picker.highlight(), Some(0));
-        assert_eq!(shell.picker.highlighted().unwrap().text(), "beta");
+        assert_selection_cleared_the_query(&mut shell, "beta");
     }
 
     #[test]
-    fn enter_with_no_highlight_keeps_the_query_and_the_edit_buffer() {
+    fn enter_with_no_highlight_keeps_the_query() {
         let mut shell = shell_filtered_by_a();
         shell.query = "zzz".to_owned();
 
