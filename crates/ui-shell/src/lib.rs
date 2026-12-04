@@ -25,7 +25,7 @@ use rappel_core::{
 use crate::layout::{PaneSplit, RowMeasure};
 use crate::settings_form::SettingsForm;
 use crate::settings_view::{CaptureOutcome, SettingsEvent, SettingsView, take_capture_key};
-use crate::view::{FilterRowReport, LeftPaneView, PaneEvent, PaneGesture};
+use crate::view::{FilterRowReport, LeftPaneView, PaneEvent, PaneGesture, RightPaneView};
 use crate::visibility::{Step, Visibility};
 use crate::window_size::WindowSizeWatch;
 
@@ -744,8 +744,17 @@ impl UiShell {
                                         ui,
                                         &self.picker,
                                         now,
-                                        self.keeper.values().white_space_hints,
-                                        self.scroll_right_top,
+                                        RightPaneView {
+                                            white_space_hints: self
+                                                .keeper
+                                                .values()
+                                                .white_space_hints,
+                                            show_gutter: self
+                                                .keeper
+                                                .values()
+                                                .right_pane_line_numbers,
+                                            scroll_to_top: self.scroll_right_top,
+                                        },
                                     ) {
                                         events.push(event);
                                     }

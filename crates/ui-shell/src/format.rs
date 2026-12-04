@@ -249,13 +249,55 @@ pub(crate) fn single_line(text: &str) -> String {
     text.replace(['\r', '\n'], " ")
 }
 
+/// Splits display segments at each `\n` into one segment list per logical
+/// line. The breaks are dropped because the row boundary replaces them. A line
+/// with no text keeps one empty plain segment, so it still has a row to draw.
+pub(crate) fn split_per_line(segments: &[DisplaySegment]) -> Vec<Vec<DisplaySegment>> {
+    let mut lines: Vec<Vec<DisplaySegment>> = vec![Vec::new()];
+    for segment in segments {
+        for (index, piece) in segment.text.split('\n').enumerate() {
+            if index > 0 {
+                lines.push(Vec::new());
+            }
+            if !piece.is_empty() {
+                lines
+                    .last_mut()
+                    .expect("the first line always exists")
+                    .push(DisplaySegment {
+                        text: piece.to_owned(),
+                        bold: segment.bold,
+                        hint: segment.hint,
+                    });
+            }
+        }
+    }
+    for line in &mut lines {
+        if line.is_empty() {
+            line.push(DisplaySegment {
+                text: String::new(),
+                bold: false,
+                hint: false,
+            });
+        }
+    }
+    lines
+}
+
+/// The number of decimal digits in a Line count, which sets the Line-number gutter's width.
+pub(crate) fn gutter_digit_count(line_count: usize) -> usize {
+    line_count.to_string().len()
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
     use rappel_core::{MatchRange, WhiteSpaceHints};
 
-    use super::{age, bold_segments, display_ranges, display_segments, single_line};
+    use super::{
+        age, bold_segments, display_ranges, display_segments, gutter_digit_count, single_line,
+        split_per_line,
+    };
 
     fn shown(text: &str, hints: WhiteSpaceHints) -> String {
         display_segments(text, &[], hints)
@@ -272,6 +314,21 @@ mod tests {
         display_segments(text, ranges, hints)
             .into_iter()
             .map(|segment| (segment.text, segment.bold, segment.hint))
+            .collect()
+    }
+
+    fn per_line(
+        text: &str,
+        ranges: &[MatchRange],
+        hints: WhiteSpaceHints,
+    ) -> Vec<Vec<(String, bool, bool)>> {
+        split_per_line(&display_segments(text, ranges, hints))
+            .into_iter()
+            .map(|line| {
+                line.into_iter()
+                    .map(|segment| (segment.text, segment.bold, segment.hint))
+                    .collect()
+            })
             .collect()
     }
 
@@ -521,5 +578,76 @@ mod tests {
             vec![MatchRange { start: 2, end: 3 }]
         );
         assert_eq!(&left[2..3], " ");
+    }
+
+    #[test]
+    fn per_line_split_keeps_a_single_line_whole() {
+        let ranges = [MatchRange { start: 3, end: 5 }];
+        assert_eq!(
+            per_line("ab cd", &ranges, WhiteSpaceHints::none()),
+            vec![vec![
+                ("ab ".into(), false, false),
+                ("cd".into(), true, false),
+            ]]
+        );
+    }
+
+    #[test]
+    fn per_line_split_keeps_a_trailing_empty_line() {
+        assert_eq!(
+            per_line("ab\n", &[], WhiteSpaceHints::none()),
+            vec![
+                vec![("ab".into(), false, false)],
+                vec![("".into(), false, false)],
+            ]
+        );
+    }
+
+    #[test]
+    fn per_line_split_keeps_adjacent_empty_lines() {
+        assert_eq!(
+            per_line("a\n\nb", &[], WhiteSpaceHints::none()),
+            vec![
+                vec![("a".into(), false, false)],
+                vec![("".into(), false, false)],
+                vec![("b".into(), false, false)],
+            ]
+        );
+    }
+
+    #[test]
+    fn per_line_split_keeps_a_match_range_that_spans_a_break() {
+        let ranges = [MatchRange { start: 1, end: 4 }];
+        assert_eq!(
+            per_line("ab\ncd", &ranges, WhiteSpaceHints::none()),
+            vec![
+                vec![("a".into(), false, false), ("b".into(), true, false)],
+                vec![("c".into(), true, false), ("d".into(), false, false)],
+            ]
+        );
+    }
+
+    #[test]
+    fn per_line_split_keeps_a_hinted_run_on_its_own_line() {
+        assert_eq!(
+            per_line(" a \n b", &[], WhiteSpaceHints::all()),
+            vec![
+                vec![
+                    ("-".into(), false, true),
+                    ("a".into(), false, false),
+                    ("-".into(), false, true),
+                ],
+                vec![("-".into(), false, true), ("b".into(), false, false)],
+            ]
+        );
+    }
+
+    #[test]
+    fn gutter_digits_follow_the_line_count() {
+        assert_eq!(gutter_digit_count(1), 1);
+        assert_eq!(gutter_digit_count(9), 1);
+        assert_eq!(gutter_digit_count(10), 2);
+        assert_eq!(gutter_digit_count(99), 2);
+        assert_eq!(gutter_digit_count(100), 3);
     }
 }

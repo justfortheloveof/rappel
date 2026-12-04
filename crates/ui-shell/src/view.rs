@@ -8,7 +8,9 @@ use rappel_core::{
     Entry, FilterMode, Focus, LeftPaneMetadata, Picker, PickerResult, RecencyTime, WhiteSpaceHints,
 };
 
-use crate::format::{DisplaySegment, age, display_segments, single_line};
+use crate::format::{
+    DisplaySegment, age, display_segments, gutter_digit_count, single_line, split_per_line,
+};
 use crate::layout::{PaneLayout, RowMeasure};
 use crate::{
     ACCENT, BOLD_FONT_NAME, DragState, FILTER_ROW_HEIGHT, GEAR_FONT_SIZE, GEAR_GLYPH, GEAR_SIZE,
@@ -26,6 +28,8 @@ const ROW_GAP: f32 = 8.0;
 const ROW_PADDING: f32 = 4.0;
 /// The metadata line's face, quieter than the 13 px content it accompanies.
 const METADATA_FONT_SIZE: f32 = 11.0;
+/// The gap between the Details pane's Line-number gutter and its text.
+const GUTTER_GAP: f32 = PANE_INSET / 2.0;
 
 /// A widget-only intent; core policy is applied by the shell.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -168,6 +172,13 @@ pub(crate) struct LeftPaneView {
     pub metadata: LeftPaneMetadata,
     pub white_space_hints: WhiteSpaceHints,
     pub scroll_to_highlight: bool,
+}
+
+/// Presentation inputs that change how the right pane is drawn this frame.
+pub(crate) struct RightPaneView {
+    pub white_space_hints: WhiteSpaceHints,
+    pub show_gutter: bool,
+    pub scroll_to_top: bool,
 }
 
 /// Draws the history list and measures its rows when it draws at least one.
@@ -387,9 +398,13 @@ pub(crate) fn right_pane(
     ui: &mut egui::Ui,
     picker: &Picker,
     now: RecencyTime,
-    hints: WhiteSpaceHints,
-    scroll_to_top: bool,
+    view: RightPaneView,
 ) -> Option<PaneEvent> {
+    let RightPaneView {
+        white_space_hints: hints,
+        show_gutter,
+        scroll_to_top,
+    } = view;
     let highlighted = picker.highlighted();
     // Invisible frame: keeps the metadata line and content off the divider.
     let frame = egui::Frame::new().inner_margin(egui::Margin {
@@ -418,11 +433,53 @@ pub(crate) fn right_pane(
                 ui.label(EMPTY_RIGHT);
                 return;
             };
-            let text = rich_text(ui, &result, hints);
-            ui.add(egui::Label::new(text).wrap());
+            if show_gutter {
+                numbered_rows(ui, &result, hints);
+            } else {
+                let text = rich_text(ui, &result, hints);
+                ui.add(egui::Label::new(text).wrap());
+            }
         });
     });
     pressed_inside(ui.ctx(), drawn.response.rect).then_some(PaneEvent::PanePressed)
+}
+
+/// One row per logical line: a top-aligned gutter cell, then the line's text,
+/// which wraps in the rest of the row. Only a line's first visual row has a number.
+fn numbered_rows(ui: &mut egui::Ui, result: &PickerResult<'_>, hints: WhiteSpaceHints) {
+    let lines = split_per_line(&display_segments(result.text(), result.ranges(), hints));
+    let color = ui.visuals().widgets.inactive.fg_stroke.color;
+    let number_color = ui.visuals().weak_text_color();
+    let gutter = gutter_width(ui, gutter_digit_count(result.line_count()));
+    let cell_height = line_height(ui, METADATA_FONT_SIZE);
+    for (index, line) in lines.iter().enumerate() {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let (cell, _) = ui.allocate_exact_size(Vec2::new(gutter, cell_height), Sense::hover());
+            ui.painter().text(
+                cell.right_top(),
+                Align2::RIGHT_TOP,
+                (index + 1).to_string(),
+                FontId::proportional(METADATA_FONT_SIZE),
+                number_color,
+            );
+            ui.add_space(GUTTER_GAP);
+            let text = WidgetText::LayoutJob(content_job(line, ui, color).into());
+            ui.add(egui::Label::new(text).wrap());
+        });
+    }
+}
+
+/// The width of `digits` decimal digits in the metadata face. Each digit is
+/// measured at its widest so that any number with that many digits fits.
+fn gutter_width(ui: &egui::Ui, digits: usize) -> f32 {
+    let font = FontId::proportional(METADATA_FONT_SIZE);
+    let widest = ui.painter().fonts_mut(|fonts| {
+        ('0'..='9')
+            .map(|digit| fonts.glyph_width(&font, digit))
+            .fold(0.0, f32::max)
+    });
+    widest * digits as f32
 }
 
 fn rich_text(ui: &egui::Ui, result: &PickerResult<'_>, hints: WhiteSpaceHints) -> WidgetText {
