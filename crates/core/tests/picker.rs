@@ -1044,7 +1044,8 @@ fn closing_the_window_under_always_clears_the_query_and_highlights_the_newest_en
     assert_eq!(result_texts(&picker), ["two", "one"]);
     assert_eq!(highlighted_text(&picker), Some("one"));
 
-    assert!(picker.close_window());
+    assert!(picker.clears_query_on_close());
+    picker.close_window();
 
     assert_eq!(result_texts(&picker), ["three", "two", "one"]);
     assert!(picker.results().all(|result| result.ranges().is_empty()));
@@ -1056,7 +1057,8 @@ fn closing_the_window_under_always_clears_the_query_and_highlights_the_newest_en
 fn closing_the_window_under_on_selection_keeps_the_query_and_the_highlight() {
     let mut picker = picker_filtered_by_o(ClearFilterField::OnSelection);
 
-    assert!(!picker.close_window());
+    assert!(!picker.clears_query_on_close());
+    picker.close_window();
 
     assert_eq!(result_texts(&picker), ["two", "one"]);
     assert_eq!(picker.highlight(), Some(1));

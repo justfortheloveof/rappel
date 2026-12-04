@@ -277,10 +277,11 @@ impl UiShell {
     /// window and, under Always, clears the edit buffer too.
     fn hide_viewport(&mut self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-        if self.picker.close_window() {
-            // The next frame's sync would copy the old text back into the query.
+        if self.picker.clears_query_on_close() {
+            // The query sync would copy the old text back into the Picker.
             self.query.clear();
         }
+        self.picker.close_window();
     }
 
     /// A Quit ends the process the way the window's X does: a `Close` on the
@@ -1128,10 +1129,25 @@ mod tests {
 
         assert!(shell.is_hidden());
         assert!(shell.settings_open());
-        assert_eq!(shell.query, "");
-        assert_eq!(result_texts(&shell), ["zed", "beta", "alpha"]);
-        assert_eq!(shell.picker.highlight(), Some(0));
-        assert_eq!(shell.picker.highlighted().unwrap().text(), "zed");
+        assert_field_cleared(&shell);
+    }
+
+    #[test]
+    fn a_focus_loss_in_settings_empties_the_field_when_always_was_saved_before() {
+        let mut shell = shell_filtered_by_a_under(ClearFilterField::Always);
+        shell.open_settings();
+
+        shell.logic(
+            &eframe::egui::Context::default(),
+            FrameEvents {
+                focus_lost: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(shell.is_hidden());
+        assert!(shell.settings_open());
+        assert_field_cleared(&shell);
     }
 
     #[test]
@@ -1410,6 +1426,12 @@ mod tests {
             assert!(!shell.is_hidden());
             assert_eq!(shell.query, "a", "{choice:?}");
             assert_eq!(result_texts(&shell), ["alpha", "beta"], "{choice:?}");
+            assert_eq!(shell.picker.highlight(), Some(0), "{choice:?}");
+            assert_eq!(
+                shell.picker.highlighted().unwrap().text(),
+                "alpha",
+                "{choice:?}"
+            );
         }
     }
 
@@ -1424,6 +1446,12 @@ mod tests {
             assert!(!shell.is_hidden());
             assert_eq!(shell.query, "a", "{choice:?}");
             assert_eq!(result_texts(&shell), ["alpha", "beta"], "{choice:?}");
+            assert_eq!(shell.picker.highlight(), Some(0), "{choice:?}");
+            assert_eq!(
+                shell.picker.highlighted().unwrap().text(),
+                "alpha",
+                "{choice:?}"
+            );
         }
     }
 
@@ -1462,6 +1490,8 @@ mod tests {
         assert!(!shell.is_hidden());
         assert_eq!(shell.query, "a");
         assert_eq!(result_texts(&shell), ["alpha", "beta"]);
+        assert_eq!(shell.picker.highlight(), Some(0));
+        assert_eq!(shell.picker.highlighted().unwrap().text(), "alpha");
     }
 
     #[test]

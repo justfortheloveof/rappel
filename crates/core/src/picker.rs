@@ -91,15 +91,17 @@ impl Picker {
         self.filter.set_history(&self.history);
     }
 
+    /// True under the Always choice, where hiding the window clears the query.
+    pub fn clears_query_on_close(&self) -> bool {
+        self.clear_filter_field == ClearFilterField::Always
+    }
+
     /// Clears the query when the window hides under the Always choice, so the
-    /// next opening shows the whole History. Returns true under that choice, so
-    /// the caller empties its own copy of the query in the same step.
-    pub fn close_window(&mut self) -> bool {
-        let clears = self.clear_filter_field == ClearFilterField::Always;
-        if clears {
+    /// next opening shows the whole History.
+    pub fn close_window(&mut self) {
+        if self.clears_query_on_close() {
             self.set_query("");
         }
-        clears
     }
 
     /// Applies the limits, filter mode and clear choice in `settings`, each only
