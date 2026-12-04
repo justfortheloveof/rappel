@@ -15,6 +15,7 @@ pub enum SettingChange {
     WhiteSpaceHints(WhiteSpaceHints),
     FilterMode(FilterMode),
     LeftPanePercent(u8),
+    RightPaneLineNumbers(bool),
     /// A size chosen in the form, which the window must be resized to.
     WindowSize {
         width: u32,
@@ -38,6 +39,7 @@ impl SettingChange {
             Self::WhiteSpaceHints(hints) => settings.white_space_hints = hints,
             Self::FilterMode(mode) => settings.filter_mode = mode,
             Self::LeftPanePercent(percent) => settings.left_pane_percent = percent,
+            Self::RightPaneLineNumbers(visible) => settings.right_pane_line_numbers = visible,
             Self::WindowSize { width, height } | Self::WindowResized { width, height } => {
                 settings.window_width = width;
                 settings.window_height = height;

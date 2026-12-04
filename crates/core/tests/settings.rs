@@ -26,6 +26,7 @@ fn customized() -> Settings {
         ),
         left_pane_metadata: LeftPaneMetadata::age().union(LeftPaneMetadata::line_count()),
         left_pane_percent: 55,
+        right_pane_line_numbers: false,
         window_width: 640,
         window_height: 480,
         max_entries: 42,
@@ -169,6 +170,7 @@ fn save_then_load_round_trips_every_knob() {
     assert!(text.contains("filter_mode = \"substring\""));
     assert!(text.contains("left_pane_metadata = \"age+line_count\""));
     assert!(text.contains("left_pane_percent = 55"));
+    assert!(text.contains("right_pane_line_numbers = false"));
     assert!(text.contains("window_width = 640"));
     assert!(text.contains("window_height = 480"));
     assert!(text.contains("white_space_hints = \"leading_white_space+trailing_white_space\""));
@@ -291,6 +293,63 @@ fn unreadable_left_pane_metadata_falls_back_to_none() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn right_pane_line_numbers_round_trips_both_values() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+
+    for (text, visible) in [("true", true), ("false", false)] {
+        fs::write(store.path(), format!("right_pane_line_numbers = {text}\n"))
+            .expect("write line numbers by hand");
+        assert_eq!(
+            store.load().right_pane_line_numbers,
+            visible,
+            "decode {text}"
+        );
+
+        let settings = Settings {
+            right_pane_line_numbers: visible,
+            ..Settings::default()
+        };
+        store.save(&settings).expect("save line numbers");
+        let saved = fs::read_to_string(store.path()).expect("read saved file");
+        assert!(
+            saved.contains(&format!("right_pane_line_numbers = {text}")),
+            "encode {text}"
+        );
+        assert_eq!(
+            store.load().right_pane_line_numbers,
+            visible,
+            "round trip {text}"
+        );
+    }
+}
+
+#[test]
+fn unreadable_right_pane_line_numbers_fall_back_to_visible() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    let others = "max_entries = 12\nleft_pane_metadata = \"age+line_count\"\nwindow_width = 640\n";
+    let expected = Settings {
+        max_entries: 12,
+        left_pane_metadata: LeftPaneMetadata::age().union(LeftPaneMetadata::line_count()),
+        window_width: 640,
+        ..Settings::default()
+    };
+
+    for line in [
+        "right_pane_line_numbers = \"false\"",
+        "right_pane_line_numbers = \"hidden\"",
+        "right_pane_line_numbers = 0",
+    ] {
+        fs::write(store.path(), format!("{line}\n{others}")).expect("write bad line numbers");
+        assert_eq!(store.load(), expected, "{line}");
+    }
+
+    fs::write(store.path(), others).expect("write file without line numbers");
+    assert_eq!(store.load(), expected, "missing key");
 }
 
 #[test]

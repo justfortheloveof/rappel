@@ -40,6 +40,7 @@ pub(crate) enum SettingsEvent {
     Number(NumberField),
     Metadata(LeftPaneMetadata),
     RightPane(bool),
+    RightPaneLineNumbers(bool),
     FilterMode(FilterMode),
     WhiteSpaceHints(WhiteSpaceHints),
     StartCapture,
@@ -111,6 +112,17 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                         view.right_visible,
                     ) {
                         events.push(SettingsEvent::RightPane(visible));
+                    }
+                    ui.end_row();
+
+                    ui.label("Right-Pane Line Numbers");
+                    if let Some(visible) = pill_selector(
+                        ui,
+                        Id::unique("rappel_settings_right_pane_line_numbers"),
+                        &[(true, "Visible"), (false, "Hidden")],
+                        view.settings.right_pane_line_numbers,
+                    ) {
+                        events.push(SettingsEvent::RightPaneLineNumbers(visible));
                     }
                     ui.end_row();
 

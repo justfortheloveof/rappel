@@ -82,6 +82,21 @@ fn a_left_pane_metadata_change_survives_a_store_round_trip() {
 }
 
 #[test]
+fn a_right_pane_line_numbers_change_survives_a_store_round_trip() {
+    let dir = tempdir().expect("temporary directory");
+    let mut keeper = SettingsKeeper::load(Some(store_in(dir.path())));
+
+    let effects = keeper
+        .apply(SettingChange::RightPaneLineNumbers(false))
+        .expect("valid change");
+
+    assert!(effects.save_error.is_none());
+    assert!(!keeper.values().right_pane_line_numbers);
+    let reloaded = SettingsKeeper::load(Some(store_in(dir.path())));
+    assert!(!reloaded.values().right_pane_line_numbers);
+}
+
+#[test]
 fn an_out_of_range_value_is_neither_applied_nor_persisted() {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());
@@ -113,6 +128,13 @@ fn an_unchanged_value_writes_no_file() {
 
     let effects = keeper
         .apply(SettingChange::Metadata(LeftPaneMetadata::none()))
+        .expect("valid change");
+
+    assert!(effects.save_error.is_none());
+    assert!(!store.path().exists());
+
+    let effects = keeper
+        .apply(SettingChange::RightPaneLineNumbers(true))
         .expect("valid change");
 
     assert!(effects.save_error.is_none());
@@ -301,6 +323,7 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
         keybind: ctrl_k(),
         white_space_hints: WhiteSpaceHints::none(),
         left_pane_metadata: LeftPaneMetadata::age(),
+        right_pane_line_numbers: false,
         ..Settings::default()
     };
     let mut keeper = SettingsKeeper::new(customized, Some(store.clone()));

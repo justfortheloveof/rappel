@@ -78,6 +78,8 @@ impl SettingsStore {
                 &LEFT_PANE_PERCENT_RANGE,
             )
             .unwrap_or(defaults.left_pane_percent),
+            right_pane_line_numbers: decode(&table, "right_pane_line_numbers")
+                .unwrap_or(defaults.right_pane_line_numbers),
             window_width: within(decode(&table, "window_width"), &WINDOW_WIDTH_RANGE)
                 .unwrap_or(defaults.window_width),
             window_height: within(decode(&table, "window_height"), &WINDOW_HEIGHT_RANGE)
@@ -247,6 +249,7 @@ struct StoredSettings {
     keybind: String,
     left_pane_metadata: String,
     left_pane_percent: u8,
+    right_pane_line_numbers: bool,
     window_width: u32,
     window_height: u32,
     max_entries: u32,
@@ -262,6 +265,7 @@ impl From<&Settings> for StoredSettings {
             keybind: settings.keybind.to_string(),
             left_pane_metadata: encode_left_pane_metadata(settings.left_pane_metadata),
             left_pane_percent: settings.left_pane_percent,
+            right_pane_line_numbers: settings.right_pane_line_numbers,
             window_width: settings.window_width,
             window_height: settings.window_height,
             max_entries: settings.max_entries,

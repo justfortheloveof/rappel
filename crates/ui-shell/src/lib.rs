@@ -402,6 +402,9 @@ impl UiShell {
                 );
                 self.apply_left_pane_percent(ctx, percent);
             }
+            SettingsEvent::RightPaneLineNumbers(visible) => {
+                self.apply_setting(ctx, SettingChange::RightPaneLineNumbers(visible));
+            }
             SettingsEvent::FilterMode(mode) => {
                 self.apply_setting(ctx, SettingChange::FilterMode(mode));
             }
@@ -1531,6 +1534,7 @@ mod tests {
             filter_mode: FilterMode::Substring,
             keybind: ctrl_k(),
             left_pane_metadata: LeftPaneMetadata::age(),
+            right_pane_line_numbers: false,
             ..Settings::default()
         };
         let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
@@ -1653,6 +1657,23 @@ mod tests {
             shell.settings_form.draft(NumberField::LeftPanePercent),
             34.0
         );
+    }
+
+    #[test]
+    fn the_line_numbers_toggle_stores_and_applies_its_value() {
+        let mut shell = shell_with_two_entries();
+        let ctx = eframe::egui::Context::default();
+        shell.open_settings();
+
+        shell.handle_settings_event(
+            &ctx,
+            SettingsEvent::RightPaneLineNumbers(false),
+            PANES_WIDTH,
+        );
+        assert!(!shell.settings().right_pane_line_numbers);
+
+        shell.handle_settings_event(&ctx, SettingsEvent::RightPaneLineNumbers(true), PANES_WIDTH);
+        assert!(shell.settings().right_pane_line_numbers);
     }
 
     #[test]

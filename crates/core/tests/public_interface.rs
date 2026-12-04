@@ -13,6 +13,7 @@ fn settings_ship_the_shipped_defaults() {
     assert_eq!(settings.age_window_days, 30);
     assert_eq!(settings.filter_mode, FilterMode::Fuzzy);
     assert_eq!(settings.left_pane_percent, 34);
+    assert!(settings.right_pane_line_numbers);
     assert_eq!(settings.left_pane_metadata, LeftPaneMetadata::none());
     assert_eq!(settings.window_width, 800);
     assert_eq!(settings.window_height, 600);
