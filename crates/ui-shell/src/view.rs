@@ -370,8 +370,17 @@ fn count_text(result: &PickerResult<'_>) -> String {
     format!("{} chars", result.char_count())
 }
 
-fn age_and_count(result: &PickerResult<'_>, now: RecencyTime) -> String {
-    format!("{} · {}", age_text(result.entry(), now), count_text(result))
+fn line_count_text(result: &PickerResult<'_>) -> String {
+    format!("{} lines", result.line_count())
+}
+
+fn right_pane_metadata(result: &PickerResult<'_>, now: RecencyTime) -> String {
+    format!(
+        "{} · {} · {}",
+        age_text(result.entry(), now),
+        count_text(result),
+        line_count_text(result)
+    )
 }
 
 pub(crate) fn right_pane(
@@ -393,7 +402,7 @@ pub(crate) fn right_pane(
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(PANE_INSET);
         if let Some(result) = highlighted {
-            ui.label(entry_metadata(age_and_count(&result, now), ui));
+            ui.label(entry_metadata(right_pane_metadata(&result, now), ui));
         }
         ui.add_space(PANE_INSET);
         let mut area = egui::ScrollArea::vertical()
@@ -671,4 +680,32 @@ fn gesture(
 
 pub(crate) fn accent_fill() -> Color32 {
     Color32::from_rgba_unmultiplied(0x78, 0x50, 0xef, 64)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use rappel_core::{Capture, Picker, RecencyTime, Settings};
+
+    use super::right_pane_metadata;
+
+    fn at(seconds: u64) -> RecencyTime {
+        RecencyTime::new(Duration::from_secs(seconds))
+    }
+
+    fn metadata_of(text: &str, now: RecencyTime) -> String {
+        let mut picker = Picker::new(&Settings::default());
+        picker.capture(Capture::new(text, at(1)));
+        let result = picker
+            .highlighted()
+            .expect("a captured entry is highlighted");
+        right_pane_metadata(&result, now)
+    }
+
+    #[test]
+    fn right_pane_metadata_always_shows_age_chars_and_lines() {
+        assert_eq!(metadata_of("ab", at(3)), "2s ago · 2 chars · 1 lines");
+        assert_eq!(metadata_of("a\nb\n", at(3)), "2s ago · 4 chars · 3 lines");
+    }
 }

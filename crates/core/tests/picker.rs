@@ -79,6 +79,10 @@ fn char_counts(picker: &Picker) -> Vec<usize> {
     picker.results().map(|result| result.char_count()).collect()
 }
 
+fn line_counts(picker: &Picker) -> Vec<usize> {
+    picker.results().map(|result| result.line_count()).collect()
+}
+
 #[test]
 fn capture_builds_a_history_ordered_newest_first() {
     let mut picker = Picker::new(&Settings::default());
@@ -133,6 +137,44 @@ fn line_ending_equivalent_entries_show_the_same_count() {
 
     assert_eq!(texts(&picker), ["a\r\nb", "x", "a\nb"]);
     assert_eq!(char_counts(&picker), [3, 1, 3]);
+}
+
+#[test]
+fn line_count_of_one_line_entry_is_one() {
+    assert_eq!(line_counts(&picker_with(&["ab"])), [1]);
+}
+
+#[test]
+fn line_count_counts_a_trailing_break_as_an_empty_line() {
+    assert_eq!(line_counts(&picker_with(&["ab\n"])), [2]);
+}
+
+#[test]
+fn line_count_counts_adjacent_breaks() {
+    assert_eq!(line_counts(&picker_with(&["a\n\nb"])), [3]);
+}
+
+#[test]
+fn line_count_of_a_lone_newline_is_two() {
+    assert_eq!(line_counts(&picker_with(&["\n"])), [2]);
+}
+
+#[test]
+fn a_lone_carriage_return_is_not_a_line_break() {
+    assert_eq!(line_counts(&picker_with(&["a\rb"])), [1]);
+}
+
+#[test]
+fn a_crlf_break_counts_as_one_line_break() {
+    assert_eq!(line_counts(&picker_with(&["a\r\nb"])), [2]);
+}
+
+#[test]
+fn line_count_matches_for_line_ending_equivalent_non_head_entries() {
+    let picker = picker_with(&["a\nb", "x", "a\r\nb", "y"]);
+
+    assert_eq!(texts(&picker), ["y", "a\r\nb", "x", "a\nb"]);
+    assert_eq!(line_counts(&picker), [1, 2, 1, 2]);
 }
 
 #[test]

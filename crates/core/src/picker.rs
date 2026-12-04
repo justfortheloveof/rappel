@@ -47,6 +47,11 @@ impl<'a> PickerResult<'a> {
         self.text.chars().count()
     }
 
+    /// Lines in `text`: one plus its `\n` breaks, so a trailing break adds an empty line.
+    pub fn line_count(&self) -> usize {
+        self.text.matches('\n').count() + 1
+    }
+
     /// The Matches to render in bold; empty when nothing was matched.
     pub const fn ranges(&self) -> &'a [MatchRange] {
         self.ranges
