@@ -52,8 +52,7 @@ fn a_reported_registration_changes_only_the_registration_state() {
 fn a_white_space_hints_change_survives_a_store_round_trip() {
     let dir = tempdir().expect("temporary directory");
     let mut keeper = SettingsKeeper::load(Some(store_in(dir.path())));
-    let hints =
-        WhiteSpaceHints::leading_white_space().union(WhiteSpaceHints::consecutive_white_space());
+    let hints = WhiteSpaceHints::Hidden;
 
     let effects = keeper
         .apply(SettingChange::WhiteSpaceHints(hints))
@@ -349,7 +348,7 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
         filter_mode: FilterMode::Substring,
         clear_filter_field: ClearFilterField::Always,
         keybind: ctrl_k(),
-        white_space_hints: WhiteSpaceHints::none(),
+        white_space_hints: WhiteSpaceHints::Hidden,
         left_pane_metadata: LeftPaneMetadata::age(),
         right_pane_line_numbers: false,
         ..Settings::default()

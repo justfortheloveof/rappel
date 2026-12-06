@@ -182,10 +182,14 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     }
                     ui.end_row();
 
-                    ui.label("White Space Hints");
-                    if let Some(hints) = white_space_hints_selector(
+                    ui.label("White-space hints");
+                    if let Some(hints) = pill_selector(
                         ui,
                         Id::unique("rappel_settings_white_space_hints"),
+                        &[
+                            (WhiteSpaceHints::Visible, "Visible"),
+                            (WhiteSpaceHints::Hidden, "Hidden"),
+                        ],
                         view.settings.white_space_hints,
                     ) {
                         events.push(SettingsEvent::WhiteSpaceHints(hints));
@@ -468,82 +472,6 @@ fn pick_left_pane_metadata(
     }
 }
 
-// Flags are listed in pill order; `None` and `All` sit at the ends of the row.
-const WHITE_SPACE_HINT_FLAGS: [(&str, WhiteSpaceHints); 4] = [
-    ("White Space Only", WhiteSpaceHints::white_space_only()),
-    (
-        "Leading White Space",
-        WhiteSpaceHints::leading_white_space(),
-    ),
-    (
-        "Trailing White Space",
-        WhiteSpaceHints::trailing_white_space(),
-    ),
-    (
-        "Consecutive White Space",
-        WhiteSpaceHints::consecutive_white_space(),
-    ),
-];
-
-fn white_space_hints_selector(
-    ui: &mut egui::Ui,
-    id: Id,
-    selected: WhiteSpaceHints,
-) -> Option<WhiteSpaceHints> {
-    let mut picked = None;
-    ui.horizontal_wrapped(|ui| {
-        if choice_pill(
-            ui,
-            id.with("None"),
-            "None",
-            selected == WhiteSpaceHints::none(),
-        )
-        .clicked()
-        {
-            picked = Some(pick_white_space_hints(selected, WhiteSpaceHints::none()));
-        }
-        for (label, flag) in WHITE_SPACE_HINT_FLAGS {
-            // All owns the whole set, so the middle pills stay unlit until a
-            // flag is picked; only one end of the row can be selected at once.
-            let lit = selected != WhiteSpaceHints::all() && selected.contains(flag);
-            if choice_pill(ui, id.with(label), label, lit).clicked() {
-                picked = Some(pick_white_space_hints(selected, flag));
-            }
-        }
-        if choice_pill(
-            ui,
-            id.with("All"),
-            "All",
-            selected == WhiteSpaceHints::all(),
-        )
-        .clicked()
-        {
-            picked = Some(pick_white_space_hints(selected, WhiteSpaceHints::all()));
-        }
-    });
-    picked
-}
-
-/// `picked` is `none()`, `all()` or one of the four flags.
-fn pick_white_space_hints(current: WhiteSpaceHints, picked: WhiteSpaceHints) -> WhiteSpaceHints {
-    if picked == WhiteSpaceHints::none() {
-        return WhiteSpaceHints::none();
-    }
-    if picked == WhiteSpaceHints::all() {
-        return WhiteSpaceHints::all();
-    }
-    // All is exclusive: a middle pick starts a fresh combination instead of
-    // switching one flag off inside the full set.
-    if current == WhiteSpaceHints::all() {
-        return picked;
-    }
-    if current.contains(picked) {
-        current.without(picked)
-    } else {
-        current.union(picked)
-    }
-}
-
 fn choice_pill(ui: &mut egui::Ui, id: Id, label: &str, selected: bool) -> egui::Response {
     pill_widget(ui, id, label, 20.0, selected)
 }
@@ -806,12 +734,9 @@ fn keybind_from(physical: EguiKey, modifiers: EguiModifiers, win: bool) -> Optio
 #[cfg(test)]
 mod tests {
     use eframe::egui::{Event, InputState, Key, Modifiers, pos2};
-    use rappel_core::{Keybind, KeybindKey, KeybindModifiers, LeftPaneMetadata, WhiteSpaceHints};
+    use rappel_core::{Keybind, KeybindKey, KeybindModifiers, LeftPaneMetadata};
 
-    use super::{
-        CaptureOutcome, keybind_from, pick_left_pane_metadata, pick_white_space_hints,
-        take_capture_key,
-    };
+    use super::{CaptureOutcome, keybind_from, pick_left_pane_metadata, take_capture_key};
 
     fn key_event(key: Key, modifiers: Modifiers) -> Event {
         Event::Key {
@@ -997,57 +922,6 @@ mod tests {
             });
             assert!(found.is_some(), "no egui key captures {expected:?}");
         }
-    }
-
-    #[test]
-    fn none_and_all_pills_clear_every_other_hint() {
-        let combined =
-            WhiteSpaceHints::leading_white_space().union(WhiteSpaceHints::trailing_white_space());
-        assert_eq!(
-            pick_white_space_hints(combined, WhiteSpaceHints::none()),
-            WhiteSpaceHints::none()
-        );
-        assert_eq!(
-            pick_white_space_hints(combined, WhiteSpaceHints::all()),
-            WhiteSpaceHints::all()
-        );
-        assert_eq!(
-            pick_white_space_hints(WhiteSpaceHints::none(), WhiteSpaceHints::all()),
-            WhiteSpaceHints::all()
-        );
-    }
-
-    #[test]
-    fn middle_pills_toggle_and_combine() {
-        let leading = WhiteSpaceHints::leading_white_space();
-        let trailing = WhiteSpaceHints::trailing_white_space();
-        assert_eq!(
-            pick_white_space_hints(WhiteSpaceHints::none(), leading),
-            leading
-        );
-        assert_eq!(
-            pick_white_space_hints(leading, trailing),
-            leading.union(trailing)
-        );
-        assert_eq!(
-            pick_white_space_hints(leading.union(trailing), leading),
-            trailing
-        );
-        assert_eq!(
-            pick_white_space_hints(trailing, trailing),
-            WhiteSpaceHints::none()
-        );
-    }
-
-    #[test]
-    fn picking_a_middle_flag_clears_all() {
-        assert_eq!(
-            pick_white_space_hints(
-                WhiteSpaceHints::all(),
-                WhiteSpaceHints::leading_white_space()
-            ),
-            WhiteSpaceHints::leading_white_space()
-        );
     }
 
     #[test]

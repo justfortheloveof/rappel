@@ -19,7 +19,7 @@ fn settings_ship_the_shipped_defaults() {
     assert_eq!(settings.window_width, 800);
     assert_eq!(settings.window_height, 600);
     assert_eq!(settings.keybind.to_string(), "alt+backquote");
-    assert_eq!(settings.white_space_hints, WhiteSpaceHints::all());
+    assert_eq!(settings.white_space_hints, WhiteSpaceHints::Visible);
     assert_eq!(settings.validate(), Ok(()));
 }
 

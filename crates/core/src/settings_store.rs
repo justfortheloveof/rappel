@@ -101,8 +101,8 @@ impl SettingsStore {
             clear_filter_field: decode::<StoredClearFilterField>(&table, "clear_filter_field")
                 .map(ClearFilterField::from)
                 .unwrap_or(defaults.clear_filter_field),
-            white_space_hints: decode::<String>(&table, "white_space_hints")
-                .and_then(|text| decode_white_space_hints(&text))
+            white_space_hints: decode::<StoredWhiteSpaceHints>(&table, "white_space_hints")
+                .map(WhiteSpaceHints::from)
                 .unwrap_or(defaults.white_space_hints),
         }
     }
@@ -161,55 +161,6 @@ fn within<T: PartialOrd>(value: Option<T>, range: &RangeInclusive<T>) -> Option<
     value.filter(|candidate| range.contains(candidate))
 }
 
-// Pill order is also the file format's order, so a hand-edited file reads in
-// the same order as the settings screen.
-const WHITE_SPACE_HINT_FLAGS: [(WhiteSpaceHints, &str); 4] = [
-    (WhiteSpaceHints::white_space_only(), "white_space_only"),
-    (
-        WhiteSpaceHints::leading_white_space(),
-        "leading_white_space",
-    ),
-    (
-        WhiteSpaceHints::trailing_white_space(),
-        "trailing_white_space",
-    ),
-    (
-        WhiteSpaceHints::consecutive_white_space(),
-        "consecutive_white_space",
-    ),
-];
-
-fn encode_white_space_hints(hints: WhiteSpaceHints) -> String {
-    if hints == WhiteSpaceHints::none() {
-        return "none".to_owned();
-    }
-    if hints == WhiteSpaceHints::all() {
-        return "all".to_owned();
-    }
-    WHITE_SPACE_HINT_FLAGS
-        .iter()
-        .filter(|(flag, _)| hints.contains(*flag))
-        .map(|(_, name)| *name)
-        .collect::<Vec<_>>()
-        .join("+")
-}
-
-fn decode_white_space_hints(text: &str) -> Option<WhiteSpaceHints> {
-    match text {
-        "none" => return Some(WhiteSpaceHints::none()),
-        "all" => return Some(WhiteSpaceHints::all()),
-        _ => {}
-    }
-    let mut hints = WhiteSpaceHints::none();
-    for name in text.split('+') {
-        let (flag, _) = WHITE_SPACE_HINT_FLAGS
-            .iter()
-            .find(|(_, candidate)| *candidate == name)?;
-        hints = hints.union(*flag);
-    }
-    Some(hints)
-}
-
 const LEFT_PANE_METADATA_FLAGS: [(LeftPaneMetadata, &str); 3] = [
     (LeftPaneMetadata::age(), "age"),
     (LeftPaneMetadata::char_count(), "char_count"),
@@ -260,7 +211,7 @@ struct StoredSettings {
     age_window_days: u32,
     filter_mode: StoredFilterMode,
     clear_filter_field: StoredClearFilterField,
-    white_space_hints: String,
+    white_space_hints: StoredWhiteSpaceHints,
 }
 
 impl From<&Settings> for StoredSettings {
@@ -277,7 +228,7 @@ impl From<&Settings> for StoredSettings {
             age_window_days: settings.age_window_days,
             filter_mode: settings.filter_mode.into(),
             clear_filter_field: settings.clear_filter_field.into(),
-            white_space_hints: encode_white_space_hints(settings.white_space_hints),
+            white_space_hints: settings.white_space_hints.into(),
         }
     }
 }
@@ -332,13 +283,35 @@ impl From<StoredClearFilterField> for ClearFilterField {
     }
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum StoredWhiteSpaceHints {
+    Visible,
+    Hidden,
+}
+
+impl From<WhiteSpaceHints> for StoredWhiteSpaceHints {
+    fn from(hints: WhiteSpaceHints) -> Self {
+        match hints {
+            WhiteSpaceHints::Visible => Self::Visible,
+            WhiteSpaceHints::Hidden => Self::Hidden,
+        }
+    }
+}
+
+impl From<StoredWhiteSpaceHints> for WhiteSpaceHints {
+    fn from(hints: StoredWhiteSpaceHints) -> Self {
+        match hints {
+            StoredWhiteSpaceHints::Visible => Self::Visible,
+            StoredWhiteSpaceHints::Hidden => Self::Hidden,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{
-        decode_left_pane_metadata, decode_white_space_hints, encode_left_pane_metadata,
-        encode_white_space_hints,
-    };
-    use crate::settings::{LeftPaneMetadata, WhiteSpaceHints};
+    use super::{decode_left_pane_metadata, encode_left_pane_metadata};
+    use crate::settings::LeftPaneMetadata;
 
     #[test]
     fn left_pane_metadata_names_round_trip_in_pill_order() {
@@ -388,56 +361,6 @@ mod tests {
     fn unreadable_metadata_values_are_not_decoded() {
         for text in ["", "  ", "both", "unknown", "none+age", "all+age", "age+"] {
             assert_eq!(decode_left_pane_metadata(text), None, "decode {text}");
-        }
-    }
-
-    #[test]
-    fn hint_names_round_trip_in_pill_order() {
-        let cases = [
-            ("none", WhiteSpaceHints::none()),
-            ("white_space_only", WhiteSpaceHints::white_space_only()),
-            (
-                "leading_white_space",
-                WhiteSpaceHints::leading_white_space(),
-            ),
-            (
-                "trailing_white_space",
-                WhiteSpaceHints::trailing_white_space(),
-            ),
-            (
-                "consecutive_white_space",
-                WhiteSpaceHints::consecutive_white_space(),
-            ),
-            ("all", WhiteSpaceHints::all()),
-            (
-                "leading_white_space+consecutive_white_space",
-                WhiteSpaceHints::leading_white_space()
-                    .union(WhiteSpaceHints::consecutive_white_space()),
-            ),
-        ];
-
-        for (text, hints) in cases {
-            assert_eq!(encode_white_space_hints(hints), text, "encode {text}");
-            assert_eq!(decode_white_space_hints(text), Some(hints), "decode {text}");
-        }
-
-        let every_flag = WhiteSpaceHints::white_space_only()
-            .union(WhiteSpaceHints::leading_white_space())
-            .union(WhiteSpaceHints::trailing_white_space())
-            .union(WhiteSpaceHints::consecutive_white_space());
-        assert_eq!(encode_white_space_hints(every_flag), "all");
-    }
-
-    #[test]
-    fn unreadable_hint_values_are_not_decoded() {
-        for text in [
-            "",
-            "  ",
-            "unknown",
-            "none+leading_white_space",
-            "leading_white_space+",
-        ] {
-            assert_eq!(decode_white_space_hints(text), None, "decode {text}");
         }
     }
 }
