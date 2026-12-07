@@ -4,6 +4,12 @@ use std::time::Duration;
 
 use rappel_core::{MatchRange, WhiteSpaceHints};
 
+/// The glyph that marks a hinted space or other hintable whitespace.
+pub(crate) const HINT_GLYPH: char = '\u{ec07}';
+
+/// The glyph that marks a hinted tab.
+pub(crate) const TAB_HINT_GLYPH: char = '\u{ea9f}';
+
 /// A compact, human-readable age for a core `RecencyTime` difference.
 pub(crate) fn age(elapsed: Duration) -> String {
     let seconds = elapsed.as_secs();
@@ -18,29 +24,6 @@ pub(crate) fn age(elapsed: Duration) -> String {
     }
 }
 
-/// Splits `text` into consecutive plain/bold segments for inline rendering.
-///
-/// Ranges come from the core: sorted, non-overlapping byte offsets into this
-/// same text, already merged where adjacent and always on character boundaries.
-pub(crate) fn bold_segments(text: &str, ranges: &[MatchRange]) -> Vec<(String, bool)> {
-    let mut segments: Vec<(String, bool)> = Vec::new();
-    let mut cursor = 0;
-    for range in ranges {
-        if range.start > cursor {
-            segments.push((text[cursor..range.start].to_owned(), false));
-        }
-        segments.push((text[range.start..range.end].to_owned(), true));
-        cursor = range.end;
-    }
-    if cursor < text.len() {
-        segments.push((text[cursor..].to_owned(), false));
-    }
-    if segments.is_empty() {
-        segments.push((text.to_owned(), false));
-    }
-    segments
-}
-
 /// One piece of the displayed text and the styling the panes must apply.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DisplaySegment {
@@ -49,109 +32,34 @@ pub(crate) struct DisplaySegment {
     pub hint: bool,
 }
 
-/// Every source character maps to exactly one displayed character. Holding
-/// both byte offsets lets matches be remapped without refiltering the text.
-struct DisplayMap {
-    source_offsets: Vec<usize>,
-    display_offsets: Vec<usize>,
-    display_chars: Vec<char>,
-    hinted: Vec<bool>,
-}
-
-impl DisplayMap {
-    fn display_offset(&self, source_offset: usize) -> usize {
-        let ordinal = self
-            .source_offsets
-            .binary_search(&source_offset)
-            .expect("match ranges lie on character boundaries");
-        self.display_offsets[ordinal]
-    }
-
-    fn ranges(&self, ranges: &[MatchRange]) -> Vec<MatchRange> {
-        ranges
-            .iter()
-            .map(|range| MatchRange {
-                start: self.display_offset(range.start),
-                end: self.display_offset(range.end),
-            })
-            .collect()
-    }
-}
-
 fn is_hintable(ch: char) -> bool {
     ch.is_whitespace() && ch != '\r' && ch != '\n'
 }
 
-/// The hinted characters, indexed like the source text's characters.
-fn hinted_chars(text: &str, hints: WhiteSpaceHints) -> Vec<bool> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut hinted = vec![false; chars.len()];
-    if hints == WhiteSpaceHints::Visible {
-        mark_hintable(&chars, &mut hinted);
-    }
-    hinted
+/// The hint glyph each source character carries, or `None`, in `text.chars()` order.
+pub(crate) fn hint_marks(text: &str, hints: WhiteSpaceHints) -> Vec<Option<char>> {
+    text.chars()
+        .map(|ch| match (hints, ch) {
+            (WhiteSpaceHints::Visible, '\t') => Some(TAB_HINT_GLYPH),
+            (WhiteSpaceHints::Visible, _) if is_hintable(ch) => Some(HINT_GLYPH),
+            _ => None,
+        })
+        .collect()
 }
 
-fn mark_hintable(chars: &[char], hinted: &mut [bool]) {
-    for (i, &ch) in chars.iter().enumerate() {
-        hinted[i] = is_hintable(ch);
-    }
-}
-
-fn display_map(text: &str, hints: WhiteSpaceHints) -> DisplayMap {
-    let source: Vec<(usize, char)> = text.char_indices().collect();
-    let hinted = hinted_chars(text, hints);
-    let mut display = String::with_capacity(text.len());
-    let mut display_offsets = Vec::with_capacity(source.len() + 1);
-    for (i, &(_, ch)) in source.iter().enumerate() {
-        display_offsets.push(display.len());
-        display.push(if hinted[i] { '-' } else { ch });
-    }
-    display_offsets.push(display.len());
-    DisplayMap {
-        source_offsets: source
-            .into_iter()
-            .map(|(start, _)| start)
-            .chain(std::iter::once(text.len()))
-            .collect(),
-        display_offsets,
-        display_chars: display.chars().collect(),
-        hinted,
-    }
-}
-
-/// Core match ranges rewritten to byte offsets in the hinted display text.
-#[cfg(test)]
-fn display_ranges(text: &str, ranges: &[MatchRange], hints: WhiteSpaceHints) -> Vec<MatchRange> {
-    display_map(text, hints).ranges(ranges)
-}
-
-/// Splits the hinted display text into plain/bold and hint/plain segments.
+/// Splits `text` into plain/bold and hint/plain segments. Match ranges are
+/// source byte offsets into `text`.
 pub(crate) fn display_segments(
     text: &str,
     ranges: &[MatchRange],
     hints: WhiteSpaceHints,
 ) -> Vec<DisplaySegment> {
-    if hints == WhiteSpaceHints::Hidden {
-        return bold_segments(text, ranges)
-            .into_iter()
-            .map(|(text, bold)| DisplaySegment {
-                text,
-                bold,
-                hint: false,
-            })
-            .collect();
-    }
-
-    let map = display_map(text, hints);
-    let ranges = map.ranges(ranges);
     let mut segments: Vec<DisplaySegment> = Vec::new();
-    for (i, &ch) in map.display_chars.iter().enumerate() {
-        let offset = map.display_offsets[i];
+    for ((offset, ch), mark) in text.char_indices().zip(hint_marks(text, hints)) {
         let bold = ranges
             .iter()
             .any(|range| range.start <= offset && offset < range.end);
-        let hint = map.hinted[i];
+        let hint = mark.is_some();
         if let Some(last) = segments.last_mut()
             && last.bold == bold
             && last.hint == hint
@@ -226,8 +134,8 @@ mod tests {
     use rappel_core::{MatchRange, WhiteSpaceHints};
 
     use super::{
-        age, bold_segments, display_ranges, display_segments, gutter_digit_count, single_line,
-        split_per_line,
+        HINT_GLYPH, TAB_HINT_GLYPH, age, display_segments, gutter_digit_count, hint_marks,
+        single_line, split_per_line,
     };
 
     fn shown(text: &str, hints: WhiteSpaceHints) -> String {
@@ -275,19 +183,29 @@ mod tests {
 
     #[test]
     fn no_matches_is_one_plain_segment() {
-        assert_eq!(bold_segments("abcdef", &[]), vec![("abcdef".into(), false)]);
-        assert_eq!(bold_segments("", &[]), vec![("".into(), false)]);
+        assert_eq!(
+            styled("abcdef", &[], WhiteSpaceHints::Hidden),
+            vec![("abcdef".into(), false, false)]
+        );
+        assert_eq!(
+            styled("", &[], WhiteSpaceHints::Hidden),
+            vec![("".into(), false, false)]
+        );
+        assert_eq!(
+            styled("", &[], WhiteSpaceHints::Visible),
+            vec![("".into(), false, false)]
+        );
     }
 
     #[test]
     fn a_match_splits_into_plain_bold_plain() {
         let positions = [MatchRange { start: 2, end: 4 }];
         assert_eq!(
-            bold_segments("abcdef", &positions),
+            styled("abcdef", &positions, WhiteSpaceHints::Hidden),
             vec![
-                ("ab".into(), false),
-                ("cd".into(), true),
-                ("ef".into(), false),
+                ("ab".into(), false, false),
+                ("cd".into(), true, false),
+                ("ef".into(), false, false),
             ]
         );
     }
@@ -299,11 +217,11 @@ mod tests {
             MatchRange { start: 5, end: 6 },
         ];
         assert_eq!(
-            bold_segments("abcdef", &positions),
+            styled("abcdef", &positions, WhiteSpaceHints::Hidden),
             vec![
-                ("a".into(), true),
-                ("bcde".into(), false),
-                ("f".into(), true),
+                ("a".into(), true, false),
+                ("bcde".into(), false, false),
+                ("f".into(), true, false),
             ]
         );
     }
@@ -311,7 +229,10 @@ mod tests {
     #[test]
     fn whole_text_match_is_one_bold_segment() {
         let positions = [MatchRange { start: 0, end: 3 }];
-        assert_eq!(bold_segments("abc", &positions), vec![("abc".into(), true)]);
+        assert_eq!(
+            styled("abc", &positions, WhiteSpaceHints::Hidden),
+            vec![("abc".into(), true, false)]
+        );
     }
 
     #[test]
@@ -330,12 +251,12 @@ mod tests {
             },
         ];
         assert_eq!(
-            bold_segments(text, &positions),
+            styled(text, &positions, WhiteSpaceHints::Hidden),
             vec![
-                ("a\u{0301}".into(), true),
-                ("b".into(), false),
-                ("😀".into(), true),
-                ("c".into(), false),
+                ("a\u{0301}".into(), true, false),
+                ("b".into(), false, false),
+                ("😀".into(), true, false),
+                ("c".into(), false, false),
             ]
         );
     }
@@ -344,39 +265,61 @@ mod tests {
     fn normalised_line_breaks_are_preserved_in_segments() {
         let positions = [MatchRange { start: 3, end: 5 }];
         assert_eq!(
-            bold_segments("ab\ncd", &positions),
-            vec![("ab\n".into(), false), ("cd".into(), true),]
+            styled("ab\ncd", &positions, WhiteSpaceHints::Hidden),
+            vec![("ab\n".into(), false, false), ("cd".into(), true, false)]
         );
     }
 
     #[test]
-    fn visible_hints_every_hintable_character_except_line_breaks() {
-        assert_eq!(shown(" a\tb ", WhiteSpaceHints::Visible), "-a-b-");
-        assert_eq!(shown("a\n\tb", WhiteSpaceHints::Visible), "a\n-b");
+    fn hidden_hints_mark_no_characters() {
+        assert_eq!(
+            hint_marks(" a\tb\n\u{a0}", WhiteSpaceHints::Hidden),
+            vec![None, None, None, None, None, None]
+        );
     }
 
     #[test]
-    fn visible_hints_fully_whitespace_entries() {
-        let visible = WhiteSpaceHints::Visible;
-        assert_eq!(shown("   ", visible), "---");
-        assert_eq!(shown(" \t ", visible), "---");
-        assert_eq!(shown("\n\n", visible), "\n\n");
-        assert_eq!(shown(" \n ", visible), "-\n-");
+    fn visible_hints_mark_spaces_with_the_space_glyph() {
+        assert_eq!(
+            hint_marks(" a ", WhiteSpaceHints::Visible),
+            vec![Some(HINT_GLYPH), None, Some(HINT_GLYPH)]
+        );
     }
 
     #[test]
-    fn visible_hints_leading_and_trailing_runs() {
-        let visible = WhiteSpaceHints::Visible;
-        assert_eq!(shown("  a \n\tb\tc", visible), "--a-\n-b-c");
-        assert_eq!(shown("  a  \n\tb\t", visible), "--a--\n-b-");
-        assert_eq!(shown("   \r\n", visible), "---\r\n");
+    fn visible_hints_mark_tabs_with_the_tab_glyph() {
+        assert_eq!(
+            hint_marks("\t a", WhiteSpaceHints::Visible),
+            vec![Some(TAB_HINT_GLYPH), Some(HINT_GLYPH), None]
+        );
     }
 
     #[test]
-    fn visible_hints_consecutive_runs() {
-        let visible = WhiteSpaceHints::Visible;
-        assert_eq!(shown("a b  c\t\td", visible), "a-b--c--d");
-        assert_eq!(shown("a   \n  b", visible), "a---\n--b");
+    fn visible_hints_mark_other_whitespace_with_the_space_glyph() {
+        assert_eq!(
+            hint_marks("a\u{a0}b", WhiteSpaceHints::Visible),
+            vec![None, Some(HINT_GLYPH), None]
+        );
+    }
+
+    #[test]
+    fn line_breaks_are_never_marked_even_on_whitespace_only_lines() {
+        assert_eq!(
+            hint_marks("\n \n", WhiteSpaceHints::Visible),
+            vec![None, Some(HINT_GLYPH), None]
+        );
+        assert_eq!(
+            hint_marks("\r\n \r\n", WhiteSpaceHints::Visible),
+            vec![None, None, Some(HINT_GLYPH), None, None]
+        );
+    }
+
+    #[test]
+    fn visible_hints_leave_the_displayed_text_as_the_source_text() {
+        assert_eq!(
+            shown(" a\tb\u{a0}\n  c ", WhiteSpaceHints::Visible),
+            " a\tb\u{a0}\n  c "
+        );
     }
 
     #[test]
@@ -394,13 +337,21 @@ mod tests {
     #[test]
     fn newlines_are_never_hinted_and_bound_runs() {
         let visible = WhiteSpaceHints::Visible;
-        assert_eq!(shown("a\n \nb", visible), "a\n-\nb");
-        assert_eq!(shown("\r\n \r\n", visible), "\r\n-\r\n");
-        let segments = display_segments("a\n \nb", &[], visible);
-        assert!(
-            segments
-                .iter()
-                .all(|segment| !segment.hint || !segment.text.contains('\n'))
+        assert_eq!(
+            styled("a\n \nb", &[], visible),
+            vec![
+                ("a\n".into(), false, false),
+                (" ".into(), false, true),
+                ("\nb".into(), false, false),
+            ]
+        );
+        assert_eq!(
+            styled("\r\n \r\n", &[], visible),
+            vec![
+                ("\r\n".into(), false, false),
+                (" ".into(), false, true),
+                ("\r\n".into(), false, false),
+            ]
         );
     }
 
@@ -411,46 +362,40 @@ mod tests {
             styled("a b", &ranges, WhiteSpaceHints::Visible),
             vec![
                 ("a".into(), false, false),
-                ("-".into(), true, true),
+                (" ".into(), true, true),
                 ("b".into(), false, false),
             ]
         );
     }
 
     #[test]
-    fn a_literal_hyphen_is_not_a_hint() {
-        let visible = WhiteSpaceHints::Visible;
-        assert_eq!(styled("-", &[], visible), vec![("-".into(), false, false)]);
-        let ranges = [MatchRange { start: 1, end: 2 }];
-        assert_eq!(
-            styled("a-b", &ranges, visible),
-            vec![
-                ("a".into(), false, false),
-                ("-".into(), true, false),
-                ("b".into(), false, false),
-            ]
-        );
-    }
-
-    #[test]
-    fn display_ranges_are_remapped_through_multibyte_hints() {
-        let text = "a\u{a0}b";
-        let visible = WhiteSpaceHints::Visible;
+    fn match_ranges_bold_source_offsets_after_multibyte_whitespace() {
         let ranges = [
             MatchRange { start: 1, end: 3 },
-            MatchRange { start: 3, end: 4 },
+            MatchRange { start: 4, end: 6 },
         ];
         assert_eq!(
-            display_ranges(text, &ranges, visible),
+            styled("a\u{a0}b\u{a0}c", &ranges, WhiteSpaceHints::Visible),
             vec![
-                MatchRange { start: 1, end: 2 },
-                MatchRange { start: 2, end: 3 },
+                ("a".into(), false, false),
+                ("\u{a0}".into(), true, true),
+                ("b".into(), false, false),
+                ("\u{a0}".into(), true, true),
+                ("c".into(), false, false),
             ]
         );
-        let spanning = [MatchRange { start: 1, end: 4 }];
+    }
+
+    #[test]
+    fn a_match_after_multibyte_whitespace_bolds_the_source_character() {
+        let ranges = [MatchRange { start: 3, end: 4 }];
         assert_eq!(
-            display_ranges("a\u{a0}\nb", &spanning, visible),
-            vec![MatchRange { start: 1, end: 3 }]
+            styled("a\u{a0}b", &ranges, WhiteSpaceHints::Visible),
+            vec![
+                ("a".into(), false, false),
+                ("\u{a0}".into(), false, true),
+                ("b".into(), true, false),
+            ]
         );
     }
 
@@ -463,7 +408,7 @@ mod tests {
             vec![
                 ("a".into(), false, false),
                 ("\n".into(), true, false),
-                ("-".into(), true, true),
+                (" ".into(), true, true),
                 ("\n".into(), true, false),
                 ("b".into(), false, false),
             ]
@@ -471,26 +416,11 @@ mod tests {
     }
 
     #[test]
-    fn newline_to_space_substitution_preserves_display_positions() {
+    fn single_line_keeps_the_positions_of_the_displayed_text() {
         let text = "a\u{a0}\nb";
-        let visible = WhiteSpaceHints::Visible;
-        let ranges = [MatchRange { start: 4, end: 5 }];
-        assert_eq!(
-            display_ranges(text, &ranges, visible),
-            vec![MatchRange { start: 3, end: 4 }]
-        );
-        let shown: String = display_segments(text, &ranges, visible)
-            .into_iter()
-            .map(|segment| segment.text)
-            .collect();
-        let left = single_line(&shown);
+        let left = single_line(&shown(text, WhiteSpaceHints::Visible));
         assert_eq!(left.chars().count(), text.chars().count());
-        assert_eq!(&left[3..4], "b");
-        assert_eq!(
-            display_ranges(text, &[MatchRange { start: 3, end: 4 }], visible),
-            vec![MatchRange { start: 2, end: 3 }]
-        );
-        assert_eq!(&left[2..3], " ");
+        assert_eq!(left, "a\u{a0} b");
     }
 
     #[test]
@@ -546,11 +476,11 @@ mod tests {
             per_line(" a \n b", &[], WhiteSpaceHints::Visible),
             vec![
                 vec![
-                    ("-".into(), false, true),
+                    (" ".into(), false, true),
                     ("a".into(), false, false),
-                    ("-".into(), false, true),
+                    (" ".into(), false, true),
                 ],
-                vec![("-".into(), false, true), ("b".into(), false, false)],
+                vec![(" ".into(), false, true), ("b".into(), false, false)],
             ]
         );
     }
