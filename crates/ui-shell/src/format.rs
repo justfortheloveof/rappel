@@ -541,6 +541,10 @@ mod tests {
         );
     }
 
+    fn mark(index: usize, glyph: char) -> HintMark {
+        HintMark { index, glyph }
+    }
+
     fn hint_positions(text: &str, ranges: &[MatchRange], hints: WhiteSpaceHints) -> Vec<HintMark> {
         hint_mark_positions(&display_segments(text, ranges, hints))
     }
@@ -550,18 +554,9 @@ mod tests {
         assert_eq!(
             hint_positions(" \t a", &[], WhiteSpaceHints::Visible),
             vec![
-                HintMark {
-                    index: 0,
-                    glyph: HINT_GLYPH,
-                },
-                HintMark {
-                    index: 1,
-                    glyph: TAB_HINT_GLYPH,
-                },
-                HintMark {
-                    index: 2,
-                    glyph: HINT_GLYPH,
-                },
+                mark(0, HINT_GLYPH),
+                mark(1, TAB_HINT_GLYPH),
+                mark(2, HINT_GLYPH),
             ]
         );
     }
@@ -571,18 +566,9 @@ mod tests {
         assert_eq!(
             hint_positions("a\u{a0}\tb ", &[], WhiteSpaceHints::Visible),
             vec![
-                HintMark {
-                    index: 1,
-                    glyph: HINT_GLYPH,
-                },
-                HintMark {
-                    index: 2,
-                    glyph: TAB_HINT_GLYPH,
-                },
-                HintMark {
-                    index: 4,
-                    glyph: HINT_GLYPH,
-                },
+                mark(1, HINT_GLYPH),
+                mark(2, TAB_HINT_GLYPH),
+                mark(4, HINT_GLYPH),
             ]
         );
     }
@@ -591,16 +577,7 @@ mod tests {
     fn line_breaks_are_unmarked_but_keep_their_index() {
         assert_eq!(
             hint_positions("a \nb ", &[], WhiteSpaceHints::Visible),
-            vec![
-                HintMark {
-                    index: 1,
-                    glyph: HINT_GLYPH,
-                },
-                HintMark {
-                    index: 4,
-                    glyph: HINT_GLYPH,
-                },
-            ]
+            vec![mark(1, HINT_GLYPH), mark(4, HINT_GLYPH)]
         );
     }
 
@@ -617,10 +594,7 @@ mod tests {
         let ranges = [MatchRange { start: 1, end: 2 }];
         assert_eq!(
             hint_positions("a b", &ranges, WhiteSpaceHints::Visible),
-            vec![HintMark {
-                index: 1,
-                glyph: HINT_GLYPH,
-            }]
+            vec![mark(1, HINT_GLYPH)]
         );
     }
 
@@ -629,41 +603,17 @@ mod tests {
         let lines = split_per_line(&display_segments(" a \n b", &[], WhiteSpaceHints::Visible));
         assert_eq!(
             hint_mark_positions(&lines[0]),
-            vec![
-                HintMark {
-                    index: 0,
-                    glyph: HINT_GLYPH,
-                },
-                HintMark {
-                    index: 2,
-                    glyph: HINT_GLYPH,
-                },
-            ]
+            vec![mark(0, HINT_GLYPH), mark(2, HINT_GLYPH)]
         );
-        assert_eq!(
-            hint_mark_positions(&lines[1]),
-            vec![HintMark {
-                index: 0,
-                glyph: HINT_GLYPH,
-            }]
-        );
+        assert_eq!(hint_mark_positions(&lines[1]), vec![mark(0, HINT_GLYPH)]);
     }
 
     #[test]
     fn marks_beyond_the_visible_characters_are_dropped() {
         let marks = [
-            HintMark {
-                index: 0,
-                glyph: HINT_GLYPH,
-            },
-            HintMark {
-                index: 2,
-                glyph: TAB_HINT_GLYPH,
-            },
-            HintMark {
-                index: 3,
-                glyph: HINT_GLYPH,
-            },
+            mark(0, HINT_GLYPH),
+            mark(2, TAB_HINT_GLYPH),
+            mark(3, HINT_GLYPH),
         ];
         assert_eq!(
             marks_within(&marks, 2).copied().collect::<Vec<_>>(),

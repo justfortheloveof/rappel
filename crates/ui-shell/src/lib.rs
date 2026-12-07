@@ -6,6 +6,7 @@
 mod format;
 mod input;
 mod layout;
+mod marked_label;
 mod settings_form;
 mod settings_view;
 mod view;
