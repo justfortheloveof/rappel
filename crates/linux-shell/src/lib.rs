@@ -161,7 +161,7 @@ impl LinuxShell {
         adapter.register(keybind::binding_for(saved))
     }
 
-    /// Applies a rebind by destroying the active hotkey and registering the
+    /// Applies a rebind by destroying the active binding and registering the
     /// change's new combo, blocking on the compositor's answer.
     pub fn rebind_keybind(&mut self, change: &KeybindChange) -> KeybindRegistration {
         let Some(adapter) = self.keybind_adapter() else {

@@ -10,7 +10,8 @@
 //! loss, so a registration survives a compositor restart within the session.
 //!
 //! Tests never touch the real socket: the Hyprland gate is injected at the
-//! shell, and the live protocol behaviour is covered by the manual checklist.
+//! shell, and the live protocol behaviour is verified manually on the target
+//! desktop.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,7 +42,7 @@ const MODIFIER_ALT: u32 = 4;
 const MODIFIER_SUPER: u32 = 8;
 
 /// The advisory identity of this client on every bind request. The app_id
-/// matches the window class; the description says what the hotkey does. Both
+/// matches the window class; the description says what the keybind does. Both
 /// are advisory strings the compositor may show or ignore.
 const APP_ID: &str = "Rappel";
 const DESCRIPTION: &str = "Toggle the Rappel window";
@@ -227,15 +228,25 @@ fn keysym_for(key: KeybindKey) -> u32 {
     }
 }
 
-/// Names a denial reason for the ERROR log line; a value the protocol file
-/// does not define is named by its number.
-fn deny_reason_name(reason: &WEnum<DenyReason>) -> String {
+/// Names a protocol reason value for the ERROR log line. A value the
+/// protocol file defines is named by its wire string; a value it does not
+/// define — a future addition the generated types cannot carry — arrives as
+/// `WEnum::Unknown` and is named by its number. The fallback is expressed
+/// once, here, for both reason enums.
+fn reason_name<T: Copy>(reason: &WEnum<T>, wire_name: impl FnOnce(T) -> &'static str) -> String {
     match reason {
-        WEnum::Value(DenyReason::AlreadyBound) => "already_bound".to_owned(),
-        WEnum::Value(DenyReason::NotPermitted) => "not_permitted".to_owned(),
-        WEnum::Value(DenyReason::Invalid) => "invalid".to_owned(),
+        WEnum::Value(value) => wire_name(*value).to_owned(),
         WEnum::Unknown(value) => format!("unknown ({value})"),
     }
+}
+
+/// Names a denial reason for the ERROR log line.
+fn deny_reason_name(reason: &WEnum<DenyReason>) -> String {
+    reason_name(reason, |reason| match reason {
+        DenyReason::AlreadyBound => "already_bound",
+        DenyReason::NotPermitted => "not_permitted",
+        DenyReason::Invalid => "invalid",
+    })
 }
 
 /// Whether the revoke reason is one the protocol file defines. A value it
@@ -250,12 +261,11 @@ fn known_revoke_reason(reason: &WEnum<RevokeReason>) -> bool {
 
 /// Names a revoke reason for the ERROR log line.
 fn revoke_reason_name(reason: &WEnum<RevokeReason>) -> String {
-    match reason {
-        WEnum::Value(RevokeReason::Removed) => "removed".to_owned(),
-        WEnum::Value(RevokeReason::Superseded) => "superseded".to_owned(),
-        WEnum::Value(RevokeReason::NotPermitted) => "not_permitted".to_owned(),
-        WEnum::Unknown(value) => format!("unknown ({value})"),
-    }
+    reason_name(reason, |reason| match reason {
+        RevokeReason::Removed => "removed",
+        RevokeReason::Superseded => "superseded",
+        RevokeReason::NotPermitted => "not_permitted",
+    })
 }
 
 /// Commands from the UI to the keybind thread.
@@ -400,6 +410,17 @@ impl KeybindState {
             let _ = reply.send(KeybindRegistration::Failed);
         }
     }
+
+    /// Destroys the current hotkey object, if any. Dropping the proxy alone
+    /// is invisible to the compositor: only the protocol's destroy request
+    /// releases the object — and with it any combination it holds. The
+    /// request is buffered here; the serve loop's flush carries it out
+    /// before the requests that follow.
+    fn destroy_current_hotkey(&mut self) {
+        if let Some(hotkey) = self.hotkey.take() {
+            hotkey.destroy();
+        }
+    }
 }
 
 /// Why a serve run ended.
@@ -437,16 +458,23 @@ fn run(
     // sent. Only one can be outstanding: the UI blocks on each reply.
     let mut deferred: Option<Command> = None;
     let mut backoff = platform::INITIAL_BACKOFF;
+    // One ERROR per failure occurrence; the retries that follow stay quiet.
+    // A successful connection closes the occurrence, so the next loss
+    // announces itself anew.
+    let mut failure_announced = false;
 
     while !stopping.load(Ordering::Acquire) {
         let connection = match Connection::connect_to_env() {
             Ok(connection) => {
                 backoff = platform::INITIAL_BACKOFF;
+                failure_announced = false;
                 connection
             }
             Err(error) => {
-                // One ERROR per failure occurrence; retries stay quiet.
-                tracing::error!("global keybind could not connect to the compositor: {error}");
+                if !failure_announced {
+                    tracing::error!("global keybind could not connect to the compositor: {error}");
+                    failure_announced = true;
+                }
                 fail_deferred(&mut deferred);
                 state.fail_pending();
                 if !sleep_backoff(&mut backoff, &stopping) {
@@ -459,7 +487,10 @@ fn run(
         match serve(&connection, &mut state, &mut deferred, &commands, &stopping) {
             ServeOutcome::Stopped => break,
             ServeOutcome::Lost(error) => {
-                tracing::error!("global keybind connection lost: {error}");
+                if !failure_announced {
+                    tracing::error!("global keybind connection lost: {error}");
+                    failure_announced = true;
+                }
                 state.on_connection_lost();
                 fail_deferred(&mut deferred);
                 if !sleep_backoff(&mut backoff, &stopping) {
@@ -550,17 +581,18 @@ fn serve(
 /// is discovered again.
 fn act_on_state(state: &mut KeybindState, qh: &QueueHandle<KeybindState>) {
     if state.destroy_hotkey {
-        state.hotkey = None;
+        state.destroy_current_hotkey();
         state.destroy_hotkey = false;
     }
 
     if state.rebind_after_revocation {
         state.rebind_after_revocation = false;
+        // Reconfiguring is destroying and binding again: the revoked object
+        // is destroyed so the combination is released, then the combo is
+        // re-bound. The outcome resolves through the normal bound/denied
+        // handlers.
+        state.destroy_current_hotkey();
         if let Some(binding) = state.requested {
-            // Reconfiguring is destroying the hotkey and binding the combo
-            // again; the revoked object goes with it. The outcome resolves
-            // through the normal bound/denied handlers.
-            state.hotkey = None;
             issue_bind(state, qh, binding);
         }
     }
@@ -577,7 +609,7 @@ fn act_on_state(state: &mut KeybindState, qh: &QueueHandle<KeybindState>) {
     }
 }
 
-/// A register request from the UI: destroy any previous hotkey —
+/// A register request from the UI: destroy the previous binding —
 /// reconfiguring is destroying and binding again — then bind the new combo
 /// and hold the reply until the compositor's first answer.
 fn apply_register(
@@ -586,7 +618,7 @@ fn apply_register(
     binding: Binding,
     reply: SyncSender<KeybindRegistration>,
 ) {
-    state.hotkey = None;
+    state.destroy_current_hotkey();
     state.bound = None;
     state.requested = Some(binding);
     state.pending = Some(reply);
