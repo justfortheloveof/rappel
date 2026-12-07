@@ -70,8 +70,9 @@ fn paint_marks(ui: &egui::Ui, galley_pos: Pos2, galley: &Galley, marks: &[HintMa
 }
 
 /// The source characters a galley shows. An elided galley's last row ends in the
-/// overflow glyph, which is not a source character. The count is exact only for
-/// text without newlines, which the History row's single-line text is.
+/// overflow glyph, which is not a source character; only the History row elides.
+/// The plain count is exact for the Details pane's wrapped text too, because
+/// `end` counts newlines.
 fn visible_chars(galley: &Galley) -> usize {
     if !galley.elided {
         return galley.end().index.into();

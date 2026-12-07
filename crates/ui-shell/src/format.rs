@@ -609,6 +609,33 @@ mod tests {
     }
 
     #[test]
+    fn a_whitespace_only_line_keeps_its_marks() {
+        let lines = split_per_line(&display_segments(
+            "a\n \t\nb",
+            &[],
+            WhiteSpaceHints::Visible,
+        ));
+        assert_eq!(hint_mark_positions(&lines[0]), Vec::new());
+        assert_eq!(
+            hint_mark_positions(&lines[1]),
+            vec![mark(0, HINT_GLYPH), mark(1, TAB_HINT_GLYPH)]
+        );
+        assert_eq!(hint_mark_positions(&lines[2]), Vec::new());
+    }
+
+    #[test]
+    fn a_matched_hint_keeps_its_mark_on_its_own_line() {
+        let ranges = [MatchRange { start: 2, end: 3 }];
+        let lines = split_per_line(&display_segments(
+            "a\n b",
+            &ranges,
+            WhiteSpaceHints::Visible,
+        ));
+        assert_eq!(hint_mark_positions(&lines[0]), Vec::new());
+        assert_eq!(hint_mark_positions(&lines[1]), vec![mark(0, HINT_GLYPH)]);
+    }
+
+    #[test]
     fn marks_beyond_the_visible_characters_are_dropped() {
         let marks = [
             mark(0, HINT_GLYPH),

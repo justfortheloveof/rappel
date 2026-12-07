@@ -441,8 +441,8 @@ pub(crate) fn right_pane(
             if show_gutter {
                 numbered_rows(ui, &result, hints);
             } else {
-                let text = rich_text(ui, &result, hints);
-                ui.add(egui::Label::new(text).wrap());
+                let (text, marks) = rich_text(ui, &result, hints);
+                clickable_label_with_marks(ui, egui::Label::new(text).wrap(), &marks);
             }
         });
     });
@@ -450,7 +450,9 @@ pub(crate) fn right_pane(
 }
 
 /// One row per logical line: a top-aligned gutter cell, then the line's text,
-/// which wraps in the rest of the row. Only a line's first visual row has a number.
+/// which wraps in the rest of the row. Only a line's first visual row has a
+/// number. The line's label carries its own white-space hints, painted over
+/// its text; the gutter numbers stay painted text, part of no label.
 fn numbered_rows(ui: &mut egui::Ui, result: &PickerResult<'_>, hints: WhiteSpaceHints) {
     let lines = split_per_line(&display_segments(result.text(), result.ranges(), hints));
     let color = ui.visuals().widgets.inactive.fg_stroke.color;
@@ -469,8 +471,9 @@ fn numbered_rows(ui: &mut egui::Ui, result: &PickerResult<'_>, hints: WhiteSpace
                 number_color,
             );
             ui.add_space(GUTTER_GAP);
+            let marks = hint_mark_positions(line);
             let text = WidgetText::LayoutJob(content_job(line, ui, color).into());
-            ui.add(egui::Label::new(text).wrap());
+            clickable_label_with_marks(ui, egui::Label::new(text).wrap(), &marks);
         });
     }
 }
@@ -487,10 +490,19 @@ fn gutter_width(ui: &egui::Ui, digits: usize) -> f32 {
     widest * digits as f32
 }
 
-fn rich_text(ui: &egui::Ui, result: &PickerResult<'_>, hints: WhiteSpaceHints) -> WidgetText {
+/// The Details pane's one wrapping label: the entry as a layout job, plus the
+/// marks to paint over it. The text keeps its newlines, and the marks follow
+/// each wrapped row.
+fn rich_text(
+    ui: &egui::Ui,
+    result: &PickerResult<'_>,
+    hints: WhiteSpaceHints,
+) -> (WidgetText, Vec<HintMark>) {
     let segments = display_segments(result.text(), result.ranges(), hints);
+    let marks = hint_mark_positions(&segments);
     let color = ui.visuals().widgets.inactive.fg_stroke.color;
-    WidgetText::LayoutJob(content_job(&segments, ui, color).into())
+    let job = content_job(&segments, ui, color);
+    (WidgetText::LayoutJob(job.into()), marks)
 }
 
 /// Entry metadata is quieter than the content it accompanies. Keeping this
