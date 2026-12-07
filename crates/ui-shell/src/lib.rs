@@ -2799,6 +2799,10 @@ mod tests {
             "the first row is not in the History pane"
         );
         let second_row = find_text(&texts, "alpha");
+        assert!(
+            second_row.centre.x < split_x,
+            "the second row is not in the History pane"
+        );
 
         // Press the first row's first character and drag to the second row's
         // last character. The drag crosses the first row's metadata line.
