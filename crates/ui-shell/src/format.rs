@@ -36,15 +36,56 @@ fn is_hintable(ch: char) -> bool {
     ch.is_whitespace() && ch != '\r' && ch != '\n'
 }
 
+/// The glyph that marks a hintable character: an arrow for a tab, a circle for other whitespace.
+fn mark_glyph(ch: char) -> char {
+    if ch == '\t' {
+        TAB_HINT_GLYPH
+    } else {
+        HINT_GLYPH
+    }
+}
+
 /// The hint glyph each source character carries, or `None`, in `text.chars()` order.
 pub(crate) fn hint_marks(text: &str, hints: WhiteSpaceHints) -> Vec<Option<char>> {
     text.chars()
-        .map(|ch| match (hints, ch) {
-            (WhiteSpaceHints::Visible, '\t') => Some(TAB_HINT_GLYPH),
-            (WhiteSpaceHints::Visible, _) if is_hintable(ch) => Some(HINT_GLYPH),
+        .map(|ch| match hints {
+            WhiteSpaceHints::Visible if is_hintable(ch) => Some(mark_glyph(ch)),
             _ => None,
         })
         .collect()
+}
+
+/// One hint mark on displayed text: its character index, which is also the
+/// galley cursor index, and the glyph to paint.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct HintMark {
+    pub index: usize,
+    pub glyph: char,
+}
+
+/// The marks on the characters of `segments`, counted across the whole list.
+/// Line breaks are never hinted but still take an index, so a mark's index
+/// matches the galley that lays out the same segments.
+pub(crate) fn hint_mark_positions(segments: &[DisplaySegment]) -> Vec<HintMark> {
+    segments
+        .iter()
+        .flat_map(|segment| segment.text.chars().map(move |ch| (ch, segment.hint)))
+        .enumerate()
+        .filter(|(_, (_, hint))| *hint)
+        .map(|(index, (ch, _))| HintMark {
+            index,
+            glyph: mark_glyph(ch),
+        })
+        .collect()
+}
+
+/// The marks whose characters come before `visible_chars`, the characters that
+/// survive truncation.
+pub(crate) fn marks_within(
+    marks: &[HintMark],
+    visible_chars: usize,
+) -> impl Iterator<Item = &HintMark> {
+    marks.iter().filter(move |mark| mark.index < visible_chars)
 }
 
 /// Splits `text` into plain/bold and hint/plain segments. The ranges are
@@ -134,8 +175,8 @@ mod tests {
     use rappel_core::{MatchRange, WhiteSpaceHints};
 
     use super::{
-        HINT_GLYPH, TAB_HINT_GLYPH, age, display_segments, gutter_digit_count, hint_marks,
-        single_line, split_per_line,
+        HINT_GLYPH, HintMark, TAB_HINT_GLYPH, age, display_segments, gutter_digit_count,
+        hint_mark_positions, hint_marks, marks_within, single_line, split_per_line,
     };
 
     fn shown(text: &str, hints: WhiteSpaceHints) -> String {
@@ -498,6 +539,138 @@ mod tests {
                 vec![(" ".into(), false, true), ("b".into(), false, false)],
             ]
         );
+    }
+
+    fn hint_positions(text: &str, ranges: &[MatchRange], hints: WhiteSpaceHints) -> Vec<HintMark> {
+        hint_mark_positions(&display_segments(text, ranges, hints))
+    }
+
+    #[test]
+    fn hint_marks_are_indexed_by_character_with_their_glyphs() {
+        assert_eq!(
+            hint_positions(" \t a", &[], WhiteSpaceHints::Visible),
+            vec![
+                HintMark {
+                    index: 0,
+                    glyph: HINT_GLYPH,
+                },
+                HintMark {
+                    index: 1,
+                    glyph: TAB_HINT_GLYPH,
+                },
+                HintMark {
+                    index: 2,
+                    glyph: HINT_GLYPH,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn hint_mark_indices_count_characters_not_bytes() {
+        assert_eq!(
+            hint_positions("a\u{a0}\tb ", &[], WhiteSpaceHints::Visible),
+            vec![
+                HintMark {
+                    index: 1,
+                    glyph: HINT_GLYPH,
+                },
+                HintMark {
+                    index: 2,
+                    glyph: TAB_HINT_GLYPH,
+                },
+                HintMark {
+                    index: 4,
+                    glyph: HINT_GLYPH,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn line_breaks_are_unmarked_but_keep_their_index() {
+        assert_eq!(
+            hint_positions("a \nb ", &[], WhiteSpaceHints::Visible),
+            vec![
+                HintMark {
+                    index: 1,
+                    glyph: HINT_GLYPH,
+                },
+                HintMark {
+                    index: 4,
+                    glyph: HINT_GLYPH,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn hidden_hints_have_no_marks() {
+        assert_eq!(
+            hint_positions(" a\t\n b", &[], WhiteSpaceHints::Hidden),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn a_matched_hint_keeps_its_mark() {
+        let ranges = [MatchRange { start: 1, end: 2 }];
+        assert_eq!(
+            hint_positions("a b", &ranges, WhiteSpaceHints::Visible),
+            vec![HintMark {
+                index: 1,
+                glyph: HINT_GLYPH,
+            }]
+        );
+    }
+
+    #[test]
+    fn line_marks_restart_their_index_on_each_line() {
+        let lines = split_per_line(&display_segments(" a \n b", &[], WhiteSpaceHints::Visible));
+        assert_eq!(
+            hint_mark_positions(&lines[0]),
+            vec![
+                HintMark {
+                    index: 0,
+                    glyph: HINT_GLYPH,
+                },
+                HintMark {
+                    index: 2,
+                    glyph: HINT_GLYPH,
+                },
+            ]
+        );
+        assert_eq!(
+            hint_mark_positions(&lines[1]),
+            vec![HintMark {
+                index: 0,
+                glyph: HINT_GLYPH,
+            }]
+        );
+    }
+
+    #[test]
+    fn marks_beyond_the_visible_characters_are_dropped() {
+        let marks = [
+            HintMark {
+                index: 0,
+                glyph: HINT_GLYPH,
+            },
+            HintMark {
+                index: 2,
+                glyph: TAB_HINT_GLYPH,
+            },
+            HintMark {
+                index: 3,
+                glyph: HINT_GLYPH,
+            },
+        ];
+        assert_eq!(
+            marks_within(&marks, 2).copied().collect::<Vec<_>>(),
+            &marks[..1]
+        );
+        assert_eq!(marks_within(&marks, 0).count(), 0);
+        assert_eq!(marks_within(&marks, 4).count(), 3);
     }
 
     #[test]
