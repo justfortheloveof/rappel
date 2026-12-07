@@ -861,6 +861,8 @@ mod tests {
         WorkArea,
     };
 
+    use crate::format::{HINT_GLYPH, TAB_HINT_GLYPH};
+
     use super::settings_form::NumberField;
     use super::settings_view::SettingsEvent;
     use super::{
@@ -2708,6 +2710,19 @@ mod tests {
             .left
     }
 
+    /// A shell with the one given entry captured and highlighted, under the
+    /// default settings: white-space hints Visible, the Details pane's
+    /// line-number gutter on, no metadata lines.
+    fn shell_with_marked_entry(text: &str) -> UiShell {
+        let mut shell = UiShell::new(SettingsKeeper::new(Settings::default(), None));
+        shell.first_frame = false;
+        shell
+            .picker
+            .capture(Capture::new(text, RecencyTime::new(Duration::from_secs(1))));
+        shell.picker.highlight_rank(0);
+        shell
+    }
+
     /// Two entries and the newest highlighted, with the History pane's
     /// metadata line on. The Details pane shows its metadata line whenever an
     /// entry is highlighted.
@@ -2886,5 +2901,122 @@ mod tests {
             !text.contains("chars") && !text.contains("lines"),
             "the copy took the metadata line: {text:?}"
         );
+    }
+
+    /// A drag over one History entry whose whitespace carries marks: the
+    /// copy is the entry's source slice, exactly, and holds no mark glyph.
+    /// The marks are decoration painted over the galley, so egui's selection
+    /// copy never sees them; the frame's mark asserts guard that the entry
+    /// was in fact marked, so a leak could not pass unnoticed. The entry
+    /// keeps its whitespace runs internal: a History row's justified layout
+    /// places leading or trailing whitespace outside the label's galley rect,
+    /// where no press can start or end a selection.
+    #[test]
+    fn a_drag_over_a_marked_history_entry_copies_the_source_slice_and_no_marks() {
+        const ENTRY: &str = "alpha\tbeta  gamma";
+        let mut shell = shell_with_marked_entry(ENTRY);
+        // One context for the whole drag: egui hit-tests a frame's presses
+        // against the widgets the previous frame painted.
+        let ctx = frame_context();
+
+        // One settled frame, so the press frames hit-test the row's widget.
+        let texts = render_frame(&mut shell, &ctx, Vec::new());
+        let split_x = panes_split_x(&shell);
+        let row = find_text(&texts, ENTRY);
+        assert!(
+            row.centre.x < split_x,
+            "the marked row is not in the History pane"
+        );
+        // The row is marked: the frame paints both mark glyphs over the
+        // History pane as separate shapes, never inside the row's galley.
+        let marks_painted = |glyph: char| {
+            texts
+                .iter()
+                .any(|text| text.text == glyph.to_string() && text.centre.x < split_x)
+        };
+        assert!(
+            marks_painted(HINT_GLYPH),
+            "the frame paints no space marks over the marked row"
+        );
+        assert!(
+            marks_painted(TAB_HINT_GLYPH),
+            "the frame paints no tab mark over the marked row"
+        );
+
+        // Press the row's first character and drag to its last character,
+        // past the egui click threshold, then release.
+        let press = pos2(row.centre.x - row.width / 2.0 + 1.0, row.centre.y);
+        let drag_to = pos2(row.centre.x + row.width / 2.0 - 1.0, row.centre.y);
+        copied_texts(&mut shell, &ctx, press_at(press));
+        copied_texts(&mut shell, &ctx, vec![Event::PointerMoved(drag_to)]);
+        copied_texts(&mut shell, &ctx, release_at(drag_to));
+
+        // The copy key on a settled frame, as Ctrl-C arrives. Exact equality
+        // catches any mark glyph or altered whitespace in the copy.
+        let copied = copied_texts(&mut shell, &ctx, vec![Event::Copy]);
+        assert_eq!(
+            copied.len(),
+            1,
+            "the copy key issued {} copies",
+            copied.len()
+        );
+        assert_eq!(copied[0], ENTRY, "the copy is not the source slice");
+    }
+
+    /// A drag over one Details entry whose leading and trailing whitespace
+    /// carries marks: the copy is the entry's source slice, exactly, edge
+    /// whitespace included, and holds no mark glyph. The Details label is not
+    /// justified, so its edge whitespace stays inside the galley rect and
+    /// selectable, unlike the History row's.
+    #[test]
+    fn a_drag_over_a_marked_details_entry_copies_the_source_slice_and_no_marks() {
+        const ENTRY: &str = "  alpha\tbeta  ";
+        let mut shell = shell_with_marked_entry(ENTRY);
+        let ctx = frame_context();
+
+        let texts = render_frame(&mut shell, &ctx, Vec::new());
+        let split_x = panes_split_x(&shell);
+        let content = texts
+            .iter()
+            .find(|text| text.text == ENTRY && text.centre.x > split_x)
+            .expect("the Details pane paints no entry text");
+        // The entry is marked: the frame paints both mark glyphs over the
+        // Details pane as separate shapes, never inside the label's galley.
+        let marks_painted = |glyph: char| {
+            texts
+                .iter()
+                .any(|text| text.text == glyph.to_string() && text.centre.x > split_x)
+        };
+        assert!(
+            marks_painted(HINT_GLYPH),
+            "the frame paints no space marks over the marked entry"
+        );
+        assert!(
+            marks_painted(TAB_HINT_GLYPH),
+            "the frame paints no tab mark over the marked entry"
+        );
+
+        // Press the entry's first character and drag to its last character,
+        // past the egui click threshold, then release.
+        let press = pos2(
+            content.centre.x - content.width / 2.0 + 1.0,
+            content.centre.y,
+        );
+        let drag_to = pos2(
+            content.centre.x + content.width / 2.0 - 1.0,
+            content.centre.y,
+        );
+        copied_texts(&mut shell, &ctx, press_at(press));
+        copied_texts(&mut shell, &ctx, vec![Event::PointerMoved(drag_to)]);
+        copied_texts(&mut shell, &ctx, release_at(drag_to));
+
+        let copied = copied_texts(&mut shell, &ctx, vec![Event::Copy]);
+        assert_eq!(
+            copied.len(),
+            1,
+            "the copy key issued {} copies",
+            copied.len()
+        );
+        assert_eq!(copied[0], ENTRY, "the copy is not the source slice");
     }
 }
