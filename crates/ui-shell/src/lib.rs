@@ -849,7 +849,8 @@ mod tests {
     use std::time::Duration;
 
     use eframe::egui::{
-        Color32, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, ViewportCommand, pos2,
+        Color32, Event, Modifiers, OutputCommand, PointerButton, Pos2, RawInput, Rect,
+        ViewportCommand, pos2,
     };
 
     use rappel_core::Capture;
@@ -2536,12 +2537,13 @@ mod tests {
         assert_eq!(shell.picker.highlighted().unwrap().text(), "beta");
     }
 
-    /// One painted text shape: its full text, painted centre and effective
-    /// glyph colour, for geometry and colour assertions.
+    /// One painted text shape: its full text, painted centre, galley width and
+    /// effective glyph colour, for geometry and colour assertions.
     #[derive(Clone)]
     struct PaintedText {
         text: String,
         centre: Pos2,
+        width: f32,
         colour: Color32,
     }
 
@@ -2571,6 +2573,7 @@ mod tests {
                 texts.push(PaintedText {
                     text: shape.galley.job.text.clone(),
                     centre: pos2(shape.pos.x + centre.x, shape.pos.y + centre.y),
+                    width: shape.galley.size().x,
                     colour,
                 });
             }
@@ -2640,6 +2643,93 @@ mod tests {
         ]
     }
 
+    /// The events of one frame carrying a press at `pos`, the first frame of a
+    /// drag.
+    fn press_at(pos: Pos2) -> Vec<Event> {
+        vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ]
+    }
+
+    /// The events of one frame carrying a release at `pos`, the last frame of a
+    /// drag.
+    fn release_at(pos: Pos2) -> Vec<Event> {
+        vec![Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }]
+    }
+
+    /// Renders one frame carrying the given events, and reports the texts egui
+    /// asked the platform to copy, in frame order. A copy command is what the
+    /// system clipboard receives.
+    fn copied_texts(
+        shell: &mut UiShell,
+        ctx: &eframe::egui::Context,
+        events: Vec<Event>,
+    ) -> Vec<String> {
+        let raw = RawInput {
+            screen_rect: Some(window_rect()),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw, |ui| {
+            shell.ui(ui);
+        });
+        let copied: Vec<String> = output
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        copied
+    }
+
+    /// The x where the left pane ends, from the shell's own pane geometry, so
+    /// tests can tell the two panes' painted text apart.
+    fn panes_split_x(shell: &UiShell) -> f32 {
+        crate::layout::PANEL_MARGIN
+            + crate::layout::pane_layout(
+                crate::layout::panes_width(window_rect().width()),
+                shell.keeper.values().left_pane_percent,
+            )
+            .left
+    }
+
+    /// Two entries and the newest highlighted, with the History pane's
+    /// metadata line on. The Details pane shows its metadata line whenever an
+    /// entry is highlighted.
+    fn shell_with_entry_metadata() -> UiShell {
+        let settings = Settings {
+            left_pane_metadata: LeftPaneMetadata::all(),
+            ..Settings::default()
+        };
+        let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
+        shell.first_frame = false;
+        shell.picker.capture(Capture::new(
+            "alpha",
+            RecencyTime::new(Duration::from_secs(1)),
+        ));
+        shell.picker.capture(Capture::new(
+            "beta",
+            RecencyTime::new(Duration::from_secs(2)),
+        ));
+        shell.picker.highlight_rank(0);
+        shell
+    }
+
     #[test]
     fn the_settings_title_is_painted_in_the_accent() {
         let mut shell = settled_shell();
@@ -2688,5 +2778,109 @@ mod tests {
 
         render_frame(&mut shell, &ctx, click_at(gear_centre));
         assert!(!shell.settings_open());
+    }
+
+    /// A drag from one History row's text into the next row's text crosses the
+    /// first row's metadata line. The copy carries both rows' entry text and
+    /// no metadata, because the metadata lines are not selectable.
+    #[test]
+    fn a_drag_across_history_rows_copies_entry_text_and_no_metadata() {
+        let mut shell = shell_with_entry_metadata();
+        // One context for the whole drag: egui hit-tests a frame's presses
+        // against the widgets the previous frame painted.
+        let ctx = frame_context();
+
+        // One settled frame, so the press frames hit-test the rows' widgets.
+        let texts = render_frame(&mut shell, &ctx, Vec::new());
+        let split_x = panes_split_x(&shell);
+        let first_row = find_text(&texts, "beta");
+        assert!(
+            first_row.centre.x < split_x,
+            "the first row is not in the History pane"
+        );
+        let second_row = find_text(&texts, "alpha");
+
+        // Press the first row's first character and drag to the second row's
+        // last character. The drag crosses the first row's metadata line.
+        let press = pos2(
+            first_row.centre.x - first_row.width / 2.0 + 1.0,
+            first_row.centre.y,
+        );
+        let drag_to = pos2(
+            second_row.centre.x + second_row.width / 2.0 - 1.0,
+            second_row.centre.y,
+        );
+        copied_texts(&mut shell, &ctx, press_at(press));
+        copied_texts(&mut shell, &ctx, vec![Event::PointerMoved(drag_to)]);
+        copied_texts(&mut shell, &ctx, release_at(drag_to));
+
+        // The copy key on a settled frame, as Ctrl-C arrives.
+        let copied = copied_texts(&mut shell, &ctx, vec![Event::Copy]);
+        assert_eq!(
+            copied.len(),
+            1,
+            "the copy key issued {} copies",
+            copied.len()
+        );
+        let text = &copied[0];
+        assert!(
+            text.contains("beta") && text.contains("alpha"),
+            "the copy lost the dragged rows: {text:?}"
+        );
+        assert!(
+            !text.contains("chars") && !text.contains("lines"),
+            "the copy took the metadata line: {text:?}"
+        );
+    }
+
+    /// A drag that starts in the Details pane's entry text and crosses its
+    /// metadata line, which sits above the text. The copy carries the entry
+    /// text and no metadata, because the metadata lines are not selectable.
+    #[test]
+    fn a_drag_across_the_details_metadata_line_copies_entry_text_and_no_metadata() {
+        let mut shell = shell_with_entry_metadata();
+        let ctx = frame_context();
+
+        let texts = render_frame(&mut shell, &ctx, Vec::new());
+        let split_x = panes_split_x(&shell);
+        let content = texts
+            .iter()
+            .find(|text| text.text == "beta" && text.centre.x > split_x)
+            .expect("the Details pane paints no entry text");
+        let metadata = texts
+            .iter()
+            .find(|text| text.text.contains("chars") && text.centre.x > split_x)
+            .expect("the Details pane paints no metadata");
+
+        // Press the entry text's last character and drag up into the metadata
+        // line above it.
+        let press = pos2(
+            content.centre.x + content.width / 2.0 - 1.0,
+            content.centre.y,
+        );
+        let drag_to = pos2(
+            metadata.centre.x - metadata.width / 2.0 + 1.0,
+            metadata.centre.y,
+        );
+        copied_texts(&mut shell, &ctx, press_at(press));
+        copied_texts(&mut shell, &ctx, vec![Event::PointerMoved(drag_to)]);
+        copied_texts(&mut shell, &ctx, release_at(drag_to));
+
+        let copied = copied_texts(&mut shell, &ctx, vec![Event::Copy]);
+        assert_eq!(
+            copied.len(),
+            1,
+            "the copy key issued {} copies",
+            copied.len()
+        );
+        let text = &copied[0];
+        assert!(
+            text.contains("beta"),
+            "the copy lost the dragged entry: {text:?}"
+        );
+        assert!(
+            !text.contains("chars") && !text.contains("lines"),
+            "the copy took the metadata line: {text:?}"
+        );
     }
 }

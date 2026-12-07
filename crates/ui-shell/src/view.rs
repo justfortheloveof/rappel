@@ -246,9 +246,12 @@ pub(crate) fn left_pane(
                                         &marks,
                                     );
                                     if let Some(details) = details {
+                                        // Not selectable: a drag across the row
+                                        // copies no metadata text.
                                         ui.add(
                                             egui::Label::new(entry_metadata(details, ui))
-                                                .halign(Align::LEFT),
+                                                .halign(Align::LEFT)
+                                                .selectable(false),
                                         );
                                     }
                                 },
@@ -422,7 +425,11 @@ pub(crate) fn right_pane(
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(PANE_INSET);
         if let Some(result) = highlighted {
-            ui.label(entry_metadata(right_pane_metadata(&result, now), ui));
+            // Not selectable: a drag across the line copies no metadata text.
+            ui.add(
+                egui::Label::new(entry_metadata(right_pane_metadata(&result, now), ui))
+                    .selectable(false),
+            );
         }
         ui.add_space(PANE_INSET);
         let mut area = egui::ScrollArea::vertical()
