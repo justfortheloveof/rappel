@@ -230,10 +230,16 @@ pub(crate) fn left_pane(
                     let allocated_height = egui::Frame::new()
                         .inner_margin(egui::Margin::symmetric(PANE_INSET as i8, ROW_PADDING as i8))
                         .show(ui, |ui| {
+                            // Centered, not justified: a justified layout
+                            // pushes leading/trailing whitespace outside the
+                            // label's selectable rect, where no drag can
+                            // reach it. The row only needs vertical centering.
                             ui.allocate_ui_with_layout(
                                 Vec2::new(ui.available_width(), row_height),
-                                egui::Layout::centered_and_justified(egui::Direction::TopDown)
-                                    .with_cross_align(Align::LEFT),
+                                egui::Layout::from_main_dir_and_cross_align(
+                                    egui::Direction::TopDown,
+                                    Align::LEFT,
+                                ),
                                 |ui| {
                                     ui.spacing_mut().item_spacing.y = 0.0;
                                     clickable_label_with_marks(

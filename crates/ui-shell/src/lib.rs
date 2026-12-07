@@ -2904,16 +2904,16 @@ mod tests {
     }
 
     /// A drag over one History entry whose whitespace carries marks: the
-    /// copy is the entry's source slice, exactly, and holds no mark glyph.
-    /// The marks are decoration painted over the galley, so egui's selection
-    /// copy never sees them; the frame's mark asserts guard that the entry
-    /// was in fact marked, so a leak could not pass unnoticed. The entry
-    /// keeps its whitespace runs internal: a History row's justified layout
-    /// places leading or trailing whitespace outside the label's galley rect,
-    /// where no press can start or end a selection.
+    /// copy is the entry's source slice, edge whitespace included, exactly,
+    /// and holds no mark glyph. The marks are decoration painted over the
+    /// galley, so egui's selection copy never sees them; the frame's mark
+    /// asserts guard that the entry was in fact marked, so a leak could not
+    /// pass unnoticed. This constrains the row layout: it must not justify
+    /// the label, or a justified layout places edge whitespace outside the
+    /// label's selectable rect, where no press can reach it.
     #[test]
     fn a_drag_over_a_marked_history_entry_copies_the_source_slice_and_no_marks() {
-        const ENTRY: &str = "alpha\tbeta  gamma";
+        const ENTRY: &str = "  alpha\tbeta  gamma  ";
         let mut shell = shell_with_marked_entry(ENTRY);
         // One context for the whole drag: egui hit-tests a frame's presses
         // against the widgets the previous frame painted.
@@ -2967,7 +2967,7 @@ mod tests {
     /// carries marks: the copy is the entry's source slice, exactly, edge
     /// whitespace included, and holds no mark glyph. The Details label is not
     /// justified, so its edge whitespace stays inside the galley rect and
-    /// selectable, unlike the History row's.
+    /// selectable.
     #[test]
     fn a_drag_over_a_marked_details_entry_copies_the_source_slice_and_no_marks() {
         const ENTRY: &str = "  alpha\tbeta  ";
