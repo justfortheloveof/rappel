@@ -47,7 +47,7 @@ pub(crate) fn hint_marks(text: &str, hints: WhiteSpaceHints) -> Vec<Option<char>
         .collect()
 }
 
-/// Splits `text` into plain/bold and hint/plain segments. Match ranges are
+/// Splits `text` into plain/bold and hint/plain segments. The ranges are
 /// source byte offsets into `text`.
 pub(crate) fn display_segments(
     text: &str,
@@ -303,6 +303,21 @@ mod tests {
     }
 
     #[test]
+    fn visible_hints_mark_a_mixed_run_character_by_character() {
+        assert_eq!(
+            hint_marks(" a\tb\n\u{a0}", WhiteSpaceHints::Visible),
+            vec![
+                Some(HINT_GLYPH),
+                None,
+                Some(TAB_HINT_GLYPH),
+                None,
+                None,
+                Some(HINT_GLYPH),
+            ]
+        );
+    }
+
+    #[test]
     fn line_breaks_are_never_marked_even_on_whitespace_only_lines() {
         assert_eq!(
             hint_marks("\n \n", WhiteSpaceHints::Visible),
@@ -369,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn match_ranges_bold_source_offsets_after_multibyte_whitespace() {
+    fn matches_bold_source_offsets_after_multibyte_whitespace() {
         let ranges = [
             MatchRange { start: 1, end: 3 },
             MatchRange { start: 4, end: 6 },
@@ -459,7 +474,7 @@ mod tests {
     }
 
     #[test]
-    fn per_line_split_keeps_a_match_range_that_spans_a_break() {
+    fn per_line_split_keeps_a_bold_span_that_crosses_a_break() {
         let ranges = [MatchRange { start: 1, end: 4 }];
         assert_eq!(
             per_line("ab\ncd", &ranges, WhiteSpaceHints::Hidden),
