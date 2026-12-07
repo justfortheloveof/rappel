@@ -13,12 +13,10 @@ use std::time::Duration;
 
 use eframe::egui;
 use rappel_core::{SettingsKeeper, SettingsStore, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE};
-use rappel_ui_shell::{FrameEvents, UiShell};
+use rappel_ui_shell::{FrameEvents, UiShell, VisibilityCommand};
 
 #[cfg(target_os = "linux")]
 use rappel_linux_shell::{LinuxShell, WakeSignal};
-#[cfg(target_os = "linux")]
-use rappel_ui_shell::VisibilityCommand;
 #[cfg(target_os = "windows")]
 use rappel_windows_shell::{WakeSignal, WindowsShell};
 
@@ -66,19 +64,25 @@ impl App {
         }
     }
 
-    /// Hands the visibility the executed steps left to the shell. Windows
-    /// discards it — the viewport commands already do the work there.
+    /// Hands the visibility the executed steps left to the shell.
     fn flush_visibility(&mut self) {
         while let Some(command) = self.shell.take_pending_visibility() {
-            #[cfg(target_os = "linux")]
-            match command {
-                VisibilityCommand::Summon => self.native.summon(),
-                VisibilityCommand::Hide => self.native.hide(),
-            }
-            #[cfg(target_os = "windows")]
-            let _ = command;
+            self.apply_visibility(command);
         }
     }
+
+    /// Linux forwards the net intent to the shell.
+    #[cfg(target_os = "linux")]
+    fn apply_visibility(&mut self, command: VisibilityCommand) {
+        match command {
+            VisibilityCommand::Summon => self.native.summon(),
+            VisibilityCommand::Hide => self.native.hide(),
+        }
+    }
+
+    /// Windows discards it — the viewport commands already do the work there.
+    #[cfg(target_os = "windows")]
+    fn apply_visibility(&mut self, _command: VisibilityCommand) {}
 
     /// Hands shell-staged commands to the adapters. Called after both `logic`
     /// and `ui` so a selection made on the frame the window hides still writes.
