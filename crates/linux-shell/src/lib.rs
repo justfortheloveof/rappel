@@ -1,8 +1,9 @@
 //! Adapter boundary for the Linux clipboard and global-keybind integration.
 //!
-//! Policy stays in `rappel-core`. The clipboard watcher, its echo guard and
-//! the shell translations live here; OS-specific code is gated behind
-//! `target_os = "linux"` so the pure seams also build on other hosts.
+//! Policy stays in `rappel-core`. The clipboard watcher, its echo guard, the
+//! shell translations and the keybind adapter live here; OS-specific code is
+//! gated behind `target_os = "linux"` so the pure seams also build on other
+//! hosts.
 
 use std::fmt;
 use std::sync::Arc;
@@ -17,10 +18,16 @@ mod echo;
 mod ipc;
 
 #[cfg(target_os = "linux")]
+mod keybind;
+
+#[cfg(target_os = "linux")]
 mod platform;
 
 #[cfg(any(target_os = "linux", test))]
 mod translate;
+
+#[cfg(target_os = "linux")]
+mod vicinae;
 
 #[cfg(target_os = "linux")]
 use rappel_core::{Keybind, KeybindChange, KeybindRegistration};
@@ -28,13 +35,14 @@ use rappel_core::{Keybind, KeybindChange, KeybindRegistration};
 /// Wakes the UI thread after a capture is queued from a background thread.
 pub type WakeSignal = Arc<dyn Fn() + Send + Sync>;
 
-/// Failure to start or use the clipboard watcher, a clipboard write, or the
-/// compositor IPC channel.
+/// Failure to start or use the clipboard watcher, a clipboard write, the
+/// compositor IPC channel, or the global keybind adapter.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ShellError {
     Watcher(String),
     Write(String),
     Ipc(String),
+    Keybind(String),
 }
 
 impl fmt::Display for ShellError {
@@ -43,6 +51,7 @@ impl fmt::Display for ShellError {
             Self::Watcher(message) => write!(f, "clipboard watcher: {message}"),
             Self::Write(message) => write!(f, "clipboard write: {message}"),
             Self::Ipc(message) => write!(f, "compositor ipc: {message}"),
+            Self::Keybind(message) => write!(f, "global keybind: {message}"),
         }
     }
 }
@@ -53,6 +62,13 @@ impl std::error::Error for ShellError {}
 pub struct LinuxShell {
     #[cfg(target_os = "linux")]
     adapter: Option<platform::ClipboardAdapter>,
+    /// The keybind adapter, spawned on the first keybind registration.
+    #[cfg(target_os = "linux")]
+    keybind: Option<keybind::KeybindAdapter>,
+    /// The wake signal from `start`, re-used by the keybind thread so a press
+    /// repaints without waiting for the next frame.
+    #[cfg(target_os = "linux")]
+    wake: Option<WakeSignal>,
     /// The Hyprland IPC gate, read from the environment at construction.
     #[cfg(target_os = "linux")]
     hyprland: ipc::IpcAvailability,
@@ -69,8 +85,8 @@ impl LinuxShell {
 impl LinuxShell {
     /// Constructs the shell with the Hyprland gate read from the environment.
     /// A non-Hyprland session is not an error — hide and summon degrade to
-    /// no-ops and the window stays visible — but the degradation is logged
-    /// once, here at startup.
+    /// no-ops, the window stays visible, and the global keybind reports
+    /// failure — but the degradation is logged once, here at startup.
     ///
     /// No `Default`: the only constructor is this one, because it reads the
     /// environment and may log; a `Default` impl would hide that.
@@ -78,12 +94,16 @@ impl LinuxShell {
     pub fn new() -> Self {
         let hyprland = platform::hyprland_availability();
         if matches!(hyprland, ipc::IpcAvailability::Absent) {
+            // The one startup ERROR for the whole degradation: hide, summon
+            // and the global keybind all go quiet here.
             tracing::error!(
-                "hyprland not detected: HYPRLAND_INSTANCE_SIGNATURE or XDG_RUNTIME_DIR is unset, so window hide and summon are disabled"
+                "hyprland not detected: HYPRLAND_INSTANCE_SIGNATURE or XDG_RUNTIME_DIR is unset, so window hide, summon and the global keybind are disabled"
             );
         }
         Self {
             adapter: None,
+            keybind: None,
+            wake: None,
             hyprland,
         }
     }
@@ -95,14 +115,18 @@ impl LinuxShell {
     fn with_availability(hyprland: ipc::IpcAvailability) -> Self {
         Self {
             adapter: None,
+            keybind: None,
+            wake: None,
             hyprland,
         }
     }
 
     /// Starts the clipboard watcher. The watcher is created on this thread so
     /// a failure (for example, no Wayland socket) reaches the caller; a second
-    /// call on a running shell is harmless.
+    /// call on a running shell is harmless. The wake signal is kept for the
+    /// keybind thread, spawned on the first keybind registration.
     pub fn start(&mut self, wake: WakeSignal) -> Result<(), ShellError> {
+        self.wake = Some(wake.clone());
         if self.adapter.is_some() {
             return Ok(());
         }
@@ -126,22 +150,59 @@ impl LinuxShell {
         self.adapter.as_mut()?.try_take_capture()
     }
 
-    /// Registers the saved combo. Stub: always reports failure, so the shared
-    /// settings flow marks the required field until the real adapter lands.
-    pub fn start_keybind(&mut self, _saved: &Keybind) -> KeybindRegistration {
-        KeybindRegistration::Failed
+    /// Registers the saved combo and waits for the compositor's first
+    /// answer. Outside Hyprland the protocol attempt is skipped entirely:
+    /// the registration fails — the shared settings flow marks the required
+    /// field — without touching any socket.
+    pub fn start_keybind(&mut self, saved: &Keybind) -> KeybindRegistration {
+        let Some(adapter) = self.keybind_adapter() else {
+            return KeybindRegistration::Failed;
+        };
+        adapter.register(keybind::binding_for(saved))
     }
 
-    /// Applies a rebind by unregistering the active combo and registering the
-    /// change's new combo. Stub: always reports failure.
-    pub fn rebind_keybind(&mut self, _change: &KeybindChange) -> KeybindRegistration {
-        KeybindRegistration::Failed
+    /// Applies a rebind by destroying the active hotkey and registering the
+    /// change's new combo, blocking on the compositor's answer.
+    pub fn rebind_keybind(&mut self, change: &KeybindChange) -> KeybindRegistration {
+        let Some(adapter) = self.keybind_adapter() else {
+            return KeybindRegistration::Failed;
+        };
+        adapter.register(keybind::binding_for(&change.current))
     }
 
     /// Takes one press of the active global keybind, if any.
-    /// Stub: never any.
     pub fn try_take_keybind(&self) -> bool {
-        false
+        self.keybind
+            .as_ref()
+            .is_some_and(|adapter| adapter.try_take_press())
+    }
+
+    /// Takes one registration result that landed without a UI call waiting
+    /// for it: the denial of the one-shot re-request after a runtime
+    /// revocation. The frame loop feeds these into the shared registration
+    /// report, exactly like a synchronous failure.
+    pub fn take_keybind_registration(&mut self) -> Option<KeybindRegistration> {
+        self.keybind.as_mut()?.take_registration()
+    }
+
+    /// The gate match and the adapter the keybind registrations go through:
+    /// outside Hyprland there is no adapter and no protocol attempt, so the
+    /// caller reports failure. The adapter is spawned on first use.
+    fn keybind_adapter(&mut self) -> Option<&mut keybind::KeybindAdapter> {
+        if matches!(self.hyprland, ipc::IpcAvailability::Absent) {
+            return None;
+        }
+        if self.keybind.is_none() {
+            let wake = self.wake.clone().unwrap_or_else(|| Arc::new(|| {}));
+            match keybind::KeybindAdapter::start(wake) {
+                Ok(adapter) => self.keybind = Some(adapter),
+                Err(error) => {
+                    tracing::error!("global keybind adapter could not start: {error}");
+                    return None;
+                }
+            }
+        }
+        self.keybind.as_mut()
     }
 
     /// The cursor's monitor. Stub: none, so the UI skips repositioning.
@@ -183,11 +244,14 @@ impl LinuxShell {
         }
     }
 
-    /// Stops the clipboard threads. Subsequent calls are harmless. The
-    /// Hyprland IPC connections are per call — connect, write, read, close —
-    /// so there is nothing persistent to shut down.
+    /// Stops the clipboard and keybind threads. Subsequent calls are
+    /// harmless. The keybind unbinds itself when its connection drops — the
+    /// protocol is ephemeral, no unregister call exists — and the Hyprland
+    /// IPC connections are per call, so there is nothing persistent to shut
+    /// down beyond the threads.
     pub fn shutdown(&mut self) {
         self.adapter.take();
+        self.keybind.take();
     }
 }
 
@@ -252,7 +316,10 @@ mod shell_contract {
 
     #[test]
     fn keybind_registration_reports_failure_so_the_required_flow_fires() {
-        let mut shell = LinuxShell::new();
+        // The gate is injected: this dev box runs a live Hyprland, and the
+        // absent-gate path must never spawn the keybind thread or touch a
+        // socket. The failure is what fires the shared red-mark flow.
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Absent);
         assert_eq!(
             shell.start_keybind(&Keybind::default()),
             KeybindRegistration::Failed
@@ -262,6 +329,9 @@ mod shell_contract {
             current: Keybind::default(),
         };
         assert_eq!(shell.rebind_keybind(&change), KeybindRegistration::Failed);
+        assert!(!shell.try_take_keybind());
+        assert_eq!(shell.take_keybind_registration(), None);
+        shell.shutdown();
     }
 
     #[test]

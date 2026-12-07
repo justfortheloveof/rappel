@@ -70,6 +70,23 @@ impl App {
         }
     }
 
+    /// Linux registration failures that land after the fact — the denial of
+    /// the one-shot re-request after a runtime revocation — arrive on a
+    /// channel the keybind thread drains here, and feed the same shared
+    /// registration report a synchronous failure uses.
+    #[cfg(target_os = "linux")]
+    fn flush_keybind_reports(&mut self, ctx: &egui::Context) {
+        while let Some(registration) = self.native.take_keybind_registration() {
+            self.shell.report_keybind_registration(registration);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Windows reports every registration synchronously; nothing lands after
+    /// the fact.
+    #[cfg(target_os = "windows")]
+    fn flush_keybind_reports(&mut self, _ctx: &egui::Context) {}
+
     /// Linux forwards the net intent to the shell.
     #[cfg(target_os = "linux")]
     fn apply_visibility(&mut self, command: VisibilityCommand) {
@@ -88,6 +105,7 @@ impl App {
     fn flush_shell_commands(&mut self, ctx: &egui::Context) {
         self.flush_writes();
         self.flush_keybind_changes(ctx);
+        self.flush_keybind_reports(ctx);
         self.flush_visibility();
     }
 }

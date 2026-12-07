@@ -21,8 +21,10 @@ use crate::translate::{decode_utf8, select_text_mime};
 use crate::{ShellError, WakeSignal};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
-const INITIAL_BACKOFF: Duration = Duration::from_millis(100);
-const MAX_BACKOFF: Duration = Duration::from_secs(30);
+/// The reconnect backoff the clipboard watcher and the keybind thread share:
+/// start here, double, cap here.
+pub(crate) const INITIAL_BACKOFF: Duration = Duration::from_millis(100);
+pub(crate) const MAX_BACKOFF: Duration = Duration::from_secs(30);
 const STOP_POLL: Duration = Duration::from_millis(50);
 
 type Reply = SyncSender<Result<(), ShellError>>;
@@ -235,7 +237,7 @@ fn reconnect(
 }
 
 /// Sleep in short slices so shutdown never waits out a 30 s backoff.
-fn sleep_unless_stopped(duration: Duration, stopping: &AtomicBool) -> bool {
+pub(crate) fn sleep_unless_stopped(duration: Duration, stopping: &AtomicBool) -> bool {
     let mut remaining = duration;
     while !remaining.is_zero() {
         if stopping.load(Ordering::Acquire) {

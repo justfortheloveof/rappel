@@ -1,1 +1,4 @@
 /target
+
+# Regenerated from the vendored protocol XML by the crate's build script.
+crates/linux-shell/protocols/vicinae-hotkey-v1.codegen.xml
