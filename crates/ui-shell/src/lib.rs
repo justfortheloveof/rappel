@@ -124,6 +124,16 @@ pub struct FrameEvents {
     pub cursor_monitor: Option<CursorMonitor>,
 }
 
+/// The net visibility the executed steps left for the OS adapter: the last
+/// step that ran wins, so a frame that both summons and hides leaves `Hide`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VisibilityCommand {
+    /// Show the window and focus it.
+    Summon,
+    /// Hide the window.
+    Hide,
+}
+
 /// Which whole-window view is currently on screen.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum Screen {
@@ -160,6 +170,8 @@ pub struct UiShell {
     gear_id: egui::Id,
     window_size_watch: WindowSizeWatch,
     pending_write: Option<String>,
+    /// The net visibility command the executed steps left, for the OS adapter.
+    pending_visibility: Option<VisibilityCommand>,
     pane_split: PaneSplit,
     /// The left pane's rows as the last frame that drew one measured them:
     /// `logic()` runs before `ui()`, so paging reads the previous frame.
@@ -213,6 +225,7 @@ impl UiShell {
             gear_id: egui::Id::unique("rappel_gear"),
             window_size_watch: WindowSizeWatch::default(),
             pending_write: None,
+            pending_visibility: None,
             pane_split: PaneSplit::default(),
             row_measure: None,
             previous_highlight: HighlightSnapshot::default(),
@@ -236,6 +249,12 @@ impl UiShell {
         self.pending_write.take()
     }
 
+    /// The visibility command the executed steps left, for the OS adapter:
+    /// the last step that ran wins.
+    pub fn take_pending_visibility(&mut self) -> Option<VisibilityCommand> {
+        self.pending_visibility.take()
+    }
+
     /// A keybind change for the OS adapter to unregister and re-register.
     pub fn take_keybind_change(&mut self) -> Option<KeybindChange> {
         self.pending_keybind_change.take()
@@ -253,6 +272,7 @@ impl UiShell {
     /// The registered keybind summons the window, leaves settings and enforces
     /// limits for this opening, then restores focus to the filter.
     fn summon(&mut self, ctx: &egui::Context, cursor_monitor: Option<CursorMonitor>) {
+        self.pending_visibility = Some(VisibilityCommand::Summon);
         self.close_settings();
         self.keyboard.focus_filter();
         self.picker.open_window(self.now());
@@ -276,6 +296,7 @@ impl UiShell {
     /// sends the single `Visible(false)` command, then closes the Picker's
     /// window and, under Always, clears the edit buffer too.
     fn hide_viewport(&mut self, ctx: &egui::Context) {
+        self.pending_visibility = Some(VisibilityCommand::Hide);
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         if self.picker.clears_query_on_close() {
             // The query sync would copy the old text back into the Picker.
@@ -843,7 +864,7 @@ mod tests {
     use super::settings_view::SettingsEvent;
     use super::{
         ACCENT, FrameEvents, GEAR_GLYPH, PaneEvent, PaneGesture, RecencyTime, RowMeasure, Settings,
-        UiShell, install_fonts,
+        UiShell, VisibilityCommand, install_fonts,
     };
 
     const PANES_LEFT: f32 = 8.0;
@@ -1860,6 +1881,120 @@ mod tests {
                 ViewportCommand::Focus,
                 ViewportCommand::Visible(false),
             ]
+        );
+    }
+
+    #[test]
+    fn a_summon_step_leaves_a_summon_command_for_the_adapter() {
+        let mut shell = hidden_shell();
+        let ctx = eframe::egui::Context::default();
+
+        shell.logic(&ctx, summon_events(None));
+
+        assert_eq!(
+            shell.take_pending_visibility(),
+            Some(VisibilityCommand::Summon)
+        );
+    }
+
+    #[test]
+    fn a_hide_step_leaves_a_hide_command_for_the_adapter() {
+        let mut shell = settled_shell();
+        let ctx = eframe::egui::Context::default();
+
+        shell.logic(
+            &ctx,
+            FrameEvents {
+                focus_lost: true,
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(
+            shell.take_pending_visibility(),
+            Some(VisibilityCommand::Hide)
+        );
+    }
+
+    #[test]
+    fn a_visibility_command_is_taken_once_then_stays_gone_until_a_new_step() {
+        let mut shell = settled_shell();
+        let ctx = eframe::egui::Context::default();
+
+        shell.logic(
+            &ctx,
+            FrameEvents {
+                focus_lost: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            shell.take_pending_visibility(),
+            Some(VisibilityCommand::Hide)
+        );
+        assert_eq!(shell.take_pending_visibility(), None);
+
+        // The hidden window summons on the next keybind, leaving a new
+        // command that drains once as well.
+        shell.logic(&ctx, summon_events(None));
+        assert_eq!(
+            shell.take_pending_visibility(),
+            Some(VisibilityCommand::Summon)
+        );
+        assert_eq!(shell.take_pending_visibility(), None);
+    }
+
+    #[test]
+    fn the_last_visibility_step_of_a_frame_wins() {
+        let mut shell = unlaunched_shell();
+        let ctx = eframe::egui::Context::default();
+
+        // The first frame's one-shot summon runs, then the focus loss hides:
+        // the frame leaves the net effect, never both commands.
+        shell.logic(
+            &ctx,
+            FrameEvents {
+                focus_lost: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(shell.is_hidden());
+        assert_eq!(
+            shell.take_pending_visibility(),
+            Some(VisibilityCommand::Hide)
+        );
+    }
+
+    #[test]
+    fn no_executed_visibility_step_leaves_no_visibility_command() {
+        let mut fresh = unlaunched_shell();
+        assert_eq!(fresh.take_pending_visibility(), None);
+
+        let mut shell = settled_shell();
+        shell.logic(&eframe::egui::Context::default(), FrameEvents::default());
+
+        assert_eq!(shell.take_pending_visibility(), None);
+    }
+
+    #[test]
+    fn a_keybind_while_shown_leaves_a_hide_command() {
+        let mut shell = settled_shell();
+        let ctx = eframe::egui::Context::default();
+
+        shell.logic(
+            &ctx,
+            FrameEvents {
+                keybind_pressed: true,
+                ..Default::default()
+            },
+        );
+
+        // The keybind resolves internally to a hide, so the seam only ever
+        // carries the net intent.
+        assert_eq!(
+            shell.take_pending_visibility(),
+            Some(VisibilityCommand::Hide)
         );
     }
 
