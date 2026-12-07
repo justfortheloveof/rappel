@@ -8,7 +8,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use wl_clipboard_rs::copy::{self, MimeType, Source};
-use wl_clipboard_rs::paste::Seat;
+use wl_clipboard_rs::paste::{self, Seat};
 use wl_clipboard_rs::watch::{self, CancelHandle, ClipboardEvent, Watcher};
 
 use crate::echo::{EchoGuard, Observation};
@@ -20,7 +20,7 @@ const INITIAL_BACKOFF: Duration = Duration::from_millis(100);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 const STOP_POLL: Duration = Duration::from_millis(50);
 
-type Reply = SyncSender<Result<(), String>>;
+type Reply = SyncSender<Result<(), ShellError>>;
 
 /// Commands from the UI to the clipboard owner.
 enum Command {
@@ -49,8 +49,7 @@ impl ClipboardAdapter {
     /// The watcher is created here so a startup failure reaches the app's
     /// existing "clipboard monitor did not start" log.
     pub(crate) fn start(wake: WakeSignal) -> Result<Self, ShellError> {
-        let watcher = Watcher::new(watch::ClipboardType::Regular, Seat::Unspecified)
-            .map_err(|error| ShellError::Watcher(error.to_string()))?;
+        let watcher = new_watcher().map_err(|error| ShellError::Watcher(error.to_string()))?;
         let cancel = Arc::new(Mutex::new(Some(watcher.cancel_handle())));
         let guard = Arc::new(Mutex::new(EchoGuard::new()));
         let stopping = Arc::new(AtomicBool::new(false));
@@ -90,19 +89,21 @@ impl ClipboardAdapter {
         let (reply, response) = mpsc::sync_channel(1);
         lock(&self.guard).write(&text, Instant::now());
 
-        self.commands
-            .send(Command::Write {
-                text: text.clone(),
-                reply,
-            })
-            .map_err(|_| ShellError::Write("clipboard adapter is not running".to_owned()))?;
-
-        let result = match response.recv() {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(message)) => Err(ShellError::Write(message)),
-            Err(_) => Err(ShellError::Write("clipboard owner stopped".to_owned())),
+        let result = match self.commands.send(Command::Write {
+            text: text.clone(),
+            reply,
+        }) {
+            Ok(()) => match response.recv() {
+                Ok(result) => result,
+                Err(_) => Err(ShellError::Write("clipboard owner stopped".to_owned())),
+            },
+            Err(_) => Err(ShellError::Write(
+                "clipboard adapter is not running".to_owned(),
+            )),
         };
         if result.is_err() {
+            // A write that never reached the clipboard must not leave an
+            // expectation that could swallow a later capture.
             lock(&self.guard).write_failed(&text);
         }
         result
@@ -133,6 +134,10 @@ impl ClipboardAdapter {
     }
 }
 
+fn new_watcher() -> Result<Watcher, paste::Error> {
+    Watcher::new(watch::ClipboardType::Regular, Seat::Unspecified)
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -145,11 +150,11 @@ fn run_owner(commands: Receiver<Command>) {
         match command {
             Command::Write { text, reply } => {
                 // Non-foreground copy serves requests on a background thread
-                // and returns. Written content dies with the process: a parity
-                // gap recorded in the spec, with no in-process mitigation.
+                // and returns. Written content dies with this process; no
+                // in-process owner can outlive it.
                 let result = copy::Options::new()
                     .copy(Source::Bytes(text.into_bytes().into()), MimeType::Text)
-                    .map_err(|error| error.to_string());
+                    .map_err(|error| ShellError::Write(error.to_string()));
                 let _ = reply.send(result);
             }
             Command::Stop => break,
@@ -206,11 +211,11 @@ fn reconnect(
     loop {
         let delay = *backoff;
         *backoff = (*backoff * 2).min(MAX_BACKOFF);
-        if !wait(delay, stopping) {
+        if !sleep_unless_stopped(delay, stopping) {
             return None;
         }
         // A failed creation is a quiet retry; the loss itself was logged once.
-        if let Ok(watcher) = Watcher::new(watch::ClipboardType::Regular, Seat::Unspecified) {
+        if let Ok(watcher) = new_watcher() {
             *backoff = INITIAL_BACKOFF;
             let handle = watcher.cancel_handle();
             let mut slot = lock(cancel);
@@ -225,7 +230,7 @@ fn reconnect(
 }
 
 /// Sleep in short slices so shutdown never waits out a 30 s backoff.
-fn wait(duration: Duration, stopping: &AtomicBool) -> bool {
+fn sleep_unless_stopped(duration: Duration, stopping: &AtomicBool) -> bool {
     let mut remaining = duration;
     while !remaining.is_zero() {
         if stopping.load(Ordering::Acquire) {

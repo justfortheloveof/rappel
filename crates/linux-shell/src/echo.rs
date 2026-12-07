@@ -23,14 +23,14 @@ pub(crate) enum Observation {
 }
 
 #[derive(Clone, Debug)]
-struct Pending {
+struct PendingEcho {
     text: String,
     written_at: Instant,
 }
 
 #[derive(Debug)]
 pub(crate) struct EchoGuard {
-    pending: VecDeque<Pending>,
+    pending: VecDeque<PendingEcho>,
 }
 
 impl EchoGuard {
@@ -47,7 +47,7 @@ impl EchoGuard {
         if self.pending.len() == CAPACITY {
             self.pending.pop_front();
         }
-        self.pending.push_back(Pending {
+        self.pending.push_back(PendingEcho {
             text: text.to_owned(),
             written_at: now,
         });
