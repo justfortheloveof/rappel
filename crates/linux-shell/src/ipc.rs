@@ -3,8 +3,9 @@
 //! No socket types cross this boundary: the platform adapter sends the
 //! formatted commands and hands the raw replies back, and this module only
 //! formats and parses. The literal strings follow the Hyprland wire protocol:
-//! one request per connection, the window selector is everything after the
-//! last comma of a move command.
+//! one request per connection, and a window move travels as a
+//! `dispatch hl.dsp.window.move({ ... })` command whose arguments are a Lua
+//! table.
 
 use std::path::PathBuf;
 
@@ -42,12 +43,15 @@ impl IpcAvailability {
 }
 
 /// The hide command: a silent move of this process's window into the
-/// dedicated special workspace. Silent means the window leaves without
-/// following it — focus stays with the user's current window. The `pid:`
-/// selector is the targeting form that ships; `class:^Rappel$` is an
-/// alternative selector form.
+/// dedicated special workspace — a `hl.dsp.window.move` dispatch with
+/// `follow = false`, so the window leaves without following it and focus
+/// stays with the user's current window. The `pid:` selector is the
+/// targeting form that ships; `class:^Rappel$` is an alternative selector
+/// form.
 pub(crate) fn hide_command(pid: u32) -> String {
-    format!("movetoworkspacesilent special:rappel,pid:{pid}")
+    format!(
+        r#"dispatch hl.dsp.window.move({{ workspace = "special:rappel", follow = false, window = "pid:{pid}" }})"#
+    )
 }
 
 /// The query that reads the currently active workspace as JSON; the `j/`
@@ -56,12 +60,28 @@ pub(crate) fn active_workspace_query() -> String {
     "j/activeworkspace".to_owned()
 }
 
-/// The summon move: a non-silent move back onto the active workspace, which
-/// moves, changes workspace, focuses the window and warps the cursor in one
-/// command. Never a focus-only summon: focusing a special-workspace window
-/// would summon the special workspace itself.
+/// The summon move: a `hl.dsp.window.move` dispatch back onto the active
+/// workspace, given as a bare integer id. No `follow` key is sent — follow
+/// defaults on — so the one command moves, changes workspace, focuses the
+/// window and warps the cursor. Never a focus-only summon: focusing a
+/// special-workspace window would summon the special workspace itself.
 pub(crate) fn summon_move_command(workspace_id: u32, pid: u32) -> String {
-    format!("dispatch movetoworkspace {workspace_id},pid:{pid}")
+    format!(
+        r#"dispatch hl.dsp.window.move({{ workspace = {workspace_id}, window = "pid:{pid}" }})"#
+    )
+}
+
+/// Judges a move dispatch reply: the Hyprland server answers an accepted
+/// dispatch with exactly `ok`, possibly surrounded by whitespace; anything
+/// else means the move was rejected.
+pub(crate) fn judge_move_reply(reply: &str) -> Result<(), ShellError> {
+    if reply.trim() == "ok" {
+        Ok(())
+    } else {
+        Err(ShellError::Ipc(format!(
+            "the compositor rejected the move: {reply:?}"
+        )))
+    }
 }
 
 /// Parses the `id` field out of a `j/activeworkspace` reply. The key must be
@@ -108,16 +128,18 @@ fn leading_digits(value: &str) -> &str {
 mod tests {
     use std::path::Path;
 
+    use crate::ShellError;
+
     use super::{
-        IpcAvailability, active_workspace_query, hide_command, parse_active_workspace_id,
-        summon_move_command,
+        IpcAvailability, active_workspace_query, hide_command, judge_move_reply,
+        parse_active_workspace_id, summon_move_command,
     };
 
     #[test]
     fn the_hide_command_is_a_silent_move_to_the_dedicated_special_workspace() {
         assert_eq!(
             hide_command(4242),
-            "movetoworkspacesilent special:rappel,pid:4242"
+            r#"dispatch hl.dsp.window.move({ workspace = "special:rappel", follow = false, window = "pid:4242" })"#
         );
     }
 
@@ -130,7 +152,7 @@ mod tests {
     fn the_summon_move_returns_the_window_to_the_active_workspace_in_one_command() {
         assert_eq!(
             summon_move_command(3, 4242),
-            "dispatch movetoworkspace 3,pid:4242"
+            r#"dispatch hl.dsp.window.move({ workspace = 3, window = "pid:4242" })"#
         );
     }
 
@@ -146,6 +168,29 @@ mod tests {
             parse_active_workspace_id(r#"{"name":"2", "id" : 2}"#),
             Ok(2)
         );
+    }
+
+    #[test]
+    fn the_move_reply_is_accepted_only_when_it_is_ok() {
+        for reply in ["ok", "ok\n", " ok "] {
+            assert_eq!(judge_move_reply(reply), Ok(()), "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn any_other_move_reply_is_an_error_carrying_the_raw_reply() {
+        for reply in [
+            "unknown request",
+            "error: [string ...]: unexpected symbol near ')'",
+        ] {
+            assert!(
+                matches!(judge_move_reply(reply), Err(ShellError::Ipc(message)) if message.contains(reply)),
+                "{reply:?}"
+            );
+        }
+        // An empty reply carries no text to match against, but is still a
+        // rejection: only `ok` is ever success.
+        assert!(judge_move_reply("").is_err());
     }
 
     #[test]

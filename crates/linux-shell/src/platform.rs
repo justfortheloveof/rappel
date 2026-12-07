@@ -317,10 +317,10 @@ pub(crate) fn hyprland_availability() -> ipc::IpcAvailability {
 
 /// One Hyprland IPC request: connect, write the command, read the reply
 /// until the server closes the connection. Every request drains its reply
-/// to the end, even when the reply is not judged, because the Hyprland
-/// server closes the connection after every reply — one request per
-/// connection — so an undrained reply would leave the compositor writing
-/// into a closed socket. No `SHUT_WR` is needed.
+/// to the end, because the Hyprland server closes the connection after
+/// every reply — one request per connection — so an undrained reply would
+/// leave the compositor writing into a closed socket. The raw reply is
+/// returned for the caller to judge. No `SHUT_WR` is needed.
 fn hyprland_request(socket_path: &Path, command: &str) -> Result<String, ShellError> {
     let mut stream = UnixStream::connect(socket_path)
         .map_err(|error| ShellError::Ipc(format!("connect failed: {error}")))?;
@@ -335,23 +335,24 @@ fn hyprland_request(socket_path: &Path, command: &str) -> Result<String, ShellEr
 }
 
 /// Moves this process's window silently into the dedicated special
-/// workspace. The reply is drained but not judged: the move happens
-/// server-side regardless of what it says.
+/// workspace: the move dispatch is sent and its reply judged — anything
+/// but `ok` is an error the caller logs.
 pub(crate) fn hyprland_hide(socket_path: &Path, pid: u32) -> Result<(), ShellError> {
-    hyprland_request(socket_path, &ipc::hide_command(pid))?;
-    Ok(())
+    let reply = hyprland_request(socket_path, &ipc::hide_command(pid))?;
+    ipc::judge_move_reply(&reply)
 }
 
 /// Moves this process's window back onto the active workspace: query the
-/// active workspace id, then one non-silent move — move + changeWorkspace +
+/// active workspace id, then one move dispatch — move + workspace change +
 /// focus + cursor warp in one command, following the no-focus-only rule
-/// documented on [`ipc::summon_move_command`].
+/// documented on [`ipc::summon_move_command`]. Both replies are judged:
+/// anything but a well-formed id or `ok` is an error the caller logs.
 ///
 /// Animation suppression (`no_anim`, `alter_zorder top`) is deliberately
 /// not sent; add them only if live use shows animation artifacts on restore.
 pub(crate) fn hyprland_summon(socket_path: &Path, pid: u32) -> Result<(), ShellError> {
     let reply = hyprland_request(socket_path, &ipc::active_workspace_query())?;
     let workspace_id = ipc::parse_active_workspace_id(&reply)?;
-    hyprland_request(socket_path, &ipc::summon_move_command(workspace_id, pid))?;
-    Ok(())
+    let reply = hyprland_request(socket_path, &ipc::summon_move_command(workspace_id, pid))?;
+    ipc::judge_move_reply(&reply)
 }
