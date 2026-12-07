@@ -30,7 +30,6 @@ type NativeShell = LinuxShell;
 
 /// The OS window-deactivation edge, read from this frame's events rather than
 /// from a focused level flag.
-#[cfg(any(target_os = "windows", test))]
 fn focus_lost(events: &[egui::Event]) -> bool {
     events
         .iter()
@@ -105,8 +104,8 @@ impl eframe::App for App {
                 captures,
                 keybind_pressed: self.native.try_take_keybind(),
                 cursor_monitor: self.native.cursor_monitor(),
-                // The tray and the real focus events stay Windows-only.
-                #[cfg(target_os = "windows")]
+                // The tray edges stay Windows-only; the focus event is real
+                // egui input on every platform.
                 focus_lost: ctx.input(|input| focus_lost(&input.events)),
                 #[cfg(target_os = "windows")]
                 tray_clicked: self

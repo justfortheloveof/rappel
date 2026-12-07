@@ -7,8 +7,14 @@
 use std::fmt;
 use std::sync::Arc;
 
+#[cfg(target_os = "linux")]
+use std::path::Path;
+
 #[cfg(any(target_os = "linux", test))]
 mod echo;
+
+#[cfg(any(target_os = "linux", test))]
+mod ipc;
 
 #[cfg(target_os = "linux")]
 mod platform;
@@ -44,20 +50,55 @@ impl fmt::Display for ShellError {
 impl std::error::Error for ShellError {}
 
 /// Shell that holds the Linux clipboard watcher and the global keybind.
-#[derive(Default)]
 pub struct LinuxShell {
     #[cfg(target_os = "linux")]
     adapter: Option<platform::ClipboardAdapter>,
+    /// The Hyprland IPC gate, read from the environment at construction.
+    #[cfg(target_os = "linux")]
+    hyprland: ipc::IpcAvailability,
 }
 
+#[cfg(not(target_os = "linux"))]
 impl LinuxShell {
     pub fn new() -> Self {
-        Self::default()
+        Self {}
     }
 }
 
 #[cfg(target_os = "linux")]
 impl LinuxShell {
+    /// Constructs the shell with the Hyprland gate read from the environment.
+    /// A non-Hyprland session is not an error — hide and summon degrade to
+    /// no-ops and the window stays visible — but the degradation is logged
+    /// once, here at startup.
+    ///
+    /// No `Default`: the only constructor is this one, because it reads the
+    /// environment and may log; a `Default` impl would hide that.
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        let hyprland = platform::hyprland_availability();
+        if matches!(hyprland, ipc::IpcAvailability::Absent) {
+            tracing::error!(
+                "hyprland not detected: HYPRLAND_INSTANCE_SIGNATURE or XDG_RUNTIME_DIR is unset, so window hide and summon are disabled"
+            );
+        }
+        Self {
+            adapter: None,
+            hyprland,
+        }
+    }
+
+    /// The gate-injecting construction the contract tests use: this dev box
+    /// runs a live Hyprland, and a test must never read the environment or
+    /// touch the real socket.
+    #[cfg(test)]
+    fn with_availability(hyprland: ipc::IpcAvailability) -> Self {
+        Self {
+            adapter: None,
+            hyprland,
+        }
+    }
+
     /// Starts the clipboard watcher. The watcher is created on this thread so
     /// a failure (for example, no Wayland socket) reaches the caller; a second
     /// call on a running shell is harmless.
@@ -108,13 +149,43 @@ impl LinuxShell {
         None
     }
 
-    /// Shows and focuses the window. Stub: no-op.
-    pub fn summon(&self) {}
+    /// Moves the window back onto the active workspace, focused, with the
+    /// cursor warped to it. Outside Hyprland — and on any IPC failure — this
+    /// is a no-op: the window stays where it is and the failure is logged
+    /// where it happens.
+    pub fn summon(&self) {
+        self.with_hyprland_ipc(platform::hyprland_summon, "summon");
+    }
 
-    /// Hides the window. Stub: no-op.
-    pub fn hide(&self) {}
+    /// Moves the window silently into the dedicated `special:rappel` special
+    /// workspace. Outside Hyprland — and on any IPC failure — this is a
+    /// no-op: the window stays visible and the failure is logged where it
+    /// happens.
+    pub fn hide(&self) {
+        self.with_hyprland_ipc(platform::hyprland_hide, "hide");
+    }
 
-    /// Stops the clipboard threads. Subsequent calls are harmless.
+    /// The single gate match shared by hide and summon: a no-op when the
+    /// gate is Absent, otherwise runs the platform call for this process's
+    /// window and logs the failure where it happens.
+    fn with_hyprland_ipc(
+        &self,
+        run: impl FnOnce(&Path, u32) -> Result<(), ShellError>,
+        what: &str,
+    ) {
+        match &self.hyprland {
+            ipc::IpcAvailability::Absent => {}
+            ipc::IpcAvailability::Available { socket_path } => {
+                if let Err(error) = run(socket_path, std::process::id()) {
+                    tracing::error!("window {what} failed: {error}");
+                }
+            }
+        }
+    }
+
+    /// Stops the clipboard threads. Subsequent calls are harmless. The
+    /// Hyprland IPC connections are per call — connect, write, read, close —
+    /// so there is nothing persistent to shut down.
     pub fn shutdown(&mut self) {
         self.adapter.take();
     }
@@ -126,7 +197,7 @@ mod shell_contract {
 
     use rappel_core::{Keybind, KeybindChange, KeybindRegistration};
 
-    use super::{LinuxShell, ShellError, WakeSignal};
+    use super::{LinuxShell, ShellError, WakeSignal, ipc::IpcAvailability};
 
     fn noop_wake() -> WakeSignal {
         Arc::new(|| {})
@@ -194,10 +265,35 @@ mod shell_contract {
     }
 
     #[test]
-    fn summon_and_hide_are_callable() {
-        let mut shell = LinuxShell::new();
+    fn summon_and_hide_are_safe_no_ops_when_hyprland_is_absent() {
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Absent);
         shell.summon();
         shell.hide();
+        // The gate does not disturb the adapter side: the shell keeps working.
+        assert!(matches!(
+            shell.write("text".into()),
+            Err(ShellError::Write(_))
+        ));
+        shell.shutdown();
+    }
+
+    #[test]
+    fn summon_and_hide_stay_no_ops_when_the_ipc_socket_is_unreachable() {
+        // A path that can never exist: the connect failure is the runtime IPC
+        // failure the shell must survive — logged where it happens, no panic,
+        // and the shell keeps working.
+        let socket_path = std::env::temp_dir()
+            .join(format!("rappel-ipc-test-{}", std::process::id()))
+            .join("hypr")
+            .join("signature")
+            .join(".socket.sock");
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Available { socket_path });
+        shell.summon();
+        shell.hide();
+        assert!(matches!(
+            shell.write("text".into()),
+            Err(ShellError::Write(_))
+        ));
         shell.shutdown();
     }
 }

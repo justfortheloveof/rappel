@@ -1,6 +1,10 @@
-//! Linux clipboard threads: one Wayland data-control watcher and one owner-side writer.
+//! Linux OS handles: the clipboard threads — one Wayland data-control
+//! watcher and one owner-side writer — and the Hyprland IPC client that
+//! hides and summons the window.
 
-use std::io::Read;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -12,6 +16,7 @@ use wl_clipboard_rs::paste::{self, Seat};
 use wl_clipboard_rs::watch::{self, CancelHandle, ClipboardEvent, Watcher};
 
 use crate::echo::{EchoGuard, Observation};
+use crate::ipc;
 use crate::translate::{decode_utf8, select_text_mime};
 use crate::{ShellError, WakeSignal};
 
@@ -296,4 +301,55 @@ fn read_bounded<R: Read + Send + 'static>(mut reader: R) -> Option<Vec<u8>> {
         })
         .ok()?;
     rx.recv_timeout(READ_TIMEOUT).ok().flatten()
+}
+
+/// Reads the Hyprland IPC gate from the process environment: the instance
+/// signature and the runtime dir together yield the socket path, judged by
+/// the pure [`ipc::IpcAvailability::from_values`].
+pub(crate) fn hyprland_availability() -> ipc::IpcAvailability {
+    ipc::IpcAvailability::from_values(
+        std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok().as_deref(),
+        std::env::var("XDG_RUNTIME_DIR").ok().as_deref(),
+    )
+}
+
+/// One Hyprland IPC request: connect, write the command, read the reply
+/// until the server closes the connection. Every request drains its reply
+/// to the end, even when the reply is not judged, because the Hyprland
+/// server closes the connection after every reply — one request per
+/// connection — so an undrained reply would leave the compositor writing
+/// into a closed socket. No `SHUT_WR` is needed.
+fn hyprland_request(socket_path: &Path, command: &str) -> Result<String, ShellError> {
+    let mut stream = UnixStream::connect(socket_path)
+        .map_err(|error| ShellError::Ipc(format!("connect failed: {error}")))?;
+    stream
+        .write_all(command.as_bytes())
+        .map_err(|error| ShellError::Ipc(format!("write failed: {error}")))?;
+    let mut reply = String::new();
+    stream
+        .read_to_string(&mut reply)
+        .map_err(|error| ShellError::Ipc(format!("read failed: {error}")))?;
+    Ok(reply)
+}
+
+/// Moves this process's window silently into the dedicated special
+/// workspace. The reply is drained but not judged: the move happens
+/// server-side regardless of what it says.
+pub(crate) fn hyprland_hide(socket_path: &Path, pid: u32) -> Result<(), ShellError> {
+    hyprland_request(socket_path, &ipc::hide_command(pid))?;
+    Ok(())
+}
+
+/// Moves this process's window back onto the active workspace: query the
+/// active workspace id, then one non-silent move — move + changeWorkspace +
+/// focus + cursor warp in one command, following the no-focus-only rule
+/// documented on [`ipc::summon_move_command`].
+///
+/// Animation suppression (`no_anim`, `alter_zorder top`) is deliberately
+/// not sent; add them only if live use shows animation artifacts on restore.
+pub(crate) fn hyprland_summon(socket_path: &Path, pid: u32) -> Result<(), ShellError> {
+    let reply = hyprland_request(socket_path, &ipc::active_workspace_query())?;
+    let workspace_id = ipc::parse_active_workspace_id(&reply)?;
+    hyprland_request(socket_path, &ipc::summon_move_command(workspace_id, pid))?;
+    Ok(())
 }
