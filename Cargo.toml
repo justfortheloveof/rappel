@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/core", "crates/windows-shell", "crates/ui-shell", "crates/app"]
+members = [
+    "crates/core",
+    "crates/windows-shell",
+    "crates/ui-shell",
+    "crates/linux-shell",
+    "crates/app",
+]
 resolver = "3"
 
 [workspace.package]

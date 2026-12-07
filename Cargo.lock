@@ -2348,6 +2348,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "rappel-core",
+ "rappel-linux-shell",
  "rappel-ui-shell",
  "rappel-windows-shell",
  "tracing",
@@ -2366,6 +2367,18 @@ dependencies = [
  "tempfile",
  "toml",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "rappel-linux-shell"
+version = "0.1.0"
+dependencies = [
+ "rappel-core",
+ "tracing",
+ "wayland-client",
+ "wayland-scanner",
+ "wl-clipboard-rs",
+ "xkeysym",
 ]
 
 [[package]]

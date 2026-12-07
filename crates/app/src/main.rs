@@ -7,6 +7,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 #[cfg(target_os = "windows")]
 use std::time::Duration;
 
@@ -14,13 +15,20 @@ use eframe::egui;
 use rappel_core::{SettingsKeeper, SettingsStore, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE};
 use rappel_ui_shell::{FrameEvents, UiShell};
 
+#[cfg(target_os = "linux")]
+use rappel_linux_shell::{LinuxShell, WakeSignal};
+#[cfg(target_os = "linux")]
+use rappel_ui_shell::VisibilityCommand;
 #[cfg(target_os = "windows")]
 use rappel_windows_shell::{WakeSignal, WindowsShell};
-#[cfg(target_os = "windows")]
-use std::sync::Arc;
 
 #[cfg(target_os = "windows")]
 mod tray;
+
+#[cfg(target_os = "windows")]
+type NativeShell = WindowsShell;
+#[cfg(target_os = "linux")]
+type NativeShell = LinuxShell;
 
 /// The OS window-deactivation edge, read from this frame's events rather than
 /// from a focused level flag.
@@ -33,18 +41,16 @@ fn focus_lost(events: &[egui::Event]) -> bool {
 
 struct App {
     shell: UiShell,
-    #[cfg(target_os = "windows")]
-    windows: WindowsShell,
+    native: NativeShell,
     // The icon is presence-only: dropping the adapter removes it on exit.
     #[cfg(target_os = "windows")]
     tray: Option<tray::TrayAdapter>,
 }
 
 impl App {
-    #[cfg(target_os = "windows")]
     fn flush_writes(&mut self) {
         while let Some(text) = self.shell.take_pending_write() {
-            if let Err(error) = self.windows.write(text) {
+            if let Err(error) = self.native.write(text) {
                 tracing::error!("clipboard write failed: {error}");
             }
         }
@@ -52,71 +58,81 @@ impl App {
 
     /// A reported registration repaints, so a result landing after `ui`
     /// shows without further input.
-    #[cfg(target_os = "windows")]
     fn flush_keybind_changes(&mut self, ctx: &egui::Context) {
         while let Some(change) = self.shell.take_keybind_change() {
-            let registration = self.windows.rebind_keybind(&change);
+            let registration = self.native.rebind_keybind(&change);
             self.shell.report_keybind_registration(registration);
             ctx.request_repaint();
         }
     }
 
+    /// Hands the visibility the executed steps left to the shell. Windows
+    /// discards it — the viewport commands already do the work there.
+    fn flush_visibility(&mut self) {
+        while let Some(command) = self.shell.take_pending_visibility() {
+            #[cfg(target_os = "linux")]
+            match command {
+                VisibilityCommand::Summon => self.native.summon(),
+                VisibilityCommand::Hide => self.native.hide(),
+            }
+            #[cfg(target_os = "windows")]
+            let _ = command;
+        }
+    }
+
     /// Hands shell-staged commands to the adapters. Called after both `logic`
     /// and `ui` so a selection made on the frame the window hides still writes.
-    #[cfg(target_os = "windows")]
     fn flush_shell_commands(&mut self, ctx: &egui::Context) {
         self.flush_writes();
         self.flush_keybind_changes(ctx);
+        self.flush_visibility();
     }
 }
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let mut captures = Vec::new();
+        while let Some(text) = self.native.try_take_capture() {
+            captures.push(text);
+        }
+        self.shell.logic(
+            ctx,
+            FrameEvents {
+                captures,
+                keybind_pressed: self.native.try_take_keybind(),
+                cursor_monitor: self.native.cursor_monitor(),
+                // The tray and the real focus events stay Windows-only.
+                #[cfg(target_os = "windows")]
+                focus_lost: ctx.input(|input| focus_lost(&input.events)),
+                #[cfg(target_os = "windows")]
+                tray_clicked: self
+                    .tray
+                    .as_ref()
+                    .is_some_and(tray::TrayAdapter::try_take_click),
+                #[cfg(target_os = "windows")]
+                quit_requested: self
+                    .tray
+                    .as_ref()
+                    .is_some_and(tray::TrayAdapter::try_take_quit),
+                ..FrameEvents::default()
+            },
+        );
         #[cfg(target_os = "windows")]
-        {
-            let mut captures = Vec::new();
-            while let Some(text) = self.windows.try_take_capture() {
-                captures.push(text);
-            }
-            self.shell.logic(
-                ctx,
-                FrameEvents {
-                    captures,
-                    keybind_pressed: self.windows.try_take_keybind(),
-                    focus_lost: ctx.input(|input| focus_lost(&input.events)),
-                    tray_clicked: self
-                        .tray
-                        .as_ref()
-                        .is_some_and(tray::TrayAdapter::try_take_click),
-                    quit_requested: self
-                        .tray
-                        .as_ref()
-                        .is_some_and(tray::TrayAdapter::try_take_quit),
-                    cursor_monitor: self.windows.cursor_monitor(),
-                },
-            );
-            if self.shell.is_hidden() {
-                // Hidden windows are painted at a throttled rate; keep asking
-                // for frames so the global keybind is still polled.
-                ctx.request_repaint_after(Duration::from_millis(100));
-            }
-            self.flush_shell_commands(ctx);
+        if self.shell.is_hidden() {
+            // Hidden windows are painted at a throttled rate; keep asking
+            // for frames so the global keybind is still polled.
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
-        #[cfg(not(target_os = "windows"))]
-        {
-            self.shell.logic(ctx, FrameEvents::default());
-        }
+        self.flush_shell_commands(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.shell.ui(ui);
-        #[cfg(target_os = "windows")]
         self.flush_shell_commands(ui.ctx());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        #[cfg(target_os = "windows")]
-        self.windows.shutdown();
+        self.native.shutdown();
     }
 }
 
@@ -231,36 +247,31 @@ fn main() -> eframe::Result {
             rappel_ui_shell::install_fonts(&cc.egui_ctx);
             rappel_ui_shell::install_style(&cc.egui_ctx);
 
-            #[cfg(target_os = "windows")]
-            {
-                let mut windows = WindowsShell::new();
-                let ctx = cc.egui_ctx.clone();
-                let wake: WakeSignal = Arc::new(move || ctx.request_repaint());
-                if let Err(error) = windows.start(wake) {
-                    tracing::error!("clipboard monitor did not start: {error}");
-                }
-                let registration = windows.start_keybind(&keeper.values().keybind);
-                let mut shell = UiShell::new(keeper);
-                shell.report_keybind_registration(registration);
-                let tray = match tray::TrayAdapter::start() {
-                    Ok(adapter) => Some(adapter),
-                    Err(error) => {
-                        tracing::error!("tray icon did not start: {error}");
-                        None
-                    }
-                };
+            let mut native = NativeShell::new();
+            let ctx = cc.egui_ctx.clone();
+            let wake: WakeSignal = Arc::new(move || ctx.request_repaint());
+            if let Err(error) = native.start(wake) {
+                tracing::error!("clipboard monitor did not start: {error}");
+            }
+            let registration = native.start_keybind(&keeper.values().keybind);
+            let mut shell = UiShell::new(keeper);
+            shell.report_keybind_registration(registration);
 
-                Ok(Box::new(App {
-                    shell,
-                    windows,
-                    tray,
-                }))
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                let shell = UiShell::new(keeper);
-                Ok(Box::new(App { shell }))
-            }
+            #[cfg(target_os = "windows")]
+            let tray = match tray::TrayAdapter::start() {
+                Ok(adapter) => Some(adapter),
+                Err(error) => {
+                    tracing::error!("tray icon did not start: {error}");
+                    None
+                }
+            };
+
+            Ok(Box::new(App {
+                shell,
+                native,
+                #[cfg(target_os = "windows")]
+                tray,
+            }))
         }),
     )
 }

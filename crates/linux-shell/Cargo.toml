@@ -1,0 +1,22 @@
+[package]
+name = "rappel-linux-shell"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[build-dependencies]
+wayland-scanner = "0.31"
+
+# The platform pins are declared ahead of the adapters that will use them;
+# the stub bodies reference none of them yet.
+[lints.cargo]
+unused_dependencies = "allow"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rappel-core = { path = "../core" }
+tracing = "=0.1.44"
+wl-clipboard-rs = "0.9.5"
+wayland-client = "0.31"
+xkeysym = "0.2.1"
