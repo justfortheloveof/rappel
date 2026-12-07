@@ -170,7 +170,6 @@ pub struct UiShell {
     gear_id: egui::Id,
     window_size_watch: WindowSizeWatch,
     pending_write: Option<String>,
-    /// The net visibility command the executed steps left, for the OS adapter.
     pending_visibility: Option<VisibilityCommand>,
     pane_split: PaneSplit,
     /// The left pane's rows as the last frame that drew one measured them:
@@ -249,8 +248,7 @@ impl UiShell {
         self.pending_write.take()
     }
 
-    /// The visibility command the executed steps left, for the OS adapter:
-    /// the last step that ran wins.
+    /// The visibility command the executed steps left, for the OS adapter.
     pub fn take_pending_visibility(&mut self) -> Option<VisibilityCommand> {
         self.pending_visibility.take()
     }
@@ -272,7 +270,6 @@ impl UiShell {
     /// The registered keybind summons the window, leaves settings and enforces
     /// limits for this opening, then restores focus to the filter.
     fn summon(&mut self, ctx: &egui::Context, cursor_monitor: Option<CursorMonitor>) {
-        self.pending_visibility = Some(VisibilityCommand::Summon);
         self.close_settings();
         self.keyboard.focus_filter();
         self.picker.open_window(self.now());
@@ -337,7 +334,12 @@ impl UiShell {
     ) {
         match step {
             Step::None => {}
-            Step::Summon => self.summon(ctx, cursor_monitor),
+            Step::Summon => {
+                // The one-shot first-frame placement is not a step and leaves
+                // the seam empty; only an executed summon leaves a command.
+                self.pending_visibility = Some(VisibilityCommand::Summon);
+                self.summon(ctx, cursor_monitor);
+            }
             Step::Hide => {
                 // The state already moved to hidden when the steps were judged.
                 self.hide_viewport(ctx);
@@ -864,7 +866,7 @@ mod tests {
     use super::settings_view::SettingsEvent;
     use super::{
         ACCENT, FrameEvents, GEAR_GLYPH, PaneEvent, PaneGesture, RecencyTime, RowMeasure, Settings,
-        UiShell, VisibilityCommand, install_fonts,
+        Step, UiShell, VisibilityCommand, install_fonts,
     };
 
     const PANES_LEFT: f32 = 8.0;
@@ -1946,20 +1948,16 @@ mod tests {
 
     #[test]
     fn the_last_visibility_step_of_a_frame_wins() {
-        let mut shell = unlaunched_shell();
+        let mut shell = settled_shell();
         let ctx = eframe::egui::Context::default();
 
-        // The first frame's one-shot summon runs, then the focus loss hides:
-        // the frame leaves the net effect, never both commands.
-        shell.logic(
-            &ctx,
-            FrameEvents {
-                focus_lost: true,
-                ..Default::default()
-            },
-        );
+        // A frame's events can never yield both steps (a focus loss needs the
+        // window shown and unclicked, a summon needs it hidden or clicked), so
+        // the net-effect contract is pinned at the step-execution seam: two
+        // steps run in order, and the take returns the last command, never both.
+        shell.carry_out_step(&ctx, Step::Summon, None);
+        shell.carry_out_step(&ctx, Step::Hide, None);
 
-        assert!(shell.is_hidden());
         assert_eq!(
             shell.take_pending_visibility(),
             Some(VisibilityCommand::Hide)
@@ -1970,6 +1968,12 @@ mod tests {
     fn no_executed_visibility_step_leaves_no_visibility_command() {
         let mut fresh = unlaunched_shell();
         assert_eq!(fresh.take_pending_visibility(), None);
+
+        // The first frame's one-shot placement summon is not a step, so a
+        // first frame with no events still leaves the seam empty.
+        let mut first_frame = unlaunched_shell();
+        first_frame.logic(&eframe::egui::Context::default(), FrameEvents::default());
+        assert_eq!(first_frame.take_pending_visibility(), None);
 
         let mut shell = settled_shell();
         shell.logic(&eframe::egui::Context::default(), FrameEvents::default());
