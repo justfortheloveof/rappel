@@ -340,7 +340,7 @@ impl KeybindAdapter {
 
     /// Takes one press of the active combo, if any.
     pub(crate) fn try_take_press(&self) -> bool {
-        !self.pressed.swap(false, Ordering::AcqRel)
+        take_press(&self.pressed)
     }
 
     /// Takes one registration result that landed without a UI call waiting
@@ -358,6 +358,13 @@ impl KeybindAdapter {
             let _ = thread.join();
         }
     }
+}
+
+/// Consumes the stored press flag, if any: the `Pressed` event stores the
+/// flag and this reports whether a press was waiting, clearing it so each
+/// press reaches the app exactly once.
+fn take_press(pressed: &AtomicBool) -> bool {
+    pressed.swap(false, Ordering::AcqRel)
 }
 
 /// The per-connection state the event handlers mutate.
@@ -769,9 +776,13 @@ impl Dispatch<VicinaeHotkeyV1, ()> for KeybindState {
 mod tests {
     use wayland_client::WEnum;
 
+    use std::sync::atomic::AtomicBool;
+
     use rappel_core::{Keybind, KeybindKey, KeybindModifiers};
 
-    use super::{Binding, binding_for, deny_reason_name, known_revoke_reason, revoke_reason_name};
+    use super::{
+        Binding, binding_for, deny_reason_name, known_revoke_reason, revoke_reason_name, take_press,
+    };
     use crate::vicinae::vicinae_hotkey_v1::{DenyReason, RevokeReason};
 
     fn combo(key: KeybindKey, modifiers: KeybindModifiers) -> Keybind {
@@ -978,6 +989,19 @@ mod tests {
             unique.len()
         };
         assert_eq!(collisions, 1);
+    }
+
+    #[test]
+    fn a_stored_press_is_taken_exactly_once() {
+        let pressed = AtomicBool::new(true);
+        assert!(take_press(&pressed));
+        assert!(!take_press(&pressed));
+    }
+
+    #[test]
+    fn no_stored_press_reports_no_press() {
+        let pressed = AtomicBool::new(false);
+        assert!(!take_press(&pressed));
     }
 
     #[test]
