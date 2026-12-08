@@ -10,9 +10,10 @@
 //! press, so the switch itself runs the logic pass that hides the window.
 //!
 //! The signal is the fix's actuation; the wakes are a safety net only. An
-//! explicit wake can be swallowed by egui's repaint guard, but the switch's
-//! own residual events arm deadline cycles that run logic passes within
-//! ~250 ms, and the pending signal survives until a pass consumes it.
+//! explicit wake can be swallowed by egui's repaint guard — no public
+//! mechanism resets that guard — so a hide may wait for the next frame the
+//! window gets. The pending signal survives until a pass consumes it, so the
+//! judgement stays correct whenever a pass runs.
 //!
 //! The socket is the broadcast event socket (`.socket2.sock`), not the
 //! command socket the IPC client uses; connecting to it has no effect on the
@@ -39,9 +40,9 @@ const READ_POLL: Duration = Duration::from_millis(250);
 /// The wake retries after a raise, so the wakes land at ~0 ms, ~0.5 s and
 /// ~1.5 s after the event line. They are a safety net for the case where no
 /// deadline cycle is armed: egui's repaint guard swallows cross-thread wakes
-/// while `repaint_delay` is latched at zero, and the switch's own residual
-/// events then carry the pending signal to the ~+250 ms pass instead. Each
-/// retry is a cheap no-op once a pass has already taken the signal.
+/// while `repaint_delay` is latched at zero, and a retry lands once a pass
+/// has reset that latch. Each retry is a cheap no-op once a pass has already
+/// taken the signal.
 const WAKE_RETRIES: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(1)];
 
 /// The event-socket path: the broadcast socket sits beside the command socket
@@ -108,8 +109,8 @@ impl Drop for WorkspaceWatcher {
 
 impl WorkspaceWatcher {
     /// Spawns the watcher thread. The thread connects on its own; a failure
-    /// there is a quiet degradation — the signal simply never fires — and
-    /// reaches the caller only as a failed spawn.
+    /// there is logged on the watcher thread and the signal simply never
+    /// fires — it reaches the caller only as a failed spawn.
     pub(crate) fn start(wake: WakeSignal, event_socket: PathBuf) -> Result<Self, std::io::Error> {
         let changed = Arc::new(AtomicBool::new(false));
         let stopping = Arc::new(AtomicBool::new(false));
@@ -141,10 +142,10 @@ impl WorkspaceWatcher {
 }
 
 /// The watcher thread: read the broadcast until the stop flag, a clean end of
-/// the broadcast, or a read failure. A connect failure is the one ERROR here;
-/// the degradation is otherwise silent — a missed signal leaves the hide to
-/// whatever frame the compositor gives the window, exactly as before the
-/// watcher existed.
+/// the broadcast, or a read failure. Every failure here logs its one ERROR and
+/// stops the thread; the degradation is the same in each case — a missed
+/// signal leaves the hide to whatever frame the compositor gives the window,
+/// exactly as before the watcher existed.
 fn run(
     event_socket: PathBuf,
     wake: WakeSignal,
@@ -158,7 +159,8 @@ fn run(
             return;
         }
     };
-    if stream.set_read_timeout(Some(READ_POLL)).is_err() {
+    if let Err(error) = stream.set_read_timeout(Some(READ_POLL)) {
+        tracing::error!("workspace watcher could not set its read timeout: {error}");
         return;
     }
     let mut reader = BufReader::new(stream);

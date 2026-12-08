@@ -77,8 +77,7 @@ pub struct LinuxShell {
     hyprland: ipc::IpcAvailability,
     /// The workspace watcher, spawned on `start` when the gate is Available:
     /// it raises the pending workspace-change signal on the Hyprland
-    /// workspace events, because the workspace-switch path never delivers
-    /// the focus-loss edge a shown window's hide rides on every other path.
+    /// workspace events; the watcher module documents why the signal exists.
     #[cfg(target_os = "linux")]
     workspace_watch: Option<workspace_watch::WorkspaceWatcher>,
 }

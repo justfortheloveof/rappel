@@ -128,9 +128,8 @@ impl eframe::App for App {
                 // egui input on every platform.
                 focus_lost: ctx.input(|input| focus_lost(&input.events)),
                 // The workspace watcher raises this on the compositor's
-                // workspace events: the switch path delivers no focus-loss
-                // edge, so the shown window's hide rides this signal. Other
-                // platforms leave the field at its false default.
+                // workspace events. Other platforms leave the field at its
+                // false default.
                 #[cfg(target_os = "linux")]
                 workspace_changed: self.native.try_take_workspace_change(),
                 #[cfg(target_os = "windows")]

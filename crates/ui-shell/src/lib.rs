@@ -130,10 +130,10 @@ pub struct FrameEvents {
     /// The window lost focus, for example on an Alt-Tab.
     pub focus_lost: bool,
     /// The active workspace changed, raised by the shell's workspace watcher
-    /// on the compositor's workspace events. The workspace-switch path
-    /// delivers no focus-loss edge, so this input stands in for it: a shown
-    /// window hides on it exactly like on a focus loss. Platforms without a
-    /// workspace watcher leave it false.
+    /// on the compositor's workspace events; the watcher module documents why
+    /// this input exists. A shown window hides on it, and an explicit intent
+    /// in the same frame — a keybind or a tray click — summons instead.
+    /// Platforms without a workspace watcher leave it false.
     pub workspace_changed: bool,
     /// The tray icon was left-clicked.
     pub tray_clicked: bool,
@@ -1965,6 +1965,59 @@ mod tests {
             shell.take_pending_visibility(),
             Some(VisibilityCommand::Summon)
         );
+        assert_eq!(shell.take_pending_visibility(), None);
+    }
+
+    #[test]
+    fn a_workspace_change_and_a_keybind_summon_the_window_rather_than_hiding_it() {
+        // The frame the user's repro judges: the window sits on an inactive
+        // workspace with a pending workspace change, and the press means
+        // "show it to me here" — a summon, never the hide-then-escape pair.
+        let mut shell = settled_shell();
+        let ctx = eframe::egui::Context::default();
+
+        shell.logic(
+            &ctx,
+            FrameEvents {
+                keybind_pressed: true,
+                workspace_changed: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(!shell.is_hidden());
+        assert_eq!(
+            shell.take_pending_visibility(),
+            Some(VisibilityCommand::Summon)
+        );
+    }
+
+    #[test]
+    fn a_workspace_change_consumed_by_a_summon_does_not_hide_on_the_next_frame() {
+        // The pending change is discarded by the summon frame that consumes
+        // it, so the frame after the summon — carrying no new input — leaves
+        // the summoned window shown.
+        let mut shell = hidden_shell();
+        let ctx = eframe::egui::Context::default();
+
+        shell.logic(
+            &ctx,
+            FrameEvents {
+                keybind_pressed: true,
+                workspace_changed: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(!shell.is_hidden());
+        assert_eq!(
+            shell.take_pending_visibility(),
+            Some(VisibilityCommand::Summon)
+        );
+
+        shell.logic(&ctx, FrameEvents::default());
+
+        assert!(!shell.is_hidden());
         assert_eq!(shell.take_pending_visibility(), None);
     }
 

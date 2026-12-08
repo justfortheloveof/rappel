@@ -49,14 +49,21 @@ impl Visibility {
         // frame supersedes a hide input, so a click never hides.
         let shown = self.shown;
         let clicked = events.tray_clicked;
-        // A workspace change is the same hide input as a focus loss: the
-        // compositor delivers no focus-loss edge on the workspace-switch
-        // path, so the shell's workspace watcher raises this input in its
-        // place. Both in one frame yield the single hide.
-        let hide = shown && (events.focus_lost || events.workspace_changed) && !clicked;
         let keybind = events.keybind_pressed;
+        // A pending workspace change is the same hide input as a focus loss,
+        // with one difference: it is stale by the time the user acts. It
+        // leaves a shown window sitting on an inactive workspace, and an
+        // explicit intent wins over it — a keybind summons the window to the
+        // active workspace instead of hiding, and a click re-summons as
+        // usual. A focus loss is a genuine edge and keeps its documented
+        // precedence over both.
+        let stale_change = events.workspace_changed && !events.focus_lost;
+        let superseded = clicked || (stale_change && keybind);
+        let hide = shown && (events.focus_lost || stale_change) && !superseded;
         self.shown = (shown && !hide) || (!shown && keybind) || clicked;
-        let show_or_keybind = if clicked {
+        let show_or_keybind = if clicked || (stale_change && keybind && shown) {
+            // A click, or a keybind that beat a stale workspace change,
+            // summons: the window comes to the user.
             Step::Summon
         } else {
             step_if(
@@ -270,11 +277,58 @@ mod tests {
     }
 
     #[test]
-    fn a_workspace_change_and_a_keybind_in_one_frame_yield_hide_then_escape() {
+    fn a_workspace_change_and_a_keybind_in_one_frame_summon_rather_than_hide() {
+        // The window sits on an inactive workspace; the press means "show it
+        // to me here", so the press wins over the pending hide.
         let mut visibility = Visibility::new();
 
         let steps = visibility.apply(FrameEvents {
             keybind_pressed: true,
+            workspace_changed: true,
+            ..Default::default()
+        });
+
+        assert_eq!(steps, [Step::None, Step::Summon]);
+        assert!(!visibility.is_hidden());
+    }
+
+    #[test]
+    fn a_stale_workspace_change_is_discarded_on_a_summon_frame() {
+        let mut visibility = hidden();
+
+        let steps = visibility.apply(FrameEvents {
+            keybind_pressed: true,
+            workspace_changed: true,
+            ..Default::default()
+        });
+
+        assert_eq!(steps, [Step::None, Step::Summon]);
+        assert!(!visibility.is_hidden());
+    }
+
+    #[test]
+    fn a_stale_workspace_change_is_discarded_on_a_click_frame() {
+        let mut visibility = Visibility::new();
+
+        let steps = visibility.apply(FrameEvents {
+            tray_clicked: true,
+            workspace_changed: true,
+            ..Default::default()
+        });
+
+        assert_eq!(steps, [Step::None, Step::Summon]);
+        assert!(!visibility.is_hidden());
+    }
+
+    #[test]
+    fn a_focus_loss_and_a_keybind_with_a_workspace_change_yield_hide_then_escape() {
+        // A focus loss is a genuine edge and keeps its documented precedence
+        // over a keybind, even with a workspace change pending.
+        let mut visibility = Visibility::new();
+
+        let steps = visibility.apply(FrameEvents {
+            keybind_pressed: true,
+            focus_lost: true,
             workspace_changed: true,
             ..Default::default()
         });
