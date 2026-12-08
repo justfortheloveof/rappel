@@ -58,6 +58,10 @@ pub(crate) struct SettingsView<'a> {
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEvent> {
+    // The form's text is not reading material: nothing on this screen selects,
+    // unlike the History and Details panes. The flag only governs labels, so
+    // the number fields still select their digits while editing.
+    ui.style_mut().interaction.selectable_labels = false;
     let mut events = Vec::new();
     header(ui, &mut events);
     // The top inset the panes keep below the filter row, so both screens start
