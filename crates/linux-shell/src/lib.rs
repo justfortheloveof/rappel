@@ -14,6 +14,9 @@ use std::path::Path;
 #[cfg(any(target_os = "linux", test))]
 mod echo;
 
+#[cfg(target_os = "linux")]
+mod focus_confirm;
+
 #[cfg(any(target_os = "linux", test))]
 mod ipc;
 
@@ -80,6 +83,11 @@ pub struct LinuxShell {
     /// workspace events; the watcher module documents why the signal exists.
     #[cfg(target_os = "linux")]
     workspace_watch: Option<workspace_watch::WorkspaceWatcher>,
+    /// The post-summon focus-loss confirmation: the one-shot verdict, the
+    /// in-flight slot and the stop flag behind the confirmation methods; the
+    /// module documents why the verdict exists.
+    #[cfg(target_os = "linux")]
+    focus_confirm: focus_confirm::FocusConfirm,
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -114,6 +122,7 @@ impl LinuxShell {
             wake: None,
             hyprland,
             workspace_watch: None,
+            focus_confirm: focus_confirm::FocusConfirm::new(),
         }
     }
 
@@ -128,6 +137,7 @@ impl LinuxShell {
             wake: None,
             hyprland,
             workspace_watch: None,
+            focus_confirm: focus_confirm::FocusConfirm::new(),
         }
     }
 
@@ -286,15 +296,64 @@ impl LinuxShell {
         }
     }
 
-    /// Stops the clipboard, keybind and workspace-watcher threads. Subsequent
-    /// calls are harmless. The keybind unbinds itself when its connection
-    /// drops — the protocol is ephemeral, no unregister call exists — the
-    /// watcher stops watching, and the Hyprland IPC connections are per call,
-    /// so there is nothing persistent to shut down beyond the threads.
+    /// Whether the app's window is the compositor's active window right now —
+    /// the ground-truth answer the churn guard's deferred focus-loss edges are
+    /// verified against. Outside Hyprland — and on any IPC failure — this is
+    /// an `Err` the caller judges: the confirmation fails open and does not
+    /// hide. Nothing is logged here: the startup degradation ERROR already
+    /// covers the absent gate, and a query failure is a verdict the caller
+    /// acts on, not a condition to re-log.
+    pub fn active_window_is_app(&self) -> Result<bool, ShellError> {
+        match &self.hyprland {
+            ipc::IpcAvailability::Absent => Err(ShellError::Ipc(
+                "hyprland is absent: the active window cannot be queried".to_owned(),
+            )),
+            ipc::IpcAvailability::Available { socket_path } => {
+                platform::hyprland_active_window_is_app(socket_path, std::process::id())
+            }
+        }
+    }
+
+    /// Starts the background confirmation of a focus-loss edge deferred by the
+    /// post-summon churn guard: the thread waits out the churn, then asks the
+    /// compositor whether the window is still the active one. A confirmation
+    /// already in flight, or an absent gate, makes the call a no-op — the
+    /// deferred edges coalesce into the running query.
+    pub fn confirm_focus_loss(&self) {
+        let ipc::IpcAvailability::Available { socket_path } = &self.hyprland else {
+            return;
+        };
+        // The wake is kept for the keybind thread and the workspace watcher;
+        // an unstarted shell falls back to a no-op wake, exactly as the
+        // keybind adapter does.
+        let wake = self.wake.clone().unwrap_or_else(|| Arc::new(|| {}));
+        self.focus_confirm
+            .begin(socket_path.clone(), std::process::id(), wake);
+    }
+
+    /// Takes one confirmed-focus-loss verdict raised by a confirmation thread,
+    /// if any. Without a confirmation — outside Hyprland, or none in flight —
+    /// the verdict is never raised.
+    pub fn try_take_confirmed_focus_lost(&self) -> bool {
+        self.focus_confirm.try_take_confirmed()
+    }
+
+    /// Whether a focus-loss confirmation is in flight.
+    pub fn focus_confirmation_pending(&self) -> bool {
+        self.focus_confirm.pending()
+    }
+
+    /// Stops the clipboard, keybind, workspace-watcher and focus-confirmation
+    /// threads. Subsequent calls are harmless. The keybind unbinds itself when
+    /// its connection drops — the protocol is ephemeral, no unregister call
+    /// exists — the watcher stops watching, a running confirmation is
+    /// interrupted at its next wait, and the Hyprland IPC connections are per
+    /// call, so there is nothing persistent to shut down beyond the threads.
     pub fn shutdown(&mut self) {
         self.adapter.take();
         self.keybind.take();
         self.workspace_watch.take();
+        self.focus_confirm.stop();
     }
 }
 
@@ -403,6 +462,52 @@ mod shell_contract {
             shell.write("text".into()),
             Err(ShellError::Write(_))
         ));
+        shell.shutdown();
+    }
+
+    #[test]
+    fn the_active_window_query_is_an_error_when_hyprland_is_absent() {
+        // The query answers with an error the caller judges — the
+        // confirmation fails open — and stays quiet: the startup degradation
+        // ERROR already covers the absent gate.
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Absent);
+        assert!(matches!(
+            shell.active_window_is_app(),
+            Err(ShellError::Ipc(_))
+        ));
+        // The gate does not disturb the adapter side: the shell keeps working.
+        assert!(matches!(
+            shell.write("text".into()),
+            Err(ShellError::Write(_))
+        ));
+        shell.shutdown();
+    }
+
+    #[test]
+    fn the_active_window_query_is_an_error_when_the_ipc_socket_is_unreachable() {
+        // A path that can never exist: the connect failure is an error the
+        // caller judges — no panic, and the shell keeps working.
+        let socket_path = unreachable_socket_path();
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Available { socket_path });
+        assert!(matches!(
+            shell.active_window_is_app(),
+            Err(ShellError::Ipc(_))
+        ));
+        assert!(matches!(
+            shell.write("text".into()),
+            Err(ShellError::Write(_))
+        ));
+        shell.shutdown();
+    }
+
+    #[test]
+    fn a_focus_loss_confirmation_is_a_safe_no_op_when_hyprland_is_absent() {
+        // The absent gate must never spawn a confirmation thread or touch a
+        // socket: the slot is never claimed and no verdict is ever raised.
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Absent);
+        shell.confirm_focus_loss();
+        assert!(!shell.focus_confirmation_pending());
+        assert!(!shell.try_take_confirmed_focus_lost());
         shell.shutdown();
     }
 
@@ -523,5 +628,223 @@ mod shell_contract {
         shell.shutdown();
         let _ = std::fs::remove_file(&event_socket);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stand-in command socket with canned replies: it accepts one
+    /// connection per reply, reads the request, writes the reply and closes —
+    /// the Hyprland one-request-per-connection protocol. It is never the live
+    /// socket: the gate is injected with this path, and a test must never
+    /// touch the real compositor.
+    fn fake_command_socket(
+        test: &str,
+        replies: Vec<String>,
+    ) -> (std::path::PathBuf, std::thread::JoinHandle<()>) {
+        let dir =
+            std::env::temp_dir().join(format!("rappel-confirm-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join(".socket.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).expect("bind the stand-in command socket");
+        let server = std::thread::spawn(move || {
+            for reply in replies {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut request = [0u8; 128];
+                let _ = std::io::Read::read(&mut stream, &mut request);
+                let _ = stream.write_all(reply.as_bytes());
+                // Dropping the stream closes the connection: the client's
+                // read-to-end finishes.
+            }
+        });
+        (path, server)
+    }
+
+    /// The socket path under the stand-in's temp dir, for cleanup.
+    fn stand_in_dir(path: &std::path::Path) -> std::path::PathBuf {
+        path.parent().expect("stand-in dir").to_path_buf()
+    }
+
+    #[test]
+    fn a_confirmed_focus_loss_raises_the_one_shot_verdict_from_the_command_socket() {
+        // The stand-in answers with a pid that is not this process's: the
+        // window is not the active window, so the deferred edge was a genuine
+        // loss. The verdict is raised exactly once and the safety-net wakes
+        // fire with it.
+        let stranger_pid = std::process::id() + 1;
+        let (path, server) = fake_command_socket(
+            "genuine",
+            vec![format!(r#"{{"address":"0x1","pid":{stranger_pid}}}"#)],
+        );
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&wakes);
+        let wake: WakeSignal = Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: path.clone(),
+        });
+        let _ = shell.start(wake);
+
+        shell.confirm_focus_loss();
+        assert!(
+            shell.focus_confirmation_pending(),
+            "the confirmation must claim its slot"
+        );
+
+        // The verdict is raised before the slot clears, so polling the take
+        // both waits for the verdict and asserts the one-shot contract.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut raised = false;
+        while Instant::now() < deadline {
+            if shell.try_take_confirmed_focus_lost() {
+                raised = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(raised, "the confirmed loss never raised the verdict");
+        // Taken exactly once: the second take reports nothing.
+        assert!(!shell.try_take_confirmed_focus_lost());
+
+        // The safety-net wakes fire too; the first one lands with the verdict.
+        let wake_deadline = Instant::now() + Duration::from_millis(500);
+        while wakes.load(Ordering::SeqCst) == 0 {
+            assert!(
+                Instant::now() < wake_deadline,
+                "the verdict never woke the frame loop"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // The slot clears behind the verdict.
+        let clear_deadline = Instant::now() + Duration::from_secs(1);
+        while shell.focus_confirmation_pending() {
+            assert!(
+                Instant::now() < clear_deadline,
+                "the pending slot never cleared"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        shell.shutdown();
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(stand_in_dir(&path));
+    }
+
+    #[test]
+    fn a_churned_focus_loss_raises_no_verdict_and_clears_the_slot_for_a_later_edge() {
+        // First reply: the window IS the active window (this process's pid) —
+        // the deferred edge was the summon's own churn, and the verdict is
+        // silence. Second reply: a pid that is not ours — the restart leg
+        // proves a later genuine edge still confirms once the slot is clear.
+        let own_pid = std::process::id();
+        let (path, server) = fake_command_socket(
+            "churn",
+            vec![
+                format!(r#"{{"address":"0x1","pid":{own_pid}}}"#),
+                format!(r#"{{"address":"0x2","pid":{}}}"#, own_pid + 1),
+            ],
+        );
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: path.clone(),
+        });
+
+        shell.confirm_focus_loss();
+        assert!(shell.focus_confirmation_pending());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shell.focus_confirmation_pending() {
+            assert!(
+                Instant::now() < deadline,
+                "the churn confirmation never finished"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !shell.try_take_confirmed_focus_lost(),
+            "churn must raise no verdict"
+        );
+
+        // A later edge can still be confirmed: the slot was cleared, so the
+        // next confirmation starts — and this time the genuine verdict lands.
+        shell.confirm_focus_loss();
+        assert!(
+            shell.focus_confirmation_pending(),
+            "a cleared slot must allow a new confirmation"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut raised = false;
+        while Instant::now() < deadline {
+            if shell.try_take_confirmed_focus_lost() {
+                raised = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            raised,
+            "the restarted confirmation never raised the verdict"
+        );
+
+        shell.shutdown();
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(stand_in_dir(&path));
+    }
+
+    #[test]
+    fn a_failed_focus_loss_query_fails_open_and_clears_the_slot_for_a_later_edge() {
+        // First reply: a rejection — the query cannot answer, so the verdict
+        // fails open (no hide, no verdict) and the slot clears. Second reply:
+        // a pid that is not ours — the restart leg proves the failure left a
+        // later genuine edge still confirmable.
+        let stranger_pid = std::process::id() + 1;
+        let (path, server) = fake_command_socket(
+            "query-error",
+            vec![
+                "unknown request".to_owned(),
+                format!(r#"{{"address":"0x2","pid":{stranger_pid}}}"#),
+            ],
+        );
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: path.clone(),
+        });
+
+        shell.confirm_focus_loss();
+        assert!(shell.focus_confirmation_pending());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shell.focus_confirmation_pending() {
+            assert!(
+                Instant::now() < deadline,
+                "the failed confirmation never finished"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !shell.try_take_confirmed_focus_lost(),
+            "a failed query must fail open without a verdict"
+        );
+
+        shell.confirm_focus_loss();
+        assert!(
+            shell.focus_confirmation_pending(),
+            "a cleared slot must allow a new confirmation"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut raised = false;
+        while Instant::now() < deadline {
+            if shell.try_take_confirmed_focus_lost() {
+                raised = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            raised,
+            "the restarted confirmation never raised the verdict"
+        );
+
+        shell.shutdown();
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(stand_in_dir(&path));
     }
 }

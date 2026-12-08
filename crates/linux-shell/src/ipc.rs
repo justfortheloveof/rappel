@@ -60,6 +60,14 @@ pub(crate) fn active_workspace_query() -> String {
     "j/activeworkspace".to_owned()
 }
 
+/// The query that reads the currently active window as JSON; the `j/` prefix
+/// asks for the JSON output form. Its `pid` answers "is the app's window the
+/// active window": the confirmation compares the pid against this process's,
+/// the same window identity the move commands select with.
+pub(crate) fn active_window_query() -> String {
+    "j/activewindow".to_owned()
+}
+
 /// The summon move: a `hl.dsp.window.move` dispatch back onto the active
 /// workspace, given as a bare integer id. No `follow` key is sent — follow
 /// defaults on — so the one command moves, changes workspace, focuses the
@@ -90,7 +98,8 @@ pub(crate) fn judge_move_reply(reply: &str) -> Result<(), ShellError> {
 /// key. A reply without a numeric `id` is an error: summoning onto the wrong
 /// workspace is worse than not summoning.
 pub(crate) fn parse_active_workspace_id(reply: &str) -> Result<u32, ShellError> {
-    let workspace_id = find_id_value(reply).and_then(|value| leading_digits(value).parse().ok());
+    let workspace_id =
+        find_value_after_key(reply, "\"id\"").and_then(|value| leading_digits(value).parse().ok());
     match workspace_id {
         Some(workspace_id) => Ok(workspace_id),
         None => Err(ShellError::Ipc(format!(
@@ -99,13 +108,30 @@ pub(crate) fn parse_active_workspace_id(reply: &str) -> Result<u32, ShellError> 
     }
 }
 
-/// Finds the text following the `"id":` key. Occurrences of `"id"` that are
-/// not followed by a colon are string values, not keys, and are skipped.
-fn find_id_value(reply: &str) -> Option<&str> {
-    const KEY: &str = "\"id\"";
+/// Parses the `pid` field out of a `j/activewindow` reply, with the same key
+/// rules as [`parse_active_workspace_id`]: the key must be quoted and followed
+/// by a colon, and JSON escaping keeps `"pid":` out of every string value, so
+/// a window titled `pid` is never mistaken for the key. A reply without a
+/// numeric `pid` is an error: a confirmation that cannot answer fails open
+/// rather than guessing.
+pub(crate) fn parse_active_window_pid(reply: &str) -> Result<u32, ShellError> {
+    let window_pid =
+        find_value_after_key(reply, "\"pid\"").and_then(|value| leading_digits(value).parse().ok());
+    match window_pid {
+        Some(window_pid) => Ok(window_pid),
+        None => Err(ShellError::Ipc(format!(
+            "the active window reply is malformed: {reply:?}"
+        ))),
+    }
+}
+
+/// Finds the text following a quoted JSON `key` that is followed by a colon.
+/// Occurrences of the key that are not followed by a colon are string values,
+/// not keys, and are skipped. The returned text is borrowed from `reply`.
+fn find_value_after_key<'a>(reply: &'a str, key: &str) -> Option<&'a str> {
     let mut rest = reply;
-    while let Some(offset) = rest.find(KEY) {
-        rest = &rest[offset + KEY.len()..];
+    while let Some(offset) = rest.find(key) {
+        rest = &rest[offset + key.len()..];
         let Some(after_colon) = rest.trim_start().strip_prefix(':') else {
             continue;
         };
@@ -131,8 +157,8 @@ mod tests {
     use crate::ShellError;
 
     use super::{
-        IpcAvailability, active_workspace_query, hide_command, judge_move_reply,
-        parse_active_workspace_id, summon_move_command,
+        IpcAvailability, active_window_query, active_workspace_query, hide_command,
+        judge_move_reply, parse_active_window_pid, parse_active_workspace_id, summon_move_command,
     };
 
     #[test]
@@ -146,6 +172,48 @@ mod tests {
     #[test]
     fn the_active_workspace_query_asks_for_json_output() {
         assert_eq!(active_workspace_query(), "j/activeworkspace");
+    }
+
+    #[test]
+    fn the_active_window_query_asks_for_json_output() {
+        assert_eq!(active_window_query(), "j/activewindow");
+    }
+
+    #[test]
+    fn the_active_window_pid_is_parsed_out_of_a_well_formed_reply() {
+        let reply = r#"{"address":"0x559f78bb5a20","class":"com.example.App","pid":3554}"#;
+        assert_eq!(parse_active_window_pid(reply), Ok(3554));
+    }
+
+    #[test]
+    fn the_active_window_pid_is_parsed_with_any_spacing_or_key_order() {
+        assert_eq!(
+            parse_active_window_pid(r#"{"title":"x", "pid" : 42}"#),
+            Ok(42)
+        );
+    }
+
+    #[test]
+    fn a_malformed_active_window_reply_is_an_error() {
+        for reply in [
+            "",
+            "not json",
+            "{}",
+            r#"{"title":"x"}"#,
+            r#"{"pid":"seven"}"#,
+            r#"{"pid":-1}"#,
+            r#"{"pid":99999999999999999999999}"#,
+        ] {
+            assert!(parse_active_window_pid(reply).is_err(), "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn a_window_value_that_looks_like_the_pid_key_is_not_mistaken_for_it() {
+        // The `pid` key must be followed by a colon; a `"pid"` string value —
+        // a window titled `pid` — is not.
+        assert_eq!(parse_active_window_pid(r#"{"title":"pid","pid":7}"#), Ok(7));
+        assert!(parse_active_window_pid(r#"{"title":"pid"}"#).is_err());
     }
 
     #[test]

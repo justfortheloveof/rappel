@@ -356,3 +356,17 @@ pub(crate) fn hyprland_summon(socket_path: &Path, pid: u32) -> Result<(), ShellE
     let reply = hyprland_request(socket_path, &ipc::summon_move_command(workspace_id, pid))?;
     ipc::judge_move_reply(&reply)
 }
+
+/// Judges whether this process's window is the compositor's active window:
+/// one query for the active window, its `pid` parsed out and compared with
+/// the window identity the moves select with — this process's pid. The reply
+/// is judged like the others: a connect failure or a malformed reply is an
+/// error the caller judges, never a guess.
+pub(crate) fn hyprland_active_window_is_app(
+    socket_path: &Path,
+    pid: u32,
+) -> Result<bool, ShellError> {
+    let reply = hyprland_request(socket_path, &ipc::active_window_query())?;
+    let active_pid = ipc::parse_active_window_pid(&reply)?;
+    Ok(active_pid == pid)
+}
