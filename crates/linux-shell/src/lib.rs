@@ -30,6 +30,9 @@ mod translate;
 mod vicinae;
 
 #[cfg(target_os = "linux")]
+mod workspace_watch;
+
+#[cfg(target_os = "linux")]
 use rappel_core::{Keybind, KeybindChange, KeybindRegistration};
 
 /// Wakes the UI thread after a capture is queued from a background thread.
@@ -72,6 +75,12 @@ pub struct LinuxShell {
     /// The Hyprland IPC gate, read from the environment at construction.
     #[cfg(target_os = "linux")]
     hyprland: ipc::IpcAvailability,
+    /// The workspace watcher, spawned on `start` when the gate is Available:
+    /// it raises the pending workspace-change signal on the Hyprland
+    /// workspace events, because the workspace-switch path never delivers
+    /// the focus-loss edge a shown window's hide rides on every other path.
+    #[cfg(target_os = "linux")]
+    workspace_watch: Option<workspace_watch::WorkspaceWatcher>,
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -105,6 +114,7 @@ impl LinuxShell {
             keybind: None,
             wake: None,
             hyprland,
+            workspace_watch: None,
         }
     }
 
@@ -118,20 +128,43 @@ impl LinuxShell {
             keybind: None,
             wake: None,
             hyprland,
+            workspace_watch: None,
         }
     }
 
     /// Starts the clipboard watcher. The watcher is created on this thread so
     /// a failure (for example, no Wayland socket) reaches the caller; a second
     /// call on a running shell is harmless. The wake signal is kept for the
-    /// keybind thread, spawned on the first keybind registration.
+    /// keybind thread and the workspace watcher, both of which repaint without
+    /// waiting for the next frame.
     pub fn start(&mut self, wake: WakeSignal) -> Result<(), ShellError> {
         self.wake = Some(wake.clone());
+        self.start_workspace_watch(&wake);
         if self.adapter.is_some() {
             return Ok(());
         }
         self.adapter = Some(platform::ClipboardAdapter::start(wake)?);
         Ok(())
+    }
+
+    /// Starts the workspace watcher when the gate is Available: it rides this
+    /// start and the shutdown, and a failure to spawn it degrades to the
+    /// signal never firing — the shell keeps working, and the hide falls
+    /// back to whatever frame the compositor gives the window.
+    fn start_workspace_watch(&mut self, wake: &WakeSignal) {
+        if self.workspace_watch.is_some() {
+            return;
+        }
+        let ipc::IpcAvailability::Available { socket_path } = &self.hyprland else {
+            return;
+        };
+        let event_socket = workspace_watch::event_socket_path(socket_path);
+        match workspace_watch::WorkspaceWatcher::start(wake.clone(), event_socket) {
+            Ok(watcher) => self.workspace_watch = Some(watcher),
+            Err(error) => {
+                tracing::error!("workspace watcher could not start: {error}");
+            }
+        }
     }
 
     /// Sends text to the clipboard owner and waits for its result. Writes on an
@@ -175,6 +208,16 @@ impl LinuxShell {
         self.keybind
             .as_ref()
             .is_some_and(|adapter| adapter.try_take_press())
+    }
+
+    /// Takes one workspace-change signal raised by the workspace watcher, if
+    /// any. The watcher raises it on every Hyprland workspace-change event;
+    /// without a watcher — outside Hyprland, or a failed spawn — the signal
+    /// is never raised.
+    pub fn try_take_workspace_change(&self) -> bool {
+        self.workspace_watch
+            .as_ref()
+            .is_some_and(workspace_watch::WorkspaceWatcher::try_take_change)
     }
 
     /// Takes one registration result that landed without a UI call waiting
@@ -244,20 +287,25 @@ impl LinuxShell {
         }
     }
 
-    /// Stops the clipboard and keybind threads. Subsequent calls are
-    /// harmless. The keybind unbinds itself when its connection drops — the
-    /// protocol is ephemeral, no unregister call exists — and the Hyprland
-    /// IPC connections are per call, so there is nothing persistent to shut
-    /// down beyond the threads.
+    /// Stops the clipboard, keybind and workspace-watcher threads. Subsequent
+    /// calls are harmless. The keybind unbinds itself when its connection
+    /// drops — the protocol is ephemeral, no unregister call exists — the
+    /// watcher stops watching, and the Hyprland IPC connections are per call,
+    /// so there is nothing persistent to shut down beyond the threads.
     pub fn shutdown(&mut self) {
         self.adapter.take();
         self.keybind.take();
+        self.workspace_watch.take();
     }
 }
 
 #[cfg(all(test, target_os = "linux"))]
 mod shell_contract {
+    use std::io::Write;
+    use std::os::unix::net::UnixListener;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
 
     use rappel_core::{Keybind, KeybindChange, KeybindRegistration};
 
@@ -267,9 +315,21 @@ mod shell_contract {
         Arc::new(|| {})
     }
 
+    /// A socket path that can never exist, for the degraded-mode tests.
+    fn unreachable_socket_path() -> std::path::PathBuf {
+        std::env::temp_dir()
+            .join(format!("rappel-ipc-test-{}", std::process::id()))
+            .join("hypr")
+            .join("signature")
+            .join(".socket.sock")
+    }
+
     #[test]
     fn start_is_safe_to_repeat_and_shutdown_is_idempotent() {
-        let mut shell = LinuxShell::new();
+        // The absent gate keeps the test hermetic: the workspace watcher only
+        // spawns under an Available gate, and a test must never touch the live
+        // event socket this dev box happens to run.
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Absent);
         // Headless CI has no Wayland socket, so startup may legitimately fail.
         // Neither a repeated start nor a repeated shutdown may panic.
         let started = shell.start(noop_wake());
@@ -293,7 +353,7 @@ mod shell_contract {
             Err(ShellError::Write(_))
         ));
 
-        let mut shell = LinuxShell::new();
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Absent);
         let _ = shell.start(noop_wake());
         shell.shutdown();
         assert!(matches!(
@@ -352,11 +412,7 @@ mod shell_contract {
         // A path that can never exist: the connect failure is the runtime IPC
         // failure the shell must survive — logged where it happens, no panic,
         // and the shell keeps working.
-        let socket_path = std::env::temp_dir()
-            .join(format!("rappel-ipc-test-{}", std::process::id()))
-            .join("hypr")
-            .join("signature")
-            .join(".socket.sock");
+        let socket_path = unreachable_socket_path();
         let mut shell = LinuxShell::with_availability(IpcAvailability::Available { socket_path });
         shell.summon();
         shell.hide();
@@ -365,5 +421,108 @@ mod shell_contract {
             Err(ShellError::Write(_))
         ));
         shell.shutdown();
+    }
+
+    #[test]
+    fn the_workspace_watcher_is_a_safe_no_op_when_hyprland_is_absent() {
+        // The absent gate must never spawn the watcher or touch a socket:
+        // start, a repeated start and the shutdown all stay quiet, and the
+        // change signal is never reported.
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Absent);
+        let _ = shell.start(noop_wake());
+        let _ = shell.start(noop_wake());
+        assert!(!shell.try_take_workspace_change());
+        shell.shutdown();
+        shell.shutdown();
+    }
+
+    #[test]
+    fn an_unreachable_event_socket_degrades_to_a_quiet_stop() {
+        // The gate says Available but the socket can never exist: the watcher
+        // must log its one failure, exit, and never spin or panic; the
+        // shutdown joins it cleanly, and the change signal stays absent.
+        let socket_path = unreachable_socket_path();
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Available { socket_path });
+        let _ = shell.start(noop_wake());
+        assert!(!shell.try_take_workspace_change());
+        shell.shutdown();
+        shell.shutdown();
+    }
+
+    #[test]
+    fn a_workspace_change_event_raises_the_change_signal_from_the_event_socket() {
+        // A stand-in event socket on a temp path — never the live Hyprland
+        // socket: a `workspace` line arriving on it must raise the pending
+        // change signal the frame loop takes, with the safety-net wakes on
+        // top of it. The signal is absent until the line arrives, and once
+        // raised it is taken exactly once.
+        let dir = std::env::temp_dir().join(format!("rappel-watch-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let event_socket = dir.join(".socket2.sock");
+        let _ = std::fs::remove_file(&event_socket);
+        let listener = UnixListener::bind(&event_socket).expect("bind event socket");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&wakes);
+        let wake: WakeSignal = Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: dir.join(".socket.sock"),
+        });
+        let _ = shell.start(wake);
+
+        // The signal is absent until a classified line arrives.
+        assert!(!shell.try_take_workspace_change());
+
+        // Accept the watcher's connection within a deadline, then broadcast a
+        // workspace change.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the watcher never connected to the event socket"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("accept failed: {error}"),
+            }
+        };
+        stream
+            .write_all(b"workspace>>3\n")
+            .expect("write the event line");
+
+        // The raise stores the signal before it wakes, so polling the take
+        // both waits for the raise and asserts the one-shot contract.
+        let mut raised = false;
+        while Instant::now() < deadline {
+            if shell.try_take_workspace_change() {
+                raised = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(raised, "the workspace change never raised the signal");
+        // Taken exactly once: the second take reports nothing.
+        assert!(!shell.try_take_workspace_change());
+
+        // The safety-net wakes fire too; the first one lands with the raise.
+        let wake_deadline = Instant::now() + Duration::from_millis(500);
+        while wakes.load(Ordering::SeqCst) == 0 {
+            assert!(
+                Instant::now() < wake_deadline,
+                "the raise never woke the frame loop"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        shell.shutdown();
+        let _ = std::fs::remove_file(&event_socket);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

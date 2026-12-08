@@ -43,15 +43,19 @@ impl Visibility {
     /// the state the steps leave it in, and returns the steps to carry out, in
     /// order.
     pub(crate) fn apply(&mut self, events: FrameEvents) -> [Step; 2] {
-        // Judged against the frame-start state: a focus loss left over from a
+        // Judged against the frame-start state: a hide input left over from a
         // summon frame cannot undo the summon, and a keybind pressed in the
         // frame right after a hide summons instead of closing. A click in the
-        // frame supersedes a focus loss, so a click never hides.
+        // frame supersedes a hide input, so a click never hides.
         let shown = self.shown;
         let clicked = events.tray_clicked;
-        let focus_loss = shown && events.focus_lost && !clicked;
+        // A workspace change is the same hide input as a focus loss: the
+        // compositor delivers no focus-loss edge on the workspace-switch
+        // path, so the shell's workspace watcher raises this input in its
+        // place. Both in one frame yield the single hide.
+        let hide = shown && (events.focus_lost || events.workspace_changed) && !clicked;
         let keybind = events.keybind_pressed;
-        self.shown = (shown && !focus_loss) || (!shown && keybind) || clicked;
+        self.shown = (shown && !hide) || (!shown && keybind) || clicked;
         let show_or_keybind = if clicked {
             Step::Summon
         } else {
@@ -64,7 +68,7 @@ impl Visibility {
                 },
             )
         };
-        [step_if(focus_loss, Step::Hide), show_or_keybind]
+        [step_if(hide, Step::Hide), show_or_keybind]
     }
 
     /// Requests a hide from a Close action or a successful Selection.
@@ -222,6 +226,60 @@ mod tests {
         let mut visibility = hidden();
 
         assert!(!visibility.request_hide());
+        assert!(visibility.is_hidden());
+    }
+
+    #[test]
+    fn a_workspace_change_while_shown_hides() {
+        let mut visibility = Visibility::new();
+
+        let steps = visibility.apply(FrameEvents {
+            workspace_changed: true,
+            ..Default::default()
+        });
+
+        assert_eq!(steps, [Step::Hide, Step::None]);
+        assert!(visibility.is_hidden());
+    }
+
+    #[test]
+    fn a_workspace_change_while_hidden_does_nothing() {
+        let mut visibility = hidden();
+
+        let steps = visibility.apply(FrameEvents {
+            workspace_changed: true,
+            ..Default::default()
+        });
+
+        assert_eq!(steps, [Step::None, Step::None]);
+        assert!(visibility.is_hidden());
+    }
+
+    #[test]
+    fn a_focus_loss_and_a_workspace_change_in_one_frame_yield_one_hide() {
+        let mut visibility = Visibility::new();
+
+        let steps = visibility.apply(FrameEvents {
+            focus_lost: true,
+            workspace_changed: true,
+            ..Default::default()
+        });
+
+        assert_eq!(steps, [Step::Hide, Step::None]);
+        assert!(visibility.is_hidden());
+    }
+
+    #[test]
+    fn a_workspace_change_and_a_keybind_in_one_frame_yield_hide_then_escape() {
+        let mut visibility = Visibility::new();
+
+        let steps = visibility.apply(FrameEvents {
+            keybind_pressed: true,
+            workspace_changed: true,
+            ..Default::default()
+        });
+
+        assert_eq!(steps, [Step::Hide, Step::KeybindAsEscape]);
         assert!(visibility.is_hidden());
     }
 }

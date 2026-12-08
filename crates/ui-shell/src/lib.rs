@@ -129,6 +129,12 @@ pub struct FrameEvents {
     pub keybind_pressed: bool,
     /// The window lost focus, for example on an Alt-Tab.
     pub focus_lost: bool,
+    /// The active workspace changed, raised by the shell's workspace watcher
+    /// on the compositor's workspace events. The workspace-switch path
+    /// delivers no focus-loss edge, so this input stands in for it: a shown
+    /// window hides on it exactly like on a focus loss. Platforms without a
+    /// workspace watcher leave it false.
+    pub workspace_changed: bool,
     /// The tray icon was left-clicked.
     pub tray_clicked: bool,
     /// The tray menu's Quit item was chosen.
