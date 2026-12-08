@@ -241,11 +241,10 @@ fn main() -> eframe::Result {
         install_diagnostics(paths.diagnostics());
     }
     install_panic_hook();
-    let keeper = SettingsKeeper::load(
-        paths
-            .as_ref()
-            .map(|paths| SettingsStore::at(paths.settings())),
-    );
+    let store = paths
+        .as_ref()
+        .map(|paths| SettingsStore::at(paths.settings()));
+    let keeper = SettingsKeeper::load(store);
     let settings = keeper.values();
 
     let viewport = egui::ViewportBuilder::default()
