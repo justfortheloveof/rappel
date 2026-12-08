@@ -1,4 +1,3 @@
-use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -482,18 +481,6 @@ fn save_rejects_invalid_settings_and_leaves_the_file_untouched() {
         ));
         assert_eq!(fs::read(store.path()).expect("read unchanged file"), before);
     }
-}
-
-#[test]
-fn default_path_lives_in_a_rappel_folder_named_settings_toml() {
-    let store = SettingsStore::default_path().expect("user directories available");
-    assert_eq!(store.path().file_name(), Some(OsStr::new("settings.toml")));
-    assert!(
-        store
-            .path()
-            .parent()
-            .is_some_and(|parent| parent.file_name() == Some(OsStr::new("Rappel")))
-    );
 }
 
 #[test]

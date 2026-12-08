@@ -6,7 +6,7 @@
 )]
 
 use std::fs::{self, OpenOptions};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 #[cfg(target_os = "windows")]
 use std::time::Duration;
@@ -22,6 +22,8 @@ use rappel_windows_shell::{WakeSignal, WindowsShell};
 
 #[cfg(target_os = "windows")]
 mod tray;
+
+mod paths;
 
 #[cfg(target_os = "windows")]
 type NativeShell = WindowsShell;
@@ -157,12 +159,6 @@ impl eframe::App for App {
     }
 }
 
-const DIAGNOSTICS_FILE: &str = "rappel.log";
-
-fn diagnostics_path(settings_path: &Path) -> PathBuf {
-    settings_path.with_file_name(DIAGNOSTICS_FILE)
-}
-
 /// Creates and clears the diagnostics file, then builds the ERROR-only
 /// subscriber that writes it.
 ///
@@ -237,12 +233,19 @@ fn install_panic_hook() {
 }
 
 fn main() -> eframe::Result {
-    let store = SettingsStore::default_path();
-    if let Some(store) = &store {
-        install_diagnostics(&diagnostics_path(store.path()));
+    // Resolved once at startup: the settings store and the diagnostics file
+    // are built from the same pair. When the user directories cannot be
+    // resolved, the app runs with shipped defaults and no diagnostics file.
+    let paths = paths::from_user_directories();
+    if let Some(paths) = &paths {
+        install_diagnostics(paths.diagnostics());
     }
     install_panic_hook();
-    let keeper = SettingsKeeper::load(store);
+    let keeper = SettingsKeeper::load(
+        paths
+            .as_ref()
+            .map(|paths| SettingsStore::at(paths.settings())),
+    );
     let settings = keeper.values();
 
     let viewport = egui::ViewportBuilder::default()
@@ -309,7 +312,8 @@ mod tests {
 
     use eframe::egui::{Event, pos2};
 
-    use super::{diagnostics_path, focus_lost, install_panic_hook, open_diagnostics_subscriber};
+    use super::paths::DIAGNOSTICS_FILE;
+    use super::{focus_lost, install_panic_hook, open_diagnostics_subscriber};
 
     #[test]
     fn window_deactivation_is_a_focus_loss() {
@@ -359,7 +363,7 @@ mod tests {
         }
 
         fn diagnostics_path(&self) -> PathBuf {
-            self.0.join(super::DIAGNOSTICS_FILE)
+            self.0.join(DIAGNOSTICS_FILE)
         }
     }
 
@@ -389,7 +393,7 @@ mod tests {
         let text = fs::read_to_string(&file).unwrap();
         assert!(text.contains("ERROR"), "{text}");
         assert!(text.contains("clipboard write failed: denied"), "{text}");
-        assert!(!dir.0.join("nested").join(super::DIAGNOSTICS_FILE).exists());
+        assert!(!dir.0.join("nested").join(DIAGNOSTICS_FILE).exists());
     }
 
     #[test]
@@ -402,14 +406,7 @@ mod tests {
         let _subscriber = open_diagnostics_subscriber(&file).expect("diagnostics file ready");
 
         assert_eq!(fs::read_to_string(&file).unwrap(), "");
-        assert!(!dir.0.join("nested").join(super::DIAGNOSTICS_FILE).exists());
-    }
-
-    #[test]
-    fn diagnostics_file_sits_beside_settings() {
-        let path = diagnostics_path(Path::new("/roaming/Rappel/settings.toml"));
-
-        assert_eq!(path, PathBuf::from("/roaming/Rappel/rappel.log"));
+        assert!(!dir.0.join("nested").join(DIAGNOSTICS_FILE).exists());
     }
 
     #[test]
@@ -446,7 +443,7 @@ mod tests {
         let blocker = dir.0.join("not-a-directory");
         fs::write(&blocker, "block").unwrap();
 
-        assert!(open_diagnostics_subscriber(&blocker.join(super::DIAGNOSTICS_FILE)).is_none());
+        assert!(open_diagnostics_subscriber(&blocker.join(DIAGNOSTICS_FILE)).is_none());
     }
 
     #[test]

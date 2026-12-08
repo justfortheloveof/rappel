@@ -1,9 +1,10 @@
 //! TOML persistence for settings, with per-knob fallback to shipped defaults.
 //!
-//! File I/O, path resolution and serialisation live here rather than in an
-//! adapter because every caller must load and save settings through the core
-//! interface. No other policy reaches outside this module: the stored format
-//! is translated to and from plain `Settings` at this boundary.
+//! File I/O and serialisation live here rather than in an adapter because
+//! every caller must load and save settings through the core interface. No
+//! other policy reaches outside this module: the stored format is translated
+//! to and from plain `Settings` at this boundary. Where the file lives is the
+//! caller's choice and is passed in explicitly.
 
 use std::fmt;
 use std::fs;
@@ -12,7 +13,6 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use directories::BaseDirs;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use toml::Table;
@@ -24,10 +24,7 @@ use crate::settings::{
     WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WhiteSpaceHints,
 };
 
-const APP_FOLDER: &str = "Rappel";
-const FILE_NAME: &str = "settings.toml";
-
-/// One settings file at an explicit or roaming-app-data path.
+/// One settings file at an explicit path.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SettingsStore {
     path: PathBuf,
@@ -36,16 +33,6 @@ pub struct SettingsStore {
 impl SettingsStore {
     pub fn at(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
-    }
-
-    /// Resolves the roaming data root through `directories`.
-    ///
-    /// `ProjectDirs` adds platform-specific subfolders and lowercases the
-    /// project folder on Linux, so the roaming root is joined with the
-    /// application folder directly for a stable path.
-    pub fn default_path() -> Option<Self> {
-        let base = BaseDirs::new()?;
-        Some(Self::at(base.data_dir().join(APP_FOLDER).join(FILE_NAME)))
     }
 
     pub fn path(&self) -> &Path {

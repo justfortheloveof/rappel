@@ -11,6 +11,7 @@ path = "src/main.rs"
 dev-console = []
 
 [dependencies]
+directories = "6.0.0"
 rappel-core = { path = "../core" }
 rappel-ui-shell = { path = "../ui-shell" }
 eframe = { version = "0.37.0", default-features = false, features = [
