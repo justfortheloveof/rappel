@@ -2787,6 +2787,34 @@ mod tests {
         );
     }
 
+    /// A drag over the settings screen's static text selects nothing, so the
+    /// copy key copies nothing. The History and Details panes keep their own
+    /// selection, which their drag-and-copy tests pin.
+    #[test]
+    fn a_drag_across_settings_text_copies_nothing() {
+        let mut shell = settled_shell();
+        shell.open_settings();
+        // One context for the whole drag: egui hit-tests a frame's presses
+        // against the widgets the previous frame painted.
+        let ctx = frame_context();
+        let texts = render_frame(&mut shell, &ctx, Vec::new());
+
+        for content in ["Rappel Settings", "Global Keybind", "MiB"] {
+            let text = find_text(&texts, content);
+            let press = pos2(text.centre.x - text.width / 2.0 + 1.0, text.centre.y);
+            let drag_to = pos2(text.centre.x + text.width / 2.0 - 1.0, text.centre.y);
+            copied_texts(&mut shell, &ctx, press_at(press));
+            copied_texts(&mut shell, &ctx, vec![Event::PointerMoved(drag_to)]);
+            copied_texts(&mut shell, &ctx, release_at(drag_to));
+
+            let copied = copied_texts(&mut shell, &ctx, vec![Event::Copy]);
+            assert!(
+                copied.is_empty(),
+                "a drag over {content:?} copied {copied:?}"
+            );
+        }
+    }
+
     #[test]
     fn the_done_label_shares_the_gears_vertical_centre() {
         let mut shell = settled_shell();
