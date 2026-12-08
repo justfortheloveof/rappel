@@ -15,6 +15,14 @@
 //! window gets. The pending signal survives until a pass consumes it, so the
 //! judgement stays correct whenever a pass runs.
 //!
+//! The wake schedule (~0 ms, +0.5 s, +1.5 s) runs on a short-lived thread
+//! spawned per raise, so the reader never blocks on it and keeps consuming
+//! the broadcast — the live switch's twin `workspacev2` line would
+//! otherwise land ~1.5 s late and re-raise the signal long after the
+//! switch. A twin line arriving while the signal is still pending
+//! coalesces into the raise already scheduled: only an absent→present
+//! transition raises and starts a schedule.
+//!
 //! The socket is the broadcast event socket (`.socket2.sock`), not the
 //! command socket the IPC client uses; connecting to it has no effect on the
 //! compositor beyond receiving its broadcasts. A pure classification function
@@ -25,7 +33,7 @@ use std::io::{BufRead, BufReader, ErrorKind};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -37,12 +45,12 @@ use crate::platform;
 /// arrived, never a failure.
 const READ_POLL: Duration = Duration::from_millis(250);
 
-/// The wake retries after a raise, so the wakes land at ~0 ms, ~0.5 s and
-/// ~1.5 s after the event line. They are a safety net for the case where no
-/// deadline cycle is armed: egui's repaint guard swallows cross-thread wakes
-/// while `repaint_delay` is latched at zero, and a retry lands once a pass
-/// has reset that latch. Each retry is a cheap no-op once a pass has already
-/// taken the signal.
+/// The wake retries run after a raise, on the waker thread spawned for it,
+/// so the wakes land at ~0 ms, ~0.5 s and ~1.5 s after the event line. They
+/// are a safety net for the case where no deadline cycle is armed: egui's
+/// repaint guard swallows cross-thread wakes while `repaint_delay` is latched
+/// at zero, and a retry lands once a pass has reset that latch. Each retry is
+/// a cheap no-op once a pass has already taken the signal.
 const WAKE_RETRIES: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(1)];
 
 /// The event-socket path: the broadcast socket sits beside the command socket
@@ -78,18 +86,40 @@ pub(crate) fn take_change(changed: &AtomicBool) -> bool {
     changed.swap(false, Ordering::AcqRel)
 }
 
-/// Raises the pending signal on a classified line: stores the flag, wakes the
-/// frame loop immediately, and retries the wake at the retry delays so a
-/// swallowed wake still lands within ~1.5 s. The store precedes the first
-/// wake, so a pass running from any wake finds the signal waiting.
-fn raise(changed: &AtomicBool, wake: &WakeSignal, stopping: &AtomicBool) {
-    changed.store(true, Ordering::Release);
-    wake();
-    for delay in WAKE_RETRIES {
-        if !platform::sleep_unless_stopped(delay, stopping) {
-            return;
-        }
-        wake();
+/// Stores the pending signal for a classified line, reporting whether this
+/// raise transitioned the signal from absent to present. Only a transition
+/// raises: the live switch broadcasts the `workspace` and `workspacev2` twin
+/// lines milliseconds apart, and a twin arriving while the signal is still
+/// pending coalesces into the raise already scheduled instead of starting a
+/// second wake schedule — the late re-raise that hid a fresh summon. Once a
+/// pass has taken the signal, the next switch raises again.
+fn raise_pending(changed: &AtomicBool) -> bool {
+    changed
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
+
+/// Runs the wake schedule off the reader thread: wake now, then at each retry
+/// delay, then exit. The schedule outlives a raise by ~1.5 s; performing it
+/// on the reader would block the socket for that long and delay every event
+/// behind it — including the twin line of the very switch that raised.
+/// Workspace switches are rare, so a short-lived thread per raise beats a
+/// standing waker. A failed spawn degrades to the documented fallback: the
+/// pending signal waits for the next frame the window gets.
+fn spawn_wake_schedule(wake: WakeSignal, stopping: Arc<AtomicBool>) {
+    let schedule = thread::Builder::new()
+        .name("rappel-workspace-wake".to_owned())
+        .spawn(move || {
+            wake();
+            for delay in WAKE_RETRIES {
+                if !platform::sleep_unless_stopped(delay, &stopping) {
+                    return;
+                }
+                wake();
+            }
+        });
+    if let Err(error) = schedule {
+        tracing::error!("workspace watcher could not schedule the wake retries: {error}");
     }
 }
 
@@ -112,13 +142,43 @@ impl WorkspaceWatcher {
     /// there is logged on the watcher thread and the signal simply never
     /// fires — it reaches the caller only as a failed spawn.
     pub(crate) fn start(wake: WakeSignal, event_socket: PathBuf) -> Result<Self, std::io::Error> {
+        Self::start_with(wake, event_socket, None)
+    }
+
+    /// The gate-injecting construction the contract tests use: same watcher,
+    /// plus a counter of the lines the reader consumed, so a test can observe
+    /// the reader's progress while the wake schedule runs. Production never
+    /// reads the counter.
+    #[cfg(test)]
+    pub(crate) fn start_with_line_probe(
+        wake: WakeSignal,
+        event_socket: PathBuf,
+    ) -> Result<(Self, Arc<AtomicUsize>), std::io::Error> {
+        let processed = Arc::new(AtomicUsize::new(0));
+        let watcher = Self::start_with(wake, event_socket, Some(Arc::clone(&processed)))?;
+        Ok((watcher, processed))
+    }
+
+    fn start_with(
+        wake: WakeSignal,
+        event_socket: PathBuf,
+        processed: Option<Arc<AtomicUsize>>,
+    ) -> Result<Self, std::io::Error> {
         let changed = Arc::new(AtomicBool::new(false));
         let stopping = Arc::new(AtomicBool::new(false));
         let thread_changed = Arc::clone(&changed);
         let thread_stopping = Arc::clone(&stopping);
         let thread = thread::Builder::new()
             .name("rappel-workspace-watch".to_owned())
-            .spawn(move || run(event_socket, wake, thread_changed, thread_stopping))?;
+            .spawn(move || {
+                run(
+                    event_socket,
+                    wake,
+                    thread_changed,
+                    thread_stopping,
+                    processed,
+                )
+            })?;
         Ok(Self {
             changed,
             stopping,
@@ -151,6 +211,7 @@ fn run(
     wake: WakeSignal,
     changed: Arc<AtomicBool>,
     stopping: Arc<AtomicBool>,
+    processed: Option<Arc<AtomicUsize>>,
 ) {
     let stream = match UnixStream::connect(&event_socket) {
         Ok(stream) => stream,
@@ -171,8 +232,15 @@ fn run(
             // The broadcast ended cleanly: nothing left to watch.
             Ok(0) => return,
             Ok(_) => {
-                if is_workspace_change(&line) {
-                    raise(&changed, &wake, &stopping);
+                if let Some(processed) = &processed {
+                    processed.fetch_add(1, Ordering::Relaxed);
+                }
+                // Only an absent→present transition raises: the reader never
+                // blocks on the wake schedule, and a twin line arriving while
+                // the signal is pending coalesces into the raise already
+                // scheduled.
+                if is_workspace_change(&line) && raise_pending(&changed) {
+                    spawn_wake_schedule(wake.clone(), Arc::clone(&stopping));
                 }
             }
             Err(error) if error.kind() == ErrorKind::WouldBlock => {}
@@ -186,10 +254,17 @@ fn run(
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+    use std::os::unix::net::UnixListener;
     use std::path::Path;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
 
-    use super::{event_socket_path, is_workspace_change, take_change};
+    use super::{
+        WakeSignal, WorkspaceWatcher, event_socket_path, is_workspace_change, raise_pending,
+        take_change,
+    };
 
     #[test]
     fn a_workspace_change_event_qualifies_for_the_change_signal() {
@@ -244,5 +319,107 @@ mod tests {
     fn no_stored_change_reports_no_change() {
         let changed = AtomicBool::new(false);
         assert!(!take_change(&changed));
+    }
+
+    #[test]
+    fn a_twin_line_does_not_raise_again_while_the_change_is_still_pending() {
+        // The twin broadcast lines announce one switch: the first transitions
+        // the signal from absent to present, and the twin arriving while the
+        // signal is pending coalesces into that raise instead of starting a
+        // second one. Once a pass has taken the signal, the next switch
+        // raises again.
+        let changed = AtomicBool::new(false);
+        assert!(raise_pending(&changed), "the first line must raise");
+        assert!(
+            !raise_pending(&changed),
+            "a pending signal must not re-raise"
+        );
+        assert!(take_change(&changed));
+        assert!(raise_pending(&changed), "a taken signal must raise again");
+    }
+
+    #[test]
+    fn the_reader_keeps_reading_while_the_wake_schedule_still_runs() {
+        // The live switch broadcasts the `workspace` and `workspacev2` twin
+        // lines milliseconds apart. The wake retries run for ~1.5 s after a
+        // raise; a reader that performs them itself blocks that long and
+        // consumes the twin line late — the late re-raise that hid a fresh
+        // summon. The reader must consume both lines promptly instead.
+        let dir =
+            std::env::temp_dir().join(format!("rappel-watch-nodelay-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let event_socket = dir.join(".socket2.sock");
+        let _ = std::fs::remove_file(&event_socket);
+        let listener = UnixListener::bind(&event_socket).expect("bind event socket");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&wakes);
+        let wake: WakeSignal = Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        let (mut watcher, processed) =
+            WorkspaceWatcher::start_with_line_probe(wake, event_socket.clone())
+                .expect("start watcher");
+
+        // Accept the watcher's connection within a deadline.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the watcher never connected to the event socket"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("accept failed: {error}"),
+            }
+        };
+
+        // Line 1 of the twin broadcast: raises the signal and starts the
+        // ~1.5 s wake schedule.
+        stream
+            .write_all(b"workspace>>3\n")
+            .expect("write the first line");
+        let wake_deadline = Instant::now() + Duration::from_secs(2);
+        while wakes.load(Ordering::SeqCst) == 0 {
+            assert!(
+                Instant::now() < wake_deadline,
+                "the raise never woke the frame loop"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // The twin line arrives 100 ms into the schedule — well inside its
+        // ~1.5 s run.
+        std::thread::sleep(Duration::from_millis(100));
+        stream
+            .write_all(b"workspacev2>>3,0\n")
+            .expect("write the twin line");
+
+        // The key regression: the reader consumes the twin line while the
+        // schedule still runs. The bound is generous but far below the ~1.5 s
+        // the schedule occupies — a reader performing the wakes itself would
+        // still be asleep here. Wall-clock timing is unavoidable: the
+        // regression is precisely a delay of that size.
+        let consume_deadline = Instant::now() + Duration::from_millis(750);
+        while processed.load(Ordering::SeqCst) < 2 {
+            assert!(
+                Instant::now() < consume_deadline,
+                "the reader delayed past the wake schedule"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // The signal is raised and still pending for the frame loop to take.
+        assert!(watcher.try_take_change());
+
+        watcher.shutdown();
+        let _ = std::fs::remove_file(&event_socket);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
