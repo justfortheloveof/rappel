@@ -10,6 +10,8 @@ use std::path::Path;
 use std::sync::Arc;
 #[cfg(target_os = "windows")]
 use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use rappel_core::{SettingsKeeper, SettingsStore, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE};
@@ -38,9 +40,54 @@ fn focus_lost(events: &[egui::Event]) -> bool {
         .any(|event| matches!(event, egui::Event::WindowFocused(false)))
 }
 
+/// How long the post-summon focus-churn guard runs on Linux: the window of
+/// focus-loss edges dropped after an executed summon.
+///
+/// The summon's own move onto the active workspace churns focus for a few
+/// milliseconds. A live capture measured the compositor's `movewindow` at
+/// +0 ms, the window becoming active at +4 ms, and a spurious
+/// `Focused(false)` edge arriving at +3 ms — the app judged shown plus
+/// focus lost and hid its own fresh summon. The guard drops edges for
+/// 500 ms, about 100 times the measured churn window.
+///
+/// The trade-off: a genuine focus loss within 500 ms of a summon is dropped
+/// too. egui unqueues events per pass, so the spurious edge is gone either
+/// way, and a genuine away-click right after a summon is vanishingly rare
+/// and self-corrects via Escape or a workspace switch.
+#[cfg(target_os = "linux")]
+const SUMMON_CHURN_GUARD: Duration = Duration::from_millis(500);
+
+/// The deadline an executed summon arms the post-summon churn guard with.
+#[cfg(target_os = "linux")]
+fn summon_churn_guard_deadline(now: Instant) -> Option<Instant> {
+    Some(now + SUMMON_CHURN_GUARD)
+}
+
+/// Whether this frame's focus-loss edge survives the post-summon churn
+/// guard: an edge judged while the guard is active — strictly before its
+/// deadline — is dropped, and an edge judged after it, or with no guard
+/// armed, passes through unchanged. The guard is armed by an executed summon
+/// and expires on its own: the timestamps are compared, no timer is needed.
+#[cfg(target_os = "linux")]
+fn focus_edge_survives_churn_guard(
+    focus_lost: bool,
+    guard_until: Option<Instant>,
+    now: Instant,
+) -> bool {
+    match guard_until {
+        Some(until) if now < until => false,
+        _ => focus_lost,
+    }
+}
+
 struct App {
     shell: UiShell,
     native: NativeShell,
+    // The deadline of the post-summon focus-churn guard, armed by an
+    // executed summon and compared against each frame's clock; `None` while
+    // no guard is armed. `SUMMON_CHURN_GUARD` documents the measured churn.
+    #[cfg(target_os = "linux")]
+    summon_churn_guard_until: Option<Instant>,
     // The icon is presence-only: dropping the adapter removes it on exit.
     #[cfg(target_os = "windows")]
     tray: Option<tray::TrayAdapter>,
@@ -89,11 +136,16 @@ impl App {
     #[cfg(target_os = "windows")]
     fn flush_keybind_reports(&mut self, _ctx: &egui::Context) {}
 
-    /// Linux forwards the net intent to the shell.
+    /// Linux forwards the net intent to the shell. An executed summon arms
+    /// the post-summon churn guard, so the focus loss the summon's own move
+    /// produces cannot hide the fresh summon.
     #[cfg(target_os = "linux")]
     fn apply_visibility(&mut self, command: VisibilityCommand) {
         match command {
-            VisibilityCommand::Summon => self.native.summon(),
+            VisibilityCommand::Summon => {
+                self.summon_churn_guard_until = summon_churn_guard_deadline(Instant::now());
+                self.native.summon();
+            }
             VisibilityCommand::Hide => self.native.hide(),
         }
     }
@@ -118,20 +170,30 @@ impl eframe::App for App {
         while let Some(text) = self.native.try_take_capture() {
             captures.push(text);
         }
+        // The focus event is real egui input on every platform. On Linux the
+        // edge first passes the post-summon churn guard, which drops the
+        // spurious focus loss the summon's own workspace move produces.
+        #[cfg(target_os = "linux")]
+        let focus_lost = focus_edge_survives_churn_guard(
+            ctx.input(|input| focus_lost(&input.events)),
+            self.summon_churn_guard_until,
+            Instant::now(),
+        );
+        #[cfg(target_os = "windows")]
+        let focus_lost = ctx.input(|input| focus_lost(&input.events));
         self.shell.logic(
             ctx,
             FrameEvents {
                 captures,
                 keybind_pressed: self.native.try_take_keybind(),
                 cursor_monitor: self.native.cursor_monitor(),
-                // The tray edges stay Windows-only; the focus event is real
-                // egui input on every platform.
-                focus_lost: ctx.input(|input| focus_lost(&input.events)),
+                focus_lost,
                 // The workspace watcher raises this on the compositor's
                 // workspace events. Other platforms leave the field at its
                 // false default.
                 #[cfg(target_os = "linux")]
                 workspace_changed: self.native.try_take_workspace_change(),
+                // The tray edges stay Windows-only.
                 #[cfg(target_os = "windows")]
                 tray_clicked: self
                     .tray
@@ -300,6 +362,8 @@ fn main() -> eframe::Result {
             Ok(Box::new(App {
                 shell,
                 native,
+                #[cfg(target_os = "linux")]
+                summon_churn_guard_until: None,
                 #[cfg(target_os = "windows")]
                 tray,
             }))
@@ -313,10 +377,14 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard};
+    #[cfg(target_os = "linux")]
+    use std::time::{Duration, Instant};
 
     use eframe::egui::{Event, pos2};
 
     use super::paths::DIAGNOSTICS_FILE;
+    #[cfg(target_os = "linux")]
+    use super::{SUMMON_CHURN_GUARD, focus_edge_survives_churn_guard, summon_churn_guard_deadline};
     use super::{focus_lost, install_panic_hook, open_diagnostics_subscriber};
 
     #[test]
@@ -350,6 +418,59 @@ mod tests {
             Event::PointerMoved(pos2(1.0, 2.0)),
             Event::WindowFocused(true),
         ]));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_summon_arms_a_churn_guard_deadline() {
+        let now = Instant::now();
+
+        let deadline = summon_churn_guard_deadline(now);
+
+        assert_eq!(deadline, Some(now + SUMMON_CHURN_GUARD));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_focus_loss_inside_the_churn_guard_is_dropped() {
+        let now = Instant::now();
+        let guard_until = summon_churn_guard_deadline(now);
+
+        assert!(!focus_edge_survives_churn_guard(true, guard_until, now));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_focus_loss_after_the_churn_guard_is_kept() {
+        let now = Instant::now();
+        // A deadline a moment in the past: the guard has expired.
+        let expired = now - Duration::from_millis(1);
+
+        assert!(focus_edge_survives_churn_guard(true, Some(expired), now));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_focus_loss_at_the_guard_deadline_is_kept() {
+        let now = Instant::now();
+
+        // The guard is active only strictly before its deadline.
+        assert!(focus_edge_survives_churn_guard(true, Some(now), now));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_focus_loss_without_a_churn_guard_is_kept() {
+        assert!(focus_edge_survives_churn_guard(true, None, Instant::now()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_quiet_frame_under_an_armed_churn_guard_stays_quiet() {
+        let now = Instant::now();
+        let guard_until = summon_churn_guard_deadline(now);
+
+        assert!(!focus_edge_survives_churn_guard(false, guard_until, now));
     }
 
     struct TempDir(PathBuf);
