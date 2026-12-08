@@ -164,36 +164,35 @@ fn diagnostics_path(settings_path: &Path) -> PathBuf {
 }
 
 /// `tracing-appender` 0.2.5 opens with append+create and cannot truncate, so
-/// clear the file before handing it to the rolling writer.
-fn prepare_diagnostics_file(settings_path: &Path) -> Option<PathBuf> {
-    let path = diagnostics_path(settings_path);
-    let root = path.parent()?.to_path_buf();
-    fs::create_dir_all(&root).ok()?;
+/// the file is created and cleared here before the rolling writer opens it.
+/// Returns `None` when the path has no parent or file name, or when the file
+/// cannot be created or truncated.
+fn diagnostics_subscriber(path: &Path) -> Option<impl tracing::Subscriber + use<>> {
+    let root = path.parent()?;
+    let file_name = path.file_name()?;
+    fs::create_dir_all(root).ok()?;
     OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
-        .open(&path)
+        .open(path)
         .ok()?;
-    Some(root)
-}
-
-fn diagnostics_subscriber(root: &Path) -> impl tracing::Subscriber + use<> {
-    let writer = tracing_appender::rolling::never(root, DIAGNOSTICS_FILE);
-    tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::ERROR)
-        .with_ansi(false)
-        .with_writer(writer)
-        .finish()
+    let writer = tracing_appender::rolling::never(root, file_name);
+    Some(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::ERROR)
+            .with_ansi(false)
+            .with_writer(writer)
+            .finish(),
+    )
 }
 
 /// There is no single-instance guard: a second launch truncates the file held
 /// open by the first process, and both append to it.
-fn install_diagnostics(settings_path: &Path) {
-    let Some(root) = prepare_diagnostics_file(settings_path) else {
+fn install_diagnostics(path: &Path) {
+    let Some(subscriber) = diagnostics_subscriber(path) else {
         return;
     };
-    let subscriber = diagnostics_subscriber(&root);
     // Startup installs the only global subscriber; leave a pre-existing one
     // (for example a test harness's) untouched.
     let _ = tracing::subscriber::set_global_default(subscriber);
@@ -237,7 +236,7 @@ fn install_panic_hook() {
 fn main() -> eframe::Result {
     let store = SettingsStore::default_path();
     if let Some(store) = &store {
-        install_diagnostics(store.path());
+        install_diagnostics(&diagnostics_path(store.path()));
     }
     install_panic_hook();
     let keeper = SettingsKeeper::load(store);
@@ -307,10 +306,7 @@ mod tests {
 
     use eframe::egui::{Event, pos2};
 
-    use super::{
-        diagnostics_path, diagnostics_subscriber, focus_lost, install_panic_hook,
-        prepare_diagnostics_file,
-    };
+    use super::{diagnostics_path, diagnostics_subscriber, focus_lost, install_panic_hook};
 
     #[test]
     fn window_deactivation_is_a_focus_loss() {
@@ -359,12 +355,8 @@ mod tests {
             Self(path)
         }
 
-        fn settings_path(&self) -> PathBuf {
-            self.0.join("settings.toml")
-        }
-
         fn diagnostics_path(&self) -> PathBuf {
-            diagnostics_path(&self.settings_path())
+            self.0.join(super::DIAGNOSTICS_FILE)
         }
     }
 
@@ -375,8 +367,39 @@ mod tests {
     }
 
     fn diagnostics_writer(dir: &TempDir) -> (PathBuf, impl tracing::Subscriber) {
-        let root = prepare_diagnostics_file(&dir.settings_path()).expect("diagnostics file ready");
-        (dir.diagnostics_path(), diagnostics_subscriber(&root))
+        let file = dir.diagnostics_path();
+        let subscriber = diagnostics_subscriber(&file).expect("diagnostics file ready");
+        (file, subscriber)
+    }
+
+    #[test]
+    fn diagnostics_events_are_written_to_the_given_path() {
+        let dir = TempDir::new("explicit-writer");
+        let file = dir.0.join("nested").join("diagnostics.log");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+
+        let subscriber = diagnostics_subscriber(&file).expect("diagnostics file ready");
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::error!("clipboard write failed: denied");
+        });
+
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains("ERROR"), "{text}");
+        assert!(text.contains("clipboard write failed: denied"), "{text}");
+        assert!(!dir.0.join("nested").join(super::DIAGNOSTICS_FILE).exists());
+    }
+
+    #[test]
+    fn the_diagnostics_file_is_truncated_at_the_given_path() {
+        let dir = TempDir::new("explicit-path");
+        let file = dir.0.join("nested").join("diagnostics.log");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "stale content\n").unwrap();
+
+        let _subscriber = diagnostics_subscriber(&file).expect("diagnostics file ready");
+
+        assert_eq!(fs::read_to_string(&file).unwrap(), "");
+        assert!(!dir.0.join("nested").join(super::DIAGNOSTICS_FILE).exists());
     }
 
     #[test]
@@ -420,7 +443,13 @@ mod tests {
         let blocker = dir.0.join("not-a-directory");
         fs::write(&blocker, "block").unwrap();
 
-        assert!(prepare_diagnostics_file(&blocker.join("settings.toml")).is_none());
+        assert!(diagnostics_subscriber(&blocker.join(super::DIAGNOSTICS_FILE)).is_none());
+    }
+
+    #[test]
+    fn a_path_without_a_parent_or_file_name_yields_no_subscriber() {
+        assert!(diagnostics_subscriber(Path::new("")).is_none());
+        assert!(diagnostics_subscriber(Path::new("..")).is_none());
     }
 
     fn panic_hook_lock() -> MutexGuard<'static, ()> {
