@@ -104,6 +104,21 @@ pub fn install_style(ctx: &egui::Context) {
     });
 }
 
+/// The longest a press is held and still counted as a click, in seconds. The
+/// framework's 0.8 s default rejects a hesitant gear click — press held well
+/// over a second, then released — so the gear never opens settings.
+const MAX_CLICK_DURATION_SECONDS: f64 = 2.0;
+
+/// Installs the application's egui input options: the click-duration limit
+/// raised from the framework default, so a click held for over a second still
+/// counts. The click-distance limit stays at the framework default: raising it
+/// would delay the pane divider's drag decision.
+pub fn install_input_options(ctx: &egui::Context) {
+    ctx.options_mut(|options| {
+        options.input_options.max_click_duration = MAX_CLICK_DURATION_SECONDS;
+    });
+}
+
 /// The input a frame carries, judged against the visibility the frame started
 /// with.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -867,7 +882,7 @@ mod tests {
     use super::settings_view::SettingsEvent;
     use super::{
         ACCENT, FrameEvents, GEAR_GLYPH, PaneEvent, PaneGesture, RecencyTime, RowMeasure, Settings,
-        Step, UiShell, VisibilityCommand, install_fonts,
+        Step, UiShell, VisibilityCommand, install_fonts, install_input_options,
     };
 
     const PANES_LEFT: f32 = 8.0;
@@ -2583,10 +2598,12 @@ mod tests {
         texts
     }
 
-    /// A fresh context with the bundled faces, so the gear glyph resolves.
+    /// A fresh context with the bundled faces, so the gear glyph resolves,
+    /// and the app's input options, so click qualification matches production.
     fn frame_context() -> eframe::egui::Context {
         let ctx = eframe::egui::Context::default();
         install_fonts(&ctx);
+        install_input_options(&ctx);
         ctx
     }
 
@@ -2597,9 +2614,22 @@ mod tests {
         ctx: &eframe::egui::Context,
         events: Vec<Event>,
     ) -> Vec<PaintedText> {
+        render_frame_at_time(shell, ctx, events, None)
+    }
+
+    /// Renders one frame at the given clock instant, so a press's hold is
+    /// measured against a known start. `None` lets egui advance its own clock
+    /// by `predicted_dt`, as the platform does between frames.
+    fn render_frame_at_time(
+        shell: &mut UiShell,
+        ctx: &eframe::egui::Context,
+        events: Vec<Event>,
+        time: Option<f64>,
+    ) -> Vec<PaintedText> {
         let raw = RawInput {
             screen_rect: Some(window_rect()),
             events,
+            time,
             ..Default::default()
         };
         let mut texts = Vec::new();
@@ -2793,6 +2823,28 @@ mod tests {
 
         render_frame(&mut shell, &ctx, click_at(gear_centre));
         assert!(!shell.settings_open());
+    }
+
+    /// A press held a full second — past egui's default click-duration limit —
+    /// and released on the same spot still opens settings, because the app
+    /// raises that limit so a hesitant gear click qualifies.
+    #[test]
+    fn a_slow_click_on_the_gear_still_opens_settings() {
+        let mut shell = settled_shell();
+        // One context for the whole workflow: egui hit-tests a frame's clicks
+        // against the widgets the previous frame painted, so a fresh context
+        // per frame would have nothing to hit.
+        let ctx = frame_context();
+
+        let gear_centre = painted_text(&mut shell, &ctx, GEAR_GLYPH).centre;
+
+        // Press at the clock's zero, hold through a silent frame, and release
+        // a second later on the same spot.
+        render_frame_at_time(&mut shell, &ctx, press_at(gear_centre), Some(0.0));
+        render_frame_at_time(&mut shell, &ctx, Vec::new(), None);
+        render_frame_at_time(&mut shell, &ctx, release_at(gear_centre), Some(1.0));
+
+        assert!(shell.settings_open());
     }
 
     /// A drag from one History row's text into the next row's text crosses the

@@ -267,6 +267,7 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             rappel_ui_shell::install_fonts(&cc.egui_ctx);
             rappel_ui_shell::install_style(&cc.egui_ctx);
+            rappel_ui_shell::install_input_options(&cc.egui_ctx);
 
             let mut native = NativeShell::new();
             let ctx = cc.egui_ctx.clone();
