@@ -28,16 +28,15 @@ Known gaps compared with the Windows build:
   app's own copy does not survive its exit.
 - There is no in-app quit on Linux: the process ends by kill or logout.
 
-Outside Hyprland (or when `HYPRLAND_INSTANCE_SIGNATURE`/`XDG_RUNTIME_DIR` are
-unset), clipboard capture, filtering and selection still work, but window
-hide/summon and the global keybind are disabled and one ERROR is logged. This
-is expected degradation.
+When the Hyprland IPC environment is absent — `HYPRLAND_INSTANCE_SIGNATURE`
+or `XDG_RUNTIME_DIR` unset — the app logs one ERROR and window hide/summon
+and the global keybind are disabled, while clipboard capture, filtering and
+selection keep working. This is the expected degradation.
 
 ### Build on Ubuntu on WSL
 
-WSL is used to cross-build the Windows executable; on Linux the app runs
-natively under Wayland. Cross-compiling to a Windows executable from Linux
-needs the GNU Rust target and a MinGW linker.
+WSL is used to build and test the app. Cross-compiling to a Windows
+executable from Linux needs the GNU Rust target and a MinGW linker.
 
 One-time setup:
 
