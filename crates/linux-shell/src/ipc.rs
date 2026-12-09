@@ -118,51 +118,44 @@ pub(crate) fn is_special_workspace_open(reply: &str) -> bool {
 }
 
 /// Judges a `j/clients` reply: whether the client window carrying `pid` sits
-/// on the dedicated special workspace. The client whose `pid` field matches
-/// the wanted pid exactly is found by the same key rules as the other parsers
-/// — the key must be quoted and followed by a colon, and the scan region ends
-/// at the next client's `pid` key, every client carrying one — and its
-/// `workspace` object's `name` is judged against [`SPECIAL_WORKSPACE_NAME`].
-/// The name is the robust judge: a negative workspace id also denotes special,
-/// but the name is what the reply contract carries. `Some(true)` /
-/// `Some(false)` is the verdict for the matched client; `None` — no client for
-/// the pid, or a reply that cannot place the client's workspace — is the
-/// unjudgeable answer the caller fails safe on: a hide that cannot place its
-/// window dispatches nothing.
+/// on the dedicated special workspace. Each top-level client object is
+/// delimited by tracking the JSON string state and the brace depth — a window
+/// title carries braces or quote-like characters freely, and neither starts
+/// nor ends an object — so the parser assumes no field order within a client:
+/// the workspace object is located wherever the client carries it. The client
+/// whose `pid` value equals the wanted pid exactly is matched by the same key
+/// rules as the other parsers — the key must be quoted and followed by a
+/// colon — and its `workspace` object's `name` is judged against
+/// [`SPECIAL_WORKSPACE_NAME`]. The name is the robust judge: a negative
+/// workspace id also denotes special, but the name is what the reply contract
+/// carries. `Some(true)` / `Some(false)` is the verdict for the matched
+/// client; `None` — no client for the pid, or a reply that cannot place the
+/// client's workspace — is the unjudgeable answer the caller fails safe on: a
+/// hide that cannot place its window dispatches nothing.
 pub(crate) fn app_window_workspace_is_special(reply: &str, pid: u32) -> Option<bool> {
     const PID_KEY: &str = "\"pid\"";
     const WORKSPACE_KEY: &str = "\"workspace\"";
     const NAME_KEY: &str = "\"name\"";
     let quoted_name = format!("\"{SPECIAL_WORKSPACE_NAME}\"");
-    let mut rest = reply;
-    while let Some(offset) = rest.find(PID_KEY) {
-        let after_key = &rest[offset + PID_KEY.len()..];
-        rest = after_key;
-        // The key must be followed by a colon; a `"pid"` string value is
-        // skipped, and the scan continues past it.
-        let Some(after_colon) = after_key.trim_start().strip_prefix(':') else {
+    for client in top_level_objects(reply) {
+        // The client's pid: the key must be followed by a colon, and the
+        // value must equal the wanted pid exactly; any other client — or one
+        // whose pid is not a number — is skipped.
+        let Some(after_colon) = find_value_after_key(client, PID_KEY) else {
             continue;
         };
-        // The client's pid must equal the wanted pid exactly; any other
-        // client is skipped.
-        let Ok(client_pid) = leading_digits(after_colon.trim_start()).parse::<u32>() else {
-            rest = after_colon;
+        let Ok(client_pid) = leading_digits(after_colon).parse::<u32>() else {
             continue;
         };
         if client_pid != pid {
-            rest = after_colon;
             continue;
         }
-        // This client's workspace object: the scan region ends at the next
-        // client's `pid` key, or at the end of the reply.
-        let client = match after_colon.find(PID_KEY) {
-            Some(next) => &after_colon[..next],
-            None => after_colon,
-        };
+        // The matched client's workspace object, wherever it sits within the
+        // client object: the value must be an object, and that object must
+        // carry the name the verdict judges. A client this cannot place
+        // reports None.
         let workspace = find_value_after_key(client, WORKSPACE_KEY)?;
-        // The workspace must be an object carrying a name; a reply that
-        // cannot be judged reports None.
-        let object = workspace.trim_start().strip_prefix('{')?;
+        let object = balanced_object(workspace)?;
         let name = find_value_after_key(object, NAME_KEY)?;
         return Some(name.starts_with(&quoted_name));
     }
@@ -297,6 +290,84 @@ fn find_value_after_key<'a>(reply: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
+/// The top-level `{...}` object substrings of a JSON array reply, in reply
+/// order. The walk tracks the JSON string state and the escape sequences, so
+/// braces or quote-like characters inside string values — a window title
+/// carries anything — never start or end an object: only the structure
+/// outside strings delimits the objects.
+fn top_level_objects(reply: &str) -> Vec<&str> {
+    let mut objects = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (index, character) in reply.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match character {
+            '"' => in_string = true,
+            '{' => {
+                if depth == 0 {
+                    start = Some(index);
+                }
+                depth += 1;
+            }
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0
+                    && let Some(begin) = start.take()
+                {
+                    objects.push(&reply[begin..=index]);
+                }
+            }
+            _ => {}
+        }
+    }
+    objects
+}
+
+/// The substring of `text` up to and including the `}` that closes the `{`
+/// starting `text`. The walk tracks the JSON string state and the escape
+/// sequences, so braces inside string values never close the object; `None`
+/// when the object never closes — a reply that cannot place the object.
+fn balanced_object(text: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (index, character) in text.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match character {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(&text[..=index]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The leading run of ASCII digits of a value; empty when the value does not
 /// start with a digit (a negative number, a string, garbage).
 fn leading_digits(value: &str) -> &str {
@@ -407,6 +478,48 @@ mod tests {
         assert_eq!(clients_query(), "j/clients");
     }
 
+    /// A single-client `j/clients` reply in the field order the compositor
+    /// emits: the workspace object before the `pid`, the trailing keys after
+    /// it. The values are neutralised; the field order is the wire contract.
+    fn clients_reply_in_the_emitted_field_order(pid: u32, workspace: &str) -> String {
+        let mut reply = String::new();
+        reply.push_str(concat!(
+            r#"[{"address":"0x0","mapped":true,"hidden":false,"visible":true,"#,
+            r#""acceptsInput":true,"at":[0,0],"size":[0,0],"workspace":"#,
+        ));
+        reply.push_str(workspace);
+        reply.push_str(concat!(
+            r#","floating":false,"monitor":0,"class":"App","title":"App","#,
+            r#""initialClass":"App","initialTitle":"App","pid":"#,
+        ));
+        reply.push_str(&pid.to_string());
+        reply.push_str(concat!(
+            r#","xwayland":false,"pinned":false,"pinFullscreened":false,"#,
+            r#""fullscreen":0,"fullscreenClient":0,"fullscreenHandler":"default","#,
+            r#""allowedOverFullscreen":true,"grouped":[],"tags":[],"#,
+            r#""swallowing":"0x0","focusHistoryID":0,"inhibitingIdle":false,"#,
+            r#""xdgTag":"","xdgDescription":"","contentType":"none","#,
+            r#""tearingHint":false,"stableId":"0x0"}]"#,
+        ));
+        reply
+    }
+
+    #[test]
+    fn the_app_window_workspace_is_special_when_the_reply_carries_the_emitted_field_order() {
+        // The emitted shape places the workspace object before the `pid` and
+        // the trailing keys after it: the verdict cannot depend on field
+        // order, in either direction.
+        let reply =
+            clients_reply_in_the_emitted_field_order(4242, r#"{"id":-96,"name":"special:rappel"}"#);
+        assert_eq!(app_window_workspace_is_special(&reply, 4242), Some(true));
+    }
+
+    #[test]
+    fn the_app_window_workspace_is_not_special_when_the_reply_carries_the_emitted_field_order() {
+        let reply = clients_reply_in_the_emitted_field_order(4242, r#"{"id":1,"name":"1"}"#);
+        assert_eq!(app_window_workspace_is_special(&reply, 4242), Some(false));
+    }
+
     #[test]
     fn the_app_window_workspace_is_special_when_the_client_sits_on_the_dedicated_workspace() {
         let reply = r#"[{"id":5,"pid":4242,"workspace":{"id":-96,"name":"special:rappel"}}]"#;
@@ -434,6 +547,50 @@ mod tests {
             r#"{"id":5,"pid":111,"workspace":{"id":2,"name":"2"}}]"#,
         );
         assert_eq!(app_window_workspace_is_special(app_first, 4242), Some(true));
+    }
+
+    #[test]
+    fn the_app_window_client_is_found_among_many_clients_emitted_in_the_compositor_field_order() {
+        // Every client carries the emitted field order — the workspace object
+        // before the `pid`, a trailing key after it. The app's client sits
+        // first and last in turn; the verdict cannot depend on the order of
+        // the clients, nor on the field order within one.
+        let app_first = concat!(
+            r#"[{"workspace":{"id":-96,"name":"special:rappel"},"pid":4242,"stableId":"0x1"},{"#,
+            r#""workspace":{"id":2,"name":"2"},"pid":111,"stableId":"0x2"}]"#,
+        );
+        assert_eq!(app_window_workspace_is_special(app_first, 4242), Some(true));
+        let app_last = concat!(
+            r#"[{"workspace":{"id":2,"name":"2"},"pid":111,"stableId":"0x1"},{"#,
+            r#""workspace":{"id":-96,"name":"special:rappel"},"pid":4242,"stableId":"0x2"}]"#,
+        );
+        assert_eq!(app_window_workspace_is_special(app_last, 4242), Some(true));
+    }
+
+    #[test]
+    fn a_window_title_carrying_braces_or_escaped_quotes_does_not_break_the_scan() {
+        // The delimiting walk tracks the JSON string state: a title carrying
+        // braces, or quote-like characters escaped by the wire, never ends
+        // the client object, and the embedded key-lookalike text is a string
+        // value, never a key.
+        let reply = concat!(
+            r#"[{"workspace":{"id":-96,"name":"special:rappel"},"title":"a { \"pid\": 1 } \"workspace\" b","#,
+            r#""pid":4242,"stableId":"0x1"}]"#,
+        );
+        assert_eq!(app_window_workspace_is_special(reply, 4242), Some(true));
+    }
+
+    #[test]
+    fn a_name_key_outside_the_workspace_object_is_not_the_judge() {
+        // The judge is the name inside the client's workspace object: a
+        // workspace carrying no name cannot be judged, and a `"name"` key
+        // elsewhere in the client object — however close it sits to the
+        // workspace — is not the workspace's name.
+        let emitted =
+            r#"[{"workspace":{"id":-96},"name":"special:rappel","pid":4242,"stableId":"0x1"}]"#;
+        assert_eq!(app_window_workspace_is_special(emitted, 4242), None);
+        let pid_first = r#"[{"pid":4242,"workspace":{"id":-96},"name":"special:rappel"}]"#;
+        assert_eq!(app_window_workspace_is_special(pid_first, 4242), None);
     }
 
     #[test]

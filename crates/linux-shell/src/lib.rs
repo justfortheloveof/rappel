@@ -737,6 +737,14 @@ mod shell_contract {
         format!(r#"[{{"id":5,"pid":{pid},"workspace":{workspace}}}]"#)
     }
 
+    /// The companion to [`clients_reply_with`]: the same single-client reply
+    /// in the field order the compositor emits — the workspace object before
+    /// the `pid`, a trailing key after it. The hide verdict cannot depend on
+    /// the field order of the reply.
+    fn clients_reply_with_workspace_before_pid(pid: u32, workspace: &str) -> String {
+        format!(r#"[{{"workspace":{workspace},"pid":{pid},"xwayland":false,"stableId":"0x0"}}]"#)
+    }
+
     #[test]
     fn a_confirmed_focus_loss_raises_the_one_shot_verdict_from_the_command_socket() {
         // The stand-in answers with a pid that is not this process's: the
@@ -953,6 +961,55 @@ mod shell_contract {
                 r#"dispatch hl.dsp.workspace.toggle_special("rappel")"#.to_owned(),
             ],
             "an open special workspace with the window on it must dispatch the toggle, never the move"
+        );
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(stand_in_dir(&path));
+    }
+
+    #[test]
+    fn a_hide_judges_the_clients_reply_in_the_emitted_field_order_exactly_as_in_any_other_order() {
+        // The clients reply carries the field order the compositor emits —
+        // the workspace object before the pid, a trailing key after it — and
+        // the hide verdict cannot depend on it. First hide: the window sits
+        // on the special workspace, so the toggle dispatches. Second: the
+        // window sits elsewhere, so nothing dispatches. Both verdicts come
+        // from the emitted-order shape, end to end through the platform seam.
+        let open_monitors =
+            r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":-96,"name":"special:rappel"}}]"#;
+        let on_special = clients_reply_with_workspace_before_pid(
+            std::process::id(),
+            r#"{"id":-96,"name":"special:rappel"}"#,
+        );
+        let elsewhere =
+            clients_reply_with_workspace_before_pid(std::process::id(), r#"{"id":2,"name":"2"}"#);
+        let (path, server, recorded) = fake_command_socket_recording(
+            "hide-emitted-order",
+            vec![
+                open_monitors.to_owned(),
+                on_special,
+                "ok".to_owned(),
+                open_monitors.to_owned(),
+                elsewhere,
+            ],
+        );
+        let shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: path.clone(),
+        });
+
+        shell.hide();
+        shell.hide();
+
+        let requests = recorded.lock().expect("the recorder lock").clone();
+        assert_eq!(
+            requests,
+            vec![
+                "j/monitors".to_owned(),
+                "j/clients".to_owned(),
+                r#"dispatch hl.dsp.workspace.toggle_special("rappel")"#.to_owned(),
+                "j/monitors".to_owned(),
+                "j/clients".to_owned(),
+            ],
+            "the emitted field order must judge the window's workspace exactly as any other order"
         );
         let _ = server.join();
         let _ = std::fs::remove_dir_all(stand_in_dir(&path));
