@@ -26,11 +26,17 @@ const BUTTON_PADDING: f32 = 20.0;
 const BUTTON_OUTLINE_WIDTH: f32 = 1.0;
 const BUTTON_FOCUS_MARGIN: f32 = 2.0;
 const BUTTON_FOCUS_WIDTH: f32 = 2.0;
+// The height of a pill row. A header title that shares its row with pills
+// takes the same height, so the two keep one centre line.
+const PILL_HEIGHT: f32 = 20.0;
 // Must stay the Filter row's height: both screens share one panel margin and
 // draw their top band first, so the Done button centers on the gear only while
 // the two bands are equal tall.
 const HEADER_HEIGHT: f32 = FILTER_ROW_HEIGHT;
 const HEADER_FONT_SIZE: f32 = 20.0;
+// The air above a section header. It lives inside the header row because a
+// spacer row cannot be shorter than the grid's 20 px minimum row height.
+const SECTION_HEADER_PAD: f32 = 10.0;
 
 /// An intent reported by a settings widget; never a state change itself.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -87,8 +93,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     );
                     ui.end_row();
 
-                    spaced_section_title(ui, "Display");
-                    ui.end_row();
+                    section_header(ui, "Display", |_| {});
 
                     ui.label("Left-Pane Metadata");
                     if let Some(metadata) = left_pane_metadata_selector(
@@ -150,19 +155,19 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     number(ui, view.form, NumberField::WindowHeight, "px", &mut events);
                     ui.end_row();
 
-                    spaced_section_title(ui, "Filtering");
-                    if let Some(mode) = pill_selector(
-                        ui,
-                        Id::unique("rappel_settings_filter_mode"),
-                        &[
-                            (FilterMode::Fuzzy, "Fuzzy"),
-                            (FilterMode::Substring, "Substring"),
-                        ],
-                        view.settings.filter_mode,
-                    ) {
-                        events.push(SettingsEvent::FilterMode(mode));
-                    }
-                    ui.end_row();
+                    section_header(ui, "Filtering", |ui| {
+                        if let Some(mode) = pill_selector(
+                            ui,
+                            Id::unique("rappel_settings_filter_mode"),
+                            &[
+                                (FilterMode::Fuzzy, "Fuzzy"),
+                                (FilterMode::Substring, "Substring"),
+                            ],
+                            view.settings.filter_mode,
+                        ) {
+                            events.push(SettingsEvent::FilterMode(mode));
+                        }
+                    });
 
                     ui.label("Clear Filter Field");
                     if let Some(choice) = pill_selector(
@@ -178,8 +183,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     }
                     ui.end_row();
 
-                    spaced_section_title(ui, "History Limits");
-                    ui.end_row();
+                    section_header(ui, "History Limits", |_| {});
 
                     number(ui, view.form, NumberField::MaxEntries, "", &mut events);
                     ui.end_row();
@@ -249,9 +253,27 @@ fn spacer_row(ui: &mut egui::Ui, height: f32) {
     ui.end_row();
 }
 
-fn spaced_section_title(ui: &mut egui::Ui, title: &str) {
-    spacer_row(ui, 10.0);
-    ui.label(RichText::new(title).strong());
+/// Pads one header cell from above; the nested UI is what makes `add_space`
+/// legal inside the grid.
+fn header_cell(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.vertical(|ui| {
+        ui.add_space(SECTION_HEADER_PAD);
+        add(ui);
+    });
+}
+
+/// A section header row: the title on the left and an optional control on the
+/// right, both carrying the same top gap so they share one centre line.
+fn section_header(ui: &mut egui::Ui, title: &str, control: impl FnOnce(&mut egui::Ui)) {
+    header_cell(ui, |ui| {
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), PILL_HEIGHT),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| ui.label(RichText::new(title).strong()),
+        );
+    });
+    header_cell(ui, control);
+    ui.end_row();
 }
 
 fn keybind_field(
@@ -477,7 +499,7 @@ fn pick_left_pane_metadata(
 }
 
 fn choice_pill(ui: &mut egui::Ui, id: Id, label: &str, selected: bool) -> egui::Response {
-    pill_widget(ui, id, label, 20.0, selected)
+    pill_widget(ui, id, label, PILL_HEIGHT, selected)
 }
 
 fn button_width(label: &str) -> f32 {
