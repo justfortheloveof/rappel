@@ -22,10 +22,14 @@ use crate::{
 const EMPTY_LEFT: &str = "No matches";
 /// Shared fixed band between a pane's content and the window/divider edges.
 pub(crate) const PANE_INSET: f32 = 8.0;
-/// The vertical gap between adjacent Entries in the history list.
-const ROW_GAP: f32 = 8.0;
+/// The vertical gap between adjacent Entries in the history list. Zero: rows
+/// tile edge-to-edge, so the band painted over one Entry reaches the rows
+/// above and below with no unpainted strip between them.
+const ROW_GAP: f32 = 0.0;
 /// The vertical padding each Entry keeps between its content and its row edge.
-const ROW_PADDING: f32 = 4.0;
+/// With no gap between rows, this padding is the band's whole reach past the
+/// content: a row's band is its full slot in the list.
+const ROW_PADDING: f32 = 8.0;
 /// The metadata line's face, quieter than the 13 px content it accompanies.
 const METADATA_FONT_SIZE: f32 = 11.0;
 /// The gap between the Details pane's Line-number gutter and its text.
@@ -304,9 +308,9 @@ pub(crate) fn left_pane(
             viewport: scroll.inner_rect.height(),
             row_height: drawn_row_height,
             // The constant, not a spacing read: this scope still carries the
-            // inherited 3 px default, the 8 px set in the scroll closure does
+            // inherited 3 px default, the zero set in the scroll closure does
             // not propagate up.
-            spacing: ROW_GAP,
+            gap: ROW_GAP,
         })
     });
     if pressed_inside(ui.ctx(), drawn.response.rect) {

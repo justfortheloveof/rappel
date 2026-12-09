@@ -212,15 +212,15 @@ pub(crate) struct RowMeasure {
     /// The height one row takes in that scroll area.
     pub row_height: f32,
     /// The gap between two rows.
-    pub spacing: f32,
+    pub gap: f32,
 }
 
 /// How many rows are fully visible at once: one page of paging.
 ///
 /// `n` rows and the `n - 1` gaps between them fit when
-/// `n * row_height + (n - 1) * spacing <= viewport`.
+/// `n * row_height + (n - 1) * gap <= viewport`.
 pub(crate) fn rows_per_page(rows: RowMeasure) -> usize {
-    let fitting = (rows.viewport + rows.spacing) / (rows.row_height + rows.spacing);
+    let fitting = (rows.viewport + rows.gap) / (rows.row_height + rows.gap);
     (fitting.floor() as usize).max(1)
 }
 
@@ -232,11 +232,11 @@ mod tests {
         visibility_percent, width_from_percent,
     };
 
-    fn rows(viewport: f32, row_height: f32, spacing: f32) -> RowMeasure {
+    fn rows(viewport: f32, row_height: f32, gap: f32) -> RowMeasure {
         RowMeasure {
             viewport,
             row_height,
-            spacing,
+            gap,
         }
     }
 
@@ -255,9 +255,11 @@ mod tests {
     }
 
     #[test]
-    fn rows_per_page_steps_16_rows_without_metadata_or_11_with_it() {
-        assert_eq!(rows_per_page(rows(529.0, 25.2, 8.0)), 16);
-        assert_eq!(rows_per_page(rows(529.0, 39.7, 8.0)), 11);
+    fn rows_per_page_steps_15_rows_without_metadata_or_11_with_it() {
+        // Rows of 17.2 px and 31.7 px plus 16 px of padding band at 33.2 px
+        // and 47.7 px: a 529 px viewport fits 15 and 11 of them.
+        assert_eq!(rows_per_page(rows(529.0, 33.2, 0.0)), 15);
+        assert_eq!(rows_per_page(rows(529.0, 47.7, 0.0)), 11);
     }
 
     #[test]

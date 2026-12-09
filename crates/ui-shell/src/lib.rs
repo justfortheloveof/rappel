@@ -2108,7 +2108,7 @@ mod tests {
         shell.row_measure = Some(RowMeasure {
             viewport: 529.0,
             row_height: 35.0,
-            spacing: 3.0,
+            gap: 3.0,
         });
         assert_eq!(shell.page_size(), 14);
     }
