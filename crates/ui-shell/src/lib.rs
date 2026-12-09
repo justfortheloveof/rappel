@@ -2856,6 +2856,51 @@ mod tests {
         );
     }
 
+    /// The form reads top to bottom in one fixed order, and White-space hints
+    /// sits in Display where it falls alphabetically. Every label in `order`
+    /// is painted exactly once on the settings screen.
+    #[test]
+    fn the_settings_rows_run_in_the_display_filtering_history_order() {
+        let mut shell = settled_shell();
+        shell.open_settings();
+        let ctx = frame_context();
+        // The grid's first frame is a sizing pass; the second is the settled
+        // one whose geometry the order is read from.
+        render_frame(&mut shell, &ctx, Vec::new());
+        let texts = render_frame(&mut shell, &ctx, Vec::new());
+
+        let order = [
+            "Global Keybind",
+            "Display",
+            "Left-Pane Metadata",
+            "Left-Pane Width",
+            "Right-Pane Visibility",
+            "Right-Pane Line Numbers",
+            "White-space hints",
+            "Window Width",
+            "Window Height",
+            "Filtering",
+            "Clear Filter Field",
+            "History Limits",
+            "Maximum Entry Count",
+            "Total History Size Budget",
+            "Age Window",
+            "Restore defaults",
+        ];
+        for pair in order.windows(2) {
+            let above = find_text(&texts, pair[0]);
+            let below = find_text(&texts, pair[1]);
+            assert!(
+                above.centre.y < below.centre.y,
+                "{:?} at {} is not above {:?} at {}",
+                pair[0],
+                above.centre.y,
+                pair[1],
+                below.centre.y,
+            );
+        }
+    }
+
     /// A drag over the settings screen's static text selects nothing, so the
     /// copy key copies nothing. The History and Details panes keep their own
     /// selection, which their drag-and-copy tests pin.

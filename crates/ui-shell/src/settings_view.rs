@@ -87,7 +87,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     );
                     ui.end_row();
 
-                    spaced_section_title(ui, "Layout & Window");
+                    spaced_section_title(ui, "Display");
                     ui.end_row();
 
                     ui.label("Left-Pane Metadata");
@@ -131,31 +131,23 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     }
                     ui.end_row();
 
+                    ui.label("White-space hints");
+                    if let Some(hints) = pill_selector(
+                        ui,
+                        Id::unique("rappel_settings_white_space_hints"),
+                        &[
+                            (WhiteSpaceHints::Visible, "Visible"),
+                            (WhiteSpaceHints::Hidden, "Hidden"),
+                        ],
+                        view.settings.white_space_hints,
+                    ) {
+                        events.push(SettingsEvent::WhiteSpaceHints(hints));
+                    }
+                    ui.end_row();
+
                     number(ui, view.form, NumberField::WindowWidth, "px", &mut events);
                     ui.end_row();
                     number(ui, view.form, NumberField::WindowHeight, "px", &mut events);
-                    ui.end_row();
-
-                    spaced_section_title(ui, "History Limits");
-                    ui.end_row();
-
-                    number(ui, view.form, NumberField::MaxEntries, "", &mut events);
-                    ui.end_row();
-                    number(
-                        ui,
-                        view.form,
-                        NumberField::SizeBudgetMib,
-                        "MiB",
-                        &mut events,
-                    );
-                    ui.end_row();
-                    number(
-                        ui,
-                        view.form,
-                        NumberField::AgeWindowDays,
-                        "days",
-                        &mut events,
-                    );
                     ui.end_row();
 
                     spaced_section_title(ui, "Filtering");
@@ -186,18 +178,26 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     }
                     ui.end_row();
 
-                    ui.label("White-space hints");
-                    if let Some(hints) = pill_selector(
+                    spaced_section_title(ui, "History Limits");
+                    ui.end_row();
+
+                    number(ui, view.form, NumberField::MaxEntries, "", &mut events);
+                    ui.end_row();
+                    number(
                         ui,
-                        Id::unique("rappel_settings_white_space_hints"),
-                        &[
-                            (WhiteSpaceHints::Visible, "Visible"),
-                            (WhiteSpaceHints::Hidden, "Hidden"),
-                        ],
-                        view.settings.white_space_hints,
-                    ) {
-                        events.push(SettingsEvent::WhiteSpaceHints(hints));
-                    }
+                        view.form,
+                        NumberField::SizeBudgetMib,
+                        "MiB",
+                        &mut events,
+                    );
+                    ui.end_row();
+                    number(
+                        ui,
+                        view.form,
+                        NumberField::AgeWindowDays,
+                        "days",
+                        &mut events,
+                    );
                     ui.end_row();
 
                     spacer_row(ui, 10.0);
