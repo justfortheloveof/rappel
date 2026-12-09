@@ -229,6 +229,29 @@ impl LinuxShell {
             .is_some_and(workspace_watch::WorkspaceWatcher::try_take_change)
     }
 
+    /// Takes one window-exposure edge raised by the workspace watcher, if
+    /// any: the dedicated special workspace became active, so the hidden
+    /// window was exposed. The watcher raises it on the Hyprland
+    /// `activespecial` events; without a watcher — outside Hyprland, or a
+    /// failed spawn — the edge is never raised. An event of the other kind
+    /// stays stored for the concealment take, so the two edges drain one
+    /// event exactly once.
+    pub fn try_take_window_exposed(&self) -> bool {
+        self.workspace_watch
+            .as_ref()
+            .is_some_and(workspace_watch::WorkspaceWatcher::try_take_exposed)
+    }
+
+    /// Takes one window-concealment edge raised by the workspace watcher, if
+    /// any: the dedicated special workspace ceased to be active, so the
+    /// window was concealed. Raised exactly like the exposure edge; an event
+    /// of the other kind stays stored for the exposure take.
+    pub fn try_take_window_concealed(&self) -> bool {
+        self.workspace_watch
+            .as_ref()
+            .is_some_and(workspace_watch::WorkspaceWatcher::try_take_concealed)
+    }
+
     /// Takes one registration result that landed without a UI call waiting
     /// for it: the denial of the one-shot re-request after a runtime
     /// revocation. The frame loop feeds these into the shared registration
@@ -270,10 +293,12 @@ impl LinuxShell {
         self.with_hyprland_ipc(platform::hyprland_summon, "summon");
     }
 
-    /// Moves the window silently into the dedicated `special:rappel` special
-    /// workspace. Outside Hyprland — and on any IPC failure — this is a
-    /// no-op: the window stays visible and the failure is logged where it
-    /// happens.
+    /// Hides the window into the dedicated `special:rappel` special workspace:
+    /// a silent move, or — while the user stands on the special workspace,
+    /// where the move is a compositor no-op — the toggle dispatch that hides
+    /// the window and returns focus to the previous workspace. Outside
+    /// Hyprland — and on any IPC failure — this is a no-op: the window stays
+    /// visible and the failure is logged where it happens.
     pub fn hide(&self) {
         self.with_hyprland_ipc(platform::hyprland_hide, "hide");
     }
@@ -361,13 +386,13 @@ impl LinuxShell {
 mod shell_contract {
     use std::io::Write;
     use std::os::unix::net::UnixListener;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use rappel_core::{Keybind, KeybindChange, KeybindRegistration};
 
-    use super::{LinuxShell, ShellError, WakeSignal, ipc::IpcAvailability};
+    use super::{LinuxShell, ShellError, WakeSignal, ipc::IpcAvailability, platform};
 
     fn noop_wake() -> WakeSignal {
         Arc::new(|| {})
@@ -541,6 +566,17 @@ mod shell_contract {
     }
 
     #[test]
+    fn the_window_edges_are_never_reported_when_hyprland_is_absent() {
+        // Without a watcher — the absent gate spawns none — the exposure and
+        // concealment edges are never raised, and the takes stay false.
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Absent);
+        let _ = shell.start(noop_wake());
+        assert!(!shell.try_take_window_exposed());
+        assert!(!shell.try_take_window_concealed());
+        shell.shutdown();
+    }
+
+    #[test]
     fn an_unreachable_event_socket_degrades_to_a_quiet_stop() {
         // The gate says Available but the socket can never exist: the watcher
         // must log its one failure, exit, and never spin or panic; the
@@ -639,25 +675,51 @@ mod shell_contract {
         test: &str,
         replies: Vec<String>,
     ) -> (std::path::PathBuf, std::thread::JoinHandle<()>) {
+        let (path, server, _recorded) = fake_command_socket_recording(test, replies);
+        (path, server)
+    }
+
+    /// The same stand-in, plus the recorder: every request wire string the
+    /// stand-in reads is pushed to the shared vector before its reply goes
+    /// out, so a test can pin the exact command sequence the shell
+    /// dispatched. The push precedes the reply and the shell's IPC is
+    /// synchronous, so once the call under test returns, every request it
+    /// made is already recorded — the assertion runs before the join, so a
+    /// failing behaviour reports instead of waiting on a server that never
+    /// receives another connection.
+    fn fake_command_socket_recording(
+        test: &str,
+        replies: Vec<String>,
+    ) -> (
+        std::path::PathBuf,
+        std::thread::JoinHandle<()>,
+        Arc<Mutex<Vec<String>>>,
+    ) {
         let dir =
             std::env::temp_dir().join(format!("rappel-confirm-{test}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join(".socket.sock");
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).expect("bind the stand-in command socket");
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let thread_recorded = Arc::clone(&recorded);
         let server = std::thread::spawn(move || {
             for reply in replies {
                 let Ok((mut stream, _)) = listener.accept() else {
                     break;
                 };
-                let mut request = [0u8; 128];
-                let _ = std::io::Read::read(&mut stream, &mut request);
+                let mut request = [0u8; 256];
+                let read = std::io::Read::read(&mut stream, &mut request).unwrap_or(0);
+                thread_recorded
+                    .lock()
+                    .expect("the recorder lock")
+                    .push(String::from_utf8_lossy(&request[..read]).into_owned());
                 let _ = stream.write_all(reply.as_bytes());
                 // Dropping the stream closes the connection: the client's
                 // read-to-end finishes.
             }
         });
-        (path, server)
+        (path, server, recorded)
     }
 
     /// The socket path under the stand-in's temp dir, for cleanup.
@@ -846,5 +908,142 @@ mod shell_contract {
         shell.shutdown();
         let _ = server.join();
         let _ = std::fs::remove_dir_all(stand_in_dir(&path));
+    }
+
+    #[test]
+    fn a_hide_while_the_special_workspace_is_open_dispatches_the_toggle_and_not_the_move() {
+        // The live probe recorded that a move while standing on the special
+        // workspace is a compositor no-op, and that the toggle dispatch is the
+        // one that hides there and returns focus to the previous workspace.
+        // The stand-in answers the monitors query with the open shape and the
+        // dispatch with `ok`: the recorded sequence must be the query, then
+        // the toggle — never the move.
+        let open_monitors =
+            r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":-96,"name":"special:rappel"}}]"#;
+        let (path, server, recorded) = fake_command_socket_recording(
+            "hide-open",
+            vec![open_monitors.to_owned(), "ok".to_owned()],
+        );
+        let shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: path.clone(),
+        });
+
+        shell.hide();
+
+        let requests = recorded.lock().expect("the recorder lock").clone();
+        assert_eq!(
+            requests,
+            vec![
+                "j/monitors".to_owned(),
+                r#"dispatch hl.dsp.workspace.toggle_special("rappel")"#.to_owned(),
+            ],
+            "the open special workspace must dispatch the toggle, never the move"
+        );
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(stand_in_dir(&path));
+    }
+
+    #[test]
+    fn a_hide_while_the_special_workspace_is_closed_dispatches_the_move_exactly_as_before() {
+        // The closed shape falls through to the plain move — the wire string
+        // byte-identical to the pinned hide command — after the monitors
+        // query, exactly as the hide behaved before the query existed.
+        let closed_monitors = r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":0,"name":""}}]"#;
+        let (path, server, recorded) = fake_command_socket_recording(
+            "hide-closed",
+            vec![closed_monitors.to_owned(), "ok".to_owned()],
+        );
+        let shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: path.clone(),
+        });
+
+        shell.hide();
+
+        let requests = recorded.lock().expect("the recorder lock").clone();
+        let move_command = format!(
+            r#"dispatch hl.dsp.window.move({{ workspace = "special:rappel", follow = false, window = "pid:{}" }})"#,
+            std::process::id()
+        );
+        assert_eq!(requests, vec!["j/monitors".to_owned(), move_command]);
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(stand_in_dir(&path));
+    }
+
+    #[test]
+    fn a_malformed_or_missing_monitors_reply_fails_safe_to_the_move() {
+        // The monitors query answers neither a usable reply — an empty,
+        // missing reply and a garbage reply — and the hide must fail safe to
+        // the plain move, exactly as before: the query is the one new leg,
+        // and it must never become a new failure mode.
+        let (path, server, recorded) = fake_command_socket_recording(
+            "hide-failsafe",
+            vec![
+                String::new(),
+                "ok".to_owned(),
+                "not json".to_owned(),
+                "ok".to_owned(),
+            ],
+        );
+        let shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: path.clone(),
+        });
+
+        shell.hide();
+        shell.hide();
+
+        let requests = recorded.lock().expect("the recorder lock").clone();
+        let move_command = format!(
+            r#"dispatch hl.dsp.window.move({{ workspace = "special:rappel", follow = false, window = "pid:{}" }})"#,
+            std::process::id()
+        );
+        assert_eq!(
+            requests,
+            vec![
+                "j/monitors".to_owned(),
+                move_command.clone(),
+                "j/monitors".to_owned(),
+                move_command,
+            ],
+            "an unjudgable monitors reply must fail safe to the plain move"
+        );
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(stand_in_dir(&path));
+    }
+
+    #[test]
+    fn a_rejected_toggle_dispatch_is_reported_like_a_rejected_move() {
+        // The public hide logs the failure; the error pattern itself is
+        // pinned here at the platform seam: a rejection of the toggle
+        // dispatch — and, mirrored, of the plain move — is the same
+        // `ShellError::Ipc` carrying the raw reply, judged exactly as a
+        // failed move was judged before.
+        let open_monitors =
+            r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":-96,"name":"special:rappel"}}]"#;
+        let closed_monitors = r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":0,"name":""}}]"#;
+
+        let (toggle_path, toggle_server) = fake_command_socket(
+            "hide-toggle-rejected",
+            vec![open_monitors.to_owned(), "unknown request".to_owned()],
+        );
+        let toggle_error = platform::hyprland_hide(&toggle_path, std::process::id())
+            .expect_err("the rejected toggle dispatch must be an error");
+
+        let (move_path, move_server) = fake_command_socket(
+            "hide-move-rejected",
+            vec![closed_monitors.to_owned(), "unknown request".to_owned()],
+        );
+        let move_error = platform::hyprland_hide(&move_path, std::process::id())
+            .expect_err("the rejected move must be an error");
+
+        for error in [toggle_error, move_error] {
+            assert!(
+                matches!(error, ShellError::Ipc(ref message) if message.contains("unknown request")),
+                "the rejection must be an Ipc error carrying the raw reply: {error:?}"
+            );
+        }
+        let _ = toggle_server.join();
+        let _ = move_server.join();
+        let _ = std::fs::remove_dir_all(stand_in_dir(&toggle_path));
+        let _ = std::fs::remove_dir_all(stand_in_dir(&move_path));
     }
 }

@@ -246,6 +246,14 @@ impl eframe::App for App {
                 // false default.
                 #[cfg(target_os = "linux")]
                 workspace_changed: self.native.try_take_workspace_change(),
+                // The same watcher raises the exposure and concealment edges
+                // when the hidden window is shown on or taken off the
+                // compositor. Other platforms leave both at their false
+                // default.
+                #[cfg(target_os = "linux")]
+                window_exposed: self.native.try_take_window_exposed(),
+                #[cfg(target_os = "linux")]
+                window_concealed: self.native.try_take_window_concealed(),
                 // The tray edges stay Windows-only.
                 #[cfg(target_os = "windows")]
                 tray_clicked: self

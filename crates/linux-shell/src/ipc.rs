@@ -11,6 +11,11 @@ use std::path::PathBuf;
 
 use crate::ShellError;
 
+/// The dedicated special workspace this app owns: hide moves the window into
+/// it, the monitors reply reports its state through this exact name, and the
+/// event-socket lines announce it under this exact name.
+const SPECIAL_WORKSPACE_NAME: &str = "special:rappel";
+
 /// Hyprland IPC availability, judged from the environment: the instance
 /// signature and the runtime dir together yield the socket path. Absent means
 /// hide and summon degrade to no-ops and the window stays visible.
@@ -50,8 +55,58 @@ impl IpcAvailability {
 /// form.
 pub(crate) fn hide_command(pid: u32) -> String {
     format!(
-        r#"dispatch hl.dsp.window.move({{ workspace = "special:rappel", follow = false, window = "pid:{pid}" }})"#
+        r#"dispatch hl.dsp.window.move({{ workspace = "{SPECIAL_WORKSPACE_NAME}", follow = false, window = "pid:{pid}" }})"#
     )
+}
+
+/// The toggle-special dispatch: the one command that hides the window while
+/// the user stands on the special workspace and returns focus to the previous
+/// workspace, as verified on a live compositor. The argument is the bare
+/// workspace name; the `special:` prefix is implied by the toggle.
+pub(crate) fn toggle_special_command() -> String {
+    r#"dispatch hl.dsp.workspace.toggle_special("rappel")"#.to_owned()
+}
+
+/// The query that reads every monitor as JSON; the `j/` prefix asks for the
+/// JSON output form. The reply is a JSON array of monitor objects, each
+/// carrying a `specialWorkspace` object that answers whether the dedicated
+/// special workspace is open.
+pub(crate) fn monitors_query() -> String {
+    "j/monitors".to_owned()
+}
+
+/// Judges a `j/monitors` reply: whether the dedicated special workspace is
+/// open, i.e. any monitor object carries a `specialWorkspace` whose `name` is
+/// [`SPECIAL_WORKSPACE_NAME`]. The same key rules as [`find_value_after_key`]
+/// guard every match: a quoted key must be followed by a colon, so a string
+/// value never passes for a key. A reply that cannot be judged — malformed,
+/// empty, missing the field — reports closed: the fail-safe that leaves the
+/// caller to fall back to the plain move.
+pub(crate) fn is_special_workspace_open(reply: &str) -> bool {
+    const SPECIAL_WORKSPACE_KEY: &str = "\"specialWorkspace\"";
+    const NAME_KEY: &str = "\"name\"";
+    let quoted_name = format!("\"{SPECIAL_WORKSPACE_NAME}\"");
+    let mut rest = reply;
+    while let Some(offset) = rest.find(SPECIAL_WORKSPACE_KEY) {
+        let after_key = &rest[offset + SPECIAL_WORKSPACE_KEY.len()..];
+        rest = after_key;
+        // The key must be followed by a colon; a `"specialWorkspace"` string
+        // value is skipped, and the scan continues past it.
+        let Some(after_colon) = after_key.trim_start().strip_prefix(':') else {
+            continue;
+        };
+        // The name belongs to this monitor's object: the slice ends at the
+        // next `specialWorkspace` key, or at the end of the reply.
+        let object = match after_colon.find(SPECIAL_WORKSPACE_KEY) {
+            Some(next) => &after_colon[..next],
+            None => after_colon,
+        };
+        if find_value_after_key(object, NAME_KEY).is_some_and(|name| name.starts_with(&quoted_name))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// The query that reads the currently active workspace as JSON; the `j/`
@@ -77,6 +132,48 @@ pub(crate) fn summon_move_command(workspace_id: u32, pid: u32) -> String {
     format!(
         r#"dispatch hl.dsp.window.move({{ workspace = {workspace_id}, window = "pid:{pid}" }})"#
     )
+}
+
+/// The special-workspace events worth classifying: the dedicated special
+/// workspace becoming the active workspace (open), or ceasing to be (close).
+/// The open form carries the workspace name; the close form carries empty id
+/// and name fields.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SpecialEvent {
+    /// The special workspace became active.
+    Opened,
+    /// The special workspace ceased to be active.
+    Closed,
+}
+
+/// Classifies an event-socket line about the dedicated special workspace.
+///
+/// Only the four live-probe shapes qualify — the `activespecial` and its
+/// `activespecialv2` twin, each in the open and the close form — and only
+/// when the workspace named is [`SPECIAL_WORKSPACE_NAME`]; a special
+/// workspace of another name is not this app's business. Everything else —
+/// the `workspace`/`workspacev2` change events classified elsewhere, other
+/// event prefixes, malformed lines — classifies as `None`. The open form is
+/// recognized by the workspace name field; the close form by its empty id
+/// field.
+pub(crate) fn classify_special_event(line: &str) -> Option<SpecialEvent> {
+    let (event, payload) = line.trim_end().split_once(">>")?;
+    match event {
+        // v1 open: `<name>,<monitor>`; v1 close: `,<monitor>`.
+        "activespecial" => match payload.split(',').next() {
+            Some(SPECIAL_WORKSPACE_NAME) => Some(SpecialEvent::Opened),
+            Some("") => Some(SpecialEvent::Closed),
+            _ => None,
+        },
+        // v2 open: `<id>,<name>,<monitor>` with any negative id; v2 close:
+        // empty id field.
+        "activespecialv2" => match (payload.split(',').next(), payload.split(',').nth(1)) {
+            (Some(""), _) => Some(SpecialEvent::Closed),
+            (Some(_), Some(SPECIAL_WORKSPACE_NAME)) => Some(SpecialEvent::Opened),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Judges a move dispatch reply: the Hyprland server answers an accepted
@@ -157,8 +254,10 @@ mod tests {
     use crate::ShellError;
 
     use super::{
-        IpcAvailability, active_window_query, active_workspace_query, hide_command,
-        judge_move_reply, parse_active_window_pid, parse_active_workspace_id, summon_move_command,
+        IpcAvailability, SpecialEvent, active_window_query, active_workspace_query,
+        classify_special_event, hide_command, is_special_workspace_open, judge_move_reply,
+        monitors_query, parse_active_window_pid, parse_active_workspace_id, summon_move_command,
+        toggle_special_command,
     };
 
     #[test]
@@ -170,6 +269,17 @@ mod tests {
     }
 
     #[test]
+    fn the_toggle_special_command_toggles_the_dedicated_workspace_in_one_dispatch() {
+        // The live probe recorded exactly this dispatch: toggling the special
+        // workspace hides the window while the user stands on the special
+        // workspace and returns focus to the previous workspace.
+        assert_eq!(
+            toggle_special_command(),
+            r#"dispatch hl.dsp.workspace.toggle_special("rappel")"#
+        );
+    }
+
+    #[test]
     fn the_active_workspace_query_asks_for_json_output() {
         assert_eq!(active_workspace_query(), "j/activeworkspace");
     }
@@ -177,6 +287,135 @@ mod tests {
     #[test]
     fn the_active_window_query_asks_for_json_output() {
         assert_eq!(active_window_query(), "j/activewindow");
+    }
+
+    #[test]
+    fn a_monitor_with_the_special_workspace_name_reports_it_open() {
+        // The live probe shape while special:rappel is open and active.
+        let reply =
+            r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":-96,"name":"special:rappel"}}]"#;
+        assert!(is_special_workspace_open(reply));
+    }
+
+    #[test]
+    fn a_monitor_with_an_empty_special_workspace_reports_it_closed() {
+        // The live probe shape while the special workspace is closed.
+        let reply = r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":0,"name":""}}]"#;
+        assert!(!is_special_workspace_open(reply));
+    }
+
+    #[test]
+    fn a_monitor_without_a_special_workspace_field_reports_it_closed() {
+        let reply = r#"[{"id":1,"name":"eDP-1","windows":3}]"#;
+        assert!(!is_special_workspace_open(reply));
+    }
+
+    #[test]
+    fn one_open_special_workspace_among_many_monitors_reports_it_open() {
+        let reply = concat!(
+            r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":0,"name":""}},"#,
+            r#"{"id":2,"name":"HDMI-A-1","specialWorkspace":{"id":-96,"name":"special:rappel"}}]"#,
+        );
+        assert!(is_special_workspace_open(reply));
+    }
+
+    #[test]
+    fn a_malformed_monitors_reply_reports_the_special_workspace_closed() {
+        // Fail-safe: the caller falls back to the plain move, so a reply this
+        // module cannot judge must never claim the special workspace is open.
+        for reply in [
+            "",
+            "not json",
+            "[]",
+            r#"[{"id":1"#,
+            r#"{"name":"special:rappel"}"#,
+            r#"[{"specialWorkspace":"special:rappel"}]"#,
+        ] {
+            assert!(!is_special_workspace_open(reply), "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn a_special_workspace_of_another_name_reports_it_closed() {
+        let reply =
+            r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":-96,"name":"special:other"}}]"#;
+        assert!(!is_special_workspace_open(reply));
+    }
+
+    #[test]
+    fn the_open_special_workspace_event_is_recognized_in_both_forms() {
+        // The live probe recorded both forms together when the special
+        // workspace became active; either one alone announces the opening.
+        assert_eq!(
+            classify_special_event("activespecial>>special:rappel,eDP-1"),
+            Some(SpecialEvent::Opened)
+        );
+        assert_eq!(
+            classify_special_event("activespecialv2>>-96,special:rappel,eDP-1"),
+            Some(SpecialEvent::Opened)
+        );
+        // Event-socket lines arrive newline-terminated; the classification
+        // must not depend on the terminator.
+        assert_eq!(
+            classify_special_event("activespecial>>special:rappel,eDP-1\n"),
+            Some(SpecialEvent::Opened)
+        );
+    }
+
+    #[test]
+    fn the_closed_special_workspace_event_is_recognized_in_both_forms() {
+        // The live probe recorded the close lines with empty id and name
+        // fields; pin the verbatim shapes.
+        assert_eq!(
+            classify_special_event("activespecial>>,eDP-1"),
+            Some(SpecialEvent::Closed)
+        );
+        assert_eq!(
+            classify_special_event("activespecialv2>>,eDP-1"),
+            Some(SpecialEvent::Closed)
+        );
+    }
+
+    #[test]
+    fn a_special_workspace_of_another_name_is_not_recognized() {
+        for line in [
+            "activespecial>>special:other,eDP-1",
+            "activespecialv2>>-96,special:other,eDP-1",
+        ] {
+            assert_eq!(classify_special_event(line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn any_other_event_prefix_is_not_recognized() {
+        // The `workspace`/`workspacev2` lines belong to the workspace-change
+        // classification; no other event announces the special workspace.
+        for line in [
+            "workspace>>3",
+            "workspacev2>>3,0",
+            "openwindow>>7f0000,com.example.App,window title",
+            "activewindow>>com.example.App,window title",
+        ] {
+            assert_eq!(classify_special_event(line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn an_empty_or_garbage_event_line_is_not_recognized() {
+        for line in [
+            "",
+            "\n",
+            "activespecial",
+            "garbage",
+            ">>special:rappel,eDP-1",
+        ] {
+            assert_eq!(classify_special_event(line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn the_monitors_query_asks_for_json_output() {
+        assert_eq!(monitors_query(), "j/monitors");
     }
 
     #[test]

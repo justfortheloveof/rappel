@@ -334,11 +334,25 @@ fn hyprland_request(socket_path: &Path, command: &str) -> Result<String, ShellEr
     Ok(reply)
 }
 
-/// Moves this process's window silently into the dedicated special
-/// workspace: the move dispatch is sent and its reply judged — anything
-/// but `ok` is an error the caller logs.
+/// Hides this process's window into the dedicated special workspace: query
+/// the monitors first, then dispatch and judge. Standing on the special
+/// workspace makes the move a compositor no-op, so when the monitors reply
+/// reports it open the toggle dispatch is the one that hides — it also
+/// returns focus to the previous workspace. The monitors query is the one
+/// leg that fails quietly: a connect failure, a malformed reply or a missing
+/// reply is judged closed by [`ipc::is_special_workspace_open`], and the
+/// plain move is the one fallback — never a new failure mode. The dispatch
+/// reply is judged like a summon move: anything but `ok` is an error the
+/// caller logs.
 pub(crate) fn hyprland_hide(socket_path: &Path, pid: u32) -> Result<(), ShellError> {
-    let reply = hyprland_request(socket_path, &ipc::hide_command(pid))?;
+    let monitors = hyprland_request(socket_path, &ipc::monitors_query());
+    let special_open = monitors.is_ok_and(|reply| ipc::is_special_workspace_open(&reply));
+    let command = if special_open {
+        ipc::toggle_special_command()
+    } else {
+        ipc::hide_command(pid)
+    };
+    let reply = hyprland_request(socket_path, &command)?;
     ipc::judge_move_reply(&reply)
 }
 

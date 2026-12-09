@@ -43,6 +43,17 @@ impl Visibility {
     /// the state the steps leave it in, and returns the steps to carry out, in
     /// order.
     pub(crate) fn apply(&mut self, events: FrameEvents) -> [Step; 2] {
+        // Compositor corrections come first, before the judgement: the window
+        // is already wherever the compositor says it is, so a correction
+        // moves the flag without emitting a step — moving it would be wrong.
+        // Exposure is applied first, then concealment, as a safe order if
+        // both ever arrive in one frame.
+        if events.window_exposed {
+            self.shown = true;
+        }
+        if events.window_concealed {
+            self.shown = false;
+        }
         // Judged against the frame-start state: a hide input left over from a
         // summon frame cannot undo the summon, and a keybind pressed in the
         // frame right after a hide summons instead of closing. A click in the
@@ -335,5 +346,120 @@ mod tests {
 
         assert_eq!(steps, [Step::Hide, Step::KeybindAsEscape]);
         assert!(visibility.is_hidden());
+    }
+
+    #[test]
+    fn an_exposure_while_hidden_corrects_shown_without_a_step() {
+        let mut visibility = hidden();
+
+        let steps = visibility.apply(FrameEvents {
+            window_exposed: true,
+            ..Default::default()
+        });
+
+        assert_eq!(steps, [Step::None, Step::None]);
+        assert!(!visibility.is_hidden());
+    }
+
+    #[test]
+    fn a_concealment_while_shown_corrects_hidden_without_a_step() {
+        let mut visibility = Visibility::new();
+
+        let steps = visibility.apply(FrameEvents {
+            window_concealed: true,
+            ..Default::default()
+        });
+
+        assert_eq!(steps, [Step::None, Step::None]);
+        assert!(visibility.is_hidden());
+    }
+
+    #[test]
+    fn an_exposure_and_a_keybind_in_one_frame_hide_rather_than_summon() {
+        // The exposure makes the window shown first, so the press reads as
+        // the escape of a shown window — the step that hides — not as a
+        // summon. As with any keybind while shown, the hide is carried out
+        // by the step, leaving the judgement itself shown.
+        let mut visibility = hidden();
+
+        let steps = visibility.apply(FrameEvents {
+            keybind_pressed: true,
+            window_exposed: true,
+            ..Default::default()
+        });
+
+        assert_eq!(steps, [Step::None, Step::KeybindAsEscape]);
+        assert!(!visibility.is_hidden());
+    }
+
+    #[test]
+    fn a_concealment_and_a_keybind_in_one_frame_summon() {
+        // The concealment makes the window hidden first, so the press is a
+        // summon of a hidden window.
+        let mut visibility = Visibility::new();
+
+        let steps = visibility.apply(FrameEvents {
+            keybind_pressed: true,
+            window_concealed: true,
+            ..Default::default()
+        });
+
+        assert_eq!(steps, [Step::None, Step::Summon]);
+        assert!(!visibility.is_hidden());
+    }
+
+    #[test]
+    fn an_exposure_while_shown_is_a_no_op() {
+        let mut visibility = Visibility::new();
+
+        let steps = visibility.apply(FrameEvents {
+            window_exposed: true,
+            ..Default::default()
+        });
+
+        assert_eq!(steps, [Step::None, Step::None]);
+        assert!(!visibility.is_hidden());
+    }
+
+    #[test]
+    fn a_concealment_while_hidden_is_a_no_op() {
+        let mut visibility = hidden();
+
+        let steps = visibility.apply(FrameEvents {
+            window_concealed: true,
+            ..Default::default()
+        });
+
+        assert_eq!(steps, [Step::None, Step::None]);
+        assert!(visibility.is_hidden());
+    }
+
+    #[test]
+    fn an_exposure_with_a_pending_workspace_change_hides() {
+        // The correction makes the shown window visible, then the pending
+        // workspace change hides it as it hides any shown window.
+        let mut visibility = hidden();
+
+        let steps = visibility.apply(FrameEvents {
+            workspace_changed: true,
+            window_exposed: true,
+            ..Default::default()
+        });
+
+        assert_eq!(steps, [Step::Hide, Step::None]);
+        assert!(visibility.is_hidden());
+    }
+
+    #[test]
+    fn a_hide_request_after_an_exposure_transitions_once() {
+        let mut visibility = hidden();
+        visibility.apply(FrameEvents {
+            window_exposed: true,
+            ..Default::default()
+        });
+
+        assert!(visibility.request_hide());
+        assert!(visibility.is_hidden());
+        assert!(!visibility.request_hide());
     }
 }

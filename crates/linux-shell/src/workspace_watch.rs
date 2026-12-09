@@ -9,6 +9,12 @@
 //! one-shot signal the frame loop takes the same way it takes a keybind
 //! press, so the switch itself runs the logic pass that hides the window.
 //!
+//! The same reader also classifies every line as a special-workspace event —
+//! the dedicated special workspace becoming or ceasing to be active — and
+//! keeps the latest one in a last-wins slot, so a drain yields at most one
+//! exposure or concealment edge for the frame loop, whatever order the twin
+//! broadcast lines arrive in.
+//!
 //! The signal is the fix's actuation; the wakes are a safety net only. An
 //! explicit wake can be swallowed by egui's repaint guard — no public
 //! mechanism resets that guard — so a hide may wait for the next frame the
@@ -32,12 +38,13 @@
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::WakeSignal;
+use crate::ipc::{SpecialEvent, classify_special_event};
 use crate::platform;
 
 /// The read-timeout slice: the blocking read times out regularly so a
@@ -99,6 +106,56 @@ fn raise_pending(changed: &AtomicBool) -> bool {
         .is_ok()
 }
 
+/// Locks the special-event slot, surviving a panic that poisoned it: the
+/// stored event stays readable for the take side, exactly as a failed
+/// watcher degrades to the next frame the window gets.
+fn lock_special(special: &Mutex<Option<SpecialEvent>>) -> MutexGuard<'_, Option<SpecialEvent>> {
+    special
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Stores the latest classified special-workspace event, last-wins: each
+/// line overwrites the stored one, so an opening followed by a closing in the
+/// same drain window ends as closed, and the reverse ends as opened. One slot
+/// carries the ordering — two independent flags would lose it. Reports whether
+/// this store transitioned the slot from absent to present: only a transition
+/// starts a wake schedule, so the twin `activespecialv2` line arriving
+/// milliseconds later coalesces into the schedule the first line already
+/// started, exactly like the workspace-change twin.
+fn record_special_event(special: &Mutex<Option<SpecialEvent>>, event: SpecialEvent) -> bool {
+    let mut slot = lock_special(special);
+    let transitioned = slot.is_none();
+    *slot = Some(event);
+    transitioned
+}
+
+/// Consumes the stored special-workspace event of the wanted kind, if any,
+/// reporting whether the take found one. An event of the other kind stays
+/// stored for its own take: the exposure and concealment takes together drain
+/// one event exactly once, in whatever order they arrive.
+fn take_special_event(special: &Mutex<Option<SpecialEvent>>, wanted: SpecialEvent) -> bool {
+    let mut slot = lock_special(special);
+    if *slot == Some(wanted) {
+        *slot = None;
+        true
+    } else {
+        false
+    }
+}
+
+/// Takes the stored special-workspace event as the window-exposure edge, if
+/// it is an opening; a closing stays stored for the concealment take.
+fn take_exposed(special: &Mutex<Option<SpecialEvent>>) -> bool {
+    take_special_event(special, SpecialEvent::Opened)
+}
+
+/// Takes the stored special-workspace event as the window-concealment edge,
+/// if it is a closing; an opening stays stored for the exposure take.
+fn take_concealed(special: &Mutex<Option<SpecialEvent>>) -> bool {
+    take_special_event(special, SpecialEvent::Closed)
+}
+
 /// Runs the wake schedule off the reader thread: wake now, then at each retry
 /// delay, then exit. The schedule outlives a raise by ~1.5 s; performing it
 /// on the reader would block the socket for that long and delay every event
@@ -123,10 +180,14 @@ fn spawn_wake_schedule(wake: WakeSignal, stopping: Arc<AtomicBool>) {
     }
 }
 
-/// The watcher thread, its pending signal and its stop flag behind
+/// The watcher thread, its pending signals and its stop flag behind
 /// [`crate::LinuxShell`]'s start and shutdown.
 pub(crate) struct WorkspaceWatcher {
     changed: Arc<AtomicBool>,
+    /// The latest special-workspace event, last-wins: every classified
+    /// `activespecial` line overwrites it, and the frame loop drains it
+    /// through the exposure and concealment takes.
+    special: Arc<Mutex<Option<SpecialEvent>>>,
     stopping: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -165,8 +226,10 @@ impl WorkspaceWatcher {
         processed: Option<Arc<AtomicUsize>>,
     ) -> Result<Self, std::io::Error> {
         let changed = Arc::new(AtomicBool::new(false));
+        let special = Arc::new(Mutex::new(None));
         let stopping = Arc::new(AtomicBool::new(false));
         let thread_changed = Arc::clone(&changed);
+        let thread_special = Arc::clone(&special);
         let thread_stopping = Arc::clone(&stopping);
         let thread = thread::Builder::new()
             .name("rappel-workspace-watch".to_owned())
@@ -175,12 +238,14 @@ impl WorkspaceWatcher {
                     event_socket,
                     wake,
                     thread_changed,
+                    thread_special,
                     thread_stopping,
                     processed,
                 )
             })?;
         Ok(Self {
             changed,
+            special,
             stopping,
             thread: Some(thread),
         })
@@ -190,6 +255,20 @@ impl WorkspaceWatcher {
     /// any.
     pub(crate) fn try_take_change(&self) -> bool {
         take_change(&self.changed)
+    }
+
+    /// Takes one window-exposure signal raised by the watcher thread, if any:
+    /// the stored special-workspace event is an opening. A closing event stays
+    /// stored for the concealment take.
+    pub(crate) fn try_take_exposed(&self) -> bool {
+        take_exposed(&self.special)
+    }
+
+    /// Takes one window-concealment signal raised by the watcher thread, if
+    /// any: the stored special-workspace event is a closing. An opening event
+    /// stays stored for the exposure take.
+    pub(crate) fn try_take_concealed(&self) -> bool {
+        take_concealed(&self.special)
     }
 
     /// Stop-then-join; repeated calls do nothing.
@@ -210,6 +289,7 @@ fn run(
     event_socket: PathBuf,
     wake: WakeSignal,
     changed: Arc<AtomicBool>,
+    special: Arc<Mutex<Option<SpecialEvent>>>,
     stopping: Arc<AtomicBool>,
     processed: Option<Arc<AtomicUsize>>,
 ) {
@@ -242,6 +322,17 @@ fn run(
                 if is_workspace_change(&line) && raise_pending(&changed) {
                     spawn_wake_schedule(wake.clone(), Arc::clone(&stopping));
                 }
+                // Every line also runs through the special-workspace
+                // classification: the latest event wins the slot, and only an
+                // absent→present store starts a wake schedule, so the twin
+                // `activespecialv2` line coalesces into the raise the first
+                // line already scheduled — the same rule the change signal
+                // follows.
+                if let Some(event) = classify_special_event(&line)
+                    && record_special_event(&special, event)
+                {
+                    spawn_wake_schedule(wake.clone(), Arc::clone(&stopping));
+                }
             }
             Err(error) if error.kind() == ErrorKind::WouldBlock => {}
             Err(error) => {
@@ -255,16 +346,76 @@ fn run(
 #[cfg(test)]
 mod tests {
     use std::io::Write;
-    use std::os::unix::net::UnixListener;
-    use std::path::Path;
-    use std::sync::Arc;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
+
+    use crate::ipc::SpecialEvent;
 
     use super::{
         WakeSignal, WorkspaceWatcher, event_socket_path, is_workspace_change, raise_pending,
-        take_change,
+        record_special_event, take_change, take_concealed, take_exposed,
     };
+
+    /// A stand-in event socket on a per-test temp path — never the live
+    /// Hyprland socket: a test must never touch the real compositor. The
+    /// listener is nonblocking so the accept loop polls it against a
+    /// deadline.
+    fn stand_in_event_socket(test: &str) -> (PathBuf, UnixListener) {
+        let dir = std::env::temp_dir().join(format!("rappel-watch-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let event_socket = dir.join(".socket2.sock");
+        let _ = std::fs::remove_file(&event_socket);
+        let listener = UnixListener::bind(&event_socket).expect("bind event socket");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        (event_socket, listener)
+    }
+
+    /// Accepts the watcher's connection within a five-second deadline.
+    fn accept_watcher(listener: &UnixListener) -> UnixStream {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => return stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the watcher never connected to the event socket"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("accept failed: {error}"),
+            }
+        }
+    }
+
+    /// A `WakeSignal` that counts the wakes, so a test can observe the wake
+    /// schedule the same way the frame loop experiences it.
+    fn counted_wake() -> (WakeSignal, Arc<AtomicUsize>) {
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&wakes);
+        let wake: WakeSignal = Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        (wake, wakes)
+    }
+
+    /// Waits until the reader has consumed `lines` lines, so the assertions
+    /// that follow judge a fully processed state rather than a race.
+    fn wait_for_lines(processed: &AtomicUsize, lines: usize) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while processed.load(Ordering::SeqCst) < lines {
+            assert!(
+                Instant::now() < deadline,
+                "the reader never consumed {lines} line(s)"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 
     #[test]
     fn a_workspace_change_event_qualifies_for_the_change_signal() {
@@ -336,6 +487,69 @@ mod tests {
         );
         assert!(take_change(&changed));
         assert!(raise_pending(&changed), "a taken signal must raise again");
+    }
+
+    #[test]
+    fn an_opened_special_event_is_taken_as_the_exposure_exactly_once() {
+        let special = Mutex::new(Some(SpecialEvent::Opened));
+        // The concealment take consulted first must leave the opening stored.
+        assert!(!take_concealed(&special));
+        assert!(take_exposed(&special));
+        assert!(!take_exposed(&special));
+    }
+
+    #[test]
+    fn a_closed_special_event_is_taken_as_the_concealment_exactly_once() {
+        let special = Mutex::new(Some(SpecialEvent::Closed));
+        // The exposure take consulted first must leave the closing stored.
+        assert!(!take_exposed(&special));
+        assert!(take_concealed(&special));
+        assert!(!take_concealed(&special));
+    }
+
+    #[test]
+    fn no_stored_special_event_reports_no_exposure_and_no_concealment() {
+        let special = Mutex::new(None);
+        assert!(!take_exposed(&special));
+        assert!(!take_concealed(&special));
+    }
+
+    #[test]
+    fn the_latest_special_event_wins_whatever_the_order() {
+        // One drain window, opening then closing: the window ends concealed —
+        // a single last-wins slot keeps the ordering the two takes act on.
+        let special = Mutex::new(None);
+        assert!(record_special_event(&special, SpecialEvent::Opened));
+        assert!(!record_special_event(&special, SpecialEvent::Closed));
+        assert!(!take_exposed(&special));
+        assert!(take_concealed(&special));
+
+        // The reverse order ends exposed.
+        let special = Mutex::new(None);
+        record_special_event(&special, SpecialEvent::Closed);
+        record_special_event(&special, SpecialEvent::Opened);
+        assert!(take_exposed(&special));
+        assert!(!take_concealed(&special));
+    }
+
+    #[test]
+    fn a_twin_special_line_coalesces_into_the_pending_event() {
+        // The twin broadcast lines announce one opening: the first transitions
+        // the slot from absent to present, and the twin arriving while the
+        // event is still stored coalesces into it instead of starting a second
+        // wake schedule. Once a take has drained the slot, the next line
+        // transitions again.
+        let special = Mutex::new(None);
+        assert!(record_special_event(&special, SpecialEvent::Opened));
+        assert!(
+            !record_special_event(&special, SpecialEvent::Opened),
+            "a pending event must not re-raise"
+        );
+        assert!(take_exposed(&special));
+        assert!(
+            record_special_event(&special, SpecialEvent::Opened),
+            "a taken slot must raise again"
+        );
     }
 
     #[test]
@@ -421,5 +635,155 @@ mod tests {
         watcher.shutdown();
         let _ = std::fs::remove_file(&event_socket);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_open_special_event_line_exposes_the_window_from_the_event_socket() {
+        // The live exposure fired the `activespecial` line and its
+        // `activespecialv2` twin together; pin the verbatim shapes. The twin
+        // coalesces into the single pending event: one exposure, taken
+        // exactly once — and the exposure wakes the frame loop the same way a
+        // workspace change does.
+        let (event_socket, listener) = stand_in_event_socket("exposed");
+        let (wake, wakes) = counted_wake();
+        let (mut watcher, processed) =
+            WorkspaceWatcher::start_with_line_probe(wake, event_socket.clone())
+                .expect("start watcher");
+        let mut stream = accept_watcher(&listener);
+
+        stream
+            .write_all(b"activespecial>>special:rappel,eDP-1\n")
+            .expect("write the opening line");
+        stream
+            .write_all(b"activespecialv2>>-96,special:rappel,eDP-1\n")
+            .expect("write the twin line");
+        wait_for_lines(&processed, 2);
+
+        // Twin coalescing: both open lines leave a single exposure, and the
+        // exposure is taken exactly once.
+        assert!(watcher.try_take_exposed());
+        assert!(!watcher.try_take_exposed());
+        assert!(!watcher.try_take_concealed());
+
+        // The safety-net wakes fire too; the first one lands with the raise.
+        let wake_deadline = Instant::now() + Duration::from_millis(500);
+        while wakes.load(Ordering::SeqCst) == 0 {
+            assert!(
+                Instant::now() < wake_deadline,
+                "the exposure never woke the frame loop"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        watcher.shutdown();
+        let _ = std::fs::remove_file(&event_socket);
+        let _ = std::fs::remove_dir_all(event_socket.parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn a_close_special_event_line_conceals_the_window_from_the_event_socket() {
+        // The live close fired the empty-field forms of both lines together;
+        // the twin coalesces into the single pending event: one concealment,
+        // taken exactly once, and no exposure ever raised.
+        let (event_socket, listener) = stand_in_event_socket("concealed");
+        let (wake, _wakes) = counted_wake();
+        let (mut watcher, processed) =
+            WorkspaceWatcher::start_with_line_probe(wake, event_socket.clone())
+                .expect("start watcher");
+        let mut stream = accept_watcher(&listener);
+
+        stream
+            .write_all(b"activespecial>>,eDP-1\n")
+            .expect("write the closing line");
+        stream
+            .write_all(b"activespecialv2>>,eDP-1\n")
+            .expect("write the twin line");
+        wait_for_lines(&processed, 2);
+
+        assert!(watcher.try_take_concealed());
+        assert!(!watcher.try_take_concealed());
+        assert!(!watcher.try_take_exposed());
+
+        watcher.shutdown();
+        let _ = std::fs::remove_file(&event_socket);
+        let _ = std::fs::remove_dir_all(event_socket.parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn the_last_special_line_before_a_take_wins() {
+        // An opening followed by a closing before the take ends concealed;
+        // the reverse order ends exposed. Last-wins is the ordering contract
+        // the frame loop's hide and show judgements ride on.
+        let (event_socket, listener) = stand_in_event_socket("last-wins");
+        let (wake, _wakes) = counted_wake();
+        let (mut watcher, processed) =
+            WorkspaceWatcher::start_with_line_probe(wake, event_socket.clone())
+                .expect("start watcher");
+        let mut stream = accept_watcher(&listener);
+
+        stream
+            .write_all(b"activespecial>>special:rappel,eDP-1\n")
+            .expect("write the opening line");
+        stream
+            .write_all(b"activespecial>>,eDP-1\n")
+            .expect("write the closing line");
+        wait_for_lines(&processed, 2);
+
+        assert!(!watcher.try_take_exposed());
+        assert!(watcher.try_take_concealed());
+        assert!(!watcher.try_take_concealed());
+
+        // The reverse order ends exposed.
+        stream
+            .write_all(b"activespecial>>,eDP-1\n")
+            .expect("write the closing line");
+        stream
+            .write_all(b"activespecial>>special:rappel,eDP-1\n")
+            .expect("write the opening line");
+        wait_for_lines(&processed, 4);
+
+        assert!(watcher.try_take_exposed());
+        assert!(!watcher.try_take_exposed());
+        assert!(!watcher.try_take_concealed());
+
+        watcher.shutdown();
+        let _ = std::fs::remove_file(&event_socket);
+        let _ = std::fs::remove_dir_all(event_socket.parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn unrelated_special_lines_leave_the_special_event_state_untouched() {
+        // A special workspace of another name is not this app's business, and
+        // the workspace-change, focus and window-move events classify
+        // elsewhere: none of them may touch the special-event slot.
+        let (event_socket, listener) = stand_in_event_socket("untouched");
+        let (wake, _wakes) = counted_wake();
+        let (mut watcher, processed) =
+            WorkspaceWatcher::start_with_line_probe(wake, event_socket.clone())
+                .expect("start watcher");
+        let mut stream = accept_watcher(&listener);
+
+        for line in [
+            "activespecial>>special:other,eDP-1\n",
+            "activespecialv2>>-96,special:other,eDP-1\n",
+            "workspace>>3\n",
+            "activewindow>>com.example.App,window title\n",
+            "movewindow>>7f0000,2,com.example.App,window title\n",
+        ] {
+            stream
+                .write_all(line.as_bytes())
+                .expect("write the event line");
+        }
+        wait_for_lines(&processed, 5);
+
+        assert!(!watcher.try_take_exposed());
+        assert!(!watcher.try_take_concealed());
+        // The workspace-change path still works alongside: the `workspace`
+        // line raised its own signal, untouched by the special-event addition.
+        assert!(watcher.try_take_change());
+
+        watcher.shutdown();
+        let _ = std::fs::remove_file(&event_socket);
+        let _ = std::fs::remove_dir_all(event_socket.parent().expect("temp dir"));
     }
 }

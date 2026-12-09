@@ -135,6 +135,16 @@ pub struct FrameEvents {
     /// in the same frame — a keybind or a tray click — summons instead.
     /// Platforms without a workspace watcher leave it false.
     pub workspace_changed: bool,
+    /// The hidden window became visible on the compositor, for example the
+    /// user exposed it by focusing it or toggling the special workspace. A
+    /// correction of `shown`, not a step: the window is already there, so no
+    /// visibility command is sent. Platforms without an exposure watcher
+    /// leave it false.
+    pub window_exposed: bool,
+    /// The shown window ceased to be visible on the compositor, the mirror of
+    /// `window_exposed`. A correction of `shown`, not a step. Platforms
+    /// without a concealment watcher leave it false.
+    pub window_concealed: bool,
     /// The tray icon was left-clicked.
     pub tray_clicked: bool,
     /// The tray menu's Quit item was chosen.
