@@ -419,8 +419,8 @@ mod tests {
 
     #[test]
     fn a_workspace_change_event_qualifies_for_the_change_signal() {
-        // The live probe on the switch recorded both forms together; either
-        // one alone announces the change, so both qualify.
+        // The switch contract broadcasts both forms together; either one
+        // alone announces the change, so both qualify.
         for line in ["workspace>>3\n", "workspacev2>>3,0\n"] {
             assert!(is_workspace_change(line), "{line:?}");
         }

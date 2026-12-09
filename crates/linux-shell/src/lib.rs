@@ -294,11 +294,14 @@ impl LinuxShell {
     }
 
     /// Hides the window into the dedicated `special:rappel` special workspace:
-    /// a silent move, or — while the user stands on the special workspace,
-    /// where the move is a compositor no-op — the toggle dispatch that hides
-    /// the window and returns focus to the previous workspace. Outside
-    /// Hyprland — and on any IPC failure — this is a no-op: the window stays
-    /// visible and the failure is logged where it happens.
+    /// a silent move while the special workspace is closed; while it is open,
+    /// the toggle dispatch that hides the window and returns focus to the
+    /// previous workspace — but only for a window that itself sits on the
+    /// special workspace, where the user stands on it. A window elsewhere is
+    /// left where it is: moving it onto the open special workspace would
+    /// expose it. Outside Hyprland — and on any IPC failure — this is a
+    /// no-op: the window stays visible and the failure is logged where it
+    /// happens.
     pub fn hide(&self) {
         self.with_hyprland_ipc(platform::hyprland_hide, "hide");
     }
@@ -727,6 +730,13 @@ mod shell_contract {
         path.parent().expect("stand-in dir").to_path_buf()
     }
 
+    /// A `j/clients` reply carrying exactly one client window at `pid` on the
+    /// workspace object `workspace` — the reply contract the hide judges the
+    /// window's own workspace with.
+    fn clients_reply_with(pid: u32, workspace: &str) -> String {
+        format!(r#"[{{"id":5,"pid":{pid},"workspace":{workspace}}}]"#)
+    }
+
     #[test]
     fn a_confirmed_focus_loss_raises_the_one_shot_verdict_from_the_command_socket() {
         // The stand-in answers with a pid that is not this process's: the
@@ -911,18 +921,22 @@ mod shell_contract {
     }
 
     #[test]
-    fn a_hide_while_the_special_workspace_is_open_dispatches_the_toggle_and_not_the_move() {
-        // The live probe recorded that a move while standing on the special
-        // workspace is a compositor no-op, and that the toggle dispatch is the
-        // one that hides there and returns focus to the previous workspace.
-        // The stand-in answers the monitors query with the open shape and the
-        // dispatch with `ok`: the recorded sequence must be the query, then
-        // the toggle — never the move.
+    fn a_hide_while_the_special_workspace_is_open_and_the_window_sits_on_it_dispatches_the_toggle_and_not_the_move()
+     {
+        // A move while standing on the special workspace is a compositor
+        // no-op; the toggle dispatch is the one that hides there and returns
+        // focus to the previous workspace — but only for a window that itself
+        // sits on the special workspace. The stand-in answers the monitors
+        // query with the open shape and the clients query with this process's
+        // window on the special workspace: the recorded sequence must be the
+        // two queries, then the toggle — never the move.
         let open_monitors =
             r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":-96,"name":"special:rappel"}}]"#;
+        let on_special =
+            clients_reply_with(std::process::id(), r#"{"id":-96,"name":"special:rappel"}"#);
         let (path, server, recorded) = fake_command_socket_recording(
             "hide-open",
-            vec![open_monitors.to_owned(), "ok".to_owned()],
+            vec![open_monitors.to_owned(), on_special, "ok".to_owned()],
         );
         let shell = LinuxShell::with_availability(IpcAvailability::Available {
             socket_path: path.clone(),
@@ -935,9 +949,87 @@ mod shell_contract {
             requests,
             vec![
                 "j/monitors".to_owned(),
+                "j/clients".to_owned(),
                 r#"dispatch hl.dsp.workspace.toggle_special("rappel")"#.to_owned(),
             ],
-            "the open special workspace must dispatch the toggle, never the move"
+            "an open special workspace with the window on it must dispatch the toggle, never the move"
+        );
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(stand_in_dir(&path));
+    }
+
+    #[test]
+    fn a_hide_while_the_special_workspace_is_open_and_the_window_sits_elsewhere_dispatches_nothing()
+    {
+        // The window is already out of the user's view: moving it onto the
+        // open special workspace would expose it to the user standing there,
+        // and the toggle would act on the focused monitor blind. The recorded
+        // sequence is the two queries and nothing else — no move, no toggle.
+        let open_monitors =
+            r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":-96,"name":"special:rappel"}}]"#;
+        let elsewhere = clients_reply_with(std::process::id(), r#"{"id":2,"name":"2"}"#);
+        let (path, server, recorded) = fake_command_socket_recording(
+            "hide-elsewhere",
+            vec![open_monitors.to_owned(), elsewhere],
+        );
+        let shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: path.clone(),
+        });
+
+        shell.hide();
+
+        let requests = recorded.lock().expect("the recorder lock").clone();
+        assert_eq!(
+            requests,
+            vec!["j/monitors".to_owned(), "j/clients".to_owned()],
+            "a window elsewhere while the special workspace is open must dispatch nothing"
+        );
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(stand_in_dir(&path));
+    }
+
+    #[test]
+    fn a_hide_when_the_clients_reply_cannot_place_the_window_dispatches_nothing() {
+        // First hide: the clients reply is malformed — the matched client's
+        // workspace cannot be judged. Second: it carries no client for this
+        // process's pid. Both fail safe to no dispatch at all: never a move
+        // onto an open special workspace, never a blind toggle.
+        let open_monitors =
+            r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":-96,"name":"special:rappel"}}]"#;
+        let malformed = format!(
+            r#"[{{"id":5,"pid":{},"workspace":{{"id":-96}}"#,
+            std::process::id()
+        );
+        let stranger = clients_reply_with(
+            std::process::id() + 1,
+            r#"{"id":-96,"name":"special:rappel"}"#,
+        );
+        let (path, server, recorded) = fake_command_socket_recording(
+            "hide-unplaceable",
+            vec![
+                open_monitors.to_owned(),
+                malformed,
+                open_monitors.to_owned(),
+                stranger,
+            ],
+        );
+        let shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: path.clone(),
+        });
+
+        shell.hide();
+        shell.hide();
+
+        let requests = recorded.lock().expect("the recorder lock").clone();
+        assert_eq!(
+            requests,
+            vec![
+                "j/monitors".to_owned(),
+                "j/clients".to_owned(),
+                "j/monitors".to_owned(),
+                "j/clients".to_owned(),
+            ],
+            "a clients reply that cannot place the window must dispatch nothing"
         );
         let _ = server.join();
         let _ = std::fs::remove_dir_all(stand_in_dir(&path));
@@ -1016,14 +1108,22 @@ mod shell_contract {
         // pinned here at the platform seam: a rejection of the toggle
         // dispatch — and, mirrored, of the plain move — is the same
         // `ShellError::Ipc` carrying the raw reply, judged exactly as a
-        // failed move was judged before.
+        // failed move was judged before. The toggle leg answers the clients
+        // query with the window on the special workspace, so the toggle is
+        // the dispatch that gets rejected.
         let open_monitors =
             r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":-96,"name":"special:rappel"}}]"#;
         let closed_monitors = r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":0,"name":""}}]"#;
+        let on_special =
+            clients_reply_with(std::process::id(), r#"{"id":-96,"name":"special:rappel"}"#);
 
         let (toggle_path, toggle_server) = fake_command_socket(
             "hide-toggle-rejected",
-            vec![open_monitors.to_owned(), "unknown request".to_owned()],
+            vec![
+                open_monitors.to_owned(),
+                on_special,
+                "unknown request".to_owned(),
+            ],
         );
         let toggle_error = platform::hyprland_hide(&toggle_path, std::process::id())
             .expect_err("the rejected toggle dispatch must be an error");

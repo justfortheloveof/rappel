@@ -61,8 +61,8 @@ pub(crate) fn hide_command(pid: u32) -> String {
 
 /// The toggle-special dispatch: the one command that hides the window while
 /// the user stands on the special workspace and returns focus to the previous
-/// workspace, as verified on a live compositor. The argument is the bare
-/// workspace name; the `special:` prefix is implied by the toggle.
+/// workspace. The argument is the bare workspace name; the `special:` prefix
+/// is implied by the toggle.
 pub(crate) fn toggle_special_command() -> String {
     r#"dispatch hl.dsp.workspace.toggle_special("rappel")"#.to_owned()
 }
@@ -73,6 +73,14 @@ pub(crate) fn toggle_special_command() -> String {
 /// special workspace is open.
 pub(crate) fn monitors_query() -> String {
     "j/monitors".to_owned()
+}
+
+/// The query that reads every client window as JSON; the `j/` prefix asks
+/// for the JSON output form. The reply is a JSON array of client objects,
+/// each carrying a `pid` and a `workspace` object whose `name` answers
+/// which workspace the window sits on.
+pub(crate) fn clients_query() -> String {
+    "j/clients".to_owned()
 }
 
 /// Judges a `j/monitors` reply: whether the dedicated special workspace is
@@ -107,6 +115,58 @@ pub(crate) fn is_special_workspace_open(reply: &str) -> bool {
         }
     }
     false
+}
+
+/// Judges a `j/clients` reply: whether the client window carrying `pid` sits
+/// on the dedicated special workspace. The client whose `pid` field matches
+/// the wanted pid exactly is found by the same key rules as the other parsers
+/// — the key must be quoted and followed by a colon, and the scan region ends
+/// at the next client's `pid` key, every client carrying one — and its
+/// `workspace` object's `name` is judged against [`SPECIAL_WORKSPACE_NAME`].
+/// The name is the robust judge: a negative workspace id also denotes special,
+/// but the name is what the reply contract carries. `Some(true)` /
+/// `Some(false)` is the verdict for the matched client; `None` — no client for
+/// the pid, or a reply that cannot place the client's workspace — is the
+/// unjudgeable answer the caller fails safe on: a hide that cannot place its
+/// window dispatches nothing.
+pub(crate) fn app_window_workspace_is_special(reply: &str, pid: u32) -> Option<bool> {
+    const PID_KEY: &str = "\"pid\"";
+    const WORKSPACE_KEY: &str = "\"workspace\"";
+    const NAME_KEY: &str = "\"name\"";
+    let quoted_name = format!("\"{SPECIAL_WORKSPACE_NAME}\"");
+    let mut rest = reply;
+    while let Some(offset) = rest.find(PID_KEY) {
+        let after_key = &rest[offset + PID_KEY.len()..];
+        rest = after_key;
+        // The key must be followed by a colon; a `"pid"` string value is
+        // skipped, and the scan continues past it.
+        let Some(after_colon) = after_key.trim_start().strip_prefix(':') else {
+            continue;
+        };
+        // The client's pid must equal the wanted pid exactly; any other
+        // client is skipped.
+        let Ok(client_pid) = leading_digits(after_colon.trim_start()).parse::<u32>() else {
+            rest = after_colon;
+            continue;
+        };
+        if client_pid != pid {
+            rest = after_colon;
+            continue;
+        }
+        // This client's workspace object: the scan region ends at the next
+        // client's `pid` key, or at the end of the reply.
+        let client = match after_colon.find(PID_KEY) {
+            Some(next) => &after_colon[..next],
+            None => after_colon,
+        };
+        let workspace = find_value_after_key(client, WORKSPACE_KEY)?;
+        // The workspace must be an object carrying a name; a reply that
+        // cannot be judged reports None.
+        let object = workspace.trim_start().strip_prefix('{')?;
+        let name = find_value_after_key(object, NAME_KEY)?;
+        return Some(name.starts_with(&quoted_name));
+    }
+    None
 }
 
 /// The query that reads the currently active workspace as JSON; the `j/`
@@ -148,7 +208,7 @@ pub(crate) enum SpecialEvent {
 
 /// Classifies an event-socket line about the dedicated special workspace.
 ///
-/// Only the four live-probe shapes qualify — the `activespecial` and its
+/// Only the four event shapes qualify — the `activespecial` and its
 /// `activespecialv2` twin, each in the open and the close form — and only
 /// when the workspace named is [`SPECIAL_WORKSPACE_NAME`]; a special
 /// workspace of another name is not this app's business. Everything else —
@@ -255,9 +315,9 @@ mod tests {
 
     use super::{
         IpcAvailability, SpecialEvent, active_window_query, active_workspace_query,
-        classify_special_event, hide_command, is_special_workspace_open, judge_move_reply,
-        monitors_query, parse_active_window_pid, parse_active_workspace_id, summon_move_command,
-        toggle_special_command,
+        app_window_workspace_is_special, classify_special_event, clients_query, hide_command,
+        is_special_workspace_open, judge_move_reply, monitors_query, parse_active_window_pid,
+        parse_active_workspace_id, summon_move_command, toggle_special_command,
     };
 
     #[test]
@@ -270,9 +330,9 @@ mod tests {
 
     #[test]
     fn the_toggle_special_command_toggles_the_dedicated_workspace_in_one_dispatch() {
-        // The live probe recorded exactly this dispatch: toggling the special
-        // workspace hides the window while the user stands on the special
-        // workspace and returns focus to the previous workspace.
+        // The wire contract: toggling the special workspace hides the window
+        // while the user stands on the special workspace and returns focus to
+        // the previous workspace.
         assert_eq!(
             toggle_special_command(),
             r#"dispatch hl.dsp.workspace.toggle_special("rappel")"#
@@ -291,7 +351,7 @@ mod tests {
 
     #[test]
     fn a_monitor_with_the_special_workspace_name_reports_it_open() {
-        // The live probe shape while special:rappel is open and active.
+        // The wire shape while special:rappel is open and active.
         let reply =
             r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":-96,"name":"special:rappel"}}]"#;
         assert!(is_special_workspace_open(reply));
@@ -299,7 +359,7 @@ mod tests {
 
     #[test]
     fn a_monitor_with_an_empty_special_workspace_reports_it_closed() {
-        // The live probe shape while the special workspace is closed.
+        // The wire shape while the special workspace is closed.
         let reply = r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":0,"name":""}}]"#;
         assert!(!is_special_workspace_open(reply));
     }
@@ -343,9 +403,113 @@ mod tests {
     }
 
     #[test]
+    fn the_clients_query_asks_for_json_output() {
+        assert_eq!(clients_query(), "j/clients");
+    }
+
+    #[test]
+    fn the_app_window_workspace_is_special_when_the_client_sits_on_the_dedicated_workspace() {
+        let reply = r#"[{"id":5,"pid":4242,"workspace":{"id":-96,"name":"special:rappel"}}]"#;
+        assert_eq!(app_window_workspace_is_special(reply, 4242), Some(true));
+    }
+
+    #[test]
+    fn the_app_window_workspace_is_not_special_when_the_client_sits_on_a_normal_workspace() {
+        let reply = r#"[{"id":5,"pid":4242,"workspace":{"id":2,"name":"2"}}]"#;
+        assert_eq!(app_window_workspace_is_special(reply, 4242), Some(false));
+    }
+
+    #[test]
+    fn the_app_window_client_is_found_among_many_clients_in_either_order() {
+        let other_first = concat!(
+            r#"[{"id":5,"pid":111,"workspace":{"id":2,"name":"2"}},"#,
+            r#"{"id":6,"pid":4242,"workspace":{"id":-96,"name":"special:rappel"}}]"#,
+        );
+        assert_eq!(
+            app_window_workspace_is_special(other_first, 4242),
+            Some(true)
+        );
+        let app_first = concat!(
+            r#"[{"id":6,"pid":4242,"workspace":{"id":-96,"name":"special:rappel"}},"#,
+            r#"{"id":5,"pid":111,"workspace":{"id":2,"name":"2"}}]"#,
+        );
+        assert_eq!(app_window_workspace_is_special(app_first, 4242), Some(true));
+    }
+
+    #[test]
+    fn the_pid_must_match_exactly_and_never_as_a_prefix() {
+        // 42420 is not 4242: the digits must parse to the pid exactly.
+        let reply = r#"[{"id":5,"pid":42420,"workspace":{"id":-96,"name":"special:rappel"}}]"#;
+        assert_eq!(app_window_workspace_is_special(reply, 4242), None);
+    }
+
+    #[test]
+    fn the_workspace_name_is_the_judge_and_never_the_workspace_id() {
+        // A negative id also denotes special, but the name is the robust
+        // judge: a client under a negative id of another name is not on
+        // this app's special workspace, and a client under the special
+        // name is — whatever the id carries.
+        let other_name = r#"[{"id":5,"pid":4242,"workspace":{"id":-96,"name":"special:other"}}]"#;
+        assert_eq!(
+            app_window_workspace_is_special(other_name, 4242),
+            Some(false)
+        );
+        let special_name = r#"[{"id":5,"pid":4242,"workspace":{"id":0,"name":"special:rappel"}}]"#;
+        assert_eq!(
+            app_window_workspace_is_special(special_name, 4242),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn a_clients_reply_without_a_client_for_the_pid_reports_none() {
+        for reply in [
+            "",
+            "not json",
+            "[]",
+            r#"[{"id":5,"pid":999,"workspace":{"id":-96,"name":"special:rappel"}}]"#,
+            r#"[{"id":5,"pid":"4242","workspace":{"id":-96,"name":"special:rappel"}}]"#,
+            r#"[{"id":5,"workspace":{"id":-96,"name":"special:rappel"}}]"#,
+        ] {
+            assert_eq!(
+                app_window_workspace_is_special(reply, 4242),
+                None,
+                "{reply:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_matched_client_without_a_judgeable_workspace_reports_none() {
+        for reply in [
+            r#"[{"id":5,"pid":4242}]"#,
+            r#"[{"id":5,"pid":4242,"workspace":null}]"#,
+            r#"[{"id":5,"pid":4242,"workspace":{"id":-96}]"#,
+            r#"[{"id":5,"pid":4242,"workspace":{"id":-96"#,
+        ] {
+            assert_eq!(
+                app_window_workspace_is_special(reply, 4242),
+                None,
+                "{reply:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_clients_window_value_that_looks_like_the_pid_key_is_not_mistaken_for_it() {
+        // The `pid` key must be followed by a colon; a `"pid"` string value —
+        // a window titled `pid` — is not, and the scan continues past it to
+        // the client's real pid key.
+        let reply =
+            r#"[{"title":"pid","pid":4242,"workspace":{"id":-96,"name":"special:rappel"}}]"#;
+        assert_eq!(app_window_workspace_is_special(reply, 4242), Some(true));
+    }
+
+    #[test]
     fn the_open_special_workspace_event_is_recognized_in_both_forms() {
-        // The live probe recorded both forms together when the special
-        // workspace became active; either one alone announces the opening.
+        // The event contract broadcasts both open forms together when the
+        // special workspace becomes active; either one alone announces the
+        // opening.
         assert_eq!(
             classify_special_event("activespecial>>special:rappel,eDP-1"),
             Some(SpecialEvent::Opened)
@@ -364,7 +528,7 @@ mod tests {
 
     #[test]
     fn the_closed_special_workspace_event_is_recognized_in_both_forms() {
-        // The live probe recorded the close lines with empty id and name
+        // The event contract carries the close lines with empty id and name
         // fields; pin the verbatim shapes.
         assert_eq!(
             classify_special_event("activespecial>>,eDP-1"),

@@ -335,24 +335,38 @@ fn hyprland_request(socket_path: &Path, command: &str) -> Result<String, ShellEr
 }
 
 /// Hides this process's window into the dedicated special workspace: query
-/// the monitors first, then dispatch and judge. Standing on the special
-/// workspace makes the move a compositor no-op, so when the monitors reply
-/// reports it open the toggle dispatch is the one that hides — it also
-/// returns focus to the previous workspace. The monitors query is the one
-/// leg that fails quietly: a connect failure, a malformed reply or a missing
-/// reply is judged closed by [`ipc::is_special_workspace_open`], and the
-/// plain move is the one fallback — never a new failure mode. The dispatch
-/// reply is judged like a summon move: anything but `ok` is an error the
-/// caller logs.
+/// the monitors, then — only while the special workspace is open — the
+/// clients, then dispatch and judge. A closed special workspace (or a
+/// monitors reply that cannot be judged, the fail-safe that reports it
+/// closed) takes the plain move, the unchanged normal path. An open one
+/// leaves the decision to the window's own workspace, from the clients
+/// reply: a window sitting on the special workspace is hidden by the toggle
+/// dispatch, which also returns focus to the previous workspace; a window
+/// elsewhere is already out of the user's view, and a clients reply that
+/// cannot place the window — malformed, or carrying no client for the pid —
+/// reports no verdict, so those cases dispatch nothing at all: moving
+/// onto an open special workspace would expose the window to the user
+/// standing there. Both query legs fail quietly, each to its own safe answer
+/// (closed, or no dispatch); the dispatch reply is judged like a summon
+/// move: anything but `ok` is an error the caller logs.
 pub(crate) fn hyprland_hide(socket_path: &Path, pid: u32) -> Result<(), ShellError> {
     let monitors = hyprland_request(socket_path, &ipc::monitors_query());
     let special_open = monitors.is_ok_and(|reply| ipc::is_special_workspace_open(&reply));
-    let command = if special_open {
-        ipc::toggle_special_command()
-    } else {
-        ipc::hide_command(pid)
-    };
-    let reply = hyprland_request(socket_path, &command)?;
+    if special_open {
+        let clients = hyprland_request(socket_path, &ipc::clients_query());
+        let on_special = clients
+            .ok()
+            .and_then(|reply| ipc::app_window_workspace_is_special(&reply, pid));
+        if on_special != Some(true) {
+            // The window sits elsewhere, or the clients reply cannot place
+            // it: dispatch nothing — never a move onto an open special
+            // workspace, never a blind toggle.
+            return Ok(());
+        }
+        let reply = hyprland_request(socket_path, &ipc::toggle_special_command())?;
+        return ipc::judge_move_reply(&reply);
+    }
+    let reply = hyprland_request(socket_path, &ipc::hide_command(pid))?;
     ipc::judge_move_reply(&reply)
 }
 
