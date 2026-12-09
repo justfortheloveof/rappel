@@ -901,8 +901,8 @@ mod tests {
         Step, UiShell, VisibilityCommand, install_fonts, install_input_options,
     };
 
-    const PANES_LEFT: f32 = 8.0;
-    const PANES_WIDTH: f32 = 784.0;
+    const PANES_LEFT: f32 = 16.0;
+    const PANES_WIDTH: f32 = 768.0;
     const PRIMARY_WORK_AREA: WorkArea = WorkArea {
         left: 0.0,
         top: 0.0,

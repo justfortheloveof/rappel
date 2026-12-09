@@ -7,7 +7,7 @@ use crate::DragState;
 use crate::view::PaneGesture;
 
 /// The margin a screen's panel keeps on each side of its content.
-pub(crate) const PANEL_MARGIN: f32 = 8.0;
+pub(crate) const PANEL_MARGIN: f32 = 16.0;
 /// Neither pane may be squeezed below this width.
 const MIN_PANE_WIDTH: f32 = 160.0;
 /// The width a pane's content keeps free of its right edge, reserved for the
@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn panes_width_leaves_a_panel_margin_on_each_side() {
-        assert_eq!(panes_width(800.0), 784.0);
+        assert_eq!(panes_width(800.0), 768.0);
     }
 
     #[test]
@@ -342,24 +342,24 @@ mod tests {
 
     #[test]
     fn settings_visibility_hides_and_restores_the_remembered_width() {
-        assert_eq!(visibility_percent(false, 784.0, 34, 34), Some(100));
-        assert_eq!(visibility_percent(true, 784.0, 100, 34), Some(34));
+        assert_eq!(visibility_percent(false, 768.0, 34, 34), Some(100));
+        assert_eq!(visibility_percent(true, 768.0, 100, 34), Some(34));
     }
 
     #[test]
     fn visible_keeps_room_for_the_right_pane_at_any_remembered_width() {
-        assert_eq!(visibility_percent(true, 784.0, 100, 85), Some(79));
-        assert!(pane_layout(784.0, 79).right_visible);
+        assert_eq!(visibility_percent(true, 768.0, 100, 85), Some(79));
+        assert!(pane_layout(768.0, 79).right_visible);
     }
 
     #[test]
     fn requesting_the_current_visibility_changes_nothing() {
-        assert_eq!(visibility_percent(true, 784.0, 34, 34), None);
-        assert_eq!(visibility_percent(false, 784.0, 100, 34), None);
+        assert_eq!(visibility_percent(true, 768.0, 34, 34), None);
+        assert_eq!(visibility_percent(false, 768.0, 100, 34), None);
     }
 
-    const PANES_LEFT: f32 = 8.0;
-    const PANES_WIDTH: f32 = 784.0;
+    const PANES_LEFT: f32 = 16.0;
+    const PANES_WIDTH: f32 = 768.0;
 
     fn gesture(split: &mut PaneSplit, gesture: PaneGesture, stored: u8) -> Option<u8> {
         split.gesture(gesture, PANES_LEFT, PANES_WIDTH, stored, 34)
@@ -396,7 +396,7 @@ mod tests {
 
     #[test]
     fn a_drag_never_stores_a_width_below_the_pane_minimum() {
-        assert_eq!(divider_drag_to(100.0, 34), Some(20));
+        assert_eq!(divider_drag_to(100.0, 34), Some(21));
         assert_eq!(pane_layout(PANES_WIDTH, 20).left, 160.0);
     }
 
@@ -432,7 +432,7 @@ mod tests {
         let mut split = PaneSplit::default();
         gesture(&mut split, PaneGesture::GripDragStart, 34);
         assert_eq!(gesture(&mut split, PaneGesture::GripDrag(400.0), 34), None);
-        assert_eq!(split.layout(PANES_WIDTH, 34).left, 392.0);
+        assert_eq!(split.layout(PANES_WIDTH, 34).left, 384.0);
 
         assert_eq!(gesture(&mut split, PaneGesture::GripDragEnd, 34), Some(50));
         assert_eq!(gesture(&mut split, PaneGesture::GripDragEnd, 34), None);
