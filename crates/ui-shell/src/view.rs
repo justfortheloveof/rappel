@@ -20,7 +20,6 @@ use crate::{
 };
 
 const EMPTY_LEFT: &str = "No matches";
-const EMPTY_RIGHT: &str = "No entry selected";
 /// Shared fixed band between a pane's content and the window/divider edges.
 pub(crate) const PANE_INSET: f32 = 8.0;
 /// The vertical gap between adjacent Entries in the history list.
@@ -448,7 +447,6 @@ pub(crate) fn right_pane(
         }
         area.show(ui, |ui| {
             let Some(result) = highlighted else {
-                ui.label(EMPTY_RIGHT);
                 return;
             };
             if show_gutter {
