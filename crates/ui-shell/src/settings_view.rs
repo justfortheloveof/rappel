@@ -76,7 +76,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
     egui::ScrollArea::vertical()
         .id_salt("rappel_settings_form")
         .auto_shrink([false, false])
-        .content_margin(scroll_content_margin())
+        .content_margin(form_content_margin())
         .show(ui, |ui| {
             egui::Grid::new("rappel_settings_grid")
                 .num_columns(2)
@@ -251,6 +251,19 @@ fn header(ui: &mut egui::Ui, events: &mut Vec<SettingsEvent>) {
 fn spacer_row(ui: &mut egui::Ui, height: f32) {
     ui.allocate_space(Vec2::new(0.0, height));
     ui.end_row();
+}
+
+/// The form's content margin: the shared scrollbar band plus an 8 px inset on
+/// every side, so no row runs flush against the edge it can be clipped at.
+fn form_content_margin() -> egui::Margin {
+    let inset = PANE_INSET as i8;
+    let shared = scroll_content_margin();
+    egui::Margin {
+        left: shared.left + inset,
+        right: shared.right + inset,
+        top: shared.top + inset,
+        bottom: shared.bottom + inset,
+    }
 }
 
 /// Pads one header cell from above; the nested UI is what makes `add_space`
