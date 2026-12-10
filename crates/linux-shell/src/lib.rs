@@ -11,8 +11,14 @@ use std::sync::Arc;
 #[cfg(target_os = "linux")]
 use std::path::Path;
 
+#[cfg(target_os = "linux")]
+use std::time::Instant;
+
 #[cfg(any(target_os = "linux", test))]
 mod echo;
+
+#[cfg(target_os = "linux")]
+mod churn_guard;
 
 #[cfg(target_os = "linux")]
 mod focus_confirm;
@@ -37,6 +43,11 @@ mod workspace_watch;
 
 #[cfg(target_os = "linux")]
 use rappel_core::{Keybind, KeybindChange, KeybindRegistration};
+
+#[cfg(target_os = "linux")]
+use churn_guard::{
+    FocusEdgeAction, churn_guard_is_active, judge_focus_edge, summon_churn_guard_deadline,
+};
 
 /// Wakes the UI thread after a capture is queued from a background thread.
 pub type WakeSignal = Arc<dyn Fn() + Send + Sync>;
@@ -88,6 +99,11 @@ pub struct LinuxShell {
     /// module documents why the verdict exists.
     #[cfg(target_os = "linux")]
     focus_confirm: focus_confirm::FocusConfirm,
+    /// The post-summon churn guard deadline: armed by `summon`, judged by
+    /// `take_focus_lost`; the `SUMMON_CHURN_GUARD` doc carries the
+    /// measured-churn rationale.
+    #[cfg(target_os = "linux")]
+    churn_guard_until: Option<Instant>,
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -123,6 +139,7 @@ impl LinuxShell {
             hyprland,
             workspace_watch: None,
             focus_confirm: focus_confirm::FocusConfirm::new(),
+            churn_guard_until: None,
         }
     }
 
@@ -138,6 +155,7 @@ impl LinuxShell {
             hyprland,
             workspace_watch: None,
             focus_confirm: focus_confirm::FocusConfirm::new(),
+            churn_guard_until: None,
         }
     }
 
@@ -288,8 +306,9 @@ impl LinuxShell {
     /// Moves the window back onto the active workspace, focused, with the
     /// cursor warped to it. Outside Hyprland — and on any IPC failure — this
     /// is a no-op: the window stays where it is and the failure is logged
-    /// where it happens.
-    pub fn summon(&self) {
+    /// where it happens. An executed summon arms the post-summon churn guard.
+    pub fn summon(&mut self) {
+        self.churn_guard_until = summon_churn_guard_deadline(Instant::now());
         self.with_hyprland_ipc(platform::hyprland_summon, "summon");
     }
 
@@ -331,7 +350,9 @@ impl LinuxShell {
     /// hide. Nothing is logged here: the startup degradation ERROR already
     /// covers the absent gate, and a query failure is a verdict the caller
     /// acts on, not a condition to re-log.
-    pub fn active_window_is_app(&self) -> Result<bool, ShellError> {
+    // Only the crate's own tests call it; the lib build has no caller.
+    #[allow(dead_code)]
+    pub(crate) fn active_window_is_app(&self) -> Result<bool, ShellError> {
         match &self.hyprland {
             ipc::IpcAvailability::Absent => Err(ShellError::Ipc(
                 "hyprland is absent: the active window cannot be queried".to_owned(),
@@ -342,12 +363,36 @@ impl LinuxShell {
         }
     }
 
+    /// Judges this frame's focus-loss edge against the post-summon churn guard
+    /// and drives the confirmation protocol behind it. The one-shot confirmed
+    /// verdict is taken first and outranks everything: it is reported on the
+    /// frame that takes it, with or without a fresh edge, inside or after the
+    /// guard. A deferred edge is reported false and starts a confirmation only
+    /// when none is in flight; further deferred edges coalesce into the running
+    /// query. An edge outside the guard passes through unchanged. The confirmed
+    /// verdict is raised by a background thread: the compositor query cannot
+    /// run on the frame that defers the edge.
+    pub fn take_focus_lost(&self, edge: bool) -> bool {
+        let confirmed = self.focus_confirm.try_take_confirmed();
+        let pending = self.focus_confirm.pending();
+        let (focus_lost, action) = judge_focus_edge(
+            edge,
+            churn_guard_is_active(self.churn_guard_until, Instant::now()),
+            pending,
+            confirmed,
+        );
+        if action == FocusEdgeAction::ConfirmFocusLoss {
+            self.begin_focus_confirmation();
+        }
+        focus_lost
+    }
+
     /// Starts the background confirmation of a focus-loss edge deferred by the
     /// post-summon churn guard: the thread waits out the churn, then asks the
     /// compositor whether the window is still the active one. A confirmation
     /// already in flight, or an absent gate, makes the call a no-op — the
     /// deferred edges coalesce into the running query.
-    pub fn confirm_focus_loss(&self) {
+    fn begin_focus_confirmation(&self) {
         let ipc::IpcAvailability::Available { socket_path } = &self.hyprland else {
             return;
         };
@@ -359,15 +404,9 @@ impl LinuxShell {
             .begin(socket_path.clone(), std::process::id(), wake);
     }
 
-    /// Takes one confirmed-focus-loss verdict raised by a confirmation thread,
-    /// if any. Without a confirmation — outside Hyprland, or none in flight —
-    /// the verdict is never raised.
-    pub fn try_take_confirmed_focus_lost(&self) -> bool {
-        self.focus_confirm.try_take_confirmed()
-    }
-
     /// Whether a focus-loss confirmation is in flight.
-    pub fn focus_confirmation_pending(&self) -> bool {
+    #[cfg(test)]
+    fn focus_confirmation_pending(&self) -> bool {
         self.focus_confirm.pending()
     }
 
@@ -394,6 +433,8 @@ mod shell_contract {
     use std::time::{Duration, Instant};
 
     use rappel_core::{Keybind, KeybindChange, KeybindRegistration};
+
+    use crate::churn_guard::summon_churn_guard_deadline;
 
     use super::{LinuxShell, ShellError, WakeSignal, ipc::IpcAvailability, platform};
 
@@ -529,13 +570,33 @@ mod shell_contract {
     }
 
     #[test]
-    fn a_focus_loss_confirmation_is_a_safe_no_op_when_hyprland_is_absent() {
+    fn take_focus_lost_is_a_safe_no_op_when_hyprland_is_absent() {
         // The absent gate must never spawn a confirmation thread or touch a
         // socket: the slot is never claimed and no verdict is ever raised.
         let mut shell = LinuxShell::with_availability(IpcAvailability::Absent);
-        shell.confirm_focus_loss();
+        shell.churn_guard_until = summon_churn_guard_deadline(Instant::now());
+        assert!(!shell.take_focus_lost(true));
         assert!(!shell.focus_confirmation_pending());
-        assert!(!shell.try_take_confirmed_focus_lost());
+        shell.shutdown();
+    }
+
+    #[test]
+    fn a_focus_loss_passes_through_unchanged_outside_and_after_the_guard() {
+        // The gate says Available but the socket can never exist, so a
+        // confirmation would visibly leave the slot claimed. With no guard —
+        // and with a guard whose deadline already passed by the adapter's own
+        // clock — the edge reaches the state machine unverified and no
+        // confirmation starts.
+        let socket_path = unreachable_socket_path();
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Available { socket_path });
+
+        assert!(shell.take_focus_lost(true));
+        assert!(!shell.focus_confirmation_pending());
+
+        shell.churn_guard_until = Some(Instant::now() - Duration::from_millis(1));
+        assert!(shell.take_focus_lost(true));
+        assert!(!shell.focus_confirmation_pending());
+
         shell.shutdown();
     }
 
@@ -749,8 +810,8 @@ mod shell_contract {
     fn a_confirmed_focus_loss_raises_the_one_shot_verdict_from_the_command_socket() {
         // The stand-in answers with a pid that is not this process's: the
         // window is not the active window, so the deferred edge was a genuine
-        // loss. The verdict is raised exactly once and the safety-net wakes
-        // fire with it.
+        // loss. The verdict is raised exactly once, the seam reports it, and
+        // the safety-net wakes fire with it.
         let stranger_pid = std::process::id() + 1;
         let (path, server) = fake_command_socket(
             "genuine",
@@ -765,27 +826,35 @@ mod shell_contract {
             socket_path: path.clone(),
         });
         let _ = shell.start(wake);
+        shell.churn_guard_until = summon_churn_guard_deadline(Instant::now());
 
-        shell.confirm_focus_loss();
+        // The deferred edge starts the confirmation and is not reported.
+        assert!(
+            !shell.take_focus_lost(true),
+            "a deferred edge must not be reported"
+        );
         assert!(
             shell.focus_confirmation_pending(),
-            "the confirmation must claim its slot"
+            "the deferred edge must claim the confirmation slot"
         );
 
-        // The verdict is raised before the slot clears, so polling the take
+        // The verdict is raised before the slot clears, so polling the seam
         // both waits for the verdict and asserts the one-shot contract.
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut raised = false;
         while Instant::now() < deadline {
-            if shell.try_take_confirmed_focus_lost() {
+            if shell.take_focus_lost(false) {
                 raised = true;
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(raised, "the confirmed loss never raised the verdict");
-        // Taken exactly once: the second take reports nothing.
-        assert!(!shell.try_take_confirmed_focus_lost());
+        // Taken exactly once: the next frame reports nothing.
+        assert!(
+            !shell.take_focus_lost(false),
+            "the verdict must be one-shot"
+        );
 
         // The safety-net wakes fire too; the first one lands with the verdict.
         let wake_deadline = Instant::now() + Duration::from_millis(500);
@@ -829,25 +898,33 @@ mod shell_contract {
         let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
             socket_path: path.clone(),
         });
+        shell.churn_guard_until = summon_churn_guard_deadline(Instant::now());
 
-        shell.confirm_focus_loss();
+        assert!(
+            !shell.take_focus_lost(true),
+            "the deferred edge must not be reported"
+        );
         assert!(shell.focus_confirmation_pending());
+        // While the confirmation runs, further deferred frames report nothing.
         let deadline = Instant::now() + Duration::from_secs(5);
         while shell.focus_confirmation_pending() {
+            assert!(!shell.take_focus_lost(false), "churn must raise no verdict");
             assert!(
                 Instant::now() < deadline,
                 "the churn confirmation never finished"
             );
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(
-            !shell.try_take_confirmed_focus_lost(),
-            "churn must raise no verdict"
-        );
+        assert!(!shell.take_focus_lost(false), "churn must raise no verdict");
 
         // A later edge can still be confirmed: the slot was cleared, so the
-        // next confirmation starts — and this time the genuine verdict lands.
-        shell.confirm_focus_loss();
+        // next deferred edge starts a confirmation — and this time the
+        // genuine verdict lands.
+        shell.churn_guard_until = summon_churn_guard_deadline(Instant::now());
+        assert!(
+            !shell.take_focus_lost(true),
+            "the second deferred edge must not be reported"
+        );
         assert!(
             shell.focus_confirmation_pending(),
             "a cleared slot must allow a new confirmation"
@@ -855,7 +932,7 @@ mod shell_contract {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut raised = false;
         while Instant::now() < deadline {
-            if shell.try_take_confirmed_focus_lost() {
+            if shell.take_focus_lost(false) {
                 raised = true;
                 break;
             }
@@ -888,11 +965,19 @@ mod shell_contract {
         let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
             socket_path: path.clone(),
         });
+        shell.churn_guard_until = summon_churn_guard_deadline(Instant::now());
 
-        shell.confirm_focus_loss();
+        assert!(
+            !shell.take_focus_lost(true),
+            "the deferred edge must not be reported"
+        );
         assert!(shell.focus_confirmation_pending());
         let deadline = Instant::now() + Duration::from_secs(5);
         while shell.focus_confirmation_pending() {
+            assert!(
+                !shell.take_focus_lost(false),
+                "a failed query must fail open without a verdict"
+            );
             assert!(
                 Instant::now() < deadline,
                 "the failed confirmation never finished"
@@ -900,11 +985,15 @@ mod shell_contract {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(
-            !shell.try_take_confirmed_focus_lost(),
+            !shell.take_focus_lost(false),
             "a failed query must fail open without a verdict"
         );
 
-        shell.confirm_focus_loss();
+        shell.churn_guard_until = summon_churn_guard_deadline(Instant::now());
+        assert!(
+            !shell.take_focus_lost(true),
+            "the second deferred edge must not be reported"
+        );
         assert!(
             shell.focus_confirmation_pending(),
             "a cleared slot must allow a new confirmation"
@@ -912,7 +1001,7 @@ mod shell_contract {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut raised = false;
         while Instant::now() < deadline {
-            if shell.try_take_confirmed_focus_lost() {
+            if shell.take_focus_lost(false) {
                 raised = true;
                 break;
             }
