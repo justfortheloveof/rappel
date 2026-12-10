@@ -84,37 +84,28 @@ pub(crate) fn clients_query() -> String {
 }
 
 /// Judges a `j/monitors` reply: whether the dedicated special workspace is
-/// open, i.e. any monitor object carries a `specialWorkspace` whose `name` is
-/// [`SPECIAL_WORKSPACE_NAME`]. The same key rules as [`find_value_after_key`]
-/// guard every match: a quoted key must be followed by a colon, so a string
-/// value never passes for a key. A reply that cannot be judged — malformed,
-/// empty, missing the field — reports closed: the fail-safe that leaves the
-/// caller to fall back to the plain move.
+/// open. The reply is parsed with the JSON parser: the top level is an array
+/// of monitor objects, and the workspace is open iff any monitor's
+/// `specialWorkspace` field is an object whose `name` field is exactly
+/// [`SPECIAL_WORKSPACE_NAME`]. The parser reads structure, not text: a string
+/// value never passes for the `specialWorkspace` object, and a reply the
+/// parser cannot read cannot be judged at all. A reply that cannot be judged
+/// — malformed, empty, non-array, wrong-shaped, missing the field — reports
+/// closed: the fail-safe that leaves the caller to fall back to the plain
+/// move.
 pub(crate) fn is_special_workspace_open(reply: &str) -> bool {
-    const SPECIAL_WORKSPACE_KEY: &str = "\"specialWorkspace\"";
-    const NAME_KEY: &str = "\"name\"";
-    let quoted_name = format!("\"{SPECIAL_WORKSPACE_NAME}\"");
-    let mut rest = reply;
-    while let Some(offset) = rest.find(SPECIAL_WORKSPACE_KEY) {
-        let after_key = &rest[offset + SPECIAL_WORKSPACE_KEY.len()..];
-        rest = after_key;
-        // The key must be followed by a colon; a `"specialWorkspace"` string
-        // value is skipped, and the scan continues past it.
-        let Some(after_colon) = after_key.trim_start().strip_prefix(':') else {
-            continue;
-        };
-        // The name belongs to this monitor's object: the slice ends at the
-        // next `specialWorkspace` key, or at the end of the reply.
-        let object = match after_colon.find(SPECIAL_WORKSPACE_KEY) {
-            Some(next) => &after_colon[..next],
-            None => after_colon,
-        };
-        if find_value_after_key(object, NAME_KEY).is_some_and(|name| name.starts_with(&quoted_name))
-        {
-            return true;
-        }
-    }
-    false
+    serde_json::from_str::<serde_json::Value>(reply).is_ok_and(|reply| {
+        reply.as_array().is_some_and(|monitors| {
+            monitors.iter().any(|monitor| {
+                monitor
+                    .get("specialWorkspace")
+                    .and_then(serde_json::Value::as_object)
+                    .and_then(|special| special.get("name"))
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|name| name == SPECIAL_WORKSPACE_NAME)
+            })
+        })
+    })
 }
 
 /// Judges a `j/clients` reply: whether the client window carrying `pid` sits
