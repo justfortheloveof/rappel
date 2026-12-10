@@ -16,7 +16,7 @@ use crate::layout::{PaneLayout, RowMeasure};
 use crate::marked_label::clickable_label_with_marks;
 use crate::{
     ACCENT, BOLD_FONT_NAME, DragState, FILTER_ROW_HEIGHT, GEAR_FONT_SIZE, GEAR_GLYPH, GEAR_SIZE,
-    GEAR_X_OFFSET, MATCH_CHIP, MATCH_CHIP_EXPANSION, MATCH_INK, scroll_content_margin,
+    GEAR_X_OFFSET, MATCH_CHIP, MATCH_CHIP_EXPANSION, MATCH_INK, accent_fill, scroll_content_margin,
 };
 
 const EMPTY_LEFT: &str = "No matches";
@@ -763,10 +763,6 @@ fn gesture(
     } else {
         None
     }
-}
-
-pub(crate) fn accent_fill() -> Color32 {
-    Color32::from_rgba_unmultiplied(0x78, 0x50, 0xef, 64)
 }
 
 #[cfg(test)]

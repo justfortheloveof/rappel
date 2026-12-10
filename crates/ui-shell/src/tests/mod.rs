@@ -20,6 +20,7 @@ use super::{
     Step, UiShell, VisibilityCommand, install_fonts,
 };
 
+mod accent_tests;
 mod harness;
 mod render_tests;
 mod shell_tests;
