@@ -1,0 +1,1713 @@
+//! The shell's behaviour tests.
+
+use super::*;
+
+const PANES_LEFT: f32 = 16.0;
+const PANES_WIDTH: f32 = 768.0;
+const PRIMARY_WORK_AREA: WorkArea = WorkArea {
+    left: 0.0,
+    top: 0.0,
+    right: 1920.0,
+    bottom: 1032.0,
+};
+
+fn ctrl_k() -> Keybind {
+    Keybind::new(
+        KeybindModifiers {
+            ctrl: true,
+            ..KeybindModifiers::default()
+        },
+        KeybindKey::KeyK,
+    )
+}
+
+#[test]
+fn selection_stages_one_write_and_promotes_once() {
+    let mut shell = shell_with_two_entries();
+    shell.picker.highlight_rank(0);
+
+    assert!(shell.commit_highlighted());
+    let write = shell
+        .take_pending_write()
+        .expect("selection stages a write");
+    assert_eq!(write, "beta");
+    assert_eq!(result_texts(&shell), ["beta", "alpha"]);
+    assert!(shell.take_pending_write().is_none());
+}
+
+#[test]
+fn selection_is_inert_without_a_highlight() {
+    let mut shell = settled_shell();
+    assert!(!shell.commit_highlighted());
+    assert!(shell.take_pending_write().is_none());
+    assert!(shell.picker.highlighted().is_none());
+}
+
+#[test]
+fn a_capture_while_open_keeps_the_highlight_on_its_entry() {
+    let mut shell = shell_with_two_entries();
+    shell.picker.highlight_rank(1);
+
+    shell.picker.capture(Capture::new(
+        "gamma",
+        RecencyTime::new(Duration::from_secs(3)),
+    ));
+
+    assert_eq!(shell.picker.highlight(), Some(2));
+    assert_eq!(shell.picker.highlighted().unwrap().text(), "alpha");
+}
+
+#[test]
+fn after_a_selection_every_result_shows_its_own_entry() {
+    let mut shell = shell_with_two_entries();
+    shell.picker.highlight_rank(1);
+
+    assert!(shell.commit_highlighted());
+
+    assert_eq!(result_texts(&shell), ["alpha", "beta"]);
+    for result in shell.picker.results() {
+        assert_eq!(result.entry().text(), result.text());
+    }
+}
+
+#[test]
+fn a_close_action_hides_at_once_and_a_second_close_sends_nothing() {
+    let mut shell = settled_shell();
+    let ctx = eframe::egui::Context::default();
+    assert!(!shell.is_hidden());
+
+    shell.apply_action(&ctx, AppAction::Close);
+
+    assert!(shell.is_hidden());
+    assert_eq!(hidden_commands(&ctx), 1);
+
+    shell.apply_action(&ctx, AppAction::Close);
+
+    assert_eq!(hidden_commands(&ctx), 1);
+}
+
+/// The queued `Visible(false)` viewport commands, for assertions.
+fn hidden_commands(ctx: &eframe::egui::Context) -> usize {
+    ctx.viewport(|viewport| {
+        viewport
+            .commands
+            .iter()
+            .filter(|command| matches!(command, eframe::egui::ViewportCommand::Visible(false)))
+            .count()
+    })
+}
+
+#[test]
+fn a_double_click_selection_hides_at_once() {
+    let mut shell = shell_with_two_entries();
+    shell.picker.highlight_rank(0);
+    let ctx = eframe::egui::Context::default();
+
+    shell.handle_pane_event(&ctx, PaneEvent::EntryDoubleClicked(0));
+
+    assert!(shell.is_hidden());
+
+    // The hide reached the visibility state in the same frame, so the
+    // next frame's keybind summons instead of closing again.
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            keybind_pressed: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(!shell.is_hidden());
+}
+
+/// Feeds one Enter press into the next `logic` pass, as the window receives it.
+fn press_enter(shell: &mut UiShell) {
+    press_key(shell, eframe::egui::Key::Enter);
+}
+
+/// Feeds one key press into the next `logic` pass, as the window receives it.
+fn press_key(shell: &mut UiShell, key: eframe::egui::Key) {
+    let ctx = eframe::egui::Context::default();
+    ctx.input_mut(|input| {
+        input.events.push(Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+    });
+    shell.logic(&ctx, FrameEvents::default());
+}
+
+/// Asserts that choosing `chosen` staged it, emptied the query, and left
+/// the whole History with the chosen entry first and highlighted.
+fn assert_selection_cleared_the_query(shell: &mut UiShell, chosen: &str) {
+    assert_eq!(shell.take_pending_write().as_deref(), Some(chosen));
+    assert_eq!(shell.query, "");
+    assert_eq!(result_texts(shell), [chosen, "zed", "alpha"]);
+    assert_eq!(shell.picker.highlight(), Some(0));
+    assert_eq!(shell.picker.highlighted().unwrap().text(), chosen);
+}
+
+#[test]
+fn enter_clears_the_query_after_staging_the_chosen_entry() {
+    let mut shell = shell_filtered_by_a();
+    shell.picker.highlight_rank(1);
+
+    press_enter(&mut shell);
+
+    assert_selection_cleared_the_query(&mut shell, "beta");
+}
+
+#[test]
+fn a_double_click_selection_clears_the_query() {
+    let mut shell = shell_filtered_by_a();
+    let ctx = eframe::egui::Context::default();
+
+    shell.handle_pane_event(&ctx, PaneEvent::EntryDoubleClicked(1));
+
+    assert_selection_cleared_the_query(&mut shell, "beta");
+}
+
+#[test]
+fn enter_with_no_highlight_keeps_the_query() {
+    let mut shell = shell_filtered_by_a();
+    shell.query = "zzz".to_owned();
+
+    press_enter(&mut shell);
+
+    assert!(shell.take_pending_write().is_none());
+    assert_eq!(shell.query, "zzz");
+    assert!(result_texts(&shell).is_empty());
+    assert_eq!(shell.picker.highlight(), None);
+    assert!(!shell.is_hidden());
+}
+
+#[test]
+fn escape_in_the_normal_view_hides_at_once_and_a_second_escape_sends_nothing() {
+    let mut shell = settled_shell();
+    let ctx = eframe::egui::Context::default();
+
+    shell.handle_escape(&ctx);
+
+    assert!(shell.is_hidden());
+    assert_eq!(hidden_commands(&ctx), 1);
+
+    shell.handle_escape(&ctx);
+
+    assert_eq!(hidden_commands(&ctx), 1);
+}
+
+#[test]
+fn a_keybind_while_the_normal_view_is_shown_hides_with_one_command() {
+    let mut shell = shell_with_two_entries();
+    let ctx = eframe::egui::Context::default();
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            keybind_pressed: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(shell.is_hidden());
+    assert_eq!(hidden_commands(&ctx), 1);
+}
+
+#[test]
+fn a_focus_loss_hides_with_one_command_and_later_hides_send_nothing() {
+    let mut shell = shell_with_two_entries();
+    let ctx = eframe::egui::Context::default();
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            focus_lost: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(shell.is_hidden());
+    assert_eq!(hidden_commands(&ctx), 1);
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            focus_lost: true,
+            ..Default::default()
+        },
+    );
+    shell.apply_action(&ctx, AppAction::Close);
+    shell.handle_escape(&ctx);
+
+    assert_eq!(hidden_commands(&ctx), 1);
+}
+
+#[test]
+fn a_focus_loss_while_settings_is_open_hides_and_leaves_settings_open() {
+    let mut shell = shell_with_two_entries();
+    let ctx = eframe::egui::Context::default();
+    shell.open_settings();
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            focus_lost: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(shell.is_hidden());
+    assert!(shell.settings_open());
+    assert_eq!(hidden_commands(&ctx), 1);
+}
+
+#[test]
+fn a_focus_loss_in_settings_empties_the_field_once_always_is_saved() {
+    let mut shell = shell_filtered_by_a();
+    let ctx = eframe::egui::Context::default();
+    shell.open_settings();
+    shell.handle_settings_event(
+        &ctx,
+        SettingsEvent::ClearFilterField(ClearFilterField::Always),
+        PANES_WIDTH,
+    );
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            focus_lost: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(shell.is_hidden());
+    assert!(shell.settings_open());
+    assert_field_cleared(&shell);
+}
+
+#[test]
+fn a_focus_loss_in_settings_empties_the_field_when_always_was_saved_before() {
+    let mut shell = shell_filtered_by_a_under(ClearFilterField::Always);
+    shell.open_settings();
+
+    shell.logic(
+        &eframe::egui::Context::default(),
+        FrameEvents {
+            focus_lost: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(shell.is_hidden());
+    assert!(shell.settings_open());
+    assert_field_cleared(&shell);
+}
+
+#[test]
+fn escape_in_the_normal_view_empties_the_field_under_always() {
+    let mut shell = shell_filtered_by_a_under(ClearFilterField::Always);
+
+    press_key(&mut shell, eframe::egui::Key::Escape);
+
+    assert!(shell.is_hidden());
+    assert_field_cleared(&shell);
+}
+
+#[test]
+fn escape_in_the_normal_view_keeps_the_field_under_on_selection() {
+    let mut shell = shell_filtered_by_a_under(ClearFilterField::OnSelection);
+    shell.picker.highlight_rank(1);
+
+    press_key(&mut shell, eframe::egui::Key::Escape);
+
+    assert!(shell.is_hidden());
+    assert_field_kept(&shell, ClearFilterField::OnSelection);
+}
+
+#[test]
+fn a_focus_loss_empties_the_field_under_always() {
+    let mut shell = shell_filtered_by_a_under(ClearFilterField::Always);
+
+    shell.logic(
+        &eframe::egui::Context::default(),
+        FrameEvents {
+            focus_lost: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(shell.is_hidden());
+    assert_field_cleared(&shell);
+}
+
+#[test]
+fn a_focus_loss_keeps_the_field_under_on_selection() {
+    let mut shell = shell_filtered_by_a_under(ClearFilterField::OnSelection);
+    shell.picker.highlight_rank(1);
+
+    shell.logic(
+        &eframe::egui::Context::default(),
+        FrameEvents {
+            focus_lost: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(shell.is_hidden());
+    assert_field_kept(&shell, ClearFilterField::OnSelection);
+}
+
+#[test]
+fn a_focus_loss_in_settings_keeps_the_field_under_on_selection() {
+    let mut shell = shell_filtered_by_a_under(ClearFilterField::OnSelection);
+    shell.picker.highlight_rank(1);
+    shell.open_settings();
+
+    shell.logic(
+        &eframe::egui::Context::default(),
+        FrameEvents {
+            focus_lost: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(shell.is_hidden());
+    assert!(shell.settings_open());
+    assert_field_kept(&shell, ClearFilterField::OnSelection);
+}
+
+#[test]
+fn a_keybind_while_shown_empties_the_field_under_always() {
+    let mut shell = shell_filtered_by_a_under(ClearFilterField::Always);
+
+    shell.logic(
+        &eframe::egui::Context::default(),
+        FrameEvents {
+            keybind_pressed: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(shell.is_hidden());
+    assert_field_cleared(&shell);
+}
+
+#[test]
+fn a_keybind_while_shown_keeps_the_field_under_on_selection() {
+    let mut shell = shell_filtered_by_a_under(ClearFilterField::OnSelection);
+    shell.picker.highlight_rank(1);
+
+    shell.logic(
+        &eframe::egui::Context::default(),
+        FrameEvents {
+            keybind_pressed: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(shell.is_hidden());
+    assert_field_kept(&shell, ClearFilterField::OnSelection);
+}
+
+#[test]
+fn a_close_action_empties_the_field_under_always() {
+    let mut shell = shell_filtered_by_a_under(ClearFilterField::Always);
+
+    shell.apply_action(&eframe::egui::Context::default(), AppAction::Close);
+
+    assert!(shell.is_hidden());
+    assert_field_cleared(&shell);
+}
+
+#[test]
+fn a_close_action_keeps_the_field_under_on_selection() {
+    let mut shell = shell_filtered_by_a_under(ClearFilterField::OnSelection);
+    shell.picker.highlight_rank(1);
+
+    shell.apply_action(&eframe::egui::Context::default(), AppAction::Close);
+
+    assert!(shell.is_hidden());
+    assert_field_kept(&shell, ClearFilterField::OnSelection);
+}
+
+#[test]
+fn enter_clears_the_field_under_both_choices() {
+    for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+        let mut shell = shell_filtered_by_a_under(choice);
+        shell.picker.highlight_rank(1);
+
+        press_enter(&mut shell);
+
+        assert_selection_cleared_the_query(&mut shell, "beta");
+    }
+}
+
+#[test]
+fn a_double_click_selection_clears_the_field_under_both_choices() {
+    for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+        let mut shell = shell_filtered_by_a_under(choice);
+        let ctx = eframe::egui::Context::default();
+
+        shell.handle_pane_event(&ctx, PaneEvent::EntryDoubleClicked(1));
+
+        assert_selection_cleared_the_query(&mut shell, "beta");
+    }
+}
+
+#[test]
+fn enter_with_no_highlight_keeps_the_field_under_both_choices() {
+    for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+        let mut shell = shell_filtered_by_a_under(choice);
+        shell.query = "zzz".to_owned();
+
+        press_enter(&mut shell);
+
+        assert!(shell.take_pending_write().is_none());
+        assert_eq!(shell.query, "zzz", "{choice:?}");
+        assert!(result_texts(&shell).is_empty(), "{choice:?}");
+        assert_eq!(shell.picker.highlight(), None, "{choice:?}");
+        assert!(!shell.is_hidden());
+    }
+}
+
+#[test]
+fn done_in_settings_keeps_the_field_under_both_choices() {
+    for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+        let mut shell = shell_filtered_by_a_under(choice);
+        shell.picker.highlight_rank(1);
+        shell.open_settings();
+
+        shell.handle_settings_event(
+            &eframe::egui::Context::default(),
+            SettingsEvent::Done,
+            PANES_WIDTH,
+        );
+
+        assert!(!shell.settings_open());
+        assert!(!shell.is_hidden());
+        assert_field_kept(&shell, choice);
+    }
+}
+
+#[test]
+fn escape_in_settings_keeps_the_field_under_both_choices() {
+    for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+        let mut shell = shell_filtered_by_a_under(choice);
+        shell.picker.highlight_rank(1);
+        shell.open_settings();
+
+        press_key(&mut shell, eframe::egui::Key::Escape);
+
+        assert!(!shell.settings_open());
+        assert!(!shell.is_hidden());
+        assert_field_kept(&shell, choice);
+    }
+}
+
+#[test]
+fn a_keybind_in_settings_keeps_the_field_under_both_choices() {
+    for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+        let mut shell = shell_filtered_by_a_under(choice);
+        shell.picker.highlight_rank(1);
+        shell.open_settings();
+
+        shell.logic(
+            &eframe::egui::Context::default(),
+            FrameEvents {
+                keybind_pressed: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(!shell.settings_open());
+        assert!(!shell.is_hidden());
+        assert_field_kept(&shell, choice);
+    }
+}
+
+#[test]
+fn escape_on_the_gear_keeps_the_field_under_both_choices() {
+    for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+        let mut shell = shell_filtered_by_a_under(choice);
+        shell.picker.highlight_rank(1);
+        shell.keyboard.handle(
+            rappel_core::Key::Tab,
+            rappel_core::Modifiers::default(),
+            rappel_core::KeyContext {
+                has_highlight: true,
+            },
+        );
+        assert_eq!(shell.keyboard.focus(), Focus::Gear);
+
+        press_key(&mut shell, eframe::egui::Key::Escape);
+
+        assert_eq!(shell.keyboard.focus(), Focus::Filter);
+        assert!(!shell.is_hidden());
+        assert_field_kept(&shell, choice);
+    }
+}
+
+#[test]
+fn ctrl_f_keeps_the_field_under_both_choices() {
+    for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+        let mut shell = shell_filtered_by_a_under(choice);
+
+        shell.apply_action(
+            &eframe::egui::Context::default(),
+            AppAction::ToggleFilterMode,
+        );
+
+        assert_eq!(shell.query, "a", "{choice:?}");
+        assert_eq!(result_texts(&shell), ["beta", "alpha"], "{choice:?}");
+        assert_eq!(shell.picker.highlight(), Some(0), "{choice:?}");
+    }
+}
+
+#[test]
+fn a_tray_click_on_a_visible_window_keeps_the_field_under_both_choices() {
+    for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+        let mut shell = shell_filtered_by_a_under(choice);
+
+        shell.logic(
+            &eframe::egui::Context::default(),
+            FrameEvents {
+                tray_clicked: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(!shell.is_hidden());
+        assert_eq!(shell.query, "a", "{choice:?}");
+        assert_eq!(result_texts(&shell), ["alpha", "beta"], "{choice:?}");
+        assert_eq!(shell.picker.highlight(), Some(0), "{choice:?}");
+        assert_eq!(
+            shell.picker.highlighted().unwrap().text(),
+            "alpha",
+            "{choice:?}"
+        );
+    }
+}
+
+#[test]
+fn the_first_frame_keeps_the_field_under_both_choices() {
+    for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+        let mut shell = shell_filtered_by_a_under(choice);
+        shell.first_frame = true;
+
+        shell.logic(&eframe::egui::Context::default(), FrameEvents::default());
+
+        assert!(!shell.is_hidden());
+        assert_eq!(shell.query, "a", "{choice:?}");
+        assert_eq!(result_texts(&shell), ["alpha", "beta"], "{choice:?}");
+        assert_eq!(shell.picker.highlight(), Some(0), "{choice:?}");
+        assert_eq!(
+            shell.picker.highlighted().unwrap().text(),
+            "alpha",
+            "{choice:?}"
+        );
+    }
+}
+
+#[test]
+fn reopening_after_a_hide_under_always_shows_an_empty_field_and_the_whole_history() {
+    let mut shell = shell_filtered_by_a_under(ClearFilterField::Always);
+    let ctx = eframe::egui::Context::default();
+    press_key(&mut shell, eframe::egui::Key::Escape);
+    assert!(shell.is_hidden());
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            keybind_pressed: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(!shell.is_hidden());
+    assert_field_cleared(&shell);
+}
+
+#[test]
+fn reopening_after_a_hide_under_on_selection_shows_the_kept_field() {
+    let mut shell = shell_filtered_by_a_under(ClearFilterField::OnSelection);
+    press_key(&mut shell, eframe::egui::Key::Escape);
+
+    shell.logic(
+        &eframe::egui::Context::default(),
+        FrameEvents {
+            keybind_pressed: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(!shell.is_hidden());
+    assert_eq!(shell.query, "a");
+    assert_eq!(result_texts(&shell), ["alpha", "beta"]);
+    assert_eq!(shell.picker.highlight(), Some(0));
+    assert_eq!(shell.picker.highlighted().unwrap().text(), "alpha");
+}
+
+#[test]
+fn restore_defaults_puts_the_on_selection_choice_into_effect_at_once() {
+    let mut shell = shell_filtered_by_a_under(ClearFilterField::Always);
+    let ctx = eframe::egui::Context::default();
+    shell.open_settings();
+
+    shell.restore_defaults(&ctx);
+    assert_eq!(
+        shell.settings().clear_filter_field,
+        ClearFilterField::OnSelection
+    );
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            focus_lost: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(shell.is_hidden());
+    assert_eq!(shell.query, "a");
+    assert_eq!(result_texts(&shell), ["alpha", "beta"]);
+}
+
+#[test]
+fn switching_to_on_selection_in_settings_keeps_the_field_and_highlight_on_focus_loss() {
+    let mut shell = shell_filtered_by_a_under(ClearFilterField::Always);
+    let ctx = eframe::egui::Context::default();
+    shell.picker.highlight_rank(1);
+    shell.open_settings();
+    shell.handle_settings_event(
+        &ctx,
+        SettingsEvent::ClearFilterField(ClearFilterField::OnSelection),
+        PANES_WIDTH,
+    );
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            focus_lost: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(shell.is_hidden());
+    assert_field_kept(&shell, ClearFilterField::OnSelection);
+}
+
+#[test]
+fn saving_the_clear_choice_leaves_a_pending_filter_mode_for_settings_close() {
+    let mut shell = shell_filtered_by_a();
+    let ctx = eframe::egui::Context::default();
+    shell.open_settings();
+    shell.handle_settings_event(
+        &ctx,
+        SettingsEvent::FilterMode(FilterMode::Substring),
+        PANES_WIDTH,
+    );
+
+    shell.handle_settings_event(
+        &ctx,
+        SettingsEvent::ClearFilterField(ClearFilterField::Always),
+        PANES_WIDTH,
+    );
+
+    assert_eq!(shell.picker.mode(), FilterMode::Fuzzy);
+    assert_eq!(result_texts(&shell), ["alpha", "beta"]);
+
+    shell.close_settings();
+
+    assert_eq!(shell.picker.mode(), FilterMode::Substring);
+}
+
+#[test]
+fn captures_in_a_summon_frame_are_applied_before_the_summon() {
+    let mut shell = shell_with_two_entries();
+    let ctx = eframe::egui::Context::default();
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            captures: vec!["new".into()],
+            keybind_pressed: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(!shell.is_hidden());
+    assert_eq!(shell.picker.highlight(), Some(0));
+    assert_eq!(shell.picker.highlighted().unwrap().text(), "new");
+}
+
+/// A shell taken to hidden through a Close on a separate context, so the
+/// commands queued by the summon under test stand alone.
+fn hidden_shell() -> UiShell {
+    let mut shell = settled_shell();
+    shell.apply_action(&eframe::egui::Context::default(), AppAction::Close);
+    assert!(shell.is_hidden());
+    shell
+}
+
+fn viewport_commands(ctx: &eframe::egui::Context) -> Vec<ViewportCommand> {
+    ctx.viewport(|viewport| viewport.commands.clone())
+}
+
+/// Seeds the headless context's viewport info for the frame under test.
+fn seed_viewport(ctx: &eframe::egui::Context, outer_rect: Option<Rect>, pixels_per_point: f32) {
+    ctx.input_mut(|input| {
+        let info = input
+            .raw
+            .viewports
+            .get_mut(&eframe::egui::ViewportId::ROOT)
+            .expect("the headless root viewport");
+        info.outer_rect = outer_rect;
+        info.native_pixels_per_point = Some(pixels_per_point);
+        input.pixels_per_point = pixels_per_point;
+    });
+}
+
+fn cursor_monitor(work_area: WorkArea, scale_factor: f64) -> CursorMonitor {
+    CursorMonitor {
+        work_area,
+        scale_factor,
+    }
+}
+
+fn summon_events(cursor_monitor: Option<CursorMonitor>) -> FrameEvents {
+    FrameEvents {
+        keybind_pressed: true,
+        cursor_monitor,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_keybind_summon_moves_the_hidden_window_before_showing_and_focusing_it() {
+    let mut shell = hidden_shell();
+    let ctx = eframe::egui::Context::default();
+    seed_viewport(&ctx, Some(window_rect()), 1.0);
+
+    shell.logic(
+        &ctx,
+        summon_events(Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0))),
+    );
+
+    assert_eq!(
+        viewport_commands(&ctx),
+        vec![
+            ViewportCommand::OuterPosition(pos2(560.0, 216.0)),
+            ViewportCommand::Visible(true),
+            ViewportCommand::Focus,
+        ]
+    );
+}
+
+#[test]
+fn a_summon_without_a_cursor_monitor_only_shows_and_focuses() {
+    let mut shell = hidden_shell();
+    let ctx = eframe::egui::Context::default();
+    seed_viewport(&ctx, Some(window_rect()), 1.0);
+
+    shell.logic(&ctx, summon_events(None));
+
+    assert_eq!(
+        viewport_commands(&ctx),
+        vec![ViewportCommand::Visible(true), ViewportCommand::Focus]
+    );
+}
+
+#[test]
+fn a_summon_without_an_outer_rect_only_shows_and_focuses() {
+    let mut shell = hidden_shell();
+    let ctx = eframe::egui::Context::default();
+    seed_viewport(&ctx, None, 1.0);
+
+    shell.logic(
+        &ctx,
+        summon_events(Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0))),
+    );
+
+    assert_eq!(
+        viewport_commands(&ctx),
+        vec![ViewportCommand::Visible(true), ViewportCommand::Focus]
+    );
+}
+
+#[test]
+fn a_summon_divides_the_physical_placement_by_the_window_scale() {
+    let mut shell = hidden_shell();
+    let ctx = eframe::egui::Context::default();
+    seed_viewport(&ctx, Some(window_rect()), 1.5);
+
+    shell.logic(
+        &ctx,
+        summon_events(Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0))),
+    );
+
+    assert_eq!(
+        viewport_commands(&ctx),
+        vec![
+            ViewportCommand::OuterPosition(pos2((560.0 / 1.5) as f32, 144.0)),
+            ViewportCommand::Visible(true),
+            ViewportCommand::Focus,
+        ]
+    );
+}
+
+#[test]
+fn a_summon_sizes_the_window_in_the_target_monitors_physical_pixels() {
+    let mut shell = hidden_shell();
+    let ctx = eframe::egui::Context::default();
+    seed_viewport(&ctx, Some(window_rect()), 1.0);
+
+    shell.logic(
+        &ctx,
+        summon_events(Some(cursor_monitor(
+            WorkArea {
+                left: 1920.0,
+                top: 0.0,
+                right: 3840.0,
+                bottom: 1008.0,
+            },
+            1.5,
+        ))),
+    );
+
+    assert_eq!(
+        viewport_commands(&ctx),
+        vec![
+            ViewportCommand::OuterPosition(pos2(2280.0, 54.0)),
+            ViewportCommand::Visible(true),
+            ViewportCommand::Focus,
+        ]
+    );
+}
+
+/// A fresh shell whose first frame has not run yet, so the one-shot
+/// summon still fires on its next `logic` pass.
+fn unlaunched_shell() -> UiShell {
+    UiShell::new(SettingsKeeper::load(None))
+}
+
+#[test]
+fn the_first_frame_places_the_window_before_showing_and_focusing_it() {
+    let mut shell = unlaunched_shell();
+    let ctx = eframe::egui::Context::default();
+    seed_viewport(&ctx, Some(window_rect()), 1.0);
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            cursor_monitor: Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0)),
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(
+        viewport_commands(&ctx),
+        vec![
+            ViewportCommand::OuterPosition(pos2(560.0, 216.0)),
+            ViewportCommand::Visible(true),
+            ViewportCommand::Focus,
+        ]
+    );
+    assert!(!shell.is_hidden());
+}
+
+#[test]
+fn the_first_frame_without_a_cursor_monitor_only_shows_and_focuses() {
+    let mut shell = unlaunched_shell();
+    let ctx = eframe::egui::Context::default();
+    seed_viewport(&ctx, Some(window_rect()), 1.0);
+
+    shell.logic(&ctx, FrameEvents::default());
+
+    assert_eq!(
+        viewport_commands(&ctx),
+        vec![ViewportCommand::Visible(true), ViewportCommand::Focus]
+    );
+    assert!(!shell.is_hidden());
+}
+
+#[test]
+fn the_first_frame_with_no_outer_rect_only_shows_and_focuses() {
+    let mut shell = unlaunched_shell();
+    let ctx = eframe::egui::Context::default();
+    seed_viewport(&ctx, None, 1.0);
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            cursor_monitor: Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0)),
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(
+        viewport_commands(&ctx),
+        vec![ViewportCommand::Visible(true), ViewportCommand::Focus]
+    );
+    assert!(!shell.is_hidden());
+}
+
+#[test]
+fn only_the_first_frame_carries_the_position_command() {
+    let mut shell = unlaunched_shell();
+    let ctx = eframe::egui::Context::default();
+    seed_viewport(&ctx, Some(window_rect()), 1.0);
+    let events = || FrameEvents {
+        cursor_monitor: Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0)),
+        ..Default::default()
+    };
+
+    shell.logic(&ctx, events());
+    assert!(
+        viewport_commands(&ctx)
+            .iter()
+            .any(|command| matches!(command, ViewportCommand::OuterPosition(_)))
+    );
+
+    // A fresh context keeps the second frame's commands separate from the
+    // first frame's, so only the frame under test is inspected.
+    let second = eframe::egui::Context::default();
+    seed_viewport(&second, Some(window_rect()), 1.0);
+    shell.logic(&second, events());
+
+    assert!(
+        viewport_commands(&second)
+            .iter()
+            .all(|command| !matches!(command, ViewportCommand::OuterPosition(_)))
+    );
+}
+
+#[test]
+fn a_keybind_in_the_first_frame_reads_as_escape_while_shown() {
+    let mut shell = unlaunched_shell();
+    let ctx = eframe::egui::Context::default();
+    seed_viewport(&ctx, Some(window_rect()), 1.0);
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            keybind_pressed: true,
+            cursor_monitor: Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0)),
+            ..Default::default()
+        },
+    );
+
+    // The one-shot places the window first; the keybind is then judged
+    // against the unchanged shown state and hides, as it does today.
+    assert!(shell.is_hidden());
+    assert_eq!(
+        viewport_commands(&ctx),
+        vec![
+            ViewportCommand::OuterPosition(pos2(560.0, 216.0)),
+            ViewportCommand::Visible(true),
+            ViewportCommand::Focus,
+            ViewportCommand::Visible(false),
+        ]
+    );
+}
+
+#[test]
+fn a_summon_step_leaves_a_summon_command_for_the_adapter() {
+    let mut shell = hidden_shell();
+    let ctx = eframe::egui::Context::default();
+
+    shell.logic(&ctx, summon_events(None));
+
+    assert_eq!(
+        shell.take_pending_visibility(),
+        Some(VisibilityCommand::Summon)
+    );
+}
+
+#[test]
+fn a_hide_step_leaves_a_hide_command_for_the_adapter() {
+    let mut shell = settled_shell();
+    let ctx = eframe::egui::Context::default();
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            focus_lost: true,
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(
+        shell.take_pending_visibility(),
+        Some(VisibilityCommand::Hide)
+    );
+}
+
+#[test]
+fn a_visibility_command_is_taken_once_then_stays_gone_until_a_new_step() {
+    let mut shell = settled_shell();
+    let ctx = eframe::egui::Context::default();
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            focus_lost: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        shell.take_pending_visibility(),
+        Some(VisibilityCommand::Hide)
+    );
+    assert_eq!(shell.take_pending_visibility(), None);
+
+    // The hidden window summons on the next keybind, leaving a new
+    // command that drains once as well.
+    shell.logic(&ctx, summon_events(None));
+    assert_eq!(
+        shell.take_pending_visibility(),
+        Some(VisibilityCommand::Summon)
+    );
+    assert_eq!(shell.take_pending_visibility(), None);
+}
+
+#[test]
+fn a_workspace_change_and_a_keybind_summon_the_window_rather_than_hiding_it() {
+    // The frame the user's repro judges: the window sits on an inactive
+    // workspace with a pending workspace change, and the press means
+    // "show it to me here" — a summon, never the hide-then-escape pair.
+    let mut shell = settled_shell();
+    let ctx = eframe::egui::Context::default();
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            keybind_pressed: true,
+            workspace_changed: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(!shell.is_hidden());
+    assert_eq!(
+        shell.take_pending_visibility(),
+        Some(VisibilityCommand::Summon)
+    );
+}
+
+#[test]
+fn a_workspace_change_consumed_by_a_summon_does_not_hide_on_the_next_frame() {
+    // The pending change is discarded by the summon frame that consumes
+    // it, so the frame after the summon — carrying no new input — leaves
+    // the summoned window shown.
+    let mut shell = hidden_shell();
+    let ctx = eframe::egui::Context::default();
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            keybind_pressed: true,
+            workspace_changed: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(!shell.is_hidden());
+    assert_eq!(
+        shell.take_pending_visibility(),
+        Some(VisibilityCommand::Summon)
+    );
+
+    shell.logic(&ctx, FrameEvents::default());
+
+    assert!(!shell.is_hidden());
+    assert_eq!(shell.take_pending_visibility(), None);
+}
+
+#[test]
+fn the_last_visibility_step_of_a_frame_wins() {
+    let mut shell = settled_shell();
+    let ctx = eframe::egui::Context::default();
+
+    // A frame's events can never yield both steps (a focus loss needs the
+    // window shown and unclicked, a summon needs it hidden or clicked), so
+    // the net-effect contract is pinned at the step-execution seam: two
+    // steps run in order, and the take returns the last command, never both.
+    shell.carry_out_step(&ctx, Step::Summon, None);
+    shell.carry_out_step(&ctx, Step::Hide, None);
+
+    assert_eq!(
+        shell.take_pending_visibility(),
+        Some(VisibilityCommand::Hide)
+    );
+}
+
+#[test]
+fn no_executed_visibility_step_leaves_no_visibility_command() {
+    let mut fresh = unlaunched_shell();
+    assert_eq!(fresh.take_pending_visibility(), None);
+
+    // The first frame's one-shot placement summon is not a step, so a
+    // first frame with no events still leaves the seam empty.
+    let mut first_frame = unlaunched_shell();
+    first_frame.logic(&eframe::egui::Context::default(), FrameEvents::default());
+    assert_eq!(first_frame.take_pending_visibility(), None);
+
+    let mut shell = settled_shell();
+    shell.logic(&eframe::egui::Context::default(), FrameEvents::default());
+
+    assert_eq!(shell.take_pending_visibility(), None);
+}
+
+#[test]
+fn a_keybind_while_shown_leaves_a_hide_command() {
+    let mut shell = settled_shell();
+    let ctx = eframe::egui::Context::default();
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            keybind_pressed: true,
+            ..Default::default()
+        },
+    );
+
+    // The keybind resolves internally to a hide, so the seam only ever
+    // carries the net intent.
+    assert_eq!(
+        shell.take_pending_visibility(),
+        Some(VisibilityCommand::Hide)
+    );
+}
+
+#[test]
+fn page_size_is_one_row_until_a_frame_measures_a_row() {
+    let shell = settled_shell();
+    assert!(shell.row_measure.is_none());
+    assert_eq!(shell.page_size(), 1);
+}
+
+#[test]
+fn page_size_pages_by_the_rows_the_last_frame_measured() {
+    let mut shell = settled_shell();
+    shell.row_measure = Some(RowMeasure {
+        viewport: 529.0,
+        row_height: 35.0,
+        gap: 3.0,
+    });
+    assert_eq!(shell.page_size(), 14);
+}
+
+/// The line heights the bundled font reports for the 13 px content face
+/// and the 11 px metadata face. Guards the history list's row-height
+/// derivation against bundled-font drift.
+#[test]
+fn the_bundled_font_reports_its_line_heights() {
+    let ctx = eframe::egui::Context::default();
+    install_fonts(&ctx);
+    let mut measured = None;
+    let output = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+        measured = Some(ui.painter().fonts_mut(|fonts| {
+            (
+                fonts.row_height(&eframe::egui::FontId::new(
+                    13.0,
+                    eframe::egui::FontFamily::Proportional,
+                )),
+                fonts.row_height(&eframe::egui::FontId::new(
+                    11.0,
+                    eframe::egui::FontFamily::Proportional,
+                )),
+            )
+        }));
+    });
+    output.drop_without_applying_deltas();
+    let (content, metadata) = measured.expect("the pass measures the fonts");
+    assert!((content - 17.2).abs() < 0.1);
+    assert!((metadata - 14.5).abs() < 0.1);
+}
+
+#[test]
+fn a_pane_drag_is_saved_only_on_release() {
+    let mut shell = settled_shell();
+    let ctx = eframe::egui::Context::default();
+    shell.handle_gesture(&ctx, PaneGesture::GripDragStart, PANES_LEFT, PANES_WIDTH);
+    shell.handle_gesture(&ctx, PaneGesture::GripDrag(400.0), PANES_LEFT, PANES_WIDTH);
+    assert_eq!(shell.settings().left_pane_percent, 34);
+
+    shell.handle_gesture(&ctx, PaneGesture::GripDragEnd, PANES_LEFT, PANES_WIDTH);
+    assert_eq!(shell.settings().left_pane_percent, 50);
+}
+
+fn shell_with_two_entries() -> UiShell {
+    let mut shell = settled_shell();
+    shell.picker.capture(Capture::new(
+        "alpha",
+        RecencyTime::new(Duration::from_secs(1)),
+    ));
+    shell.picker.capture(Capture::new(
+        "beta",
+        RecencyTime::new(Duration::from_secs(2)),
+    ));
+    shell
+}
+
+/// Two entries matching the query "a", plus a newer one it filters out.
+fn shell_filtered_by_a() -> UiShell {
+    let mut shell = shell_with_two_entries();
+    shell.picker.capture(Capture::new(
+        "zed",
+        RecencyTime::new(Duration::from_secs(3)),
+    ));
+    shell.query = "a".to_owned();
+    shell.picker.set_query("a");
+    shell
+}
+
+/// `shell_filtered_by_a` with the Clear Filter Field choice saved as
+/// `choice` on the settings screen, which is then left.
+fn shell_filtered_by_a_under(choice: ClearFilterField) -> UiShell {
+    let mut shell = shell_filtered_by_a();
+    shell.open_settings();
+    shell.handle_settings_event(
+        &eframe::egui::Context::default(),
+        SettingsEvent::ClearFilterField(choice),
+        PANES_WIDTH,
+    );
+    shell.close_settings();
+    shell
+}
+
+/// Asserts the field still reads "a", with the two results it filters to
+/// and "beta" highlighted.
+fn assert_field_kept(shell: &UiShell, choice: ClearFilterField) {
+    assert_eq!(shell.query, "a", "{choice:?} cleared the field");
+    assert_eq!(result_texts(shell), ["alpha", "beta"], "{choice:?}");
+    assert_eq!(shell.picker.highlight(), Some(1), "{choice:?}");
+    assert_eq!(
+        shell.picker.highlighted().unwrap().text(),
+        "beta",
+        "{choice:?}"
+    );
+}
+
+/// Asserts the field is empty, with the whole History shown and its
+/// newest entry highlighted.
+fn assert_field_cleared(shell: &UiShell) {
+    assert_eq!(shell.query, "");
+    assert_eq!(result_texts(shell), ["zed", "beta", "alpha"]);
+    assert_eq!(shell.picker.highlight(), Some(0));
+    assert_eq!(shell.picker.highlighted().unwrap().text(), "zed");
+}
+
+/// The results' Entry texts in display order: the History, newest first,
+/// under an empty query.
+fn result_texts(shell: &UiShell) -> Vec<&str> {
+    shell
+        .picker
+        .results()
+        .map(|result| result.entry().text())
+        .collect()
+}
+
+#[test]
+fn closing_settings_restores_filter_focus_without_touching_query_or_highlight() {
+    let mut shell = shell_filtered_by_a();
+    shell.picker.highlight_rank(1);
+    let selected = shell.picker.highlighted().unwrap().id();
+
+    shell.open_settings();
+    assert!(shell.settings_open());
+    shell.close_settings();
+
+    assert!(!shell.settings_open());
+    assert_eq!(shell.query, "a");
+    assert_eq!(result_texts(&shell), ["alpha", "beta"]);
+    assert_eq!(shell.picker.highlight(), Some(1));
+    assert_eq!(shell.picker.highlighted().unwrap().id(), selected);
+    assert_eq!(shell.keyboard.focus(), Focus::Filter);
+}
+
+#[test]
+fn gear_action_keybind_and_done_all_leave_settings() {
+    let mut shell = shell_with_two_entries();
+    let ctx = eframe::egui::Context::default();
+    shell.apply_action(&ctx, AppAction::OpenSettings);
+    assert!(shell.settings_open());
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            focus_lost: true,
+            ..Default::default()
+        },
+    );
+    assert!(shell.is_hidden());
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            keybind_pressed: true,
+            ..Default::default()
+        },
+    );
+    assert!(!shell.settings_open());
+    assert!(!shell.is_hidden());
+
+    shell.open_settings();
+    shell.close_settings();
+    assert!(!shell.settings_open());
+}
+
+#[test]
+fn escape_cancels_capture_without_closing_settings() {
+    let mut shell = shell_with_two_entries();
+    shell.open_settings();
+    shell.start_capture();
+    assert!(shell.capturing_keybind);
+
+    shell.cancel_capture();
+
+    assert!(!shell.capturing_keybind);
+    assert!(shell.settings_open());
+}
+
+#[test]
+fn keybind_while_open_requests_a_hide_from_the_normal_view() {
+    let mut shell = shell_with_two_entries();
+    let ctx = eframe::egui::Context::default();
+    assert!(!shell.is_hidden());
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            keybind_pressed: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(shell.is_hidden());
+    assert!(!shell.settings_open());
+}
+
+#[test]
+fn keybind_while_open_in_settings_leaves_settings_without_hiding() {
+    let mut shell = shell_with_two_entries();
+    shell.open_settings();
+
+    shell.logic(
+        &eframe::egui::Context::default(),
+        FrameEvents {
+            keybind_pressed: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(!shell.settings_open());
+    assert!(!shell.is_hidden());
+}
+
+#[test]
+fn keybind_while_open_during_capture_cancels_only_the_capture() {
+    let mut shell = shell_with_two_entries();
+    shell.open_settings();
+    shell.start_capture();
+
+    shell.logic(
+        &eframe::egui::Context::default(),
+        FrameEvents {
+            keybind_pressed: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(!shell.capturing_keybind);
+    assert!(shell.settings_open());
+    assert!(!shell.is_hidden());
+}
+
+#[test]
+fn keybind_while_open_hides_even_with_the_gear_focused() {
+    let mut shell = shell_with_two_entries();
+    shell.keyboard.handle(
+        rappel_core::Key::Tab,
+        rappel_core::Modifiers::default(),
+        rappel_core::KeyContext {
+            has_highlight: true,
+        },
+    );
+    assert_eq!(shell.keyboard.focus(), Focus::Gear);
+
+    shell.logic(
+        &eframe::egui::Context::default(),
+        FrameEvents {
+            keybind_pressed: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(shell.is_hidden());
+}
+
+#[test]
+fn a_pane_press_while_the_gear_is_focused_returns_focus_to_the_filter() {
+    let mut shell = shell_with_two_entries();
+    shell.keyboard.handle(
+        rappel_core::Key::Tab,
+        rappel_core::Modifiers::default(),
+        rappel_core::KeyContext {
+            has_highlight: true,
+        },
+    );
+    assert_eq!(shell.keyboard.focus(), Focus::Gear);
+
+    shell.handle_pane_event(&eframe::egui::Context::default(), PaneEvent::PanePressed);
+
+    assert_eq!(shell.keyboard.focus(), Focus::Filter);
+}
+
+#[test]
+fn rebinding_saves_the_combo_and_queues_it_for_the_os_adapter() {
+    let mut shell = shell_with_two_entries();
+    let ctx = eframe::egui::Context::default();
+    shell.open_settings();
+    shell.finish_capture(&ctx, ctrl_k());
+    assert!(shell.take_keybind_change().is_none());
+
+    shell.start_capture();
+    shell.finish_capture(&ctx, ctrl_k());
+
+    assert_eq!(shell.settings().keybind, ctrl_k());
+    assert!(!shell.capturing_keybind);
+    assert_eq!(
+        shell.take_keybind_change(),
+        Some(KeybindChange {
+            previous: Keybind::default(),
+            current: ctrl_k(),
+        })
+    );
+    assert!(shell.take_keybind_change().is_none());
+}
+
+#[test]
+fn a_failed_registration_requires_a_rebind_without_deleting_the_saved_combo() {
+    let mut shell = shell_with_two_entries();
+    shell.report_keybind_registration(KeybindRegistration::Failed);
+
+    assert!(shell.settings_open());
+    assert_eq!(
+        shell.keeper.keybind_registration(),
+        KeybindRegistration::Failed
+    );
+    assert_eq!(shell.settings().keybind, Keybind::default());
+
+    shell.report_keybind_registration(KeybindRegistration::Registered);
+    assert_eq!(
+        shell.keeper.keybind_registration(),
+        KeybindRegistration::Registered
+    );
+}
+
+#[test]
+fn restore_defaults_resets_every_knob_and_derived_state() {
+    let settings = Settings {
+        max_entries: 7,
+        left_pane_percent: 90,
+        filter_mode: FilterMode::Substring,
+        keybind: ctrl_k(),
+        left_pane_metadata: LeftPaneMetadata::age(),
+        right_pane_line_numbers: false,
+        ..Settings::default()
+    };
+    let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
+    shell.open_settings();
+    shell.start_capture();
+
+    shell.restore_defaults(&eframe::egui::Context::default());
+
+    assert_eq!(shell.settings(), &Settings::default());
+    assert!(!shell.capturing_keybind);
+    assert_eq!(shell.settings_form.draft(NumberField::MaxEntries), 1000.0);
+    assert_eq!(
+        shell.settings_form.draft(NumberField::LeftPanePercent),
+        34.0
+    );
+    assert_eq!(shell.take_keybind_change().unwrap().previous, ctrl_k());
+}
+
+#[test]
+fn an_out_of_range_number_is_neither_applied_nor_persisted() {
+    let mut shell = shell_with_two_entries();
+    let ctx = eframe::egui::Context::default();
+    shell.open_settings();
+
+    shell.settings_form.set_draft(NumberField::WindowWidth, 100);
+    shell.handle_settings_event(
+        &ctx,
+        SettingsEvent::Number(NumberField::WindowWidth),
+        PANES_WIDTH,
+    );
+    assert_eq!(shell.settings().window_width, 800);
+    assert!(
+        shell
+            .settings_form
+            .validation_message(NumberField::WindowWidth)
+            .is_some()
+    );
+
+    shell.settings_form.set_draft(NumberField::WindowWidth, 900);
+    shell.handle_settings_event(
+        &ctx,
+        SettingsEvent::Number(NumberField::WindowWidth),
+        PANES_WIDTH,
+    );
+    assert_eq!(shell.settings().window_width, 900);
+    assert!(
+        shell
+            .settings_form
+            .validation_message(NumberField::WindowWidth)
+            .is_none()
+    );
+}
+
+#[test]
+fn ctrl_f_toggle_writes_the_mode_through_and_settings_close_keeps_it() {
+    let mut shell = shell_filtered_by_a();
+    let ctx = eframe::egui::Context::default();
+    shell.picker.highlight_rank(1);
+    assert_eq!(shell.picker.mode(), FilterMode::Fuzzy);
+    assert_eq!(shell.settings().filter_mode, FilterMode::Fuzzy);
+
+    shell.apply_action(&ctx, AppAction::ToggleFilterMode);
+
+    assert_eq!(shell.picker.mode(), FilterMode::Substring);
+    assert_eq!(shell.settings().filter_mode, FilterMode::Substring);
+    assert_eq!(result_texts(&shell), ["beta", "alpha"]);
+    assert_eq!(shell.picker.highlight(), Some(0));
+
+    shell.open_settings();
+    shell.close_settings();
+
+    assert_eq!(shell.picker.mode(), FilterMode::Substring);
+    assert_eq!(shell.settings().filter_mode, FilterMode::Substring);
+
+    shell.apply_action(&ctx, AppAction::ToggleFilterMode);
+    assert_eq!(shell.picker.mode(), FilterMode::Fuzzy);
+    assert_eq!(shell.settings().filter_mode, FilterMode::Fuzzy);
+}
+
+#[test]
+fn changing_filter_mode_in_settings_only_refilters_on_return() {
+    let mut shell = shell_filtered_by_a();
+    let ctx = eframe::egui::Context::default();
+    shell.picker.highlight_rank(1);
+
+    shell.open_settings();
+    shell.handle_settings_event(
+        &ctx,
+        SettingsEvent::FilterMode(FilterMode::Substring),
+        PANES_WIDTH,
+    );
+
+    assert_eq!(shell.settings().filter_mode, FilterMode::Substring);
+
+    assert_eq!(shell.picker.mode(), FilterMode::Fuzzy);
+    assert_eq!(shell.picker.highlight(), Some(1));
+
+    shell.close_settings();
+    assert_eq!(shell.picker.mode(), FilterMode::Substring);
+    assert_eq!(result_texts(&shell), ["beta", "alpha"]);
+    assert_eq!(shell.picker.highlight(), Some(0));
+}
+
+#[test]
+fn the_visibility_pill_stores_its_percent_and_shows_it_in_the_form() {
+    let mut shell = shell_with_two_entries();
+    let ctx = eframe::egui::Context::default();
+    shell.open_settings();
+
+    shell.handle_settings_event(&ctx, SettingsEvent::RightPane(false), PANES_WIDTH);
+    assert_eq!(shell.settings().left_pane_percent, 100);
+    assert_eq!(
+        shell.settings_form.draft(NumberField::LeftPanePercent),
+        100.0
+    );
+
+    shell.handle_settings_event(&ctx, SettingsEvent::RightPane(true), PANES_WIDTH);
+    assert_eq!(shell.settings().left_pane_percent, 34);
+    assert_eq!(
+        shell.settings_form.draft(NumberField::LeftPanePercent),
+        34.0
+    );
+}
+
+#[test]
+fn the_line_numbers_toggle_stores_and_applies_its_value() {
+    let mut shell = shell_with_two_entries();
+    let ctx = eframe::egui::Context::default();
+    shell.open_settings();
+
+    shell.handle_settings_event(
+        &ctx,
+        SettingsEvent::RightPaneLineNumbers(false),
+        PANES_WIDTH,
+    );
+    assert!(!shell.settings().right_pane_line_numbers);
+
+    shell.handle_settings_event(&ctx, SettingsEvent::RightPaneLineNumbers(true), PANES_WIDTH);
+    assert!(shell.settings().right_pane_line_numbers);
+}
+
+#[test]
+fn the_clear_filter_field_choice_stores_and_applies_its_value() {
+    let mut shell = shell_with_two_entries();
+    let ctx = eframe::egui::Context::default();
+    shell.open_settings();
+
+    shell.handle_settings_event(
+        &ctx,
+        SettingsEvent::ClearFilterField(ClearFilterField::Always),
+        PANES_WIDTH,
+    );
+    assert_eq!(
+        shell.settings().clear_filter_field,
+        ClearFilterField::Always
+    );
+
+    shell.handle_settings_event(
+        &ctx,
+        SettingsEvent::ClearFilterField(ClearFilterField::OnSelection),
+        PANES_WIDTH,
+    );
+    assert_eq!(
+        shell.settings().clear_filter_field,
+        ClearFilterField::OnSelection
+    );
+}
+
+#[test]
+fn a_tighter_entry_limit_is_enforced_when_settings_close() {
+    let mut shell = shell_with_two_entries();
+    shell.picker.capture(Capture::new(
+        "gamma",
+        RecencyTime::new(Duration::from_secs(3)),
+    ));
+    shell.picker.highlight_rank(1);
+    let ctx = eframe::egui::Context::default();
+    shell.open_settings();
+    shell.settings_form.set_draft(NumberField::MaxEntries, 2);
+
+    shell.handle_settings_event(
+        &ctx,
+        SettingsEvent::Number(NumberField::MaxEntries),
+        PANES_WIDTH,
+    );
+    assert_eq!(shell.settings().max_entries, 2);
+    assert_eq!(result_texts(&shell), ["gamma", "beta", "alpha"]);
+    shell.close_settings();
+
+    assert_eq!(result_texts(&shell), ["gamma", "beta"]);
+    assert_eq!(shell.picker.highlighted().unwrap().text(), "beta");
+}

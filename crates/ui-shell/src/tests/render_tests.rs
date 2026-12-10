@@ -1,0 +1,374 @@
+//! The painted-output tests.
+
+use super::harness::*;
+use super::*;
+
+#[test]
+fn the_settings_title_is_painted_in_the_accent() {
+    let mut shell = settled_shell();
+    shell.open_settings();
+
+    assert_eq!(
+        painted_text(&mut shell, &frame_context(), "Rappel Settings").colour,
+        ACCENT,
+        "the title is not in the accent"
+    );
+}
+
+/// The form reads top to bottom in one fixed order, and White-space hints
+/// sits in Display where it falls alphabetically. Every label in `order`
+/// is painted exactly once on the settings screen.
+#[test]
+fn the_settings_rows_run_in_the_display_filtering_history_order() {
+    let mut shell = settled_shell();
+    shell.open_settings();
+    let ctx = frame_context();
+    // The grid's first frame is a sizing pass; the second is the settled
+    // one whose geometry the order is read from.
+    render_frame(&mut shell, &ctx, Vec::new());
+    let texts = render_frame(&mut shell, &ctx, Vec::new());
+
+    let order = [
+        "Global Keybind",
+        "Display",
+        "Left-Pane Metadata",
+        "Left-Pane Width",
+        "Right-Pane Visibility",
+        "Right-Pane Line Numbers",
+        "White-space hints",
+        "Window Width",
+        "Window Height",
+        "Filtering",
+        "Clear Filter Field",
+        "History Limits",
+        "Maximum Entry Count",
+        "Total History Size Budget",
+        "Age Window",
+        "Restore defaults",
+    ];
+    for pair in order.windows(2) {
+        let above = find_text(&texts, pair[0]);
+        let below = find_text(&texts, pair[1]);
+        assert!(
+            above.centre.y < below.centre.y,
+            "{:?} at {} is not above {:?} at {}",
+            pair[0],
+            above.centre.y,
+            pair[1],
+            below.centre.y,
+        );
+    }
+}
+
+/// A drag over the settings screen's static text selects nothing, so the
+/// copy key copies nothing. The History and Details panes keep their own
+/// selection, which their drag-and-copy tests pin.
+#[test]
+fn a_drag_across_settings_text_copies_nothing() {
+    let mut shell = settled_shell();
+    shell.open_settings();
+    // One context for the whole drag: egui hit-tests a frame's presses
+    // against the widgets the previous frame painted.
+    let ctx = frame_context();
+    let texts = render_frame(&mut shell, &ctx, Vec::new());
+
+    for content in ["Rappel Settings", "Global Keybind", "MiB"] {
+        let text = find_text(&texts, content);
+        let press = pos2(text.centre.x - text.width / 2.0 + 1.0, text.centre.y);
+        let drag_to = pos2(text.centre.x + text.width / 2.0 - 1.0, text.centre.y);
+        copied_texts(&mut shell, &ctx, press_at(press));
+        copied_texts(&mut shell, &ctx, vec![Event::PointerMoved(drag_to)]);
+        copied_texts(&mut shell, &ctx, release_at(drag_to));
+
+        let copied = copied_texts(&mut shell, &ctx, vec![Event::Copy]);
+        assert!(
+            copied.is_empty(),
+            "a drag over {content:?} copied {copied:?}"
+        );
+    }
+}
+
+#[test]
+fn the_done_label_shares_the_gears_vertical_centre() {
+    let mut shell = settled_shell();
+
+    let gear_centre_y = painted_text(&mut shell, &frame_context(), GEAR_GLYPH)
+        .centre
+        .y;
+
+    shell.open_settings();
+    let done_centre_y = painted_text(&mut shell, &frame_context(), "Done").centre.y;
+
+    assert!(
+        (gear_centre_y - done_centre_y).abs() <= 1.0,
+        "gear centre {gear_centre_y} is not on the Done centre {done_centre_y}"
+    );
+}
+
+#[test]
+fn a_click_on_the_gear_opens_settings_and_on_done_closes_it() {
+    let mut shell = settled_shell();
+    // One context for the whole workflow: egui hit-tests a frame's clicks
+    // against the widgets the previous frame painted, so a fresh context
+    // per frame would have nothing to hit.
+    let ctx = frame_context();
+
+    let gear_centre = painted_text(&mut shell, &ctx, GEAR_GLYPH).centre;
+
+    render_frame(&mut shell, &ctx, click_at(gear_centre));
+    assert!(shell.settings_open());
+
+    // One settled frame of the settings screen, so the next frame's
+    // hit-test sees Done where the gear sat.
+    render_frame(&mut shell, &ctx, Vec::new());
+
+    render_frame(&mut shell, &ctx, click_at(gear_centre));
+    assert!(!shell.settings_open());
+}
+
+/// A press held a full second — past egui's default click-duration limit —
+/// and released on the same spot still opens settings, because the app
+/// raises that limit so a hesitant gear click qualifies.
+#[test]
+fn a_slow_click_on_the_gear_still_opens_settings() {
+    let mut shell = settled_shell();
+    // One context for the whole workflow: egui hit-tests a frame's clicks
+    // against the widgets the previous frame painted, so a fresh context
+    // per frame would have nothing to hit.
+    let ctx = frame_context();
+
+    let gear_centre = painted_text(&mut shell, &ctx, GEAR_GLYPH).centre;
+
+    // Press at the clock's zero, hold through a silent frame, and release
+    // a second later on the same spot.
+    render_frame_at_time(&mut shell, &ctx, press_at(gear_centre), Some(0.0));
+    render_frame_at_time(&mut shell, &ctx, Vec::new(), None);
+    render_frame_at_time(&mut shell, &ctx, release_at(gear_centre), Some(1.0));
+
+    assert!(shell.settings_open());
+}
+
+/// A drag from one History row's text into the next row's text crosses the
+/// first row's metadata line. The copy carries both rows' entry text and
+/// no metadata, because the metadata lines are not selectable.
+#[test]
+fn a_drag_across_history_rows_copies_entry_text_and_no_metadata() {
+    let mut shell = shell_with_entry_metadata();
+    // One context for the whole drag: egui hit-tests a frame's presses
+    // against the widgets the previous frame painted.
+    let ctx = frame_context();
+
+    // One settled frame, so the press frames hit-test the rows' widgets.
+    let texts = render_frame(&mut shell, &ctx, Vec::new());
+    let split_x = panes_split_x(&shell);
+    let first_row = find_text(&texts, "beta");
+    assert!(
+        first_row.centre.x < split_x,
+        "the first row is not in the History pane"
+    );
+    let second_row = find_text(&texts, "alpha");
+    assert!(
+        second_row.centre.x < split_x,
+        "the second row is not in the History pane"
+    );
+
+    // Press the first row's first character and drag to the second row's
+    // last character. The drag crosses the first row's metadata line.
+    let press = pos2(
+        first_row.centre.x - first_row.width / 2.0 + 1.0,
+        first_row.centre.y,
+    );
+    let drag_to = pos2(
+        second_row.centre.x + second_row.width / 2.0 - 1.0,
+        second_row.centre.y,
+    );
+    copied_texts(&mut shell, &ctx, press_at(press));
+    copied_texts(&mut shell, &ctx, vec![Event::PointerMoved(drag_to)]);
+    copied_texts(&mut shell, &ctx, release_at(drag_to));
+
+    // The copy key on a settled frame, as Ctrl-C arrives.
+    let copied = copied_texts(&mut shell, &ctx, vec![Event::Copy]);
+    assert_eq!(
+        copied.len(),
+        1,
+        "the copy key issued {} copies",
+        copied.len()
+    );
+    let text = &copied[0];
+    assert!(
+        text.contains("beta") && text.contains("alpha"),
+        "the copy lost the dragged rows: {text:?}"
+    );
+    assert!(
+        !text.contains("chars") && !text.contains("lines"),
+        "the copy took the metadata line: {text:?}"
+    );
+}
+
+/// A drag that starts in the Details pane's entry text and crosses its
+/// metadata line, which sits above the text. The copy carries the entry
+/// text and no metadata, because the metadata lines are not selectable.
+#[test]
+fn a_drag_across_the_details_metadata_line_copies_entry_text_and_no_metadata() {
+    let mut shell = shell_with_entry_metadata();
+    let ctx = frame_context();
+
+    let texts = render_frame(&mut shell, &ctx, Vec::new());
+    let split_x = panes_split_x(&shell);
+    let content = texts
+        .iter()
+        .find(|text| text.text == "beta" && text.centre.x > split_x)
+        .expect("the Details pane paints no entry text");
+    let metadata = texts
+        .iter()
+        .find(|text| text.text.contains("chars") && text.centre.x > split_x)
+        .expect("the Details pane paints no metadata");
+
+    // Press the entry text's last character and drag up into the metadata
+    // line above it.
+    let press = pos2(
+        content.centre.x + content.width / 2.0 - 1.0,
+        content.centre.y,
+    );
+    let drag_to = pos2(
+        metadata.centre.x - metadata.width / 2.0 + 1.0,
+        metadata.centre.y,
+    );
+    copied_texts(&mut shell, &ctx, press_at(press));
+    copied_texts(&mut shell, &ctx, vec![Event::PointerMoved(drag_to)]);
+    copied_texts(&mut shell, &ctx, release_at(drag_to));
+
+    let copied = copied_texts(&mut shell, &ctx, vec![Event::Copy]);
+    assert_eq!(
+        copied.len(),
+        1,
+        "the copy key issued {} copies",
+        copied.len()
+    );
+    let text = &copied[0];
+    assert!(
+        text.contains("beta"),
+        "the copy lost the dragged entry: {text:?}"
+    );
+    assert!(
+        !text.contains("chars") && !text.contains("lines"),
+        "the copy took the metadata line: {text:?}"
+    );
+}
+
+/// A drag over one History entry whose whitespace carries marks: the
+/// copy is the entry's source slice, edge whitespace included, exactly,
+/// and holds no mark glyph. The marks are decoration painted over the
+/// galley, so egui's selection copy never sees them; the frame's mark
+/// asserts guard that the entry was in fact marked, so a leak could not
+/// pass unnoticed. This constrains the row layout: it must not justify
+/// the label, or a justified layout places edge whitespace outside the
+/// label's selectable rect, where no press can reach it.
+#[test]
+fn a_drag_over_a_marked_history_entry_copies_the_source_slice_and_no_marks() {
+    const ENTRY: &str = "  alpha\tbeta  gamma  ";
+    let mut shell = shell_with_marked_entry(ENTRY);
+    // One context for the whole drag: egui hit-tests a frame's presses
+    // against the widgets the previous frame painted.
+    let ctx = frame_context();
+
+    // One settled frame, so the press frames hit-test the row's widget.
+    let texts = render_frame(&mut shell, &ctx, Vec::new());
+    let split_x = panes_split_x(&shell);
+    let row = find_text(&texts, ENTRY);
+    assert!(
+        row.centre.x < split_x,
+        "the marked row is not in the History pane"
+    );
+    // The row is marked: the frame paints both mark glyphs over the
+    // History pane as separate shapes, never inside the row's galley.
+    let marks_painted = |glyph: char| {
+        texts
+            .iter()
+            .any(|text| text.text == glyph.to_string() && text.centre.x < split_x)
+    };
+    assert!(
+        marks_painted(HINT_GLYPH),
+        "the frame paints no space marks over the marked row"
+    );
+    assert!(
+        marks_painted(TAB_HINT_GLYPH),
+        "the frame paints no tab mark over the marked row"
+    );
+
+    // Press the row's first character and drag to its last character,
+    // past the egui click threshold, then release.
+    let press = pos2(row.centre.x - row.width / 2.0 + 1.0, row.centre.y);
+    let drag_to = pos2(row.centre.x + row.width / 2.0 - 1.0, row.centre.y);
+    copied_texts(&mut shell, &ctx, press_at(press));
+    copied_texts(&mut shell, &ctx, vec![Event::PointerMoved(drag_to)]);
+    copied_texts(&mut shell, &ctx, release_at(drag_to));
+
+    // The copy key on a settled frame, as Ctrl-C arrives. Exact equality
+    // catches any mark glyph or altered whitespace in the copy.
+    let copied = copied_texts(&mut shell, &ctx, vec![Event::Copy]);
+    assert_eq!(
+        copied.len(),
+        1,
+        "the copy key issued {} copies",
+        copied.len()
+    );
+    assert_eq!(copied[0], ENTRY, "the copy is not the source slice");
+}
+
+/// A drag over one Details entry whose leading and trailing whitespace
+/// carries marks: the copy is the entry's source slice, exactly, edge
+/// whitespace included, and holds no mark glyph. The Details label is not
+/// justified, so its edge whitespace stays inside the galley rect and
+/// selectable.
+#[test]
+fn a_drag_over_a_marked_details_entry_copies_the_source_slice_and_no_marks() {
+    const ENTRY: &str = "  alpha\tbeta  ";
+    let mut shell = shell_with_marked_entry(ENTRY);
+    let ctx = frame_context();
+
+    let texts = render_frame(&mut shell, &ctx, Vec::new());
+    let split_x = panes_split_x(&shell);
+    let content = texts
+        .iter()
+        .find(|text| text.text == ENTRY && text.centre.x > split_x)
+        .expect("the Details pane paints no entry text");
+    // The entry is marked: the frame paints both mark glyphs over the
+    // Details pane as separate shapes, never inside the label's galley.
+    let marks_painted = |glyph: char| {
+        texts
+            .iter()
+            .any(|text| text.text == glyph.to_string() && text.centre.x > split_x)
+    };
+    assert!(
+        marks_painted(HINT_GLYPH),
+        "the frame paints no space marks over the marked entry"
+    );
+    assert!(
+        marks_painted(TAB_HINT_GLYPH),
+        "the frame paints no tab mark over the marked entry"
+    );
+
+    // Press the entry's first character and drag to its last character,
+    // past the egui click threshold, then release.
+    let press = pos2(
+        content.centre.x - content.width / 2.0 + 1.0,
+        content.centre.y,
+    );
+    let drag_to = pos2(
+        content.centre.x + content.width / 2.0 - 1.0,
+        content.centre.y,
+    );
+    copied_texts(&mut shell, &ctx, press_at(press));
+    copied_texts(&mut shell, &ctx, vec![Event::PointerMoved(drag_to)]);
+    copied_texts(&mut shell, &ctx, release_at(drag_to));
+
+    let copied = copied_texts(&mut shell, &ctx, vec![Event::Copy]);
+    assert_eq!(
+        copied.len(),
+        1,
+        "the copy key issued {} copies",
+        copied.len()
+    );
+    assert_eq!(copied[0], ENTRY, "the copy is not the source slice");
+}
