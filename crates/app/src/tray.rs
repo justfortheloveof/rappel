@@ -146,8 +146,8 @@ mod tests {
     fn painted(row: usize) -> Vec<usize> {
         arrow_rgba()
             .chunks(4)
-            .skip(row * 32)
-            .take(32)
+            .skip(row * ICON_WIDTH as usize)
+            .take(ICON_WIDTH as usize)
             .enumerate()
             .filter(|(_, pixel)| pixel[3] == 0xFF)
             .map(|(x, _)| x)
