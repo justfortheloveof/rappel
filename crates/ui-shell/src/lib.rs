@@ -31,7 +31,7 @@ use crate::view::{FilterRowReport, LeftPaneView, PaneEvent, PaneGesture, RightPa
 use crate::visibility::{Step, Visibility};
 use crate::window_size::WindowSizeWatch;
 
-/// The accent colour is the only hardcoded colour, and every other purple in
+/// The accent colour is the only hardcoded purple, and every other purple in
 /// the interface is computed from it, never retyped; the match green stays an
 /// independent hardcoded semantic colour, and egui's named constants (red,
 /// white, transparent) stay as they are.
