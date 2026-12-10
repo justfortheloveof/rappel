@@ -23,9 +23,10 @@ use rappel_core::{
     SettingsKeeper, WindowSize, placement,
 };
 
+use crate::input::{CaptureOutcome, take_capture_key};
 use crate::layout::{PaneSplit, RowMeasure};
 use crate::settings_form::SettingsForm;
-use crate::settings_view::{CaptureOutcome, SettingsEvent, SettingsView, take_capture_key};
+use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::view::{FilterRowReport, LeftPaneView, PaneEvent, PaneGesture, RightPaneView};
 use crate::visibility::{Step, Visibility};
 use crate::window_size::WindowSizeWatch;
