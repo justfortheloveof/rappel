@@ -367,6 +367,43 @@ mod tests {
     }
 
     #[test]
+    fn trailing_garbage_after_a_well_formed_monitors_reply_reports_closed() {
+        // The decision: the parser's strictness is the contract. serde_json
+        // rejects characters trailing the reply, so a well-formed reply with
+        // junk after it is unjudgeable and fails safe to closed. The text
+        // scanner this parser replaced read the first complete reply and
+        // ignored what followed; that lenient verdict is gone by design.
+        for reply in [
+            concat!(
+                r#"[{"id":1,"name":"eDP-1","#,
+                r#""specialWorkspace":{"id":-96,"name":"special:rappel"}}] junk"#,
+            ),
+            concat!(
+                r#"[{"id":1,"name":"eDP-1","#,
+                r#""specialWorkspace":{"id":-96,"name":"special:rappel"}}] {"id":2}"#,
+            ),
+        ] {
+            assert!(!is_special_workspace_open(reply), "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn non_standard_json_replies_report_the_special_workspace_closed() {
+        // The decision: strict RFC 8259 is the contract. Single-quoted
+        // strings, unquoted keys, trailing commas and comments are all
+        // outside it: the parser cannot read the reply, so the verdict fails
+        // safe to closed. Any lenient reading is gone by design.
+        for reply in [
+            r#"[{'id':1,'specialWorkspace':{'name':'special:rappel'}}]"#,
+            r#"[{id:1,"specialWorkspace":{"name":"special:rappel"}}]"#,
+            r#"[{"id":1,"specialWorkspace":{"name":"special:rappel",}}]"#,
+            r#"[{"id":1,"specialWorkspace":{"name":"special:rappel"}}] // note"#,
+        ] {
+            assert!(!is_special_workspace_open(reply), "{reply:?}");
+        }
+    }
+
+    #[test]
     fn the_clients_query_asks_for_json_output() {
         assert_eq!(clients_query(), "j/clients");
     }
@@ -556,6 +593,92 @@ mod tests {
     }
 
     #[test]
+    fn trailing_garbage_after_a_well_formed_clients_reply_reports_none() {
+        // The decision: the parser's strictness is the contract — trailing
+        // characters make the whole reply unjudgeable, and the clients judge
+        // answers None. The old scanner's habit of reading the first complete
+        // array is gone by design.
+        let reply = r#"[{"id":5,"pid":4242,"workspace":{"id":-96,"name":"special:rappel"}}] junk"#;
+        assert_eq!(app_window_workspace_is_special(reply, 4242), None);
+    }
+
+    #[test]
+    fn non_standard_json_clients_replies_report_none() {
+        // The decision: strict RFC 8259 is the contract — single-quoted
+        // strings, unquoted keys, trailing commas and comments are all
+        // unjudgeable, and the clients judge answers None for each.
+        for reply in [
+            r#"[{'pid':4242,'workspace':{'name':'special:rappel'}}]"#,
+            r#"[{pid:4242,"workspace":{"name":"special:rappel"}}]"#,
+            r#"[{"pid":4242,"workspace":{"name":"special:rappel",}}]"#,
+            r#"[{"pid":4242,"workspace":{"name":"special:rappel"}}] // note"#,
+        ] {
+            assert_eq!(
+                app_window_workspace_is_special(reply, 4242),
+                None,
+                "{reply:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_duplicated_pid_key_resolves_to_the_last_value_in_either_order() {
+        // The decision: serde_json keeps the last of two duplicate keys, and
+        // that resolution is the contract — the judge reads the client's pid
+        // field as the parser resolves it, never as the scanner would have.
+        // Pinned in both orders: the last pid 4242 matches the app; the last
+        // pid 999 does not, and the verdict is None.
+        let app_last = r#"[{"pid":999,"pid":4242,"workspace":{"id":-96,"name":"special:rappel"}}]"#;
+        assert_eq!(app_window_workspace_is_special(app_last, 4242), Some(true));
+        let other_last =
+            r#"[{"pid":4242,"pid":999,"workspace":{"id":-96,"name":"special:rappel"}}]"#;
+        assert_eq!(app_window_workspace_is_special(other_last, 4242), None);
+    }
+
+    #[test]
+    fn an_escaped_special_workspace_name_is_decoded_and_judged_open() {
+        // The one known case where the parser is MORE lenient than the old
+        // scanner, and a decision, not an accident: the wire contract carries
+        // the name, and the parser decodes escapes by design — the decoded
+        // string is the name the judge compares. The scanner compared raw
+        // text and read the escape as mismatch; that verdict is gone.
+        let monitors = r#"[{"specialWorkspace":{"name":"special:rapp\u0065l"}}]"#;
+        assert!(is_special_workspace_open(monitors));
+        let clients = r#"[{"pid":4242,"workspace":{"name":"special:\u0072appel"}}]"#;
+        assert_eq!(app_window_workspace_is_special(clients, 4242), Some(true));
+    }
+
+    #[test]
+    fn a_top_level_object_instead_of_an_array_is_unjudgeable_in_the_fail_safe_direction() {
+        // The decision: the reply contract is an array of monitors/clients;
+        // a bare object is the wrong shape, and the fail-safe direction is
+        // taken — closed for monitors, None for clients.
+        let reply = r#"{"specialWorkspace":{"name":"special:rappel"}}"#;
+        assert!(!is_special_workspace_open(reply));
+        assert_eq!(app_window_workspace_is_special(reply, 4242), None);
+    }
+
+    #[test]
+    fn a_pid_or_workspace_key_nested_in_a_sub_object_is_not_the_clients_field() {
+        // The decision: the parser reads the client's direct fields only —
+        // a `pid` or `workspace` key buried inside a sub-object of the client
+        // is not its field, so the verdict flips toward None (the scanner's
+        // text search would have found the buried key; that is gone by
+        // design).
+        let buried_pid = concat!(
+            r#"[{"id":5,"meta":{"pid":4242},"#,
+            r#""workspace":{"id":-96,"name":"special:rappel"}}]"#,
+        );
+        assert_eq!(app_window_workspace_is_special(buried_pid, 4242), None);
+        let buried_workspace =
+            r#"[{"id":5,"pid":4242,"meta":{"workspace":{"name":"special:rappel"}}}]"#;
+        assert_eq!(
+            app_window_workspace_is_special(buried_workspace, 4242),
+            None
+        );
+    }
+
+    #[test]
     fn the_open_special_workspace_event_is_recognized_in_both_forms() {
         // The event contract broadcasts both open forms together when the
         // special workspace becomes active; either one alone announces the
@@ -662,6 +785,52 @@ mod tests {
     }
 
     #[test]
+    fn trailing_garbage_after_a_well_formed_active_window_reply_is_an_error() {
+        // The decision: the parser's strictness is the contract — trailing
+        // characters make the reply unjudgeable, and the loud verdict is the
+        // error. The old scanner read the first complete object and ignored
+        // the junk; that lenient verdict is gone by design.
+        for reply in [r#"{"pid":4242} junk"#, r#"{"pid":4242} {"pid":7}"#] {
+            assert!(parse_active_window_pid(reply).is_err(), "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn non_standard_json_active_window_replies_are_an_error() {
+        // The decision: strict RFC 8259 is the contract — single-quoted
+        // strings, unquoted keys, trailing commas, comments, fractional
+        // numbers and leading-zero numbers are all non-RFC forms the parser
+        // refuses, and the loud verdict is the error. A fractional pid parses
+        // as a number but is not an integer, so the integer read refuses it
+        // just the same.
+        for reply in [
+            r#"{'pid':4242}"#,
+            r#"{pid:4242}"#,
+            r#"{"pid":4242,}"#,
+            r#"{"pid":4242} // note"#,
+            r#"{"pid":4242.0}"#,
+            r#"{"pid":007}"#,
+        ] {
+            assert!(parse_active_window_pid(reply).is_err(), "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn a_duplicated_pid_key_in_an_active_window_reply_resolves_to_the_last_value() {
+        // The decision: serde_json keeps the last of two duplicate keys, and
+        // that resolution is the contract — the judge reads the pid field as
+        // the parser resolves it. Pinned in both orders.
+        assert_eq!(
+            parse_active_window_pid(r#"{"pid":999,"pid":4242}"#),
+            Ok(4242)
+        );
+        assert_eq!(
+            parse_active_window_pid(r#"{"pid":4242,"pid":999}"#),
+            Ok(999)
+        );
+    }
+
+    #[test]
     fn a_window_value_that_looks_like_the_pid_key_is_not_mistaken_for_it() {
         // The `pid` key must be followed by a colon; a `"pid"` string value —
         // a window titled `pid` — is not.
@@ -727,6 +896,50 @@ mod tests {
         ] {
             assert!(parse_active_workspace_id(reply).is_err(), "{reply:?}");
         }
+    }
+
+    #[test]
+    fn trailing_garbage_after_a_well_formed_workspace_reply_is_an_error() {
+        // The decision: the parser's strictness is the contract — trailing
+        // characters make the reply unjudgeable, and the loud verdict is the
+        // error. The old scanner read the first complete object and ignored
+        // the junk; that lenient verdict is gone by design.
+        for reply in [r#"{"id":5} junk"#, r#"{"id":5} {"id":6}"#] {
+            assert!(parse_active_workspace_id(reply).is_err(), "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn non_standard_json_workspace_replies_are_an_error() {
+        // The decision: strict RFC 8259 is the contract — single-quoted
+        // strings, unquoted keys, trailing commas and comments are all
+        // unjudgeable, and the loud verdict is the error.
+        for reply in [
+            r#"{'id':5}"#,
+            r#"{id:5}"#,
+            r#"{"id":5,}"#,
+            r#"{"id":5} // note"#,
+        ] {
+            assert!(parse_active_workspace_id(reply).is_err(), "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn a_fractional_workspace_id_is_an_error_because_the_field_must_be_an_integer() {
+        // The decision: the judge field must be a non-negative integer. A
+        // fractional number parses as JSON but is not an integer, so the
+        // integer read refuses it and the loud verdict is the error — the
+        // parser's strictness is the contract.
+        assert!(parse_active_workspace_id(r#"{"id":5.5}"#).is_err());
+    }
+
+    #[test]
+    fn a_duplicated_id_key_in_a_workspace_reply_resolves_to_the_last_value() {
+        // The decision: serde_json keeps the last of two duplicate keys, and
+        // that resolution is the contract — the judge reads the id field as
+        // the parser resolves it. Pinned in both orders.
+        assert_eq!(parse_active_workspace_id(r#"{"id":5,"id":9}"#), Ok(9));
+        assert_eq!(parse_active_workspace_id(r#"{"id":9,"id":5}"#), Ok(5));
     }
 
     #[test]
