@@ -16,7 +16,7 @@ use crate::layout::{PaneLayout, RowMeasure};
 use crate::marked_label::clickable_label_with_marks;
 use crate::{
     ACCENT, BOLD_FONT_NAME, DragState, FILTER_ROW_HEIGHT, GEAR_FONT_SIZE, GEAR_GLYPH, GEAR_SIZE,
-    GEAR_X_OFFSET, MATCH_CHIP, MATCH_CHIP_EXPANSION, MATCH_INK, accent_fill, scroll_content_margin,
+    GEAR_X_OFFSET, MATCH_CHIP, MATCH_INK, accent_fill, scroll_content_margin,
 };
 
 const EMPTY_LEFT: &str = "No matches";
@@ -592,7 +592,13 @@ fn append_styled_text(
     if let Some(chip) = style.chip {
         for section in &mut job.sections[first_section..] {
             section.format.background = chip;
-            section.format.expand_bg = MATCH_CHIP_EXPANSION;
+            // The chip hugs the Match's cells: egui grows a section's
+            // background by this much on every side of the glyph cells, and
+            // its default is 1.0. Any growth bleeds into the rows above and
+            // below, where chips overlap and double their translucent fill,
+            // and into the spaces beside the Match, hiding whether a space
+            // belongs to it.
+            section.format.expand_bg = 0.0;
         }
     }
 }
@@ -769,12 +775,15 @@ fn gesture(
 mod tests {
     use std::time::Duration;
 
-    use eframe::egui::Color32;
+    use eframe::egui::{Color32, Style, text::LayoutJob};
     use rappel_core::{Capture, LeftPaneMetadata, Picker, RecencyTime, Settings};
 
     use crate::format::DisplaySegment;
 
-    use super::{SegmentStyle, metadata_details, right_pane_metadata, segment_style};
+    use super::{
+        MATCH_CHIP, SegmentStyle, append_styled_text, metadata_details, right_pane_metadata,
+        segment_style,
+    };
 
     fn segment(bold: bool, hint: bool) -> DisplaySegment {
         DisplaySegment {
@@ -804,6 +813,27 @@ mod tests {
                 chip: None,
             }
         );
+    }
+
+    #[test]
+    fn a_matched_segment_chips_exactly_its_own_cells() {
+        let mut job = LayoutJob::default();
+        append_styled_text(
+            &mut job,
+            "ab",
+            segment_style(&segment(true, false), Color32::WHITE),
+            &Style::default(),
+        );
+        assert!(
+            !job.sections.is_empty(),
+            "a matched segment lays out at least one section"
+        );
+        for section in &job.sections {
+            assert_eq!(section.format.background, MATCH_CHIP);
+            // egui grows a section's background on every side of the glyph
+            // cells; any growth bleeds past the Match into rows and spaces.
+            assert_eq!(section.format.expand_bg, 0.0);
+        }
     }
 
     fn at(seconds: u64) -> RecencyTime {
