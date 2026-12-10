@@ -89,9 +89,9 @@ impl App {
     #[cfg(target_os = "windows")]
     fn flush_keybind_reports(&mut self, _ctx: &egui::Context) {}
 
-    /// Linux forwards the net intent to the shell. An executed summon is
-    /// deferred and verified by the adapter: the focus loss the summon's own
-    /// move produces is churn, not a reason to hide the fresh summon.
+    /// Linux forwards the net intent to the shell. A summon's own focus churn
+    /// is deferred and verified by the adapter, so it never hides the fresh
+    /// summon.
     #[cfg(target_os = "linux")]
     fn apply_visibility(&mut self, command: VisibilityCommand) {
         match command {

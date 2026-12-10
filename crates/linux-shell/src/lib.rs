@@ -306,7 +306,8 @@ impl LinuxShell {
     /// Moves the window back onto the active workspace, focused, with the
     /// cursor warped to it. Outside Hyprland — and on any IPC failure — this
     /// is a no-op: the window stays where it is and the failure is logged
-    /// where it happens. An executed summon arms the post-summon churn guard.
+    /// where it happens. A summon arms the post-summon churn guard before the
+    /// gate is checked, so the guard is armed even outside Hyprland.
     pub fn summon(&mut self) {
         self.churn_guard_until = summon_churn_guard_deadline(Instant::now());
         self.with_hyprland_ipc(platform::hyprland_summon, "summon");
@@ -350,7 +351,6 @@ impl LinuxShell {
     /// hide. Nothing is logged here: the startup degradation ERROR already
     /// covers the absent gate, and a query failure is a verdict the caller
     /// acts on, not a condition to re-log.
-    // Only the crate's own tests call it; the lib build has no caller.
     #[allow(dead_code)]
     pub(crate) fn active_window_is_app(&self) -> Result<bool, ShellError> {
         match &self.hyprland {
@@ -434,7 +434,7 @@ mod shell_contract {
 
     use rappel_core::{Keybind, KeybindChange, KeybindRegistration};
 
-    use crate::churn_guard::summon_churn_guard_deadline;
+    use crate::churn_guard::{churn_guard_is_active, summon_churn_guard_deadline};
 
     use super::{LinuxShell, ShellError, WakeSignal, ipc::IpcAvailability, platform};
 
@@ -530,6 +530,26 @@ mod shell_contract {
         assert!(matches!(
             shell.write("text".into()),
             Err(ShellError::Write(_))
+        ));
+        shell.shutdown();
+    }
+
+    #[test]
+    fn a_summon_arms_the_post_summon_churn_guard_before_the_gate() {
+        // The arming precedes the gate check: an absent Hyprland still arms
+        // the guard, exactly as the composition root did while it owned the
+        // deadline.
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Absent);
+        assert!(!churn_guard_is_active(
+            shell.churn_guard_until,
+            Instant::now()
+        ));
+
+        shell.summon();
+
+        assert!(churn_guard_is_active(
+            shell.churn_guard_until,
+            Instant::now()
         ));
         shell.shutdown();
     }
