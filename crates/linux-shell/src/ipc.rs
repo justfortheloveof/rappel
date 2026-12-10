@@ -242,14 +242,18 @@ pub(crate) fn judge_move_reply(reply: &str) -> Result<(), ShellError> {
     }
 }
 
-/// Parses the `id` field out of a `j/activeworkspace` reply. The key must be
-/// quoted and followed by a colon, and JSON escaping keeps `"id":` out of
-/// every string value, so a workspace named `id` is never mistaken for the
-/// key. A reply without a numeric `id` is an error: summoning onto the wrong
-/// workspace is worse than not summoning.
+/// Parses the `id` field out of a `j/activeworkspace` reply: the reply is
+/// parsed with the JSON parser, and the `id` field answers by its own value —
+/// the field must carry a non-negative integer the judge answers with. The
+/// parser reads structure, not text: a string value — a workspace named `id` —
+/// never answers for the field, and a reply the parser cannot read cannot be
+/// judged at all. A reply without a judgeable `id` is an error: summoning onto
+/// the wrong workspace is worse than not summoning.
 pub(crate) fn parse_active_workspace_id(reply: &str) -> Result<u32, ShellError> {
-    let workspace_id =
-        find_value_after_key(reply, "\"id\"").and_then(|value| leading_digits(value).parse().ok());
+    let workspace_id = serde_json::from_str::<serde_json::Value>(reply)
+        .ok()
+        .and_then(|value| value.get("id").and_then(serde_json::Value::as_u64))
+        .and_then(|id| u32::try_from(id).ok());
     match workspace_id {
         Some(workspace_id) => Ok(workspace_id),
         None => Err(ShellError::Ipc(format!(
@@ -258,15 +262,17 @@ pub(crate) fn parse_active_workspace_id(reply: &str) -> Result<u32, ShellError> 
     }
 }
 
-/// Parses the `pid` field out of a `j/activewindow` reply, with the same key
-/// rules as [`parse_active_workspace_id`]: the key must be quoted and followed
-/// by a colon, and JSON escaping keeps `"pid":` out of every string value, so
-/// a window titled `pid` is never mistaken for the key. A reply without a
-/// numeric `pid` is an error: a confirmation that cannot answer fails open
-/// rather than guessing.
+/// Parses the `pid` field out of a `j/activewindow` reply, with the same
+/// verdict as [`parse_active_workspace_id`]: the reply is parsed with the JSON
+/// parser, and the `pid` field answers by its own value — the field must carry
+/// a non-negative integer the judge answers with. A reply the parser cannot
+/// read, or a `pid` field that cannot answer, is an error: a confirmation that
+/// cannot answer fails open rather than guessing.
 pub(crate) fn parse_active_window_pid(reply: &str) -> Result<u32, ShellError> {
-    let window_pid =
-        find_value_after_key(reply, "\"pid\"").and_then(|value| leading_digits(value).parse().ok());
+    let window_pid = serde_json::from_str::<serde_json::Value>(reply)
+        .ok()
+        .and_then(|value| value.get("pid").and_then(serde_json::Value::as_u64))
+        .and_then(|pid| u32::try_from(pid).ok());
     match window_pid {
         Some(window_pid) => Ok(window_pid),
         None => Err(ShellError::Ipc(format!(
