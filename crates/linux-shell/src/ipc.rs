@@ -461,11 +461,11 @@ mod tests {
     }
 
     #[test]
-    fn a_window_title_carrying_braces_or_escaped_quotes_does_not_break_the_scan() {
-        // The delimiting walk tracks the JSON string state: a title carrying
-        // braces, or quote-like characters escaped by the wire, never ends
-        // the client object, and the embedded key-lookalike text is a string
-        // value, never a key.
+    fn a_window_title_carrying_braces_or_escaped_quotes_changes_no_verdict() {
+        // The parser reads structure, not text: a title carrying braces, or
+        // quote-like characters escaped by the wire, is a string value by
+        // construction, never structure — and the embedded key-lookalike text
+        // is a string value, never a key.
         let reply = concat!(
             r#"[{"workspace":{"id":-96,"name":"special:rappel"},"title":"a { \"pid\": 1 } \"workspace\" b","#,
             r#""pid":4242,"stableId":"0x1"}]"#,
@@ -547,9 +547,9 @@ mod tests {
 
     #[test]
     fn a_clients_window_value_that_looks_like_the_pid_key_is_not_mistaken_for_it() {
-        // The `pid` key must be followed by a colon; a `"pid"` string value —
-        // a window titled `pid` — is not, and the scan continues past it to
-        // the client's real pid key.
+        // The parser reads the client's `pid` field by structure: a `"pid"`
+        // string value — a window titled `pid` — is never read for the key,
+        // and the match lands on the client's real pid field.
         let reply =
             r#"[{"title":"pid","pid":4242,"workspace":{"id":-96,"name":"special:rappel"}}]"#;
         assert_eq!(app_window_workspace_is_special(reply, 4242), Some(true));
