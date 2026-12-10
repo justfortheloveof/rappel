@@ -31,8 +31,6 @@ const ROW_GAP: f32 = 0.0;
 /// content: a row's band is its full slot in the list.
 const ROW_PADDING: f32 = 8.0;
 /// The width of the Accent bar painted at a highlighted row's left edge.
-/// The row's left inset reserves this width, so the gap the Entry text keeps
-/// behind the bar matches the band's reserved right edge.
 const ACCENT_BAR_WIDTH: f32 = 3.0;
 /// The metadata line's face, quieter than the 13 px content it accompanies.
 const METADATA_FONT_SIZE: f32 = 11.0;

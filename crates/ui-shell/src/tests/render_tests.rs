@@ -225,7 +225,7 @@ fn the_history_rows_share_one_text_column_clear_of_the_accent_bar() {
     );
     assert_eq!(
         alpha_left, 27.0,
-        "the Entry text is not clear of the Accent bar"
+        "the Entry text column does not start at the panel margin, the pane inset and the Accent bar's width"
     );
 }
 
