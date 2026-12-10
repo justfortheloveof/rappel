@@ -12,6 +12,7 @@ path = "src/lib.rs"
 # dependency the code-generation macros expand from, not a build dependency.
 [target.'cfg(target_os = "linux")'.dependencies]
 rappel-core = { path = "../core" }
+serde_json = "1.0"
 tracing = "=0.1.44"
 wl-clipboard-rs = "0.9.5"
 wayland-client = "0.31"
