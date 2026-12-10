@@ -30,6 +30,10 @@ const ROW_GAP: f32 = 0.0;
 /// With no gap between rows, this padding is the band's whole reach past the
 /// content: a row's band is its full slot in the list.
 const ROW_PADDING: f32 = 8.0;
+/// The width of the Accent bar painted at a highlighted row's left edge.
+/// The row's left inset reserves this width, so the gap the Entry text keeps
+/// behind the bar matches the band's reserved right edge.
+const ACCENT_BAR_WIDTH: f32 = 3.0;
 /// The metadata line's face, quieter than the 13 px content it accompanies.
 const METADATA_FONT_SIZE: f32 = 11.0;
 /// The gap between the Details pane's Line-number gutter and its text.
@@ -231,7 +235,15 @@ pub(crate) fn left_pane(
                     let row_origin = ui.cursor().min;
                     let row_width = ui.available_width();
                     let allocated_height = egui::Frame::new()
-                        .inner_margin(egui::Margin::symmetric(PANE_INSET as i8, ROW_PADDING as i8))
+                        .inner_margin(egui::Margin {
+                            // The widened left inset reserves the Accent bar,
+                            // so the gap behind the bar matches the band's
+                            // reserved right edge.
+                            left: (PANE_INSET + ACCENT_BAR_WIDTH) as i8,
+                            right: PANE_INSET as i8,
+                            top: ROW_PADDING as i8,
+                            bottom: ROW_PADDING as i8,
+                        })
                         .show(ui, |ui| {
                             // Centered, not justified: a justified layout
                             // pushes leading/trailing whitespace outside the
@@ -286,7 +298,7 @@ pub(crate) fn left_pane(
                         ui.painter().rect_filled(
                             Rect::from_min_size(
                                 response.rect.min,
-                                Vec2::new(3.0, response.rect.height()),
+                                Vec2::new(ACCENT_BAR_WIDTH, response.rect.height()),
                             ),
                             3.0,
                             ACCENT,

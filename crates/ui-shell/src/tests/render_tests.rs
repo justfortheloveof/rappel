@@ -205,6 +205,30 @@ fn a_drag_across_history_rows_copies_entry_text_and_no_metadata() {
     );
 }
 
+/// The History rows' Entry text shares one left edge, clear of the Accent
+/// bar painted at the row's left edge. The edge is pinned literally at
+/// 27 px — the panel margin (16), the pane inset (8) and the bar's width
+/// (3) — so the composition itself is the assertion, not the constants.
+#[test]
+fn the_history_rows_share_one_text_column_clear_of_the_accent_bar() {
+    let mut shell = shell_with_entry_metadata();
+    let texts = render_frame(&mut shell, &frame_context(), Vec::new());
+
+    let beta = find_text(&texts, "beta");
+    let alpha = find_text(&texts, "alpha");
+    let beta_left = beta.centre.x - beta.width / 2.0;
+    let alpha_left = alpha.centre.x - alpha.width / 2.0;
+
+    assert_eq!(
+        beta_left, alpha_left,
+        "the two rows do not share one text column: {beta_left} vs {alpha_left}"
+    );
+    assert_eq!(
+        alpha_left, 27.0,
+        "the Entry text is not clear of the Accent bar"
+    );
+}
+
 /// A drag that starts in the Details pane's entry text and crosses its
 /// metadata line, which sits above the text. The copy carries the entry
 /// text and no metadata, because the metadata lines are not selectable.
