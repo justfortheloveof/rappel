@@ -78,7 +78,7 @@ const ICON_HEIGHT: u32 = 32;
 /// The menu item's id, matched against the polled menu events.
 const QUIT_ID: &str = "quit";
 
-/// The ui-shell accent as the RGB byte triple the painter writes.
+/// The ui-shell accent as the RGB byte triple `arrow_rgba()` writes.
 const ACCENT_RGB: [u8; 3] = [ACCENT.r(), ACCENT.g(), ACCENT.b()];
 
 /// The painted x-range of each row of the left-pointing arrow: a triangular
