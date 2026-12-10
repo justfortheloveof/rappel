@@ -109,48 +109,47 @@ pub(crate) fn is_special_workspace_open(reply: &str) -> bool {
 }
 
 /// Judges a `j/clients` reply: whether the client window carrying `pid` sits
-/// on the dedicated special workspace. Each top-level client object is
-/// delimited by tracking the JSON string state and the brace depth — a window
-/// title carries braces or quote-like characters freely, and neither starts
-/// nor ends an object — so the parser assumes no field order within a client:
-/// the workspace object is located wherever the client carries it. The client
-/// whose `pid` value equals the wanted pid exactly is matched by the same key
-/// rules as the other parsers — the key must be quoted and followed by a
-/// colon — and its `workspace` object's `name` is judged against
-/// [`SPECIAL_WORKSPACE_NAME`]. The name is the robust judge: a negative
-/// workspace id also denotes special, but the name is what the reply contract
-/// carries. `Some(true)` / `Some(false)` is the verdict for the matched
-/// client; `None` — no client for the pid, or a reply that cannot place the
-/// client's workspace — is the unjudgeable answer the caller fails safe on: a
-/// hide that cannot place its window dispatches nothing.
+/// on the dedicated special workspace. The reply is parsed with the JSON
+/// parser: the top level is an array of client objects, the client whose
+/// `pid` is a number equal to the wanted pid exactly is matched — never as a
+/// prefix, never as a string — and the verdict is answered from that client
+/// alone. The parser reads structure, not text: a window title carrying
+/// braces, escaped quotes or key-lookalike text is a string value by
+/// construction, never structure, and field order is irrelevant by
+/// construction. The judge is the `name` inside the matched client's
+/// `workspace` object, compared against [`SPECIAL_WORKSPACE_NAME`]: the name
+/// is the robust judge — a negative workspace id also denotes special, but
+/// the name is what the reply contract carries. `Some(true)` / `Some(false)`
+/// is the verdict for the matched client; `None` — no client for the pid, or
+/// a matched client whose workspace cannot be placed or carries no name — is
+/// the unjudgeable answer the caller fails safe on: a hide that cannot place
+/// its window dispatches nothing.
 pub(crate) fn app_window_workspace_is_special(reply: &str, pid: u32) -> Option<bool> {
-    const PID_KEY: &str = "\"pid\"";
-    const WORKSPACE_KEY: &str = "\"workspace\"";
-    const NAME_KEY: &str = "\"name\"";
-    let quoted_name = format!("\"{SPECIAL_WORKSPACE_NAME}\"");
-    for client in top_level_objects(reply) {
-        // The client's pid: the key must be followed by a colon, and the
-        // value must equal the wanted pid exactly; any other client — or one
-        // whose pid is not a number — is skipped.
-        let Some(after_colon) = find_value_after_key(client, PID_KEY) else {
-            continue;
-        };
-        let Ok(client_pid) = leading_digits(after_colon).parse::<u32>() else {
-            continue;
-        };
-        if client_pid != pid {
-            continue;
-        }
-        // The matched client's workspace object, wherever it sits within the
-        // client object: the value must be an object, and that object must
-        // carry the name the verdict judges. A client this cannot place
-        // reports None.
-        let workspace = find_value_after_key(client, WORKSPACE_KEY)?;
-        let object = balanced_object(workspace)?;
-        let name = find_value_after_key(object, NAME_KEY)?;
-        return Some(name.starts_with(&quoted_name));
-    }
-    None
+    let value = serde_json::from_str::<serde_json::Value>(reply).ok()?;
+    let clients = value.as_array()?;
+    let client = clients
+        .iter()
+        .filter_map(serde_json::Value::as_object)
+        .find(|client| {
+            client
+                .get("pid")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|client_pid| u32::try_from(client_pid).ok())
+                .is_some_and(|client_pid| client_pid == pid)
+        })?;
+    // The judge sits inside the matched client's workspace object: the
+    // workspace must be an object, and the name key must be present — a
+    // missing, null or non-object workspace, or a workspace carrying no name
+    // key at all, reports None; a name that is not a string judges
+    // not-special.
+    let workspace = client
+        .get("workspace")
+        .and_then(serde_json::Value::as_object)?;
+    let name = workspace.get("name")?;
+    Some(
+        name.as_str()
+            .is_some_and(|name| name == SPECIAL_WORKSPACE_NAME),
+    )
 }
 
 /// The query that reads the currently active workspace as JSON; the `j/`
