@@ -367,6 +367,20 @@ mod tests {
     }
 
     #[test]
+    fn a_duplicated_special_workspace_key_resolves_to_the_last_value() {
+        // The decision: serde_json keeps the last of two duplicate keys, and
+        // that resolution is the contract — the monitor's specialWorkspace
+        // field is read as the parser resolves it. The scanner took the first
+        // occurrence; that verdict is gone by design.
+        let reply = concat!(
+            r#"[{"id":1,"name":"eDP-1","#,
+            r#""specialWorkspace":{"name":"special:other"},"#,
+            r#""specialWorkspace":{"name":"special:rappel"}}]"#,
+        );
+        assert!(is_special_workspace_open(reply));
+    }
+
+    #[test]
     fn trailing_garbage_after_a_well_formed_monitors_reply_reports_closed() {
         // The decision: the parser's strictness is the contract. serde_json
         // rejects characters trailing the reply, so a well-formed reply with
@@ -606,7 +620,9 @@ mod tests {
     fn non_standard_json_clients_replies_report_none() {
         // The decision: strict RFC 8259 is the contract — single-quoted
         // strings, unquoted keys, trailing commas and comments are all
-        // unjudgeable, and the clients judge answers None for each.
+        // unjudgeable, and the clients judge answers None for each. The
+        // parser's strictness is the contract; the scanner's lenient verdict
+        // is gone by design.
         for reply in [
             r#"[{'pid':4242,'workspace':{'name':'special:rappel'}}]"#,
             r#"[{pid:4242,"workspace":{"name":"special:rappel"}}]"#,
@@ -626,8 +642,9 @@ mod tests {
         // The decision: serde_json keeps the last of two duplicate keys, and
         // that resolution is the contract — the judge reads the client's pid
         // field as the parser resolves it, never as the scanner would have.
-        // Pinned in both orders: the last pid 4242 matches the app; the last
-        // pid 999 does not, and the verdict is None.
+        // The scanner took the first occurrence; that verdict is gone by
+        // design. Pinned in both orders: the last pid 4242 matches the app;
+        // the last pid 999 does not, and the verdict is None.
         let app_last = r#"[{"pid":999,"pid":4242,"workspace":{"id":-96,"name":"special:rappel"}}]"#;
         assert_eq!(app_window_workspace_is_special(app_last, 4242), Some(true));
         let other_last =
@@ -652,7 +669,11 @@ mod tests {
     fn a_top_level_object_instead_of_an_array_is_unjudgeable_in_the_fail_safe_direction() {
         // The decision: the reply contract is an array of monitors/clients;
         // a bare object is the wrong shape, and the fail-safe direction is
-        // taken — closed for monitors, None for clients.
+        // taken — closed for monitors, None for clients. The verdict shift is
+        // recorded, not absorbed: the old scanner walked top-level objects
+        // without the array requirement and could judge a bare object open /
+        // special, while the parser reports unjudgeable — the scanner's
+        // lenient verdict is gone by design.
         let reply = r#"{"specialWorkspace":{"name":"special:rappel"}}"#;
         assert!(!is_special_workspace_open(reply));
         assert_eq!(app_window_workspace_is_special(reply, 4242), None);
@@ -802,7 +823,8 @@ mod tests {
         // numbers and leading-zero numbers are all non-RFC forms the parser
         // refuses, and the loud verdict is the error. A fractional pid parses
         // as a number but is not an integer, so the integer read refuses it
-        // just the same.
+        // just the same. The parser's strictness is the contract; the
+        // scanner's lenient verdict is gone by design.
         for reply in [
             r#"{'pid':4242}"#,
             r#"{pid:4242}"#,
@@ -819,7 +841,8 @@ mod tests {
     fn a_duplicated_pid_key_in_an_active_window_reply_resolves_to_the_last_value() {
         // The decision: serde_json keeps the last of two duplicate keys, and
         // that resolution is the contract — the judge reads the pid field as
-        // the parser resolves it. Pinned in both orders.
+        // the parser resolves it. The scanner took the first occurrence; that
+        // verdict is gone by design. Pinned in both orders.
         assert_eq!(
             parse_active_window_pid(r#"{"pid":999,"pid":4242}"#),
             Ok(4242)
@@ -913,7 +936,9 @@ mod tests {
     fn non_standard_json_workspace_replies_are_an_error() {
         // The decision: strict RFC 8259 is the contract — single-quoted
         // strings, unquoted keys, trailing commas and comments are all
-        // unjudgeable, and the loud verdict is the error.
+        // unjudgeable, and the loud verdict is the error. The parser's
+        // strictness is the contract; the scanner's lenient verdict is gone
+        // by design.
         for reply in [
             r#"{'id':5}"#,
             r#"{id:5}"#,
@@ -929,7 +954,8 @@ mod tests {
         // The decision: the judge field must be a non-negative integer. A
         // fractional number parses as JSON but is not an integer, so the
         // integer read refuses it and the loud verdict is the error — the
-        // parser's strictness is the contract.
+        // parser's strictness is the contract, and the scanner's verdict of
+        // truncating the fraction to an integer is gone by design.
         assert!(parse_active_workspace_id(r#"{"id":5.5}"#).is_err());
     }
 
@@ -937,7 +963,8 @@ mod tests {
     fn a_duplicated_id_key_in_a_workspace_reply_resolves_to_the_last_value() {
         // The decision: serde_json keeps the last of two duplicate keys, and
         // that resolution is the contract — the judge reads the id field as
-        // the parser resolves it. Pinned in both orders.
+        // the parser resolves it. The scanner took the first occurrence; that
+        // verdict is gone by design. Pinned in both orders.
         assert_eq!(parse_active_workspace_id(r#"{"id":5,"id":9}"#), Ok(9));
         assert_eq!(parse_active_workspace_id(r#"{"id":9,"id":5}"#), Ok(5));
     }
