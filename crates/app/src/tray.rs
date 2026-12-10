@@ -71,8 +71,8 @@ impl TrayAdapter {
     }
 }
 
-const ICON_WIDTH: u32 = 16;
-const ICON_HEIGHT: u32 = 16;
+const ICON_WIDTH: u32 = 32;
+const ICON_HEIGHT: u32 = 32;
 
 /// The menu item's id, matched against the polled menu events.
 const QUIT_ID: &str = "quit";
@@ -81,31 +81,48 @@ const QUIT_ID: &str = "quit";
 const PURPLE: [u8; 3] = [0x78, 0x50, 0xEF];
 
 /// The painted x-range of each row of the left-pointing arrow: a triangular
-/// head with its tip at the left, a shaft, and blank margin rows around it.
-const ARROW_ROWS: [(u8, u8); 16] = [
+/// head with its single-pixel tip at the left edge, a shaft reaching the
+/// right edge, and blank margin rows around it.
+const ARROW_ROWS: [(u8, u8); ICON_HEIGHT as usize] = [
     (0, 0),
     (0, 0),
-    (5, 6),
-    (4, 6),
-    (3, 6),
-    (2, 6),
-    (2, 14),
-    (1, 14),
-    (1, 14),
-    (2, 14),
-    (2, 6),
-    (3, 6),
-    (4, 6),
-    (5, 6),
+    (0, 0),
+    (0, 0),
+    (12, 13),
+    (11, 13),
+    (10, 13),
+    (9, 13),
+    (8, 13),
+    (7, 13),
+    (6, 13),
+    (5, 13),
+    (4, 32),
+    (3, 32),
+    (2, 32),
+    (1, 32),
+    (0, 32),
+    (1, 32),
+    (2, 32),
+    (3, 32),
+    (4, 32),
+    (5, 13),
+    (6, 13),
+    (7, 13),
+    (8, 13),
+    (9, 13),
+    (10, 13),
+    (11, 13),
+    (12, 13),
+    (0, 0),
     (0, 0),
     (0, 0),
 ];
 
-/// The 16x16 RGBA buffer for the arrow, painted where `ARROW_ROWS` says.
-const fn arrow_rgba() -> [u8; 1024] {
-    let mut rgba = [0u8; 1024];
+/// The 32x32 RGBA buffer for the arrow, painted where `ARROW_ROWS` says.
+const fn arrow_rgba() -> [u8; 4096] {
+    let mut rgba = [0u8; 4096];
     let mut row = 0;
-    while row < ICON_WIDTH as usize {
+    while row < ICON_HEIGHT as usize {
         let (start, end) = ARROW_ROWS[row];
         let mut x = start;
         while x < end {
@@ -123,14 +140,14 @@ const fn arrow_rgba() -> [u8; 1024] {
 
 #[cfg(test)]
 mod tests {
-    use super::arrow_rgba;
+    use super::{ARROW_ROWS, ICON_WIDTH, arrow_rgba};
 
     /// The x positions of the painted pixels of one row.
     fn painted(row: usize) -> Vec<usize> {
         arrow_rgba()
             .chunks(4)
-            .skip(row * 16)
-            .take(16)
+            .skip(row * 32)
+            .take(32)
             .enumerate()
             .filter(|(_, pixel)| pixel[3] == 0xFF)
             .map(|(x, _)| x)
@@ -138,13 +155,44 @@ mod tests {
     }
 
     #[test]
-    fn the_arrow_points_left_with_its_tip_at_the_centre() {
-        assert!(painted(0).is_empty());
-        assert_eq!(painted(2), vec![5]);
-        assert_eq!(painted(7), (1..=13).collect::<Vec<_>>());
-        assert_eq!(painted(8), painted(7));
-        assert_eq!(painted(13), vec![5]);
-        assert!(painted(15).is_empty());
+    fn the_arrow_points_left_with_its_tip_at_the_left_edge() {
+        // Blank margins above and below the glyph.
+        for row in [0, 1, 2, 3, 29, 30, 31] {
+            assert!(painted(row).is_empty());
+        }
+        // The head's corners are single pixels at its right end.
+        assert_eq!(painted(4), vec![12]);
+        assert_eq!(painted(28), vec![12]);
+        // The centre row spans the full width: tip at column 0, shaft to 31.
+        assert_eq!(painted(16), (0..32).collect::<Vec<_>>());
+        // Column 0 belongs to the tip alone.
+        for row in (0..16).chain(17..32) {
+            assert!(!painted(row).contains(&0));
+        }
+        // Every shaft row reaches the right edge.
+        for row in 12..=20 {
+            assert!(painted(row).contains(&31));
+        }
+    }
+
+    #[test]
+    fn the_design_table_matches_the_icon_dimensions() {
+        // The row count is pinned at compile time: the array's length is
+        // sized from `ICON_HEIGHT`. Here the x-ranges meet the width.
+        for (start, end) in ARROW_ROWS {
+            assert!(start <= end);
+            assert!(end <= ICON_WIDTH as u8);
+        }
+    }
+
+    #[test]
+    fn the_glyph_is_symmetric_about_its_centre_row() {
+        // Row r mirrors about the centre row 16 onto row 32 - r. Rows 1 to
+        // 16 cover every mirrored pair on the canvas once; row 0's mirror
+        // falls off the canvas, and its empty margins are pinned above.
+        for row in 1..=16 {
+            assert_eq!(painted(row), painted(32 - row));
+        }
     }
 
     #[test]
