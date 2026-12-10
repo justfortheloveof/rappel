@@ -1,5 +1,6 @@
 //! Permanent notification-area icon: created and held on the UI thread.
 
+use rappel_ui_shell::ACCENT;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -77,8 +78,8 @@ const ICON_HEIGHT: u32 = 32;
 /// The menu item's id, matched against the polled menu events.
 const QUIT_ID: &str = "quit";
 
-/// The app accent, matching the UI.
-const PURPLE: [u8; 3] = [0x78, 0x50, 0xEF];
+/// The ui-shell accent as the RGB byte triple the painter writes.
+const ACCENT_RGB: [u8; 3] = [ACCENT.r(), ACCENT.g(), ACCENT.b()];
 
 /// The painted x-range of each row of the left-pointing arrow: a triangular
 /// head with its single-pixel tip at the left edge, a shaft reaching the
@@ -127,9 +128,9 @@ const fn arrow_rgba() -> [u8; 4096] {
         let mut x = start;
         while x < end {
             let pixel = (row * ICON_WIDTH as usize + x as usize) * 4;
-            rgba[pixel] = PURPLE[0];
-            rgba[pixel + 1] = PURPLE[1];
-            rgba[pixel + 2] = PURPLE[2];
+            rgba[pixel] = ACCENT_RGB[0];
+            rgba[pixel + 1] = ACCENT_RGB[1];
+            rgba[pixel + 2] = ACCENT_RGB[2];
             rgba[pixel + 3] = 0xFF;
             x += 1;
         }
