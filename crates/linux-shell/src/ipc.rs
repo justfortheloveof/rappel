@@ -94,8 +94,8 @@ pub(crate) fn clients_query() -> String {
 /// closed: the fail-safe that leaves the caller to fall back to the plain
 /// move.
 pub(crate) fn is_special_workspace_open(reply: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(reply).is_ok_and(|reply| {
-        reply.as_array().is_some_and(|monitors| {
+    serde_json::from_str::<serde_json::Value>(reply).is_ok_and(|value| {
+        value.as_array().is_some_and(|monitors| {
             monitors.iter().any(|monitor| {
                 monitor
                     .get("specialWorkspace")
