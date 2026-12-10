@@ -243,12 +243,12 @@ pub(crate) fn judge_move_reply(reply: &str) -> Result<(), ShellError> {
 }
 
 /// Parses the `id` field out of a `j/activeworkspace` reply: the reply is
-/// parsed with the JSON parser, and the `id` field answers by its own value —
-/// the field must carry a non-negative integer the judge answers with. The
-/// parser reads structure, not text: a string value — a workspace named `id` —
-/// never answers for the field, and a reply the parser cannot read cannot be
-/// judged at all. A reply without a judgeable `id` is an error: summoning onto
-/// the wrong workspace is worse than not summoning.
+/// parsed with the JSON parser, and the `id` field must be a non-negative
+/// integer for the verdict to succeed. The parser reads structure, not text:
+/// a string value — a workspace named `id` — is never the field's value, and
+/// a reply the parser cannot read cannot be judged at all. A reply without a
+/// judgeable `id` is an error: summoning onto the wrong workspace is worse
+/// than not summoning.
 pub(crate) fn parse_active_workspace_id(reply: &str) -> Result<u32, ShellError> {
     let workspace_id = serde_json::from_str::<serde_json::Value>(reply)
         .ok()
@@ -264,10 +264,10 @@ pub(crate) fn parse_active_workspace_id(reply: &str) -> Result<u32, ShellError> 
 
 /// Parses the `pid` field out of a `j/activewindow` reply, with the same
 /// verdict as [`parse_active_workspace_id`]: the reply is parsed with the JSON
-/// parser, and the `pid` field answers by its own value — the field must carry
-/// a non-negative integer the judge answers with. A reply the parser cannot
-/// read, or a `pid` field that cannot answer, is an error: a confirmation that
-/// cannot answer fails open rather than guessing.
+/// parser, and the `pid` field must be a non-negative integer for the verdict
+/// to succeed. A reply the parser cannot read, or a `pid` field that is not a
+/// non-negative integer, is an error: a confirmation that cannot judge fails
+/// open rather than guessing.
 pub(crate) fn parse_active_window_pid(reply: &str) -> Result<u32, ShellError> {
     let window_pid = serde_json::from_str::<serde_json::Value>(reply)
         .ok()
