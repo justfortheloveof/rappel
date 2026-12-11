@@ -1180,3 +1180,93 @@ fn a_selection_without_a_highlighted_entry_keeps_the_query() {
     picker.set_query("");
     assert_eq!(texts(&picker), ["beta", "alpha"]);
 }
+
+/// A standalone Entry captured at a fixed time, for checks on Entry itself.
+fn new_entry(text: &str) -> Entry {
+    Entry::new(text, at(0))
+}
+
+#[test]
+fn entry_char_count_counts_codepoints_of_ascii_text() {
+    assert_eq!(new_entry("abc").char_count(), 3);
+}
+
+#[test]
+fn entry_char_count_counts_a_multibyte_character_once() {
+    assert_eq!(new_entry("é😀").char_count(), 2);
+}
+
+#[test]
+fn entry_char_count_counts_a_crlf_as_one_character() {
+    assert_eq!(new_entry("a\r\nb").char_count(), 3);
+}
+
+#[test]
+fn entry_char_count_counts_a_lone_carriage_return_as_an_ordinary_character() {
+    assert_eq!(new_entry("a\rb").char_count(), 3);
+}
+
+#[test]
+fn entry_char_count_counts_adjacent_windows_line_breaks() {
+    assert_eq!(new_entry("a\r\n\r\nb").char_count(), 4);
+}
+
+#[test]
+fn entry_char_count_treats_a_carriage_return_before_a_line_break_as_a_character() {
+    assert_eq!(new_entry("a\r\r\nb").char_count(), 4);
+}
+
+#[test]
+fn entry_char_count_counts_a_trailing_carriage_return_as_a_character() {
+    assert_eq!(new_entry("ab\r").char_count(), 3);
+}
+
+#[test]
+fn entry_char_count_of_an_empty_text_is_zero() {
+    assert_eq!(new_entry("").char_count(), 0);
+}
+
+#[test]
+fn entry_line_count_of_an_empty_text_is_one() {
+    assert_eq!(new_entry("").line_count(), 1);
+}
+
+#[test]
+fn entry_line_count_of_one_line_is_one() {
+    assert_eq!(new_entry("ab").line_count(), 1);
+}
+
+#[test]
+fn entry_line_count_counts_a_crlf_as_one_break() {
+    assert_eq!(new_entry("a\r\nb").line_count(), 2);
+}
+
+#[test]
+fn entry_line_count_does_not_count_a_lone_carriage_return() {
+    assert_eq!(new_entry("a\rb").line_count(), 1);
+}
+
+#[test]
+fn entry_line_count_counts_a_trailing_break_as_an_empty_line() {
+    assert_eq!(new_entry("ab\n").line_count(), 2);
+}
+
+#[test]
+fn entry_line_count_counts_adjacent_breaks() {
+    assert_eq!(new_entry("a\n\nb").line_count(), 3);
+}
+
+#[test]
+fn entry_line_count_of_a_lone_newline_is_two() {
+    assert_eq!(new_entry("\n").line_count(), 2);
+}
+
+#[test]
+fn entry_line_count_counts_adjacent_windows_line_breaks() {
+    assert_eq!(new_entry("a\r\n\r\nb").line_count(), 3);
+}
+
+#[test]
+fn entry_line_count_does_not_count_a_trailing_carriage_return_as_a_break() {
+    assert_eq!(new_entry("ab\r").line_count(), 1);
+}

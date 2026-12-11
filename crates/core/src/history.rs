@@ -47,12 +47,17 @@ impl From<&Settings> for HistoryLimits {
 pub struct Entry {
     text: String,
     recency: RecencyTime,
+    char_count: usize,
+    line_count: usize,
 }
 
 impl Entry {
     pub fn new(text: impl Into<String>, recency: RecencyTime) -> Self {
+        let text = text.into();
         Self {
-            text: text.into(),
+            char_count: char_count_of(&text),
+            line_count: line_count_of(&text),
+            text,
             recency,
         }
     }
@@ -69,6 +74,29 @@ impl Entry {
     pub fn byte_len(&self) -> usize {
         self.text.len()
     }
+
+    /// Codepoints in this entry's text once `\r\n` is normalised to `\n`, so a
+    /// Windows line break counts as one character.
+    pub const fn char_count(&self) -> usize {
+        self.char_count
+    }
+
+    /// Lines in this entry's text once `\r\n` is normalised to `\n`: one plus
+    /// its `\n` breaks, so a trailing break adds an empty line.
+    pub const fn line_count(&self) -> usize {
+        self.line_count
+    }
+}
+
+/// Both the subtraction and the normalisation it stands in for match `\r\n`
+/// non-overlapping from the left, so a fold costs exactly one codepoint each.
+fn char_count_of(text: &str) -> usize {
+    text.chars().count() - text.matches("\r\n").count()
+}
+
+/// Normalising `\r\n` to `\n` leaves the number of `\n` breaks unchanged.
+fn line_count_of(text: &str) -> usize {
+    text.matches('\n').count() + 1
 }
 
 /// An opaque identity the core assigns to each Entry when it is captured.

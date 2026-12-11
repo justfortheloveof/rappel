@@ -44,12 +44,12 @@ impl<'a> PickerResult<'a> {
 
     /// Codepoints in `text`, so a CRLF counts as one character.
     pub fn char_count(&self) -> usize {
-        self.text.chars().count()
+        self.entry.char_count()
     }
 
     /// Lines in `text`: one plus its `\n` breaks, so a trailing break adds an empty line.
     pub fn line_count(&self) -> usize {
-        self.text.matches('\n').count() + 1
+        self.entry.line_count()
     }
 
     /// The Matches to render in bold; empty when nothing was matched.
