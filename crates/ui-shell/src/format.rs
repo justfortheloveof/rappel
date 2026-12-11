@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use rappel_core::{MatchRange, WhiteSpaceHints};
+use rappel_core::{LeftPaneMetadata, MatchRange, PickerResult, RecencyTime, WhiteSpaceHints};
 
 /// The glyph that marks a hinted space or other hintable whitespace.
 pub(crate) const HINT_GLYPH: char = '\u{ec07}';
@@ -124,11 +124,6 @@ pub(crate) fn display_segments(
     segments
 }
 
-/// One source newline becomes exactly one display space, keeping positions.
-pub(crate) fn single_line(text: &str) -> String {
-    text.replace(['\r', '\n'], " ")
-}
-
 /// Splits display segments at each `\n` into one segment list per logical
 /// line. The breaks are dropped because the row boundary replaces them. A line
 /// with no text keeps one empty plain segment, so it still has a row to draw.
@@ -168,15 +163,155 @@ pub(crate) fn gutter_digit_count(line_count: usize) -> usize {
     line_count.to_string().len()
 }
 
+/// One piece of a painted Entry's displayed text: a borrowed slice of the
+/// result's CRLF-normalised text, plus whether it is a Match.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct PreparedSegment<'a> {
+    pub text: &'a str,
+    pub bold: bool,
+}
+
+/// Splits `text` into borrowed plain/bold segments, one per run of equal
+/// boldness, by walking the characters with one cursor into `ranges`.
+///
+/// `ranges` are the Filter's Match ranges over `text`, which it emits sorted
+/// by start, deduplicated, disjoint and merged where adjacent. The builder
+/// relies on sortedness and disjointness for the forward cursor, and keeps a
+/// run bold across an adjacent pair, so it is correct for the Filter's exact
+/// output and for adjacency it merges away. A character is bold when the
+/// current range satisfies `start <= offset < end`. Empty text keeps one
+/// empty plain segment, the same sentinel the displayed segments use.
+/// Byte-offset slicing is safe because the Filter builds its ranges from
+/// grapheme boundaries.
+fn prepared_segments<'a>(text: &'a str, ranges: &[MatchRange]) -> Vec<PreparedSegment<'a>> {
+    debug_assert!(
+        ranges.windows(2).all(|pair| pair[0].end <= pair[1].start),
+        "Match ranges must be sorted and disjoint"
+    );
+    if text.is_empty() {
+        return vec![PreparedSegment {
+            text: "",
+            bold: false,
+        }];
+    }
+    let mut segments: Vec<PreparedSegment<'_>> = Vec::new();
+    let mut start = 0;
+    let mut bold = false;
+    let mut next = 0;
+    for (offset, _) in text.char_indices() {
+        while ranges.get(next).is_some_and(|range| range.end <= offset) {
+            next += 1;
+        }
+        let char_bold = ranges.get(next).is_some_and(|range| range.start <= offset);
+        if char_bold != bold {
+            // `offset == start` holds only for the first character: a Match
+            // opened at byte 0 must not emit an empty leading segment.
+            if offset != start {
+                segments.push(PreparedSegment {
+                    text: &text[start..offset],
+                    bold,
+                });
+            }
+            start = offset;
+            bold = char_bold;
+        }
+    }
+    segments.push(PreparedSegment {
+        text: &text[start..],
+        bold,
+    });
+    segments
+}
+
+/// The White-space hint marks over the whole text, counted in characters.
+/// Line breaks are never hinted but still take an index, so a mark's index
+/// matches the galley that lays out the same text.
+fn prepared_marks(text: &str, hints: WhiteSpaceHints) -> Vec<HintMark> {
+    text.chars()
+        .enumerate()
+        .filter_map(|(index, ch)| match hints {
+            WhiteSpaceHints::Visible if is_hintable(ch) => Some((index, mark_glyph(ch))),
+            _ => None,
+        })
+        .map(|(index, glyph)| HintMark { index, glyph })
+        .collect()
+}
+
+/// One result's stretched prepared representation: the History pane's view of
+/// a painted Entry. It carries the borrowed bold/plain segments over the
+/// result's CRLF-normalised text, one whole-text White-space hint mark list
+/// prepared with the current hint setting, the Entry's cached character and
+/// Line count, and the Entry's recency.
+///
+/// The value borrows the result's text for the frame in which it is painted
+/// and never escapes it; there is no cross-frame prepared cache.
+#[derive(Debug)]
+pub(crate) struct RenderedEntry<'a> {
+    segments: Vec<PreparedSegment<'a>>,
+    marks: Vec<HintMark>,
+    char_count: usize,
+    line_count: usize,
+    recency: RecencyTime,
+}
+
+impl<'a> RenderedEntry<'a> {
+    /// Prepares one result for painting with the given hint setting. The
+    /// segments and marks are built once, over the result's text, here.
+    pub(crate) fn new(result: PickerResult<'a>, hints: WhiteSpaceHints) -> Self {
+        let entry = result.entry();
+        Self {
+            segments: prepared_segments(result.text(), result.ranges()),
+            marks: prepared_marks(result.text(), hints),
+            char_count: entry.char_count(),
+            line_count: entry.line_count(),
+            recency: entry.recency(),
+        }
+    }
+
+    /// The painted Entry's bold/plain segments, in order, over the whole
+    /// CRLF-normalised text. Line breaks stay in the segments; the History
+    /// pane replaces each with one space when it builds its label.
+    pub(crate) fn segments(&self) -> &[PreparedSegment<'a>] {
+        &self.segments
+    }
+
+    /// The White-space hint marks over the whole text, counted in characters.
+    pub(crate) fn marks(&self) -> &[HintMark] {
+        &self.marks
+    }
+
+    /// The Entry metadata line for the chosen flag set at the frame's time
+    /// `now`: the age first when its flag is set, then the character count,
+    /// then the Line count, joined with " · ". Empty when no flag is set.
+    /// The age is not cached, so the caller supplies the frame's time.
+    pub(crate) fn metadata(&self, flags: LeftPaneMetadata, now: RecencyTime) -> String {
+        let mut details = Vec::new();
+        if flags.contains(LeftPaneMetadata::age()) {
+            details.push(age(now.get().saturating_sub(self.recency.get())));
+        }
+        if flags.contains(LeftPaneMetadata::char_count()) {
+            details.push(format!("{} chars", self.char_count));
+        }
+        if flags.contains(LeftPaneMetadata::line_count()) {
+            details.push(format!("{} lines", self.line_count));
+        }
+        details.join(" · ")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
-    use rappel_core::{MatchRange, WhiteSpaceHints};
+    use rappel_core::{
+        Capture, FilterMode, LeftPaneMetadata, MatchRange, Picker, RecencyTime, Settings,
+        WhiteSpaceHints,
+    };
 
     use super::{
-        HINT_GLYPH, HintMark, TAB_HINT_GLYPH, age, display_segments, gutter_digit_count,
-        hint_mark_positions, hint_marks, marks_within, single_line, split_per_line,
+        HINT_GLYPH, HintMark, PreparedSegment, RenderedEntry, TAB_HINT_GLYPH, age,
+        display_segments, gutter_digit_count, hint_mark_positions, hint_marks, marks_within,
+        prepared_segments, split_per_line,
     };
 
     fn shown(text: &str, hints: WhiteSpaceHints) -> String {
@@ -472,14 +607,6 @@ mod tests {
     }
 
     #[test]
-    fn single_line_keeps_the_positions_of_the_displayed_text() {
-        let text = "a\u{a0}\nb";
-        let left = single_line(&shown(text, WhiteSpaceHints::Visible));
-        assert_eq!(left.chars().count(), text.chars().count());
-        assert_eq!(left, "a\u{a0} b");
-    }
-
-    #[test]
     fn per_line_split_keeps_a_single_line_whole() {
         let ranges = [MatchRange { start: 3, end: 5 }];
         assert_eq!(
@@ -657,5 +784,362 @@ mod tests {
         assert_eq!(gutter_digit_count(10), 2);
         assert_eq!(gutter_digit_count(99), 2);
         assert_eq!(gutter_digit_count(100), 3);
+    }
+
+    fn prepared<'a>(text: &'a str, ranges: &[MatchRange]) -> Vec<(&'a str, bool)> {
+        prepared_segments(text, ranges)
+            .into_iter()
+            .map(|segment| (segment.text, segment.bold))
+            .collect()
+    }
+
+    #[test]
+    fn prepared_plain_text_is_one_plain_segment() {
+        assert_eq!(prepared("abcdef", &[]), vec![("abcdef", false)]);
+    }
+
+    #[test]
+    fn prepared_empty_text_is_one_empty_plain_segment() {
+        assert_eq!(prepared("", &[]), vec![("", false)]);
+    }
+
+    #[test]
+    fn prepared_a_match_splits_into_plain_bold_plain() {
+        let positions = [MatchRange { start: 2, end: 4 }];
+        assert_eq!(
+            prepared("abcdef", &positions),
+            vec![("ab", false), ("cd", true), ("ef", false)]
+        );
+    }
+
+    #[test]
+    fn prepared_adjacent_matches_merge_into_one_bold_segment() {
+        let positions = [
+            MatchRange { start: 1, end: 3 },
+            MatchRange { start: 3, end: 5 },
+        ];
+        assert_eq!(
+            prepared("abcdef", &positions),
+            vec![("a", false), ("bcde", true), ("f", false)]
+        );
+    }
+
+    #[test]
+    fn prepared_matches_at_both_ends_have_no_empty_segments() {
+        let positions = [
+            MatchRange { start: 0, end: 1 },
+            MatchRange { start: 5, end: 6 },
+        ];
+        assert_eq!(
+            prepared("abcdef", &positions),
+            vec![("a", true), ("bcde", false), ("f", true)]
+        );
+    }
+
+    #[test]
+    fn prepared_whole_text_match_is_one_bold_segment() {
+        let positions = [MatchRange { start: 0, end: 3 }];
+        assert_eq!(prepared("abc", &positions), vec![("abc", true)]);
+    }
+
+    #[test]
+    fn prepared_graphemes_and_emoji_are_kept_whole() {
+        let text = "a\u{0301}b😀c";
+        let combining = text.find('\u{0301}').unwrap() - 1;
+        let emoji = text.find('😀').unwrap();
+        let positions = [
+            MatchRange {
+                start: combining,
+                end: combining + 'a'.len_utf8() + '\u{0301}'.len_utf8(),
+            },
+            MatchRange {
+                start: emoji,
+                end: emoji + '😀'.len_utf8(),
+            },
+        ];
+        assert_eq!(
+            prepared(text, &positions),
+            vec![
+                ("a\u{0301}", true),
+                ("b", false),
+                ("😀", true),
+                ("c", false)
+            ]
+        );
+    }
+
+    #[test]
+    fn prepared_matches_bold_source_offsets_after_multibyte_whitespace() {
+        let positions = [
+            MatchRange { start: 1, end: 3 },
+            MatchRange { start: 4, end: 6 },
+        ];
+        assert_eq!(
+            prepared("a\u{a0}b\u{a0}c", &positions),
+            vec![
+                ("a", false),
+                ("\u{a0}", true),
+                ("b", false),
+                ("\u{a0}", true),
+                ("c", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn prepared_a_match_after_multibyte_whitespace_bolds_the_source_character() {
+        let positions = [MatchRange { start: 3, end: 4 }];
+        assert_eq!(
+            prepared("a\u{a0}b", &positions),
+            vec![("a\u{a0}", false), ("b", true)]
+        );
+    }
+
+    #[test]
+    fn prepared_a_match_crossing_a_line_break_stays_bold_on_both_sides() {
+        let positions = [MatchRange { start: 1, end: 4 }];
+        assert_eq!(
+            prepared("a\n \nb", &positions),
+            vec![("a", false), ("\n \n", true), ("b", false)]
+        );
+    }
+
+    #[test]
+    fn prepared_normalised_line_breaks_are_preserved_in_segments() {
+        let positions = [MatchRange { start: 3, end: 5 }];
+        assert_eq!(
+            prepared("ab\ncd", &positions),
+            vec![("ab\n", false), ("cd", true)]
+        );
+    }
+
+    fn at(seconds: u64) -> RecencyTime {
+        RecencyTime::new(Duration::from_secs(seconds))
+    }
+
+    fn captured(text: &str) -> Picker {
+        let mut picker = Picker::new(&Settings::default());
+        picker.capture(Capture::new(text, at(1)));
+        picker
+    }
+
+    fn rendered_of(picker: &Picker, hints: WhiteSpaceHints) -> RenderedEntry<'_> {
+        let result = picker
+            .highlighted()
+            .expect("a captured entry is highlighted");
+        RenderedEntry::new(result, hints)
+    }
+
+    #[test]
+    fn prepared_segments_carry_the_filters_matches() {
+        let mut picker = Picker::new(&Settings {
+            filter_mode: FilterMode::Substring,
+            ..Settings::default()
+        });
+        picker.capture(Capture::new("abcdef", at(1)));
+        picker.set_query("cd");
+        let rendered = rendered_of(&picker, WhiteSpaceHints::Hidden);
+        assert_eq!(
+            rendered.segments(),
+            &[
+                PreparedSegment {
+                    text: "ab",
+                    bold: false
+                },
+                PreparedSegment {
+                    text: "cd",
+                    bold: true
+                },
+                PreparedSegment {
+                    text: "ef",
+                    bold: false
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn prepared_segments_reconstruct_the_normalised_text() {
+        let mut picker = Picker::new(&Settings {
+            filter_mode: FilterMode::Substring,
+            ..Settings::default()
+        });
+        picker.capture(Capture::new("a\r\nb cd", at(1)));
+        picker.set_query("cd");
+        let rendered = rendered_of(&picker, WhiteSpaceHints::Visible);
+        let rebuilt: String = rendered
+            .segments()
+            .iter()
+            .map(|segment| segment.text)
+            .collect();
+        assert_eq!(rebuilt, "a\nb cd");
+    }
+
+    #[test]
+    fn prepared_hidden_hints_have_no_marks() {
+        let picker = captured(" a\tb\n\u{a0}");
+        let rendered = rendered_of(&picker, WhiteSpaceHints::Hidden);
+        assert!(rendered.marks().is_empty());
+    }
+
+    #[test]
+    fn prepared_visible_hints_mark_spaces_with_the_space_glyph() {
+        let picker = captured(" a ");
+        let rendered = rendered_of(&picker, WhiteSpaceHints::Visible);
+        assert_eq!(
+            rendered.marks(),
+            &[mark(0, HINT_GLYPH), mark(2, HINT_GLYPH)]
+        );
+    }
+
+    #[test]
+    fn prepared_visible_hints_mark_tabs_with_the_tab_glyph() {
+        let picker = captured("\t a");
+        let rendered = rendered_of(&picker, WhiteSpaceHints::Visible);
+        assert_eq!(
+            rendered.marks(),
+            &[mark(0, TAB_HINT_GLYPH), mark(1, HINT_GLYPH)]
+        );
+    }
+
+    #[test]
+    fn prepared_visible_hints_mark_other_whitespace_with_the_space_glyph() {
+        let picker = captured("a\u{a0}b");
+        let rendered = rendered_of(&picker, WhiteSpaceHints::Visible);
+        assert_eq!(rendered.marks(), &[mark(1, HINT_GLYPH)]);
+    }
+
+    #[test]
+    fn prepared_visible_hints_mark_a_mixed_run_character_by_character() {
+        let picker = captured(" a\tb\n\u{a0}");
+        let rendered = rendered_of(&picker, WhiteSpaceHints::Visible);
+        assert_eq!(
+            rendered.marks(),
+            &[
+                mark(0, HINT_GLYPH),
+                mark(2, TAB_HINT_GLYPH),
+                mark(5, HINT_GLYPH)
+            ]
+        );
+    }
+
+    #[test]
+    fn prepared_line_breaks_are_unmarked_but_keep_their_index() {
+        let picker = captured("a \nb ");
+        let rendered = rendered_of(&picker, WhiteSpaceHints::Visible);
+        assert_eq!(
+            rendered.marks(),
+            &[mark(1, HINT_GLYPH), mark(4, HINT_GLYPH)]
+        );
+    }
+
+    #[test]
+    fn prepared_mark_indices_count_characters_not_bytes() {
+        let picker = captured("a\u{a0}\tb ");
+        let rendered = rendered_of(&picker, WhiteSpaceHints::Visible);
+        assert_eq!(
+            rendered.marks(),
+            &[
+                mark(1, HINT_GLYPH),
+                mark(2, TAB_HINT_GLYPH),
+                mark(4, HINT_GLYPH)
+            ]
+        );
+    }
+
+    #[test]
+    fn prepared_a_matched_hint_keeps_its_mark() {
+        let mut picker = Picker::new(&Settings {
+            filter_mode: FilterMode::Substring,
+            ..Settings::default()
+        });
+        picker.capture(Capture::new("a b", at(1)));
+        picker.set_query("a ");
+        let rendered = rendered_of(&picker, WhiteSpaceHints::Visible);
+        assert_eq!(rendered.marks(), &[mark(1, HINT_GLYPH)]);
+    }
+
+    #[test]
+    fn prepared_carries_the_counts_and_recency_of_the_entry() {
+        let picker = captured("a\r\nb");
+        let rendered = rendered_of(&picker, WhiteSpaceHints::Hidden);
+        // A Windows line break counts as one character and one line break.
+        assert_eq!(
+            rendered.metadata(LeftPaneMetadata::char_count(), at(3)),
+            "3 chars"
+        );
+        assert_eq!(
+            rendered.metadata(LeftPaneMetadata::line_count(), at(3)),
+            "2 lines"
+        );
+        assert_eq!(rendered.metadata(LeftPaneMetadata::age(), at(3)), "2s ago");
+    }
+
+    #[test]
+    fn prepared_a_trailing_break_adds_a_final_empty_line() {
+        let picker = captured("a\n");
+        let rendered = rendered_of(&picker, WhiteSpaceHints::Hidden);
+        assert_eq!(
+            rendered.metadata(LeftPaneMetadata::line_count(), at(3)),
+            "2 lines"
+        );
+    }
+
+    #[test]
+    fn prepared_metadata_is_empty_when_no_flag_is_set() {
+        let picker = captured("a\nb");
+        let rendered = rendered_of(&picker, WhiteSpaceHints::Hidden);
+        assert_eq!(rendered.metadata(LeftPaneMetadata::none(), at(3)), "");
+    }
+
+    #[test]
+    fn prepared_metadata_joins_selected_values_in_pill_order() {
+        let age_flag = LeftPaneMetadata::age();
+        let char_count = LeftPaneMetadata::char_count();
+        let line_count = LeftPaneMetadata::line_count();
+        let picker = captured("a\nb");
+        let rendered = rendered_of(&picker, WhiteSpaceHints::Hidden);
+        let cases = [
+            (LeftPaneMetadata::none(), LeftPaneMetadata::none(), ""),
+            (age_flag, age_flag, "2s ago"),
+            (char_count, char_count, "3 chars"),
+            (line_count, line_count, "2 lines"),
+            (
+                age_flag.union(char_count),
+                char_count.union(age_flag),
+                "2s ago · 3 chars",
+            ),
+            (
+                age_flag.union(line_count),
+                line_count.union(age_flag),
+                "2s ago · 2 lines",
+            ),
+            (
+                char_count.union(line_count),
+                line_count.union(char_count),
+                "3 chars · 2 lines",
+            ),
+            (
+                age_flag.union(char_count).union(line_count),
+                line_count.union(char_count).union(age_flag),
+                "2s ago · 3 chars · 2 lines",
+            ),
+        ];
+
+        for (forward, reverse, expected) in cases {
+            assert_eq!(
+                rendered.metadata(forward, at(3)),
+                expected,
+                "forward {expected}"
+            );
+            assert_eq!(
+                rendered.metadata(reverse, at(3)),
+                expected,
+                "reverse {expected}"
+            );
+        }
+        let ab_picker = captured("ab");
+        let ab = rendered_of(&ab_picker, WhiteSpaceHints::Hidden);
+        assert_eq!(ab.metadata(line_count, at(3)), "1 lines");
     }
 }

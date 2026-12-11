@@ -9,8 +9,8 @@ use rappel_core::{
 };
 
 use crate::format::{
-    DisplaySegment, HintMark, age, display_segments, gutter_digit_count, hint_mark_positions,
-    single_line, split_per_line,
+    DisplaySegment, HintMark, RenderedEntry, age, display_segments, gutter_digit_count,
+    hint_mark_positions, split_per_line,
 };
 use crate::layout::{PaneLayout, RowMeasure};
 use crate::marked_label::clickable_label_with_marks;
@@ -249,8 +249,11 @@ pub(crate) fn left_pane(
                         .result_at(rank)
                         .expect("a rank inside the result window");
                     let highlighted = picker.highlight() == Some(rank);
+                    // One prepared value per visible row, borrowed for this
+                    // frame only; it never escapes the row.
+                    let rendered = RenderedEntry::new(result, white_space_hints);
                     let (content, marks, details) =
-                        left_row_parts(ui, &result, now, metadata, white_space_hints, highlighted);
+                        left_row_parts(ui, &rendered, now, metadata, highlighted);
                     let row_origin = ui.cursor().min;
                     let row_width = ui.available_width();
                     egui::Frame::new()
@@ -283,7 +286,7 @@ pub(crate) fn left_pane(
                                             .sense(Sense::CLICK)
                                             .halign(Align::LEFT)
                                             .show_tooltip_when_elided(false),
-                                        &marks,
+                                        marks,
                                     );
                                     if let Some(details) = details {
                                         // Not selectable: a drag across the row
@@ -375,22 +378,13 @@ fn row_content_height(ui: &egui::Ui, metadata: LeftPaneMetadata) -> f32 {
 
 /// Builds the two display lines separately so the second can be omitted when
 /// there is no metadata. The marks follow the content line's characters.
-fn left_row_parts(
+fn left_row_parts<'a>(
     ui: &egui::Ui,
-    result: &PickerResult<'_>,
+    rendered: &'a RenderedEntry<'_>,
     now: RecencyTime,
     metadata: LeftPaneMetadata,
-    hints: WhiteSpaceHints,
     highlighted: bool,
-) -> (WidgetText, Vec<HintMark>, Option<String>) {
-    // Hints precede single_line so the spaces substituted for newlines stay plain.
-    let segments: Vec<DisplaySegment> = display_segments(result.text(), result.ranges(), hints)
-        .into_iter()
-        .map(|segment| DisplaySegment {
-            text: single_line(&segment.text),
-            ..segment
-        })
-        .collect();
+) -> (WidgetText, &'a [HintMark], Option<String>) {
     // The accent wash paints over the row, so the highlighted row inks its
     // content with the brighter token to stay as bright as the other rows.
     let foreground = if highlighted {
@@ -398,32 +392,30 @@ fn left_row_parts(
     } else {
         ui.visuals().widgets.inactive.fg_stroke.color
     };
-    let marks = hint_mark_positions(&segments);
-    let job = content_job(&segments, ui, foreground);
-    let details = metadata_details(metadata, result, now);
+    let job = left_content_job(rendered, ui, foreground);
+    let details = rendered.metadata(metadata, now);
     (
         WidgetText::LayoutJob(job.into()),
-        marks,
+        rendered.marks(),
         (!details.is_empty()).then_some(details),
     )
 }
 
-fn metadata_details(
-    metadata: LeftPaneMetadata,
-    result: &PickerResult<'_>,
-    now: RecencyTime,
-) -> String {
-    let mut details = Vec::new();
-    if metadata.contains(LeftPaneMetadata::age()) {
-        details.push(age_text(result.entry(), now));
+/// The History pane's label from one prepared Entry: each segment's text with
+/// its line breaks replaced by spaces, the one owned copy the layout job needs.
+/// The replacement is one character for one character, so the prepared marks'
+/// indices still match the painted characters.
+fn left_content_job(rendered: &RenderedEntry<'_>, ui: &egui::Ui, foreground: Color32) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    for segment in rendered.segments() {
+        append_styled_text(
+            &mut job,
+            &segment.text.replace(['\r', '\n'], " "),
+            style_for_bold(segment.bold, foreground),
+            ui.style(),
+        );
     }
-    if metadata.contains(LeftPaneMetadata::char_count()) {
-        details.push(count_text(result));
-    }
-    if metadata.contains(LeftPaneMetadata::line_count()) {
-        details.push(line_count_text(result));
-    }
-    details.join(" · ")
+    job
 }
 
 fn age_text(entry: &Entry, now: RecencyTime) -> String {
@@ -589,17 +581,20 @@ struct SegmentStyle {
     chip: Option<Color32>,
 }
 
-fn segment_style(segment: &DisplaySegment, foreground: Color32) -> SegmentStyle {
-    let (color, chip) = if segment.bold {
+/// The ink one segment takes. Only boldness matters: a hint never changed a
+/// segment's style, so the History pane's prepared segments and the Details
+/// pane's display segments share this one decision.
+fn style_for_bold(bold: bool, foreground: Color32) -> SegmentStyle {
+    let (color, chip) = if bold {
         (MATCH_INK, Some(MATCH_CHIP))
     } else {
         (foreground, None)
     };
-    SegmentStyle {
-        bold: segment.bold,
-        color,
-        chip,
-    }
+    SegmentStyle { bold, color, chip }
+}
+
+fn segment_style(segment: &DisplaySegment, foreground: Color32) -> SegmentStyle {
+    style_for_bold(segment.bold, foreground)
 }
 
 /// Shared content styling: matches are green chips, plain text keeps the
@@ -771,14 +766,11 @@ mod tests {
     use std::time::Duration;
 
     use eframe::egui::{Color32, Style, text::LayoutJob};
-    use rappel_core::{Capture, LeftPaneMetadata, Picker, RecencyTime, Settings};
+    use rappel_core::{Capture, Picker, RecencyTime, Settings};
 
     use crate::format::DisplaySegment;
 
-    use super::{
-        MATCH_CHIP, SegmentStyle, append_styled_text, metadata_details, right_pane_metadata,
-        segment_style,
-    };
+    use super::{MATCH_CHIP, SegmentStyle, append_styled_text, right_pane_metadata, segment_style};
 
     fn segment(bold: bool, hint: bool) -> DisplaySegment {
         DisplaySegment {
@@ -844,74 +836,9 @@ mod tests {
         right_pane_metadata(&result, now)
     }
 
-    fn left_metadata_of(metadata: LeftPaneMetadata, text: &str, now: RecencyTime) -> String {
-        let mut picker = Picker::new(&Settings::default());
-        picker.capture(Capture::new(text, at(1)));
-        let result = picker
-            .highlighted()
-            .expect("a captured entry is highlighted");
-        metadata_details(metadata, &result, now)
-    }
-
     #[test]
     fn right_pane_metadata_always_shows_age_chars_and_lines() {
         assert_eq!(metadata_of("ab", at(3)), "2s ago · 2 chars · 1 lines");
         assert_eq!(metadata_of("a\nb\n", at(3)), "2s ago · 4 chars · 3 lines");
-    }
-
-    #[test]
-    fn left_pane_metadata_is_empty_when_no_flag_is_set() {
-        assert_eq!(
-            left_metadata_of(LeftPaneMetadata::none(), "a\nb", at(3)),
-            ""
-        );
-    }
-
-    #[test]
-    fn left_pane_metadata_joins_selected_values_in_pill_order() {
-        let age = LeftPaneMetadata::age();
-        let char_count = LeftPaneMetadata::char_count();
-        let line_count = LeftPaneMetadata::line_count();
-        let text = "a\nb";
-        let cases = [
-            (LeftPaneMetadata::none(), LeftPaneMetadata::none(), ""),
-            (age, age, "2s ago"),
-            (char_count, char_count, "3 chars"),
-            (line_count, line_count, "2 lines"),
-            (
-                age.union(char_count),
-                char_count.union(age),
-                "2s ago · 3 chars",
-            ),
-            (
-                age.union(line_count),
-                line_count.union(age),
-                "2s ago · 2 lines",
-            ),
-            (
-                char_count.union(line_count),
-                line_count.union(char_count),
-                "3 chars · 2 lines",
-            ),
-            (
-                age.union(char_count).union(line_count),
-                line_count.union(char_count).union(age),
-                "2s ago · 3 chars · 2 lines",
-            ),
-        ];
-
-        for (forward, reverse, expected) in cases {
-            assert_eq!(
-                left_metadata_of(forward, text, at(3)),
-                expected,
-                "forward {expected}"
-            );
-            assert_eq!(
-                left_metadata_of(reverse, text, at(3)),
-                expected,
-                "reverse {expected}"
-            );
-        }
-        assert_eq!(left_metadata_of(line_count, "ab", at(3)), "1 lines");
     }
 }
