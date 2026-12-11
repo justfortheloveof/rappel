@@ -10,7 +10,7 @@ use rappel_core::{
 };
 
 use crate::settings_form::{NumberField, SIZE_BUDGET_DECIMALS, SettingsForm};
-use crate::view::{PANE_INSET, pill_widget};
+use crate::view::{PANE_INSET, pill_widget, pill_width};
 use crate::{ACCENT, BOLD_FONT_NAME, FILTER_ROW_HEIGHT, accent_fill, scroll_content_margin};
 
 const CAPTURE_PLACEHOLDER: &str = "Press a key combination…";
@@ -28,6 +28,9 @@ const BUTTON_FOCUS_WIDTH: f32 = 2.0;
 // The height of a pill row. A header title that shares its row with pills
 // takes the same height, so the two keep one centre line.
 const PILL_HEIGHT: f32 = 20.0;
+// The active segment's fill sits this far inside its cell, clear of the
+// container's outline.
+const SEGMENT_INSET: f32 = 2.0;
 // Must stay the Filter row's height: both screens share one panel margin and
 // draw their top band first, so the Done button centers on the gear only while
 // the two bands are equal tall.
@@ -136,7 +139,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     ui.end_row();
 
                     ui.label("White-space hints");
-                    if let Some(hints) = pill_selector(
+                    if let Some(hints) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_white_space_hints"),
                         &[
@@ -438,6 +441,72 @@ fn pill_selector<T: Copy + Eq>(
             }
         }
     });
+    picked
+}
+
+/// The unified segmented selector: one rounded container holds the choices as
+/// segments, with no gap between them. The active choice is an accent chip
+/// inset inside its segment; the others show accent text on the container's
+/// transparent fill. Each segment is its own click widget, so Tab order and
+/// Space/Enter behave as they do with the pills.
+fn segmented_selector<T: Copy + Eq>(
+    ui: &mut egui::Ui,
+    id: Id,
+    options: &[(T, &'static str)],
+    selected: T,
+) -> Option<T> {
+    // The container is allocated in one space, so it never wraps internally.
+    let width: f32 = options.iter().map(|(_, label)| pill_width(label)).sum();
+    let (_, container) = ui.allocate_space(Vec2::new(width, PILL_HEIGHT));
+    let radius = PILL_HEIGHT / 2.0;
+    ui.painter().rect_stroke(
+        container,
+        radius,
+        Stroke::new(1.0, ACCENT),
+        StrokeKind::Middle,
+    );
+
+    let mut picked = None;
+    let mut left = container.left();
+    for (value, label) in options {
+        let segment_width = pill_width(label);
+        let cell = Rect::from_min_size(
+            egui::pos2(left, container.top()),
+            Vec2::new(segment_width, PILL_HEIGHT),
+        );
+        let response = ui.interact(cell, id.with(label), Sense::click());
+        let active = *value == selected;
+        if active {
+            // The chip sits inset inside its cell, clear of the container's outline.
+            let chip = cell.shrink(SEGMENT_INSET);
+            ui.painter()
+                .rect_filled(chip, radius - SEGMENT_INSET, ACCENT);
+        } else if response.hovered() {
+            // Hover previews the chip on the same inset shape, in the accent's
+            // translucent alpha, so picking a segment reads as the chip
+            // solidifying in place.
+            let hover = cell.shrink(SEGMENT_INSET);
+            ui.painter()
+                .rect_filled(hover, radius - SEGMENT_INSET, accent_fill());
+        }
+        if response.has_focus() {
+            // The focused segment's outline thickens to 2 px on its cell
+            // boundary; the container keeps its thin 1 px outline.
+            ui.painter()
+                .rect_stroke(cell, radius, Stroke::new(2.0, ACCENT), StrokeKind::Middle);
+        }
+        ui.painter().text(
+            cell.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(11.0),
+            if active { Color32::WHITE } else { ACCENT },
+        );
+        if response.clicked() {
+            picked = Some(*value);
+        }
+        left += segment_width;
+    }
     picked
 }
 

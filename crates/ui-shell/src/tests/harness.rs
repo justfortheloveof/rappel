@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use eframe::egui::{
-    Color32, Event, Modifiers, OutputCommand, PointerButton, Pos2, RawInput, Shape, pos2,
+    Color32, CornerRadius, Event, Modifiers, OutputCommand, PointerButton, Pos2, RawInput, Rect,
+    Shape, pos2,
 };
 
 use rappel_core::{Capture, LeftPaneMetadata, RecencyTime, Settings, SettingsKeeper};
@@ -61,6 +62,44 @@ fn painted_texts(ui: &mut eframe::egui::Ui) -> Vec<PaintedText> {
     texts
 }
 
+/// One painted rect shape: its geometry, corner rounding, fill and outline,
+/// for geometry and colour assertions. Unlike the text's galley, a rect
+/// shape's rect needs no translation: the app's widgets paint with no
+/// post-tessellation transform, so it is already in screen coordinates.
+#[derive(Clone, Debug)]
+pub(super) struct PaintedRect {
+    pub(super) rect: Rect,
+    pub(super) corner_radius: CornerRadius,
+    pub(super) fill: Color32,
+    pub(super) stroke_width: f32,
+    pub(super) stroke_color: Color32,
+}
+
+/// Every rect shape the frame painted, in paint order.
+fn painted_rects(ui: &mut eframe::egui::Ui) -> Vec<PaintedRect> {
+    let mut rects = Vec::new();
+    ui.painter().for_each_shape(|clipped| {
+        if let Shape::Rect(shape) = &clipped.shape {
+            rects.push(PaintedRect {
+                rect: shape.rect,
+                corner_radius: shape.corner_radius,
+                fill: shape.fill,
+                stroke_width: shape.stroke.width,
+                stroke_color: shape.stroke.color,
+            });
+        }
+    });
+    rects
+}
+
+/// One frame's painted shapes: its texts and rects, read from the same
+/// frame, since the shape assertions read both together.
+#[derive(Default)]
+pub(super) struct PaintedFrame {
+    pub(super) texts: Vec<PaintedText>,
+    pub(super) rects: Vec<PaintedRect>,
+}
+
 /// A fresh context with the bundled faces, so the gear glyph resolves,
 /// and the app's input options, so click qualification matches production.
 pub(super) fn frame_context() -> eframe::egui::Context {
@@ -80,6 +119,16 @@ pub(super) fn render_frame(
     render_frame_at_time(shell, ctx, events, None)
 }
 
+/// Renders one frame and reports its painted texts and rects together, since
+/// the shape assertions read both from the same frame.
+pub(super) fn render_frame_shapes(
+    shell: &mut UiShell,
+    ctx: &eframe::egui::Context,
+    events: Vec<Event>,
+) -> PaintedFrame {
+    render_frame_shapes_at_time(shell, ctx, events, None)
+}
+
 /// Renders one frame at the given clock instant, so a press's hold is
 /// measured against a known start. `None` lets egui advance its own clock
 /// by `predicted_dt`, as the platform does between frames.
@@ -89,19 +138,29 @@ pub(super) fn render_frame_at_time(
     events: Vec<Event>,
     time: Option<f64>,
 ) -> Vec<PaintedText> {
+    render_frame_shapes_at_time(shell, ctx, events, time).texts
+}
+
+fn render_frame_shapes_at_time(
+    shell: &mut UiShell,
+    ctx: &eframe::egui::Context,
+    events: Vec<Event>,
+    time: Option<f64>,
+) -> PaintedFrame {
     let raw = RawInput {
         screen_rect: Some(window_rect()),
         events,
         time,
         ..Default::default()
     };
-    let mut texts = Vec::new();
+    let mut frame = PaintedFrame::default();
     let output = ctx.run_ui(raw, |ui| {
         shell.ui(ui);
-        texts.extend(painted_texts(ui));
+        frame.texts.extend(painted_texts(ui));
+        frame.rects.extend(painted_rects(ui));
     });
     output.drop_without_applying_deltas();
-    texts
+    frame
 }
 
 pub(super) fn find_text<'a>(texts: &'a [PaintedText], content: &str) -> &'a PaintedText {
@@ -129,6 +188,39 @@ pub(super) fn find_details_text<'a>(
 /// top edge, so twice that offset is the height.
 pub(super) fn galley_height(painted: &PaintedText) -> f32 {
     2.0 * (painted.centre.y - painted.top)
+}
+
+// Half the 20 px settings row height: a row's painted shapes sit on its
+// label's centre line within this distance.
+const ROW_HALF_HEIGHT: f32 = 10.0;
+
+/// The y band one settings row paints in: half a row height either side of
+/// the row label's centre line.
+pub(super) fn row_band(label: &PaintedText) -> (f32, f32) {
+    (
+        label.centre.y - ROW_HALF_HEIGHT,
+        label.centre.y + ROW_HALF_HEIGHT,
+    )
+}
+
+/// The painted texts whose centre falls in `band`.
+pub(super) fn texts_in_band(texts: &[PaintedText], band: (f32, f32)) -> Vec<&PaintedText> {
+    texts
+        .iter()
+        .filter(|text| centre_in_band(text.centre.y, band))
+        .collect()
+}
+
+/// The painted rects whose centre falls in `band`.
+pub(super) fn rects_in_band(rects: &[PaintedRect], band: (f32, f32)) -> Vec<&PaintedRect> {
+    rects
+        .iter()
+        .filter(|rect| centre_in_band(rect.rect.center().y, band))
+        .collect()
+}
+
+fn centre_in_band(y: f32, band: (f32, f32)) -> bool {
+    y > band.0 && y < band.1
 }
 
 /// The one painted text shape named `content`, read from a fresh frame.
@@ -170,6 +262,13 @@ pub(super) fn press_at(pos: Pos2) -> Vec<Event> {
             modifiers: Modifiers::NONE,
         },
     ]
+}
+
+/// The events of one frame carrying a pointer move to `pos`, the first frame
+/// of a hover. egui hit-tests the move against the widgets the previous frame
+/// painted, so a settled frame must precede it.
+pub(super) fn move_to(pos: Pos2) -> Vec<Event> {
+    vec![Event::PointerMoved(pos)]
 }
 
 /// The events of one frame carrying a release at `pos`, the last frame of a
