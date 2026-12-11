@@ -10,7 +10,7 @@ use rappel_core::{
 };
 
 use crate::settings_form::{NumberField, SIZE_BUDGET_DECIMALS, SettingsForm};
-use crate::view::{PANE_INSET, pill_widget, pill_width};
+use crate::view::{PANE_INSET, pill_width};
 use crate::{ACCENT, BOLD_FONT_NAME, FILTER_ROW_HEIGHT, accent_fill, scroll_content_margin};
 
 const CAPTURE_PLACEHOLDER: &str = "Press a key combination…";
@@ -426,19 +426,25 @@ fn label_for(field: NumberField) -> &'static str {
     }
 }
 
-/// The unified segmented selector: one rounded container holds the choices as
-/// segments, with no gap between them. The active choice is an accent chip
-/// inset inside its segment; the others show accent text on the container's
-/// transparent fill. Each segment is its own click widget, so Tab order and
-/// Space/Enter behave as they do with the pills.
-fn segmented_selector<T: Copy + Eq>(
-    ui: &mut egui::Ui,
-    id: Id,
-    options: &[(T, &'static str)],
-    selected: T,
-) -> Option<T> {
+/// One segment of a segmented selector: its label and whether the container
+/// paints it lit.
+struct Segment {
+    label: &'static str,
+    lit: bool,
+}
+
+/// The shared segmented painting: one rounded container holds the segments as
+/// adjacent cells, with no gap between them, and reports the index of the
+/// segment that was clicked. A lit segment is an accent chip inset inside its
+/// segment; the others show accent text on the container's transparent fill.
+/// Each segment is its own click widget, so Tab order and Space/Enter behave
+/// as they do with the pills.
+fn segmented_container(ui: &mut egui::Ui, id: Id, segments: &[Segment]) -> Option<usize> {
     // The container is allocated in one space, so it never wraps internally.
-    let width: f32 = options.iter().map(|(_, label)| pill_width(label)).sum();
+    let width: f32 = segments
+        .iter()
+        .map(|segment| pill_width(segment.label))
+        .sum();
     let (_, container) = ui.allocate_space(Vec2::new(width, PILL_HEIGHT));
     let radius = PILL_HEIGHT / 2.0;
     ui.painter().rect_stroke(
@@ -450,15 +456,14 @@ fn segmented_selector<T: Copy + Eq>(
 
     let mut picked = None;
     let mut left = container.left();
-    for (value, label) in options {
-        let segment_width = pill_width(label);
+    for (index, segment) in segments.iter().enumerate() {
+        let segment_width = pill_width(segment.label);
         let cell = Rect::from_min_size(
             egui::pos2(left, container.top()),
             Vec2::new(segment_width, PILL_HEIGHT),
         );
-        let response = ui.interact(cell, id.with(label), Sense::click());
-        let active = *value == selected;
-        if active {
+        let response = ui.interact(cell, id.with(segment.label), Sense::click());
+        if segment.lit {
             // The chip sits inset inside its cell, clear of the container's outline.
             let chip = cell.shrink(SEGMENT_INSET);
             ui.painter()
@@ -477,23 +482,45 @@ fn segmented_selector<T: Copy + Eq>(
         ui.painter().text(
             cell.center(),
             Align2::CENTER_CENTER,
-            label,
+            segment.label,
             FontId::proportional(11.0),
-            if active { Color32::WHITE } else { ACCENT },
+            if segment.lit { Color32::WHITE } else { ACCENT },
         );
         if response.clicked() {
-            picked = Some(*value);
+            picked = Some(index);
         }
         left += segment_width;
     }
     picked
 }
 
-// Flags are listed in pill order; `None` and `All` sit at the ends of the row.
-const LEFT_PANE_METADATA_FLAGS: [(&str, LeftPaneMetadata); 3] = [
-    ("Age", LeftPaneMetadata::age()),
-    ("Char Count", LeftPaneMetadata::char_count()),
-    ("Line Count", LeftPaneMetadata::line_count()),
+/// The unified segmented selector for one exclusive choice: exactly the
+/// option equal to `selected` lights its segment, and a click on any segment
+/// reports that option's value.
+fn segmented_selector<T: Copy + Eq>(
+    ui: &mut egui::Ui,
+    id: Id,
+    options: &[(T, &'static str)],
+    selected: T,
+) -> Option<T> {
+    let segments: Vec<Segment> = options
+        .iter()
+        .map(|(value, label)| Segment {
+            label,
+            lit: *value == selected,
+        })
+        .collect();
+    segmented_container(ui, id, &segments).map(|index| options[index].0)
+}
+
+// The row's segments in display order, each with the metadata a click picks;
+// `None` and `All` sit at the ends of the row.
+const LEFT_PANE_METADATA_SEGMENTS: [(LeftPaneMetadata, &str); 5] = [
+    (LeftPaneMetadata::none(), "None"),
+    (LeftPaneMetadata::age(), "Age"),
+    (LeftPaneMetadata::char_count(), "Char Count"),
+    (LeftPaneMetadata::line_count(), "Line Count"),
+    (LeftPaneMetadata::all(), "All"),
 ];
 
 fn left_pane_metadata_selector(
@@ -501,38 +528,30 @@ fn left_pane_metadata_selector(
     id: Id,
     selected: LeftPaneMetadata,
 ) -> Option<LeftPaneMetadata> {
-    let mut picked = None;
-    ui.horizontal_wrapped(|ui| {
-        if choice_pill(
-            ui,
-            id.with("None"),
-            "None",
-            selected == LeftPaneMetadata::none(),
-        )
-        .clicked()
-        {
-            picked = Some(pick_left_pane_metadata(selected, LeftPaneMetadata::none()));
-        }
-        for (label, flag) in LEFT_PANE_METADATA_FLAGS {
-            // All owns the whole set, so the middle pills stay unlit until a
-            // flag is picked; only one end of the row can be selected at once.
-            let lit = selected != LeftPaneMetadata::all() && selected.contains(flag);
-            if choice_pill(ui, id.with(label), label, lit).clicked() {
-                picked = Some(pick_left_pane_metadata(selected, flag));
-            }
-        }
-        if choice_pill(
-            ui,
-            id.with("All"),
-            "All",
-            selected == LeftPaneMetadata::all(),
-        )
-        .clicked()
-        {
-            picked = Some(pick_left_pane_metadata(selected, LeftPaneMetadata::all()));
-        }
+    let segments: [Segment; 5] = LEFT_PANE_METADATA_SEGMENTS.map(|(value, label)| Segment {
+        label,
+        lit: metadata_segment_lit(selected, value),
     });
-    picked
+    let clicked = segmented_container(ui, id, &segments);
+    clicked.map(|index| {
+        let picked = LEFT_PANE_METADATA_SEGMENTS[index].0;
+        pick_left_pane_metadata(selected, picked)
+    })
+}
+
+/// Which of the row's segments light: `None` and `All` are exclusive against
+/// the middle choices, and a middle choice stays unlit while `All` owns the
+/// whole set.
+fn metadata_segment_lit(selected: LeftPaneMetadata, value: LeftPaneMetadata) -> bool {
+    if value == LeftPaneMetadata::none() {
+        selected == LeftPaneMetadata::none()
+    } else if value == LeftPaneMetadata::all() {
+        selected == LeftPaneMetadata::all()
+    } else {
+        // All owns the whole set, so the middle choices stay unlit until a
+        // choice is picked; only one end of the row can be selected at once.
+        selected != LeftPaneMetadata::all() && selected.contains(value)
+    }
 }
 
 /// `picked` is `none()`, `all()` or one of the three flags.
@@ -556,10 +575,6 @@ fn pick_left_pane_metadata(
     } else {
         current.union(picked)
     }
-}
-
-fn choice_pill(ui: &mut egui::Ui, id: Id, label: &str, selected: bool) -> egui::Response {
-    pill_widget(ui, id, label, PILL_HEIGHT, selected)
 }
 
 fn button_width(label: &str) -> f32 {

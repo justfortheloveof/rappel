@@ -622,52 +622,6 @@ fn elapsed(now: RecencyTime, entry: &Entry) -> std::time::Duration {
     now.get().saturating_sub(entry.recency().get())
 }
 
-/// One accent pill shape shared with the settings form's segmented selectors.
-pub(crate) fn pill_widget(
-    ui: &mut egui::Ui,
-    id: Id,
-    label: &str,
-    height: f32,
-    selected: bool,
-) -> egui::Response {
-    // Allocate through the layout so wrapping rows can move a pill to the next
-    // line; a hand-placed rect bypasses wrapping entirely.
-    let (_, rect) = ui.allocate_space(Vec2::new(pill_width(label), height));
-    let response = ui.interact(rect, id, Sense::click());
-    let radius = height / 2.0;
-    let focused = response.has_focus();
-    let (fill, text_color) = if selected {
-        (ACCENT, Color32::WHITE)
-    } else {
-        (
-            if response.hovered() {
-                accent_fill()
-            } else {
-                Color32::TRANSPARENT
-            },
-            ACCENT,
-        )
-    };
-    let stroke = if selected {
-        focused.then_some(Stroke::new(2.0, ACCENT))
-    } else {
-        Some(Stroke::new(if focused { 2.0 } else { 1.0 }, ACCENT))
-    };
-    ui.painter().rect_filled(rect, radius, fill);
-    if let Some(stroke) = stroke {
-        ui.painter()
-            .rect_stroke(rect, radius, stroke, StrokeKind::Middle);
-    }
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(11.0),
-        text_color,
-    );
-    response
-}
-
 pub(crate) fn pill_width(label: &str) -> f32 {
     label.chars().count() as f32 * 6.5 + 14.0
 }

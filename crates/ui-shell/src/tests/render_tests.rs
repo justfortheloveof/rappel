@@ -152,7 +152,17 @@ fn accent_fill_rects<'a>(frame: &'a PaintedFrame, row_label: &str) -> Vec<&'a Pa
 /// A settled settings frame: the shell with settings open, rendered twice so
 /// the grid's sizing pass is behind it, read for both shape kinds.
 fn settled_settings_frame() -> (UiShell, eframe::egui::Context, PaintedFrame) {
-    let mut shell = settled_shell();
+    settled_settings_frame_with(Settings::default())
+}
+
+/// A settled settings frame under `settings` instead of the shipped defaults:
+/// the shell carries the given settings, the screen opens, and the frame
+/// settles past the grid's sizing pass, read for both shape kinds.
+fn settled_settings_frame_with(
+    settings: Settings,
+) -> (UiShell, eframe::egui::Context, PaintedFrame) {
+    let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
+    shell.first_frame = false;
     shell.open_settings();
     let ctx = frame_context();
     // The grid's first frame is a sizing pass; the second is the settled one.
@@ -910,6 +920,327 @@ fn the_clear_filter_field_row_fills_the_active_choice_and_leaves_the_other_plain
         filled_over_always.is_empty(),
         "filled rects {:?} cover the Always cell",
         filled_over_always,
+    );
+}
+
+// The metadata row's five choice widths, the pill formula's own outputs:
+// pill_width("None") = 4 × 6.5 + 14 = 40, pill_width("Age") =
+// pill_width("All") = 3 × 6.5 + 14 = 33.5, and
+// pill_width("Char Count") = pill_width("Line Count") = 10 × 6.5 + 14 = 79.
+const NONE_CHOICE_WIDTH: f32 = 40.0;
+const AGE_CHOICE_WIDTH: f32 = 33.5;
+const CHAR_COUNT_CHOICE_WIDTH: f32 = 79.0;
+const LINE_COUNT_CHOICE_WIDTH: f32 = 79.0;
+const ALL_CHOICE_WIDTH: f32 = 33.5;
+// The container spans all five choices with no gap between them:
+// 40 + 33.5 + 79 + 79 + 33.5.
+const METADATA_CONTAINER_WIDTH: f32 = 265.0;
+
+/// The entry metadata row paints one rounded container across all five
+/// choices: a single 1 px accent outline with fully rounded ends, exactly as
+/// wide as the five choices' widths added together, spanning all five choice
+/// texts — no separate pills and no gap between the choices.
+#[test]
+fn the_entry_metadata_row_paints_one_rounded_container_across_all_five_choices() {
+    let (_, _, frame) = settled_settings_frame();
+
+    let container = settings_container(&frame, "Left-Pane Metadata");
+    let label = find_text(&frame.texts, "Left-Pane Metadata");
+
+    assert_eq!(
+        container.corner_radius, PILL_CORNER_RADIUS,
+        "the container's corners are not fully rounded"
+    );
+    assert_eq!(
+        container.rect.width(),
+        METADATA_CONTAINER_WIDTH,
+        "the container is not as wide as all five choices together"
+    );
+    assert_eq!(
+        container.rect.height(),
+        20.0,
+        "the container is not the settings row height"
+    );
+    assert_eq!(
+        container.fill,
+        Color32::TRANSPARENT,
+        "the container paints a background fill"
+    );
+    // The container spans all five choices: each choice's text centre falls
+    // inside it, so no gap separates the choices.
+    let row_texts = texts_in_band(&frame.texts, row_band(label));
+    for choice in ["None", "Age", "Char Count", "Line Count", "All"] {
+        let text = row_texts
+            .iter()
+            .find(|text| text.text == choice)
+            .unwrap_or_else(|| panic!("the row paints no {choice:?} text"));
+        assert!(
+            container.rect.contains(text.centre),
+            "the {choice:?} text at {:?} falls outside the container {:?}",
+            text.centre,
+            container.rect,
+        );
+    }
+}
+
+/// The metadata row's choices combine: with Age and Char Count chosen, each
+/// lit segment fills with the accent independently — exactly two accent fills,
+/// inset inside the container, one over the Age cell and one over the Char
+/// Count cell, both with white text — while the unlit choices show accent text
+/// with no filled rect over their cells.
+#[test]
+fn the_entry_metadata_row_fills_each_lit_choice_independently() {
+    let (_, _, frame) = settled_settings_frame_with(Settings {
+        left_pane_metadata: LeftPaneMetadata::age().union(LeftPaneMetadata::char_count()),
+        ..Settings::default()
+    });
+
+    let container = settings_container(&frame, "Left-Pane Metadata");
+    let label = find_text(&frame.texts, "Left-Pane Metadata");
+    // The cell edges the segments share, left to right across the container.
+    let left = container.rect.left();
+    let none_end = left + NONE_CHOICE_WIDTH;
+    let age_end = none_end + AGE_CHOICE_WIDTH;
+    let char_count_end = age_end + CHAR_COUNT_CHOICE_WIDTH;
+    let line_count_end = char_count_end + LINE_COUNT_CHOICE_WIDTH;
+
+    // Both lit choices are painted in white.
+    for choice in ["Age", "Char Count"] {
+        assert_eq!(
+            choice_text(&frame, "Left-Pane Metadata", choice).colour,
+            Color32::WHITE,
+            "the lit {choice:?} choice is not painted in white"
+        );
+    }
+
+    // Exactly two accent fills: the row paints its segments left to right, so
+    // the first sits over the Age cell and the second over the Char Count
+    // cell, each inset inside the container.
+    let fills: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
+        .into_iter()
+        .filter(|rect| rect.fill == ACCENT)
+        .collect();
+    assert_eq!(
+        fills.len(),
+        2,
+        "the row paints {} accent fills, not two",
+        fills.len()
+    );
+    for (fill, (cell_left, cell_right, choice)) in [
+        (fills[0], (none_end, age_end, "Age")),
+        (fills[1], (age_end, char_count_end, "Char Count")),
+    ] {
+        assert!(
+            container.rect.left() < fill.rect.left()
+                && fill.rect.right() < container.rect.right()
+                && container.rect.top() < fill.rect.top()
+                && fill.rect.bottom() < container.rect.bottom(),
+            "the accent fill {:?} over the {choice:?} cell is not inset inside the container {:?}",
+            fill.rect,
+            container.rect,
+        );
+        assert!(
+            fill.rect.center().x > cell_left && fill.rect.center().x < cell_right,
+            "the accent fill at {:?} is not over the {choice:?} cell",
+            fill.rect,
+        );
+    }
+
+    // The unlit choices: accent text, and no filled rect over their cells.
+    for choice in ["None", "Line Count", "All"] {
+        assert_eq!(
+            choice_text(&frame, "Left-Pane Metadata", choice).colour,
+            ACCENT,
+            "the unlit {choice:?} choice is not in the accent"
+        );
+    }
+    let unlit_cells = [
+        Rect::from_x_y_ranges(
+            left..=none_end,
+            container.rect.top()..=container.rect.bottom(),
+        ),
+        Rect::from_x_y_ranges(
+            char_count_end..=line_count_end,
+            container.rect.top()..=container.rect.bottom(),
+        ),
+        Rect::from_x_y_ranges(
+            line_count_end..=container.rect.right(),
+            container.rect.top()..=container.rect.bottom(),
+        ),
+    ];
+    for cell in unlit_cells {
+        let filled: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
+            .into_iter()
+            .filter(|rect| rect.fill != Color32::TRANSPARENT && rect.rect.intersects(cell))
+            .collect();
+        assert!(
+            filled.is_empty(),
+            "filled rects {:?} cover an unlit choice's cell",
+            filled,
+        );
+    }
+}
+
+/// With no metadata chosen — the shipped default — the None choice lights on
+/// its own: one accent fill over the None cell with white "None" text, while
+/// the middle choices and All show accent text with no filled rect over their
+/// cells. An end lights independently of the middle.
+#[test]
+fn the_entry_metadata_row_lights_none_on_its_own() {
+    let (_, _, frame) = settled_settings_frame();
+
+    let container = settings_container(&frame, "Left-Pane Metadata");
+    let label = find_text(&frame.texts, "Left-Pane Metadata");
+
+    assert_eq!(
+        choice_text(&frame, "Left-Pane Metadata", "None").colour,
+        Color32::WHITE,
+        "the lit None choice is not painted in white"
+    );
+    let fills: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
+        .into_iter()
+        .filter(|rect| rect.fill == ACCENT)
+        .collect();
+    assert_eq!(
+        fills.len(),
+        1,
+        "the row paints {} accent fills, not one",
+        fills.len()
+    );
+    assert!(
+        fills[0].rect.center().x > container.rect.left()
+            && fills[0].rect.center().x < container.rect.left() + NONE_CHOICE_WIDTH,
+        "the accent fill at {:?} is not over the None cell",
+        fills[0].rect,
+    );
+
+    for choice in ["Age", "Char Count", "Line Count", "All"] {
+        assert_eq!(
+            choice_text(&frame, "Left-Pane Metadata", choice).colour,
+            ACCENT,
+            "the unlit {choice:?} choice is not in the accent"
+        );
+    }
+    let plain_cell = Rect::from_x_y_ranges(
+        (container.rect.left() + NONE_CHOICE_WIDTH)..=container.rect.right(),
+        container.rect.top()..=container.rect.bottom(),
+    );
+    let filled: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
+        .into_iter()
+        .filter(|rect| rect.fill != Color32::TRANSPARENT && rect.rect.intersects(plain_cell))
+        .collect();
+    assert!(
+        filled.is_empty(),
+        "filled rects {:?} cover an unlit choice's cell",
+        filled,
+    );
+}
+
+/// With All chosen, the All choice lights on its own: one accent fill over the
+/// All cell with white "All" text, while None and the middle choices show
+/// accent text with no filled rect over their cells.
+#[test]
+fn the_entry_metadata_row_lights_all_on_its_own() {
+    let (_, _, frame) = settled_settings_frame_with(Settings {
+        left_pane_metadata: LeftPaneMetadata::all(),
+        ..Settings::default()
+    });
+
+    let container = settings_container(&frame, "Left-Pane Metadata");
+    let label = find_text(&frame.texts, "Left-Pane Metadata");
+
+    assert_eq!(
+        choice_text(&frame, "Left-Pane Metadata", "All").colour,
+        Color32::WHITE,
+        "the lit All choice is not painted in white"
+    );
+    let fills: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
+        .into_iter()
+        .filter(|rect| rect.fill == ACCENT)
+        .collect();
+    assert_eq!(
+        fills.len(),
+        1,
+        "the row paints {} accent fills, not one",
+        fills.len()
+    );
+    assert!(
+        fills[0].rect.center().x > container.rect.right() - ALL_CHOICE_WIDTH
+            && fills[0].rect.center().x < container.rect.right(),
+        "the accent fill at {:?} is not over the All cell",
+        fills[0].rect,
+    );
+
+    for choice in ["None", "Age", "Char Count", "Line Count"] {
+        assert_eq!(
+            choice_text(&frame, "Left-Pane Metadata", choice).colour,
+            ACCENT,
+            "the unlit {choice:?} choice is not in the accent"
+        );
+    }
+    let plain_cell = Rect::from_x_y_ranges(
+        container.rect.left()..=(container.rect.right() - ALL_CHOICE_WIDTH),
+        container.rect.top()..=container.rect.bottom(),
+    );
+    let filled: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
+        .into_iter()
+        .filter(|rect| rect.fill != Color32::TRANSPARENT && rect.rect.intersects(plain_cell))
+        .collect();
+    assert!(
+        filled.is_empty(),
+        "filled rects {:?} cover an unlit choice's cell",
+        filled,
+    );
+}
+
+/// Clicking a segment still chooses it: from the default None, a click on the
+/// Age segment lights Age on the next frame — the accent fill over the Age
+/// cell with white text on it — and leaves the now-unlit None plain.
+#[test]
+fn a_click_on_the_entry_metadata_row_lights_the_clicked_choice() {
+    // One context for the whole workflow: egui hit-tests a frame's clicks
+    // against the widgets the previous frame painted.
+    let (mut shell, ctx, frame) = settled_settings_frame();
+    let container = settings_container(&frame, "Left-Pane Metadata");
+
+    // The Age segment's centre: the cell right of the None choice's.
+    let age_centre = pos2(
+        container.rect.left() + NONE_CHOICE_WIDTH + AGE_CHOICE_WIDTH / 2.0,
+        container.rect.center().y,
+    );
+    render_frame_shapes(&mut shell, &ctx, click_at(age_centre));
+    // The frame after the click, painted from the chosen setting.
+    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+
+    let container = settings_container(&frame, "Left-Pane Metadata");
+    let label = find_text(&frame.texts, "Left-Pane Metadata");
+    let age = choice_text(&frame, "Left-Pane Metadata", "Age");
+    let none = choice_text(&frame, "Left-Pane Metadata", "None");
+    assert_eq!(
+        age.colour,
+        Color32::WHITE,
+        "the clicked choice is not painted in white"
+    );
+    assert_eq!(
+        none.colour, ACCENT,
+        "the unclicked choice is not in the accent"
+    );
+    let fills: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
+        .into_iter()
+        .filter(|rect| rect.fill == ACCENT)
+        .collect();
+    assert_eq!(
+        fills.len(),
+        1,
+        "the row paints {} accent fills, not one",
+        fills.len()
+    );
+    assert!(
+        fills[0].rect.center().x > container.rect.left() + NONE_CHOICE_WIDTH
+            && fills[0].rect.center().x
+                < container.rect.left() + NONE_CHOICE_WIDTH + AGE_CHOICE_WIDTH,
+        "the accent fill at {:?} is not over the Age cell",
+        fills[0].rect,
     );
 }
 
