@@ -396,3 +396,31 @@ fn a_drag_over_a_marked_details_entry_copies_the_source_slice_and_no_marks() {
     );
     assert_eq!(copied[0], ENTRY, "the copy is not the source slice");
 }
+
+/// A single-row entry's content galley top sits at the top of the row it
+/// occupies. The gutter digit is painted at the top of that same row, so its
+/// galley top is an independent painted reading of the row's top edge. The
+/// content and the digit are separately laid-out galleys, so their agreeing
+/// tops measure today's geometry rather than holding by construction.
+#[test]
+fn a_single_row_entry_content_galley_top_sits_at_the_row_top() {
+    let mut shell = shell_with_marked_entry("alpha");
+    let ctx = frame_context();
+    let texts = render_frame(&mut shell, &ctx, Vec::new());
+    let split_x = panes_split_x(&shell);
+
+    let content = texts
+        .iter()
+        .find(|text| text.text == "alpha" && text.centre.x > split_x)
+        .expect("the Details pane paints no entry text");
+    let digit = texts
+        .iter()
+        .find(|text| text.text == "1" && text.centre.x > split_x)
+        .expect("the Details pane paints no gutter digit");
+
+    assert_eq!(
+        content.top, digit.top,
+        "the content galley top {} does not sit at the row top {} of its gutter digit",
+        content.top, digit.top
+    );
+}

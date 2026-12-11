@@ -13,12 +13,15 @@ use crate::{UiShell, install_fonts, install_input_options};
 
 use super::window_rect;
 
-/// One painted text shape: its full text, painted centre, galley width and
-/// effective glyph colour, for geometry and colour assertions.
+/// One painted text shape: its full text, painted centre, top edge, galley
+/// width and effective glyph colour, for geometry and colour assertions.
 #[derive(Clone)]
 pub(super) struct PaintedText {
     pub(super) text: String,
     pub(super) centre: Pos2,
+    /// The top edge of the galley, in screen coordinates: the top of its
+    /// first visual row.
+    pub(super) top: f32,
     pub(super) width: f32,
     pub(super) colour: Color32,
 }
@@ -49,6 +52,7 @@ fn painted_texts(ui: &mut eframe::egui::Ui) -> Vec<PaintedText> {
             texts.push(PaintedText {
                 text: shape.galley.job.text.clone(),
                 centre: pos2(shape.pos.x + centre.x, shape.pos.y + centre.y),
+                top: shape.pos.y + shape.galley.rect.top(),
                 width: shape.galley.size().x,
                 colour,
             });
