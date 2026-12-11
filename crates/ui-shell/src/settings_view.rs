@@ -548,8 +548,6 @@ fn metadata_segment_lit(selected: LeftPaneMetadata, value: LeftPaneMetadata) -> 
     } else if value == LeftPaneMetadata::all() {
         selected == LeftPaneMetadata::all()
     } else {
-        // All owns the whole set, so the middle choices stay unlit until a
-        // choice is picked; only one end of the row can be selected at once.
         selected != LeftPaneMetadata::all() && selected.contains(value)
     }
 }
