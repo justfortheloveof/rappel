@@ -183,6 +183,16 @@ impl Picker {
         self.filter.results().map(|hit| self.result_of(hit))
     }
 
+    /// How many results the current Filter has, in display order.
+    pub fn result_count(&self) -> usize {
+        self.filter.result_count()
+    }
+
+    /// The result at `rank` in display order, or `None` past the last result.
+    pub fn result_at(&self, rank: usize) -> Option<PickerResult<'_>> {
+        self.filter.result_at(rank).map(|hit| self.result_of(hit))
+    }
+
     /// Applies a History change and refilters, keeping the Highlighted entry
     /// on its Entry when that Entry is still a result.
     fn change_history<T>(&mut self, change: impl FnOnce(&mut History) -> T) -> T {

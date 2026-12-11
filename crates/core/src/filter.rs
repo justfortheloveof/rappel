@@ -224,6 +224,17 @@ impl Filter {
             .map(|(entry_index, ranges)| self.hit(*entry_index, ranges.clone()))
     }
 
+    /// How many results the last run kept, in display order.
+    pub fn result_count(&self) -> usize {
+        self.results.len()
+    }
+
+    /// The result at `rank` in display order, or `None` past the last result.
+    pub fn result_at(&self, rank: usize) -> Option<FilterHit<'_>> {
+        let (entry_index, ranges) = self.results.get(rank)?;
+        Some(self.hit(*entry_index, ranges.clone()))
+    }
+
     fn hit(&self, entry_index: usize, ranges: Range<usize>) -> FilterHit<'_> {
         FilterHit {
             entry_index,

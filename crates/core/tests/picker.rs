@@ -537,6 +537,43 @@ fn empty_or_whitespace_query_shows_the_whole_history_in_recency_order() {
 }
 
 #[test]
+fn result_count_and_rank_lookup_agree_with_the_results_iterator() {
+    let picker = picker_with(&["alpha", "beta", "gamma"]);
+
+    assert_eq!(picker.result_count(), 3);
+    assert_eq!(result_texts(&picker), ["gamma", "beta", "alpha"]);
+    for (rank, expected) in result_texts(&picker).into_iter().enumerate() {
+        let result = picker.result_at(rank).expect("a result at a rank");
+        assert_eq!(result.text(), expected, "rank {rank}");
+        assert_eq!(
+            result.id(),
+            picker.results().nth(rank).expect("the same result").id()
+        );
+    }
+}
+
+#[test]
+fn a_rank_past_the_last_result_has_no_result() {
+    let picker = picker_with(&["alpha"]);
+
+    assert_eq!(picker.result_count(), 1);
+    assert!(picker.result_at(0).is_some());
+    assert!(picker.result_at(1).is_none());
+    assert!(picker.result_at(usize::MAX).is_none());
+}
+
+#[test]
+fn an_unmatched_query_has_no_count_and_no_result_at_any_rank() {
+    let mut picker = picker_with(&["alpha", "beta"]);
+
+    picker.set_query("zzz");
+
+    assert_eq!(picker.result_count(), 0);
+    assert!(picker.results().next().is_none());
+    assert!(picker.result_at(0).is_none());
+}
+
+#[test]
 fn substring_positions_mark_the_contiguous_match() {
     let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
     picker.capture(Capture::new("foo AB bar", at(1)));
