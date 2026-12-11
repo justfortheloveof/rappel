@@ -117,7 +117,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     ui.end_row();
 
                     ui.label("Right-Pane Visibility");
-                    if let Some(visible) = pill_selector(
+                    if let Some(visible) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_right_pane"),
                         &[(true, "Visible"), (false, "Hidden")],
@@ -128,7 +128,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     ui.end_row();
 
                     ui.label("Right-Pane Line Numbers");
-                    if let Some(visible) = pill_selector(
+                    if let Some(visible) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_right_pane_line_numbers"),
                         &[(true, "Visible"), (false, "Hidden")],
@@ -158,7 +158,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     ui.end_row();
 
                     section_header(ui, "Filtering", |ui| {
-                        if let Some(mode) = pill_selector(
+                        if let Some(mode) = segmented_selector(
                             ui,
                             Id::unique("rappel_settings_filter_mode"),
                             &[
@@ -172,7 +172,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     });
 
                     ui.label("Clear Filter Field");
-                    if let Some(choice) = pill_selector(
+                    if let Some(choice) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_clear_filter_field"),
                         &[
@@ -424,24 +424,6 @@ fn label_for(field: NumberField) -> &'static str {
         NumberField::SizeBudgetMib => "Total History Size Budget",
         NumberField::AgeWindowDays => "Age Window",
     }
-}
-
-fn pill_selector<T: Copy + Eq>(
-    ui: &mut egui::Ui,
-    id: Id,
-    options: &[(T, &'static str)],
-    selected: T,
-) -> Option<T> {
-    let mut picked = None;
-    ui.horizontal_wrapped(|ui| {
-        for (value, label) in options {
-            let response = choice_pill(ui, id.with(label), label, *value == selected);
-            if response.clicked() {
-                picked = Some(*value);
-            }
-        }
-    });
-    picked
 }
 
 /// The unified segmented selector: one rounded container holds the choices as
