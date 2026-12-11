@@ -149,18 +149,34 @@ fn accent_fill_rects(frame: &PaintedFrame) -> Vec<&PaintedRect> {
         .collect()
 }
 
-/// The white-space hints row paints one rounded container across both
-/// choices: a single 1 px accent outline with fully rounded ends, exactly as
-/// wide as the two choices' widths added together, spanning both choice
-/// texts — no separate pills and no gap between the choices.
-#[test]
-fn the_white_space_hints_row_paints_one_rounded_container_across_both_choices() {
+/// A settled settings frame: the shell with settings open, rendered twice so
+/// the grid's sizing pass is behind it, read for both shape kinds.
+fn settled_settings_frame() -> (UiShell, eframe::egui::Context, PaintedFrame) {
     let mut shell = settled_shell();
     shell.open_settings();
     let ctx = frame_context();
     // The grid's first frame is a sizing pass; the second is the settled one.
     render_frame(&mut shell, &ctx, Vec::new());
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    (shell, ctx, frame)
+}
+
+/// The one white-space choice text named `label`, read from the row's band.
+fn choice_text<'a>(frame: &'a PaintedFrame, label: &str) -> &'a PaintedText {
+    let row_label = find_text(&frame.texts, "White-space hints");
+    texts_in_band(&frame.texts, row_band(row_label))
+        .into_iter()
+        .find(|text| text.text == label)
+        .unwrap_or_else(|| panic!("the row paints no {label:?} text"))
+}
+
+/// The white-space hints row paints one rounded container across both
+/// choices: a single 1 px accent outline with fully rounded ends, exactly as
+/// wide as the two choices' widths added together, spanning both choice
+/// texts — no separate pills and no gap between the choices.
+#[test]
+fn the_white_space_hints_row_paints_one_rounded_container_across_both_choices() {
+    let (_, _, frame) = settled_settings_frame();
 
     let container = the_white_space_container(&frame);
     let label = find_text(&frame.texts, "White-space hints");
@@ -207,22 +223,14 @@ fn the_white_space_hints_row_paints_one_rounded_container_across_both_choices() 
 /// no accent fill — translucent or otherwise — covers the Hidden cell.
 #[test]
 fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain() {
-    let mut shell = settled_shell();
-    shell.open_settings();
-    let ctx = frame_context();
-    render_frame(&mut shell, &ctx, Vec::new());
-    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let (_, _, frame) = settled_settings_frame();
 
     let container = the_white_space_container(&frame);
     let label = find_text(&frame.texts, "White-space hints");
-    let row_texts = texts_in_band(&frame.texts, row_band(label));
 
     // The active choice: white text on an accent fill inset inside the
     // container, over the Visible cell.
-    let visible = row_texts
-        .iter()
-        .find(|text| text.text == "Visible")
-        .expect("the row paints no Visible text");
+    let visible = choice_text(&frame, "Visible");
     assert_eq!(
         visible.colour,
         Color32::WHITE,
@@ -255,10 +263,7 @@ fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain(
     );
 
     // The other choice: accent text, and no filled rect over its cell.
-    let hidden = row_texts
-        .iter()
-        .find(|text| text.text == "Hidden")
-        .expect("the row paints no Hidden text");
+    let hidden = choice_text(&frame, "Hidden");
     assert_eq!(
         hidden.colour, ACCENT,
         "the other choice is not in the accent"
@@ -284,15 +289,9 @@ fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain(
 /// inside the same container.
 #[test]
 fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_choice() {
-    let mut shell = settled_shell();
-    shell.open_settings();
     // One context for the whole workflow: egui hit-tests a frame's clicks
     // against the widgets the previous frame painted.
-    let ctx = frame_context();
-    // The grid's first frame is a sizing pass.
-    render_frame(&mut shell, &ctx, Vec::new());
-    // A settled frame, so the click frame hit-tests the segments' widgets.
-    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let (mut shell, ctx, frame) = settled_settings_frame();
     let container = the_white_space_container(&frame);
 
     // The Hidden segment's centre: the cell right of the Visible choice's.
@@ -306,15 +305,8 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
 
     let container = the_white_space_container(&frame);
     let label = find_text(&frame.texts, "White-space hints");
-    let row_texts = texts_in_band(&frame.texts, row_band(label));
-    let visible = row_texts
-        .iter()
-        .find(|text| text.text == "Visible")
-        .expect("the row paints no Visible text");
-    let hidden = row_texts
-        .iter()
-        .find(|text| text.text == "Hidden")
-        .expect("the row paints no Hidden text");
+    let visible = choice_text(&frame, "Visible");
+    let hidden = choice_text(&frame, "Hidden");
     assert_eq!(
         hidden.colour,
         Color32::WHITE,
@@ -342,32 +334,22 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
     );
 }
 
-/// Hovering the unselected choice fills that segment with the accent family's
-/// translucent alpha — a lighter preview of the choice chip — while the
-/// selected choice keeps its solid chip and no translucent fill reaches over
-/// it. Moving the pointer away clears the fill again.
+/// Hovering the unselected choice fills its whole segment cell with the
+/// accent family's translucent alpha — the same hover feedback the pills
+/// gave — while the selected choice keeps its solid chip. Moving the pointer
+/// away clears the fill again.
 #[test]
 fn hovering_a_white_space_choice_fills_its_segment_and_leaving_clears_the_fill() {
-    let mut shell = settled_shell();
-    shell.open_settings();
     // One context for the whole workflow: egui hit-tests a frame's pointer
-    // moves against the widgets the previous frame painted.
-    let ctx = frame_context();
-    // The grid's first frame is a sizing pass.
-    render_frame(&mut shell, &ctx, Vec::new());
-    // A settled frame, so the move frame hit-tests the segments' widgets and
-    // the cell geometry the assertions read is the settled one.
-    let settled = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    // moves against the widgets the previous frame painted. The settled
+    // frame's cell geometry is what the assertions read.
+    let (mut shell, ctx, settled) = settled_settings_frame();
     let container = the_white_space_container(&settled);
 
     // The Hidden segment's cell: right of the Visible choice's width.
     let hidden_centre = pos2(
         container.rect.right() - HIDDEN_CHOICE_WIDTH / 2.0,
         container.rect.center().y,
-    );
-    let visible_cell = Rect::from_x_y_ranges(
-        container.rect.left()..=(container.rect.left() + VISIBLE_CHOICE_WIDTH),
-        container.rect.top()..=container.rect.bottom(),
     );
     let hidden_cell = Rect::from_x_y_ranges(
         (container.rect.left() + VISIBLE_CHOICE_WIDTH)..=container.rect.right(),
@@ -385,14 +367,9 @@ fn hovering_a_white_space_choice_fills_its_segment_and_leaving_clears_the_fill()
         "hovering paints {} translucent accent fills, not one",
         fills.len()
     );
-    assert!(
-        fills[0].rect.intersects(hidden_cell),
-        "the hover fill at {:?} is not over the Hidden cell",
-        fills[0].rect,
-    );
-    assert!(
-        !fills[0].rect.intersects(visible_cell),
-        "the hover fill at {:?} reaches over the Visible cell",
+    assert_eq!(
+        fills[0].rect, hidden_cell,
+        "the hover fill at {:?} does not fill the whole Hidden cell",
         fills[0].rect,
     );
 
@@ -412,18 +389,12 @@ fn hovering_a_white_space_choice_fills_its_segment_and_leaving_clears_the_fill()
 /// container keeps its thin 1 px outline: focus thickens the focused segment,
 /// not the whole container, and it does not replace the container's outline.
 ///
-/// egui does not focus a clicked `interact` widget, and the ticket leaves
-/// keyboard automation as a known gap, so the test grants the Hidden segment
-/// the focus Tab would leave behind and pins only the painted contract.
+/// egui does not focus a clicked `interact` widget, and keyboard automation
+/// remains a known gap, so the test grants the Hidden segment the focus Tab
+/// would leave behind and pins only the painted contract.
 #[test]
 fn the_focused_white_space_choice_shows_a_thicker_outline_while_the_container_stays_thin() {
-    let mut shell = settled_shell();
-    shell.open_settings();
-    let ctx = frame_context();
-    // The grid's first frame is a sizing pass.
-    render_frame(&mut shell, &ctx, Vec::new());
-    // A settled frame, read for the container's geometry.
-    let settled = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let (mut shell, ctx, settled) = settled_settings_frame();
     let container = the_white_space_container(&settled);
 
     // Give the Hidden segment keyboard focus — the state Tab leaves behind.

@@ -482,12 +482,9 @@ fn segmented_selector<T: Copy + Eq>(
             ui.painter()
                 .rect_filled(chip, radius - SEGMENT_INSET, ACCENT);
         } else if response.hovered() {
-            // Hover previews the chip on the same inset shape, in the accent's
-            // translucent alpha, so picking a segment reads as the chip
-            // solidifying in place.
-            let hover = cell.shrink(SEGMENT_INSET);
-            ui.painter()
-                .rect_filled(hover, radius - SEGMENT_INSET, accent_fill());
+            // The hovered segment's cell fills with the accent's translucent
+            // hover fill — the same feedback the pills gave on hover.
+            ui.painter().rect_filled(cell, radius, accent_fill());
         }
         if response.has_focus() {
             // The focused segment's outline thickens to 2 px on its cell
