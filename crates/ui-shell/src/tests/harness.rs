@@ -111,6 +111,26 @@ pub(super) fn find_text<'a>(texts: &'a [PaintedText], content: &str) -> &'a Pain
         .unwrap_or_else(|| panic!("no painted text named {content:?}"))
 }
 
+/// The one painted text named `content` on the Details pane side of the
+/// panes' split, read from `texts`.
+pub(super) fn find_details_text<'a>(
+    texts: &'a [PaintedText],
+    shell: &UiShell,
+    content: &str,
+) -> &'a PaintedText {
+    let split_x = panes_split_x(shell);
+    texts
+        .iter()
+        .find(|text| text.text == content && text.centre.x > split_x)
+        .unwrap_or_else(|| panic!("the Details pane paints no text named {content:?}"))
+}
+
+/// The height of a painted galley: its centre sits half its height below its
+/// top edge, so twice that offset is the height.
+pub(super) fn galley_height(painted: &PaintedText) -> f32 {
+    2.0 * (painted.centre.y - painted.top)
+}
+
 /// The one painted text shape named `content`, read from a fresh frame.
 pub(super) fn painted_text(
     shell: &mut UiShell,

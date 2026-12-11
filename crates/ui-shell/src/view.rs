@@ -482,9 +482,11 @@ fn numbered_rows(ui: &mut egui::Ui, result: &PickerResult<'_>, hints: WhiteSpace
     let lines = split_per_line(&display_segments(result.text(), result.ranges(), hints));
     let color = ui.visuals().widgets.inactive.fg_stroke.color;
     let number_color = ui.visuals().weak_text_color();
-    let body_size = TextStyle::Body.resolve(ui.style()).size;
-    let gutter = gutter_width(ui, gutter_digit_count(result.line_count()));
-    let cell_height = line_height(ui, body_size);
+    // The digits' face is the one the content's font selection resolves to,
+    // so the column width and the cell height fit the face actually painted.
+    let number_font = FontSelection::Default.resolve(ui.style());
+    let gutter = gutter_width(ui, gutter_digit_count(result.line_count()), &number_font);
+    let cell_height = line_height(ui, number_font.size);
     for (index, line) in lines.iter().enumerate() {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -506,7 +508,7 @@ fn numbered_rows(ui: &mut egui::Ui, result: &PickerResult<'_>, hints: WhiteSpace
 /// pixels-per-point, with no offset of its own to tune.
 fn paint_gutter_number(ui: &egui::Ui, number: &str, color: Color32, cell: Rect) {
     let mut job = LayoutJob::default();
-    RichText::new(number.to_owned()).color(color).append_to(
+    RichText::new(number.to_owned()).append_to(
         &mut job,
         ui.style(),
         FontSelection::Default,
@@ -517,13 +519,12 @@ fn paint_gutter_number(ui: &egui::Ui, number: &str, color: Color32, cell: Rect) 
     ui.painter().galley(rect.min, galley, color);
 }
 
-/// The width of `digits` decimal digits in the Body face. Each digit is
-/// measured at its widest so that any number with that many digits fits.
-fn gutter_width(ui: &egui::Ui, digits: usize) -> f32 {
-    let font = FontId::proportional(TextStyle::Body.resolve(ui.style()).size);
+/// The width of `digits` decimal digits in `font`. Each digit is measured at
+/// its widest so that any number with that many digits fits.
+fn gutter_width(ui: &egui::Ui, digits: usize, font: &FontId) -> f32 {
     let widest = ui.painter().fonts_mut(|fonts| {
         ('0'..='9')
-            .map(|digit| fonts.glyph_width(&font, digit))
+            .map(|digit| fonts.glyph_width(font, digit))
             .fold(0.0, f32::max)
     });
     widest * digits as f32

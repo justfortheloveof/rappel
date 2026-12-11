@@ -433,19 +433,10 @@ fn a_single_row_entry_content_galley_top_sits_at_the_row_top() {
 fn the_gutter_digit_is_painted_at_the_content_s_text_size() {
     let mut shell = shell_with_marked_entry("alpha");
     let texts = render_frame(&mut shell, &frame_context(), Vec::new());
-    let split_x = panes_split_x(&shell);
 
-    let content = texts
-        .iter()
-        .find(|text| text.text == "alpha" && text.centre.x > split_x)
-        .expect("the Details pane paints no entry text");
-    let digit = texts
-        .iter()
-        .find(|text| text.text == "1" && text.centre.x > split_x)
-        .expect("the Details pane paints no gutter digit");
+    let content = find_details_text(&texts, &shell, "alpha");
+    let digit = find_details_text(&texts, &shell, "1");
 
-    // A single-row galley's height is twice its centre's offset from its top.
-    let galley_height = |painted: &PaintedText| 2.0 * (painted.centre.y - painted.top);
     assert!(
         (galley_height(digit) - galley_height(content)).abs() < 0.01,
         "the gutter digit's galley is {} tall against the content's {}: the two are not the same text size",
@@ -464,23 +455,11 @@ fn a_wrapped_second_line_keeps_its_number_on_its_first_visual_row() {
     let text = format!("alpha\n{long_line}");
     let mut shell = shell_with_marked_entry(&text);
     let texts = render_frame(&mut shell, &frame_context(), Vec::new());
-    let split_x = panes_split_x(&shell);
 
-    let first = texts
-        .iter()
-        .find(|text| text.text == "alpha" && text.centre.x > split_x)
-        .expect("the Details pane paints no first line");
-    let wrapped = texts
-        .iter()
-        .find(|text| text.text == long_line && text.centre.x > split_x)
-        .expect("the Details pane paints no wrapped line");
-    let digit = texts
-        .iter()
-        .find(|text| text.text == "2" && text.centre.x > split_x)
-        .expect("the Details pane paints no gutter digit");
+    let first = find_details_text(&texts, &shell, "alpha");
+    let wrapped = find_details_text(&texts, &shell, &long_line);
+    let digit = find_details_text(&texts, &shell, "2");
 
-    // A single-row galley's height is twice its centre's offset from its top.
-    let galley_height = |painted: &PaintedText| 2.0 * (painted.centre.y - painted.top);
     // The line really wraps: its galley stands taller than a single row's.
     assert!(
         galley_height(wrapped) > galley_height(first),
@@ -513,17 +492,10 @@ fn two_digit_numbers_align_like_single_digits_and_are_never_clipped() {
     let text = lines.join("\n");
     let mut shell = shell_with_marked_entry(&text);
     let texts = render_frame(&mut shell, &frame_context(), Vec::new());
-    let split_x = panes_split_x(&shell);
 
     for (index, line) in lines.iter().enumerate() {
-        let content = texts
-            .iter()
-            .find(|text| text.text == *line && text.centre.x > split_x)
-            .expect("the Details pane paints no line text");
-        let digit = texts
-            .iter()
-            .find(|text| text.text == (index + 1).to_string() && text.centre.x > split_x)
-            .expect("the Details pane paints no gutter digit");
+        let content = find_details_text(&texts, &shell, line);
+        let digit = find_details_text(&texts, &shell, &(index + 1).to_string());
         assert_eq!(
             digit.top,
             content.top,
@@ -547,10 +519,7 @@ fn two_digit_numbers_align_like_single_digits_and_are_never_clipped() {
     let plain_content = find_text(&plain_texts, &text);
     let column_start = plain_content.centre.x - plain_content.width / 2.0;
 
-    let widest = texts
-        .iter()
-        .find(|text| text.text == "10" && text.centre.x > split_x)
-        .expect("the Details pane paints no two-digit number");
+    let widest = find_details_text(&texts, &shell, "10");
     let widest_left = widest.centre.x - widest.width / 2.0;
     assert!(
         widest_left >= column_start - 0.5,
@@ -568,10 +537,7 @@ fn the_gutter_digit_keeps_the_weak_text_colour() {
     let texts = render_frame(&mut shell, &frame_context(), Vec::new());
     let split_x = panes_split_x(&shell);
 
-    let digit = texts
-        .iter()
-        .find(|text| text.text == "1" && text.centre.x > split_x)
-        .expect("the Details pane paints no gutter digit");
+    let digit = find_details_text(&texts, &shell, "1");
     let metadata = texts
         .iter()
         .find(|text| text.text.contains("chars") && text.centre.x > split_x)
@@ -590,16 +556,9 @@ fn the_gutter_digit_keeps_the_weak_text_colour() {
 fn the_final_empty_line_is_numbered_like_any_other_logical_line() {
     let mut shell = shell_with_marked_entry("alpha\n");
     let texts = render_frame(&mut shell, &frame_context(), Vec::new());
-    let split_x = panes_split_x(&shell);
 
-    let first = texts
-        .iter()
-        .find(|text| text.text == "1" && text.centre.x > split_x)
-        .expect("the Details pane paints no first line's number");
-    let last = texts
-        .iter()
-        .find(|text| text.text == "2" && text.centre.x > split_x)
-        .expect("the Details pane paints no final empty line's number");
+    let first = find_details_text(&texts, &shell, "1");
+    let last = find_details_text(&texts, &shell, "2");
 
     assert!(
         last.top > first.top,
