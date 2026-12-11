@@ -213,21 +213,41 @@ pub(crate) fn left_pane(
         // what the scroll area and paging measure.
         let content_height = row_content_height(ui, metadata);
         let slot_height = content_height + 2.0 * ROW_PADDING;
+        // Local to the list: the gap between Entries. It must not be set on
+        // the outer frame, where it would also widen the space above the
+        // scroll area and move the list's frame. It is read before the rows
+        // are laid out, so the window maps the viewport onto the row grid.
+        ui.spacing_mut().item_spacing.y = ROW_GAP;
+        let result_count = picker.result_count();
         let scroll = egui::ScrollArea::vertical()
             .id_salt("left_pane")
             .auto_shrink([false, false])
             .max_height(ui.available_height() - PANE_INSET)
             .content_margin(scroll_content_margin())
-            .show(ui, |ui| {
-                if picker.results().next().is_none() {
+            .show_rows(ui, slot_height, result_count, |ui, rows| {
+                if result_count == 0 {
                     ui.label(EMPTY_LEFT);
                     return None;
                 }
-                // Local to the list: the gap between Entries. It must not be
-                // set on the outer frame, where it would also widen the space
-                // above the scroll area and move the list's frame.
-                ui.spacing_mut().item_spacing.y = ROW_GAP;
-                for (rank, result) in picker.results().enumerate() {
+                // Only the rows in the window are laid out, starting at the
+                // top of the content. The reveal therefore works from the
+                // row's rank whether or not it is painted: its top is the
+                // first painted row's top plus its distance down the uniform
+                // grid.
+                if scroll_to_highlight && let Some(highlight) = picker.highlight() {
+                    let row_top =
+                        ui.max_rect().top() + (highlight as f32 - rows.start as f32) * slot_height;
+                    let rect = Rect::from_min_size(
+                        egui::pos2(ui.max_rect().left(), row_top),
+                        Vec2::new(ui.max_rect().width(), slot_height),
+                    );
+                    // `None` aligns means the smallest move that reveals it.
+                    ui.scroll_to_rect(rect, None);
+                }
+                for rank in rows {
+                    let result = picker
+                        .result_at(rank)
+                        .expect("a rank inside the result window");
                     let highlighted = picker.highlight() == Some(rank);
                     let (content, marks, details) =
                         left_row_parts(ui, &result, now, metadata, white_space_hints, highlighted);
@@ -304,10 +324,6 @@ pub(crate) fn left_pane(
                         events.push(PaneEvent::EntryDoubleClicked(rank));
                     } else if response.clicked() {
                         events.push(PaneEvent::EntryClicked(rank));
-                    }
-                    // `None` aligns means the smallest move that reveals the row.
-                    if scroll_to_highlight && highlighted {
-                        response.scroll_to_me(None);
                     }
                 }
                 Some(slot_height)

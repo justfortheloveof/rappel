@@ -1411,6 +1411,117 @@ fn the_measured_row_height_is_the_painted_row_pitch() {
     }
 }
 
+/// The pane paints the rows its viewport can show, not the whole History:
+/// with a full 1 000-entry History, the painted rows are bounded by the
+/// viewport's row count plus the framework's one overshoot row, they start at
+/// the first result, and the oldest entry is far below the window.
+#[test]
+fn the_history_pane_paints_only_the_rows_its_viewport_shows() {
+    let mut shell = UiShell::new(SettingsKeeper::new(Settings::default(), None));
+    shell.first_frame = false;
+    for index in 0..1_000u64 {
+        shell.picker.capture(Capture::new(
+            format!("entry {index:04}"),
+            RecencyTime::new(Duration::from_secs(index + 1)),
+        ));
+    }
+
+    let texts = render_frame(&mut shell, &frame_context(), Vec::new());
+    let measure = shell
+        .row_measure
+        .expect("the pane measured its rows while painting them");
+    let slot = measure.row_height + measure.gap;
+    let bound = (measure.viewport / slot).ceil() as usize + 1;
+    let split_x = panes_split_x(&shell);
+    let mut rows: Vec<&PaintedText> = texts
+        .iter()
+        .filter(|text| text.centre.x < split_x && text.text.starts_with("entry "))
+        .collect();
+    rows.sort_by(|left, right| left.top.total_cmp(&right.top));
+
+    assert!(
+        rows.len() <= bound,
+        "the pane painted {} rows, more than the viewport's {bound}",
+        rows.len()
+    );
+    assert!(!rows.is_empty(), "the pane painted no rows at all");
+    // The newest entry is rank 0, so the window starts with it and runs down
+    // the recency order without gaps.
+    let expected: Vec<String> = (0..rows.len())
+        .map(|index| format!("entry {:04}", 999 - index))
+        .collect();
+    assert_eq!(
+        rows.iter()
+            .map(|text| text.text.clone())
+            .collect::<Vec<_>>(),
+        expected,
+        "the painted rows are not the top of the result list"
+    );
+}
+
+/// Paging the Highlighted entry far down the list reveals it: a later frame
+/// paints its row and no longer paints the first result, and the window it
+/// paints is the one around the highlight rather than the top of History.
+#[test]
+fn paging_the_highlight_reveals_a_row_outside_the_initial_window() {
+    let mut shell = UiShell::new(SettingsKeeper::new(Settings::default(), None));
+    shell.first_frame = false;
+    for index in 0..1_000u64 {
+        shell.picker.capture(Capture::new(
+            format!("entry {index:04}"),
+            RecencyTime::new(Duration::from_secs(index + 1)),
+        ));
+    }
+    shell.picker.highlight_rank(0);
+    let ctx = frame_context();
+    // The first frame measures the rows, so paging knows a page's size.
+    render_frame(&mut shell, &ctx, Vec::new());
+
+    for _ in 0..5 {
+        ctx.input_mut(|input| {
+            input.events.push(Event::Key {
+                key: eframe::egui::Key::PageDown,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            });
+        });
+        shell.logic(&ctx, FrameEvents::default());
+    }
+    let highlight = shell.picker.highlight().expect("a highlighted entry");
+    assert!(
+        highlight > 32,
+        "the highlight did not move far down the list: {highlight}"
+    );
+
+    // Advance frames until the scroll animation settles on the new row.
+    let mut texts = Vec::new();
+    for _ in 0..60 {
+        texts = render_frame(&mut shell, &ctx, Vec::new());
+    }
+    let split_x = panes_split_x(&shell);
+    let rows: Vec<&PaintedText> = texts
+        .iter()
+        .filter(|text| text.centre.x < split_x && text.text.starts_with("entry "))
+        .collect();
+    let highlighted = shell
+        .picker
+        .highlighted()
+        .expect("a highlighted entry")
+        .text()
+        .to_owned();
+
+    assert!(
+        rows.iter().any(|text| text.text == highlighted),
+        "the pane does not paint the highlighted row {highlighted:?}"
+    );
+    assert!(
+        !rows.iter().any(|text| text.text == "entry 0999"),
+        "the first result is still painted after the reveal"
+    );
+}
+
 /// A drag that starts in the Details pane's entry text and crosses its
 /// metadata line, which sits above the text. The copy carries the entry
 /// text and no metadata, because the metadata lines are not selectable.
