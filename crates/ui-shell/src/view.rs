@@ -482,19 +482,14 @@ fn numbered_rows(ui: &mut egui::Ui, result: &PickerResult<'_>, hints: WhiteSpace
     let lines = split_per_line(&display_segments(result.text(), result.ranges(), hints));
     let color = ui.visuals().widgets.inactive.fg_stroke.color;
     let number_color = ui.visuals().weak_text_color();
+    let body_size = TextStyle::Body.resolve(ui.style()).size;
     let gutter = gutter_width(ui, gutter_digit_count(result.line_count()));
-    let cell_height = line_height(ui, METADATA_FONT_SIZE);
+    let cell_height = line_height(ui, body_size);
     for (index, line) in lines.iter().enumerate() {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let (cell, _) = ui.allocate_exact_size(Vec2::new(gutter, cell_height), Sense::hover());
-            ui.painter().text(
-                cell.right_top(),
-                Align2::RIGHT_TOP,
-                (index + 1).to_string(),
-                FontId::proportional(METADATA_FONT_SIZE),
-                number_color,
-            );
+            paint_gutter_number(ui, &(index + 1).to_string(), number_color, cell);
             ui.add_space(GUTTER_GAP);
             let marks = hint_mark_positions(line);
             let text = WidgetText::LayoutJob(content_job(line, ui, color).into());
@@ -503,10 +498,29 @@ fn numbered_rows(ui: &mut egui::Ui, result: &PickerResult<'_>, hints: WhiteSpace
     }
 }
 
-/// The width of `digits` decimal digits in the metadata face. Each digit is
+/// Paints one gutter number right-aligned in its cell, as a galley laid out
+/// through the same job mechanism as the content's: the same font selection
+/// and the sections' `Align::TOP`. Both galleys then place their first visual
+/// row from one baseline formula — same face, same size, same vertical
+/// alignment — so the number sits on its line's baseline at any
+/// pixels-per-point, with no offset of its own to tune.
+fn paint_gutter_number(ui: &egui::Ui, number: &str, color: Color32, cell: Rect) {
+    let mut job = LayoutJob::default();
+    RichText::new(number.to_owned()).color(color).append_to(
+        &mut job,
+        ui.style(),
+        FontSelection::Default,
+        Align::TOP,
+    );
+    let galley = ui.painter().layout_job(job);
+    let rect = Align2::RIGHT_TOP.anchor_size(cell.right_top(), galley.size());
+    ui.painter().galley(rect.min, galley, color);
+}
+
+/// The width of `digits` decimal digits in the Body face. Each digit is
 /// measured at its widest so that any number with that many digits fits.
 fn gutter_width(ui: &egui::Ui, digits: usize) -> f32 {
-    let font = FontId::proportional(METADATA_FONT_SIZE);
+    let font = FontId::proportional(TextStyle::Body.resolve(ui.style()).size);
     let widest = ui.painter().fonts_mut(|fonts| {
         ('0'..='9')
             .map(|digit| fonts.glyph_width(&font, digit))

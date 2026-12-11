@@ -207,7 +207,13 @@ pub(super) fn panes_split_x(shell: &UiShell) -> f32 {
 /// default settings: white-space hints Visible, the Details pane's
 /// line-number gutter on, no metadata lines.
 pub(super) fn shell_with_marked_entry(text: &str) -> UiShell {
-    let mut shell = UiShell::new(SettingsKeeper::new(Settings::default(), None));
+    shell_with_marked_entry_and_settings(text, Settings::default())
+}
+
+/// A shell with the one given entry captured and highlighted, under the
+/// given settings.
+pub(super) fn shell_with_marked_entry_and_settings(text: &str, settings: Settings) -> UiShell {
+    let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
     shell.first_frame = false;
     shell
         .picker
