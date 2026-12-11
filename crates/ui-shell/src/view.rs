@@ -4,14 +4,9 @@ use eframe::egui::{
     self, Align, Align2, Color32, FontFamily, FontId, FontSelection, Id, Rect, RichText, Sense,
     Stroke, StrokeKind, TextStyle, Vec2, WidgetText, text::LayoutJob,
 };
-use rappel_core::{
-    Entry, FilterMode, Focus, LeftPaneMetadata, Picker, PickerResult, RecencyTime, WhiteSpaceHints,
-};
+use rappel_core::{FilterMode, Focus, LeftPaneMetadata, Picker, RecencyTime, WhiteSpaceHints};
 
-use crate::format::{
-    DisplaySegment, HintMark, RenderedEntry, age, display_segments, gutter_digit_count,
-    hint_mark_positions, split_per_line,
-};
+use crate::format::{HintMark, PreparedSegment, RenderedEntry, RenderedLines, gutter_digit_count};
 use crate::layout::{PaneLayout, RowMeasure};
 use crate::marked_label::clickable_label_with_marks;
 use crate::{
@@ -418,27 +413,6 @@ fn left_content_job(rendered: &RenderedEntry<'_>, ui: &egui::Ui, foreground: Col
     job
 }
 
-fn age_text(entry: &Entry, now: RecencyTime) -> String {
-    age(elapsed(now, entry))
-}
-
-fn count_text(result: &PickerResult<'_>) -> String {
-    format!("{} chars", result.char_count())
-}
-
-fn line_count_text(result: &PickerResult<'_>) -> String {
-    format!("{} lines", result.line_count())
-}
-
-fn right_pane_metadata(result: &PickerResult<'_>, now: RecencyTime) -> String {
-    format!(
-        "{} · {} · {}",
-        age_text(result.entry(), now),
-        count_text(result),
-        line_count_text(result)
-    )
-}
-
 pub(crate) fn right_pane(
     ui: &mut egui::Ui,
     picker: &Picker,
@@ -451,6 +425,10 @@ pub(crate) fn right_pane(
         scroll_to_top,
     } = view;
     let highlighted = picker.highlighted();
+    // One prepared value per frame, borrowed for this frame only; nothing
+    // survives the frame.
+    let rendered = highlighted.map(|result| RenderedEntry::new(result, hints));
+    let lines = rendered.as_ref().map(RenderedLines::new);
     // Invisible frame: keeps the metadata line and content off the divider.
     let frame = egui::Frame::new().inner_margin(egui::Margin {
         left: PANE_INSET as i8,
@@ -461,11 +439,15 @@ pub(crate) fn right_pane(
         // below the metadata line measures exactly one pane inset.
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(PANE_INSET);
-        if let Some(result) = highlighted {
-            // Not selectable: a drag across the line copies no metadata text.
+        if let Some(rendered) = &rendered {
+            // The Details pane always shows all three values. Not selectable:
+            // a drag across the line copies no metadata text.
             ui.add(
-                egui::Label::new(entry_metadata(right_pane_metadata(&result, now), ui))
-                    .selectable(false),
+                egui::Label::new(entry_metadata(
+                    rendered.metadata(LeftPaneMetadata::all(), now),
+                    ui,
+                ))
+                .selectable(false),
             );
         }
         ui.add_space(PANE_INSET);
@@ -478,14 +460,14 @@ pub(crate) fn right_pane(
             area = area.vertical_scroll_offset(0.0);
         }
         area.show(ui, |ui| {
-            let Some(result) = highlighted else {
+            let (Some(rendered), Some(lines)) = (rendered.as_ref(), lines.as_ref()) else {
                 return;
             };
             if show_gutter {
-                numbered_rows(ui, &result, hints);
+                numbered_rows(ui, lines);
             } else {
-                let (text, marks) = rich_text(ui, &result, hints);
-                clickable_label_with_marks(ui, egui::Label::new(text).wrap(), &marks);
+                let (text, marks) = rich_text(ui, rendered);
+                clickable_label_with_marks(ui, egui::Label::new(text).wrap(), marks);
             }
         });
     });
@@ -496,24 +478,22 @@ pub(crate) fn right_pane(
 /// which wraps in the rest of the row. Only a line's first visual row has a
 /// number. The line's label carries its own white-space hints, painted over
 /// its text; the gutter numbers stay painted text, part of no label.
-fn numbered_rows(ui: &mut egui::Ui, result: &PickerResult<'_>, hints: WhiteSpaceHints) {
-    let lines = split_per_line(&display_segments(result.text(), result.ranges(), hints));
+fn numbered_rows(ui: &mut egui::Ui, lines: &RenderedLines<'_>) {
     let color = ui.visuals().widgets.inactive.fg_stroke.color;
     let number_color = ui.visuals().weak_text_color();
     // The digits' face is the one the content's font selection resolves to,
     // so the column width and the cell height fit the face actually painted.
     let number_font = FontSelection::Default.resolve(ui.style());
-    let gutter = gutter_width(ui, gutter_digit_count(result.line_count()), &number_font);
+    let gutter = gutter_width(ui, gutter_digit_count(lines.line_count()), &number_font);
     let cell_height = line_height(ui, number_font.size);
-    for (index, line) in lines.iter().enumerate() {
+    for (index, line) in lines.lines().iter().enumerate() {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let (cell, _) = ui.allocate_exact_size(Vec2::new(gutter, cell_height), Sense::hover());
             paint_gutter_number(ui, &(index + 1).to_string(), number_color, cell);
             ui.add_space(GUTTER_GAP);
-            let marks = hint_mark_positions(line);
-            let text = WidgetText::LayoutJob(content_job(line, ui, color).into());
-            clickable_label_with_marks(ui, egui::Label::new(text).wrap(), &marks);
+            let text = WidgetText::LayoutJob(content_job(line.segments(), ui, color).into());
+            clickable_label_with_marks(ui, egui::Label::new(text).wrap(), line.marks());
         });
     }
 }
@@ -551,16 +531,10 @@ fn gutter_width(ui: &egui::Ui, digits: usize, font: &FontId) -> f32 {
 /// The Details pane's one wrapping label: the entry as a layout job, plus the
 /// marks to paint over it. The text keeps its newlines, and the marks follow
 /// each wrapped row.
-fn rich_text(
-    ui: &egui::Ui,
-    result: &PickerResult<'_>,
-    hints: WhiteSpaceHints,
-) -> (WidgetText, Vec<HintMark>) {
-    let segments = display_segments(result.text(), result.ranges(), hints);
-    let marks = hint_mark_positions(&segments);
+fn rich_text<'a>(ui: &egui::Ui, rendered: &'a RenderedEntry<'_>) -> (WidgetText, &'a [HintMark]) {
     let color = ui.visuals().widgets.inactive.fg_stroke.color;
-    let job = content_job(&segments, ui, color);
-    (WidgetText::LayoutJob(job.into()), marks)
+    let job = content_job(rendered.segments(), ui, color);
+    (WidgetText::LayoutJob(job.into()), rendered.marks())
 }
 
 /// Entry metadata is quieter than the content it accompanies. Keeping this
@@ -582,8 +556,7 @@ struct SegmentStyle {
 }
 
 /// The ink one segment takes. Only boldness matters: a hint never changed a
-/// segment's style, so the History pane's prepared segments and the Details
-/// pane's display segments share this one decision.
+/// segment's style, so both panes' prepared segments share this one decision.
 fn style_for_bold(bold: bool, foreground: Color32) -> SegmentStyle {
     let (color, chip) = if bold {
         (MATCH_INK, Some(MATCH_CHIP))
@@ -593,18 +566,14 @@ fn style_for_bold(bold: bool, foreground: Color32) -> SegmentStyle {
     SegmentStyle { bold, color, chip }
 }
 
-fn segment_style(segment: &DisplaySegment, foreground: Color32) -> SegmentStyle {
-    style_for_bold(segment.bold, foreground)
-}
-
 /// Shared content styling: matches are green chips, plain text keeps the
 /// pane's foreground, and bold keeps the bundled face at Body size. Hint marks
 /// get no style here; the History row paints them over the text.
-fn content_job(segments: &[DisplaySegment], ui: &egui::Ui, foreground: Color32) -> LayoutJob {
+fn content_job(segments: &[PreparedSegment<'_>], ui: &egui::Ui, foreground: Color32) -> LayoutJob {
     let mut job = LayoutJob::default();
     for segment in segments {
-        let style = segment_style(segment, foreground);
-        append_styled_text(&mut job, &segment.text, style, ui.style());
+        let style = style_for_bold(segment.bold, foreground);
+        append_styled_text(&mut job, segment.text, style, ui.style());
     }
     job
 }
@@ -637,10 +606,6 @@ fn append_styled_text(
             section.format.expand_bg = 0.0;
         }
     }
-}
-
-fn elapsed(now: RecencyTime, entry: &Entry) -> std::time::Duration {
-    now.get().saturating_sub(entry.recency().get())
 }
 
 pub(crate) fn pill_width(label: &str) -> f32 {
@@ -763,37 +728,14 @@ fn gesture(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use eframe::egui::{Color32, Style, text::LayoutJob};
-    use rappel_core::{Capture, Picker, RecencyTime, Settings};
 
-    use crate::format::DisplaySegment;
-
-    use super::{MATCH_CHIP, SegmentStyle, append_styled_text, right_pane_metadata, segment_style};
-
-    fn segment(bold: bool, hint: bool) -> DisplaySegment {
-        DisplaySegment {
-            text: " ".to_owned(),
-            bold,
-            hint,
-        }
-    }
-
-    #[test]
-    fn a_matched_hint_is_styled_like_a_matched_character() {
-        let matched_hint = segment(true, true);
-        let matched_plain = segment(true, false);
-        assert_eq!(
-            segment_style(&matched_hint, Color32::WHITE),
-            segment_style(&matched_plain, Color32::WHITE)
-        );
-    }
+    use super::{MATCH_CHIP, SegmentStyle, append_styled_text, style_for_bold};
 
     #[test]
     fn an_unmatched_hint_keeps_the_foreground_without_a_chip() {
         assert_eq!(
-            segment_style(&segment(false, true), Color32::WHITE),
+            style_for_bold(false, Color32::WHITE),
             SegmentStyle {
                 bold: false,
                 color: Color32::WHITE,
@@ -808,7 +750,7 @@ mod tests {
         append_styled_text(
             &mut job,
             "ab",
-            segment_style(&segment(true, false), Color32::WHITE),
+            style_for_bold(true, Color32::WHITE),
             &Style::default(),
         );
         assert!(
@@ -821,24 +763,5 @@ mod tests {
             // cells; any growth bleeds past the Match into rows and spaces.
             assert_eq!(section.format.expand_bg, 0.0);
         }
-    }
-
-    fn at(seconds: u64) -> RecencyTime {
-        RecencyTime::new(Duration::from_secs(seconds))
-    }
-
-    fn metadata_of(text: &str, now: RecencyTime) -> String {
-        let mut picker = Picker::new(&Settings::default());
-        picker.capture(Capture::new(text, at(1)));
-        let result = picker
-            .highlighted()
-            .expect("a captured entry is highlighted");
-        right_pane_metadata(&result, now)
-    }
-
-    #[test]
-    fn right_pane_metadata_always_shows_age_chars_and_lines() {
-        assert_eq!(metadata_of("ab", at(3)), "2s ago · 2 chars · 1 lines");
-        assert_eq!(metadata_of("a\nb\n", at(3)), "2s ago · 4 chars · 3 lines");
     }
 }

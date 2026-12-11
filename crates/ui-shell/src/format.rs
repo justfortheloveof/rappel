@@ -24,14 +24,6 @@ pub(crate) fn age(elapsed: Duration) -> String {
     }
 }
 
-/// One piece of the displayed text and the styling the panes must apply.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct DisplaySegment {
-    pub text: String,
-    pub bold: bool,
-    pub hint: bool,
-}
-
 fn is_hintable(ch: char) -> bool {
     ch.is_whitespace() && ch != '\r' && ch != '\n'
 }
@@ -45,38 +37,12 @@ fn mark_glyph(ch: char) -> char {
     }
 }
 
-/// The hint glyph each source character carries, or `None`, in `text.chars()` order.
-pub(crate) fn hint_marks(text: &str, hints: WhiteSpaceHints) -> Vec<Option<char>> {
-    text.chars()
-        .map(|ch| match hints {
-            WhiteSpaceHints::Visible if is_hintable(ch) => Some(mark_glyph(ch)),
-            _ => None,
-        })
-        .collect()
-}
-
 /// One hint mark on displayed text: its character index, which is also the
 /// galley cursor index, and the glyph to paint.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct HintMark {
     pub index: usize,
     pub glyph: char,
-}
-
-/// The marks on the characters of `segments`, counted across the whole list.
-/// Line breaks are never hinted but still take an index, so a mark's index
-/// matches the galley that lays out the same segments.
-pub(crate) fn hint_mark_positions(segments: &[DisplaySegment]) -> Vec<HintMark> {
-    segments
-        .iter()
-        .flat_map(|segment| segment.text.chars().map(move |ch| (ch, segment.hint)))
-        .enumerate()
-        .filter(|(_, (_, hint))| *hint)
-        .map(|(index, (ch, _))| HintMark {
-            index,
-            glyph: mark_glyph(ch),
-        })
-        .collect()
 }
 
 /// The marks whose characters come before `visible_chars`, the characters that
@@ -86,76 +52,6 @@ pub(crate) fn marks_within(
     visible_chars: usize,
 ) -> impl Iterator<Item = &HintMark> {
     marks.iter().filter(move |mark| mark.index < visible_chars)
-}
-
-/// Splits `text` into plain/bold and hint/plain segments. The ranges are
-/// source byte offsets into `text`.
-pub(crate) fn display_segments(
-    text: &str,
-    ranges: &[MatchRange],
-    hints: WhiteSpaceHints,
-) -> Vec<DisplaySegment> {
-    let mut segments: Vec<DisplaySegment> = Vec::new();
-    for ((offset, ch), mark) in text.char_indices().zip(hint_marks(text, hints)) {
-        let bold = ranges
-            .iter()
-            .any(|range| range.start <= offset && offset < range.end);
-        let hint = mark.is_some();
-        if let Some(last) = segments.last_mut()
-            && last.bold == bold
-            && last.hint == hint
-        {
-            last.text.push(ch);
-        } else {
-            segments.push(DisplaySegment {
-                text: ch.to_string(),
-                bold,
-                hint,
-            });
-        }
-    }
-    if segments.is_empty() {
-        segments.push(DisplaySegment {
-            text: String::new(),
-            bold: false,
-            hint: false,
-        });
-    }
-    segments
-}
-
-/// Splits display segments at each `\n` into one segment list per logical
-/// line. The breaks are dropped because the row boundary replaces them. A line
-/// with no text keeps one empty plain segment, so it still has a row to draw.
-pub(crate) fn split_per_line(segments: &[DisplaySegment]) -> Vec<Vec<DisplaySegment>> {
-    let mut lines: Vec<Vec<DisplaySegment>> = vec![Vec::new()];
-    for segment in segments {
-        for (index, piece) in segment.text.split('\n').enumerate() {
-            if index > 0 {
-                lines.push(Vec::new());
-            }
-            if !piece.is_empty() {
-                lines
-                    .last_mut()
-                    .expect("the first line always exists")
-                    .push(DisplaySegment {
-                        text: piece.to_owned(),
-                        bold: segment.bold,
-                        hint: segment.hint,
-                    });
-            }
-        }
-    }
-    for line in &mut lines {
-        if line.is_empty() {
-            line.push(DisplaySegment {
-                text: String::new(),
-                bold: false,
-                hint: false,
-            });
-        }
-    }
-    lines
 }
 
 /// The number of decimal digits in a Line count, which sets the Line-number gutter's width.
@@ -299,6 +195,131 @@ impl<'a> RenderedEntry<'a> {
     }
 }
 
+/// One Logical line's prepared shape: its borrowed segments over the result's
+/// CRLF-normalised text, and its own White-space hint mark list, whose indices
+/// restart at zero on this line. An empty line keeps an empty segment list,
+/// not a sentinel segment, so the Details pane and the Line-number gutter
+/// always have a line to draw.
+#[derive(Debug)]
+pub(crate) struct RenderedLine<'a> {
+    segments: Vec<PreparedSegment<'a>>,
+    marks: Vec<HintMark>,
+}
+
+impl<'a> RenderedLine<'a> {
+    /// The line's bold/plain segments, in order; the line's break is not in
+    /// them, because the row boundary replaces it.
+    pub(crate) fn segments(&self) -> &[PreparedSegment<'a>] {
+        &self.segments
+    }
+
+    /// The line's White-space hint marks, counted in characters from the start
+    /// of the line, so the indices restart at zero on this line.
+    pub(crate) fn marks(&self) -> &[HintMark] {
+        &self.marks
+    }
+}
+
+/// One result's per-Logical-line prepared shape for the Details pane and the
+/// Line-number gutter: one line per line break, a final empty line after a
+/// trailing break, and adjacent empty lines kept. Built from a prepared
+/// `RenderedEntry` by re-slicing its segments and shifting its whole-text
+/// marks; the result text is not walked again to start it.
+///
+/// The value borrows the result's text for the frame in which it is painted
+/// and never escapes it; there is no cross-frame prepared cache.
+#[derive(Debug)]
+pub(crate) struct RenderedLines<'a> {
+    lines: Vec<RenderedLine<'a>>,
+    line_count: usize,
+}
+
+impl<'a> RenderedLines<'a> {
+    /// Splits one prepared result into Logical lines. The entry's segments are
+    /// split at `\n` only: the result text is CRLF-normalised, so a lone `\r`
+    /// is ordinary content and never splits a line. A bold run crossing a
+    /// break stays bold on both sides, because the pieces keep their parent
+    /// segment's boldness. Empty text keeps its single empty plain sentinel
+    /// segment, which walks to one empty line.
+    ///
+    /// Each line takes the whole-text marks whose indices fall in its span and
+    /// shifts them so the indices restart at zero. Marks are sorted ascending
+    /// and line breaks are never hinted, so a break's index belongs to the
+    /// preceding line's span and one forward cursor shifts every mark exactly
+    /// once.
+    pub(crate) fn new(entry: &RenderedEntry<'a>) -> Self {
+        let mut lines: Vec<RenderedLine<'a>> = Vec::new();
+        let mut line = RenderedLine {
+            segments: Vec::new(),
+            marks: Vec::new(),
+        };
+        // The whole-text character offset where the current line starts, and
+        // where the next character lands. When a piece after the first begins,
+        // the line break sits exactly at `offset`.
+        let mut line_start = 0;
+        let mut offset = 0;
+        let mut marks = entry.marks().iter().peekable();
+
+        for segment in entry.segments() {
+            for (index, piece) in segment.text.split('\n').enumerate() {
+                if index > 0 {
+                    while marks.peek().is_some_and(|mark| mark.index < offset) {
+                        let mark = marks.next().expect("the peek just matched");
+                        debug_assert!(
+                            mark.index >= line_start,
+                            "a line break never sits on a mark"
+                        );
+                        line.marks.push(HintMark {
+                            index: mark.index - line_start,
+                            glyph: mark.glyph,
+                        });
+                    }
+                    lines.push(line);
+                    line = RenderedLine {
+                        segments: Vec::new(),
+                        marks: Vec::new(),
+                    };
+                    offset += 1;
+                    line_start = offset;
+                }
+                if !piece.is_empty() {
+                    line.segments.push(PreparedSegment {
+                        text: piece,
+                        bold: segment.bold,
+                    });
+                    offset += piece.chars().count();
+                }
+            }
+        }
+        // The final line takes every mark from its start to the end of the
+        // text; line breaks are never hinted, so none are left behind.
+        for mark in marks {
+            debug_assert!(mark.index >= line_start, "marks stay within their line");
+            line.marks.push(HintMark {
+                index: mark.index - line_start,
+                glyph: mark.glyph,
+            });
+        }
+        lines.push(line);
+        Self {
+            lines,
+            line_count: entry.line_count,
+        }
+    }
+
+    /// The result's Logical lines, in order: one per line break, with a final
+    /// empty line after a trailing break.
+    pub(crate) fn lines(&self) -> &[RenderedLine<'a>] {
+        &self.lines
+    }
+
+    /// The result's Line count, copied from the entry's cached count, which
+    /// sets the Line-number gutter's digit width.
+    pub(crate) fn line_count(&self) -> usize {
+        self.line_count
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -309,43 +330,9 @@ mod tests {
     };
 
     use super::{
-        HINT_GLYPH, HintMark, PreparedSegment, RenderedEntry, TAB_HINT_GLYPH, age,
-        display_segments, gutter_digit_count, hint_mark_positions, hint_marks, marks_within,
-        prepared_segments, split_per_line,
+        HINT_GLYPH, HintMark, PreparedSegment, RenderedEntry, RenderedLines, TAB_HINT_GLYPH, age,
+        gutter_digit_count, marks_within, prepared_marks, prepared_segments,
     };
-
-    fn shown(text: &str, hints: WhiteSpaceHints) -> String {
-        display_segments(text, &[], hints)
-            .into_iter()
-            .map(|segment| segment.text)
-            .collect()
-    }
-
-    fn styled(
-        text: &str,
-        ranges: &[MatchRange],
-        hints: WhiteSpaceHints,
-    ) -> Vec<(String, bool, bool)> {
-        display_segments(text, ranges, hints)
-            .into_iter()
-            .map(|segment| (segment.text, segment.bold, segment.hint))
-            .collect()
-    }
-
-    fn per_line(
-        text: &str,
-        ranges: &[MatchRange],
-        hints: WhiteSpaceHints,
-    ) -> Vec<Vec<(String, bool, bool)>> {
-        split_per_line(&display_segments(text, ranges, hints))
-            .into_iter()
-            .map(|line| {
-                line.into_iter()
-                    .map(|segment| (segment.text, segment.bold, segment.hint))
-                    .collect()
-            })
-            .collect()
-    }
 
     #[test]
     fn age_uses_the_largest_whole_unit() {
@@ -357,409 +344,8 @@ mod tests {
         assert_eq!(age(Duration::from_secs(86_400)), "1d ago");
     }
 
-    #[test]
-    fn no_matches_is_one_plain_segment() {
-        assert_eq!(
-            styled("abcdef", &[], WhiteSpaceHints::Hidden),
-            vec![("abcdef".into(), false, false)]
-        );
-        assert_eq!(
-            styled("", &[], WhiteSpaceHints::Hidden),
-            vec![("".into(), false, false)]
-        );
-        assert_eq!(
-            styled("", &[], WhiteSpaceHints::Visible),
-            vec![("".into(), false, false)]
-        );
-    }
-
-    #[test]
-    fn a_match_splits_into_plain_bold_plain() {
-        let positions = [MatchRange { start: 2, end: 4 }];
-        assert_eq!(
-            styled("abcdef", &positions, WhiteSpaceHints::Hidden),
-            vec![
-                ("ab".into(), false, false),
-                ("cd".into(), true, false),
-                ("ef".into(), false, false),
-            ]
-        );
-    }
-
-    #[test]
-    fn matches_at_both_ends_have_no_empty_segments() {
-        let positions = [
-            MatchRange { start: 0, end: 1 },
-            MatchRange { start: 5, end: 6 },
-        ];
-        assert_eq!(
-            styled("abcdef", &positions, WhiteSpaceHints::Hidden),
-            vec![
-                ("a".into(), true, false),
-                ("bcde".into(), false, false),
-                ("f".into(), true, false),
-            ]
-        );
-    }
-
-    #[test]
-    fn whole_text_match_is_one_bold_segment() {
-        let positions = [MatchRange { start: 0, end: 3 }];
-        assert_eq!(
-            styled("abc", &positions, WhiteSpaceHints::Hidden),
-            vec![("abc".into(), true, false)]
-        );
-    }
-
-    #[test]
-    fn graphemes_and_emoji_are_kept_whole() {
-        let text = "a\u{0301}b😀c";
-        let combining = text.find('\u{0301}').unwrap() - 1;
-        let emoji = text.find('😀').unwrap();
-        let positions = [
-            MatchRange {
-                start: combining,
-                end: combining + 'a'.len_utf8() + '\u{0301}'.len_utf8(),
-            },
-            MatchRange {
-                start: emoji,
-                end: emoji + '😀'.len_utf8(),
-            },
-        ];
-        assert_eq!(
-            styled(text, &positions, WhiteSpaceHints::Hidden),
-            vec![
-                ("a\u{0301}".into(), true, false),
-                ("b".into(), false, false),
-                ("😀".into(), true, false),
-                ("c".into(), false, false),
-            ]
-        );
-    }
-
-    #[test]
-    fn normalised_line_breaks_are_preserved_in_segments() {
-        let positions = [MatchRange { start: 3, end: 5 }];
-        assert_eq!(
-            styled("ab\ncd", &positions, WhiteSpaceHints::Hidden),
-            vec![("ab\n".into(), false, false), ("cd".into(), true, false)]
-        );
-    }
-
-    #[test]
-    fn hidden_hints_mark_no_characters() {
-        assert_eq!(
-            hint_marks(" a\tb\n\u{a0}", WhiteSpaceHints::Hidden),
-            vec![None, None, None, None, None, None]
-        );
-    }
-
-    #[test]
-    fn visible_hints_mark_spaces_with_the_space_glyph() {
-        assert_eq!(
-            hint_marks(" a ", WhiteSpaceHints::Visible),
-            vec![Some(HINT_GLYPH), None, Some(HINT_GLYPH)]
-        );
-    }
-
-    #[test]
-    fn visible_hints_mark_tabs_with_the_tab_glyph() {
-        assert_eq!(
-            hint_marks("\t a", WhiteSpaceHints::Visible),
-            vec![Some(TAB_HINT_GLYPH), Some(HINT_GLYPH), None]
-        );
-    }
-
-    #[test]
-    fn visible_hints_mark_other_whitespace_with_the_space_glyph() {
-        assert_eq!(
-            hint_marks("a\u{a0}b", WhiteSpaceHints::Visible),
-            vec![None, Some(HINT_GLYPH), None]
-        );
-    }
-
-    #[test]
-    fn visible_hints_mark_a_mixed_run_character_by_character() {
-        assert_eq!(
-            hint_marks(" a\tb\n\u{a0}", WhiteSpaceHints::Visible),
-            vec![
-                Some(HINT_GLYPH),
-                None,
-                Some(TAB_HINT_GLYPH),
-                None,
-                None,
-                Some(HINT_GLYPH),
-            ]
-        );
-    }
-
-    #[test]
-    fn line_breaks_are_never_marked_even_on_whitespace_only_lines() {
-        assert_eq!(
-            hint_marks("\n \n", WhiteSpaceHints::Visible),
-            vec![None, Some(HINT_GLYPH), None]
-        );
-        assert_eq!(
-            hint_marks("\r\n \r\n", WhiteSpaceHints::Visible),
-            vec![None, None, Some(HINT_GLYPH), None, None]
-        );
-    }
-
-    #[test]
-    fn visible_hints_leave_the_displayed_text_as_the_source_text() {
-        assert_eq!(
-            shown(" a\tb\u{a0}\n  c ", WhiteSpaceHints::Visible),
-            " a\tb\u{a0}\n  c "
-        );
-    }
-
-    #[test]
-    fn hidden_leaves_the_source_text_untouched() {
-        let hidden = WhiteSpaceHints::Hidden;
-        assert_eq!(
-            styled("a  b", &[], hidden),
-            vec![("a  b".into(), false, false)]
-        );
-        assert_eq!(shown("   ", hidden), "   ");
-        assert_eq!(shown("  a  \n\tb\t", hidden), "  a  \n\tb\t");
-        assert_eq!(shown("a b  c\t\td", hidden), "a b  c\t\td");
-    }
-
-    #[test]
-    fn newlines_are_never_hinted_and_bound_runs() {
-        let visible = WhiteSpaceHints::Visible;
-        assert_eq!(
-            styled("a\n \nb", &[], visible),
-            vec![
-                ("a\n".into(), false, false),
-                (" ".into(), false, true),
-                ("\nb".into(), false, false),
-            ]
-        );
-        assert_eq!(
-            styled("\r\n \r\n", &[], visible),
-            vec![
-                ("\r\n".into(), false, false),
-                (" ".into(), false, true),
-                ("\r\n".into(), false, false),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_matched_hinted_character_is_a_bold_hint() {
-        let ranges = [MatchRange { start: 1, end: 2 }];
-        assert_eq!(
-            styled("a b", &ranges, WhiteSpaceHints::Visible),
-            vec![
-                ("a".into(), false, false),
-                (" ".into(), true, true),
-                ("b".into(), false, false),
-            ]
-        );
-    }
-
-    #[test]
-    fn matches_bold_source_offsets_after_multibyte_whitespace() {
-        let ranges = [
-            MatchRange { start: 1, end: 3 },
-            MatchRange { start: 4, end: 6 },
-        ];
-        assert_eq!(
-            styled("a\u{a0}b\u{a0}c", &ranges, WhiteSpaceHints::Visible),
-            vec![
-                ("a".into(), false, false),
-                ("\u{a0}".into(), true, true),
-                ("b".into(), false, false),
-                ("\u{a0}".into(), true, true),
-                ("c".into(), false, false),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_match_after_multibyte_whitespace_bolds_the_source_character() {
-        let ranges = [MatchRange { start: 3, end: 4 }];
-        assert_eq!(
-            styled("a\u{a0}b", &ranges, WhiteSpaceHints::Visible),
-            vec![
-                ("a".into(), false, false),
-                ("\u{a0}".into(), false, true),
-                ("b".into(), true, false),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_matched_newline_stays_a_break_while_its_spaces_are_bold() {
-        let text = "a\n \nb";
-        let ranges = [MatchRange { start: 1, end: 4 }];
-        assert_eq!(
-            styled(text, &ranges, WhiteSpaceHints::Visible),
-            vec![
-                ("a".into(), false, false),
-                ("\n".into(), true, false),
-                (" ".into(), true, true),
-                ("\n".into(), true, false),
-                ("b".into(), false, false),
-            ]
-        );
-    }
-
-    #[test]
-    fn per_line_split_keeps_a_single_line_whole() {
-        let ranges = [MatchRange { start: 3, end: 5 }];
-        assert_eq!(
-            per_line("ab cd", &ranges, WhiteSpaceHints::Hidden),
-            vec![vec![
-                ("ab ".into(), false, false),
-                ("cd".into(), true, false),
-            ]]
-        );
-    }
-
-    #[test]
-    fn per_line_split_keeps_a_trailing_empty_line() {
-        assert_eq!(
-            per_line("ab\n", &[], WhiteSpaceHints::Hidden),
-            vec![
-                vec![("ab".into(), false, false)],
-                vec![("".into(), false, false)],
-            ]
-        );
-    }
-
-    #[test]
-    fn per_line_split_keeps_adjacent_empty_lines() {
-        assert_eq!(
-            per_line("a\n\nb", &[], WhiteSpaceHints::Hidden),
-            vec![
-                vec![("a".into(), false, false)],
-                vec![("".into(), false, false)],
-                vec![("b".into(), false, false)],
-            ]
-        );
-    }
-
-    #[test]
-    fn per_line_split_keeps_a_bold_span_that_crosses_a_break() {
-        let ranges = [MatchRange { start: 1, end: 4 }];
-        assert_eq!(
-            per_line("ab\ncd", &ranges, WhiteSpaceHints::Hidden),
-            vec![
-                vec![("a".into(), false, false), ("b".into(), true, false)],
-                vec![("c".into(), true, false), ("d".into(), false, false)],
-            ]
-        );
-    }
-
-    #[test]
-    fn per_line_split_keeps_a_hinted_run_on_its_own_line() {
-        assert_eq!(
-            per_line(" a \n b", &[], WhiteSpaceHints::Visible),
-            vec![
-                vec![
-                    (" ".into(), false, true),
-                    ("a".into(), false, false),
-                    (" ".into(), false, true),
-                ],
-                vec![(" ".into(), false, true), ("b".into(), false, false)],
-            ]
-        );
-    }
-
     fn mark(index: usize, glyph: char) -> HintMark {
         HintMark { index, glyph }
-    }
-
-    fn hint_positions(text: &str, ranges: &[MatchRange], hints: WhiteSpaceHints) -> Vec<HintMark> {
-        hint_mark_positions(&display_segments(text, ranges, hints))
-    }
-
-    #[test]
-    fn hint_marks_are_indexed_by_character_with_their_glyphs() {
-        assert_eq!(
-            hint_positions(" \t a", &[], WhiteSpaceHints::Visible),
-            vec![
-                mark(0, HINT_GLYPH),
-                mark(1, TAB_HINT_GLYPH),
-                mark(2, HINT_GLYPH),
-            ]
-        );
-    }
-
-    #[test]
-    fn hint_mark_indices_count_characters_not_bytes() {
-        assert_eq!(
-            hint_positions("a\u{a0}\tb ", &[], WhiteSpaceHints::Visible),
-            vec![
-                mark(1, HINT_GLYPH),
-                mark(2, TAB_HINT_GLYPH),
-                mark(4, HINT_GLYPH),
-            ]
-        );
-    }
-
-    #[test]
-    fn line_breaks_are_unmarked_but_keep_their_index() {
-        assert_eq!(
-            hint_positions("a \nb ", &[], WhiteSpaceHints::Visible),
-            vec![mark(1, HINT_GLYPH), mark(4, HINT_GLYPH)]
-        );
-    }
-
-    #[test]
-    fn hidden_hints_have_no_marks() {
-        assert_eq!(
-            hint_positions(" a\t\n b", &[], WhiteSpaceHints::Hidden),
-            Vec::new()
-        );
-    }
-
-    #[test]
-    fn a_matched_hint_keeps_its_mark() {
-        let ranges = [MatchRange { start: 1, end: 2 }];
-        assert_eq!(
-            hint_positions("a b", &ranges, WhiteSpaceHints::Visible),
-            vec![mark(1, HINT_GLYPH)]
-        );
-    }
-
-    #[test]
-    fn line_marks_restart_their_index_on_each_line() {
-        let lines = split_per_line(&display_segments(" a \n b", &[], WhiteSpaceHints::Visible));
-        assert_eq!(
-            hint_mark_positions(&lines[0]),
-            vec![mark(0, HINT_GLYPH), mark(2, HINT_GLYPH)]
-        );
-        assert_eq!(hint_mark_positions(&lines[1]), vec![mark(0, HINT_GLYPH)]);
-    }
-
-    #[test]
-    fn a_whitespace_only_line_keeps_its_marks() {
-        let lines = split_per_line(&display_segments(
-            "a\n \t\nb",
-            &[],
-            WhiteSpaceHints::Visible,
-        ));
-        assert_eq!(hint_mark_positions(&lines[0]), Vec::new());
-        assert_eq!(
-            hint_mark_positions(&lines[1]),
-            vec![mark(0, HINT_GLYPH), mark(1, TAB_HINT_GLYPH)]
-        );
-        assert_eq!(hint_mark_positions(&lines[2]), Vec::new());
-    }
-
-    #[test]
-    fn a_matched_hint_keeps_its_mark_on_its_own_line() {
-        let ranges = [MatchRange { start: 2, end: 3 }];
-        let lines = split_per_line(&display_segments(
-            "a\n b",
-            &ranges,
-            WhiteSpaceHints::Visible,
-        ));
-        assert_eq!(hint_mark_positions(&lines[0]), Vec::new());
-        assert_eq!(hint_mark_positions(&lines[1]), vec![mark(0, HINT_GLYPH)]);
     }
 
     #[test]
@@ -928,6 +514,10 @@ mod tests {
             .highlighted()
             .expect("a captured entry is highlighted");
         RenderedEntry::new(result, hints)
+    }
+
+    fn rendered_lines_of(picker: &Picker, hints: WhiteSpaceHints) -> RenderedLines<'_> {
+        RenderedLines::new(&rendered_of(picker, hints))
     }
 
     #[test]
@@ -1141,5 +731,279 @@ mod tests {
         let ab_picker = captured("ab");
         let ab = rendered_of(&ab_picker, WhiteSpaceHints::Hidden);
         assert_eq!(ab.metadata(line_count, at(3)), "1 lines");
+    }
+
+    #[test]
+    fn prepared_metadata_always_shows_age_chars_and_lines() {
+        // The Details pane always asks for all three values.
+        let ab_picker = captured("ab");
+        let ab = rendered_of(&ab_picker, WhiteSpaceHints::Hidden);
+        assert_eq!(
+            ab.metadata(LeftPaneMetadata::all(), at(3)),
+            "2s ago · 2 chars · 1 lines"
+        );
+        let multiline_picker = captured("a\nb\n");
+        let multiline = rendered_of(&multiline_picker, WhiteSpaceHints::Hidden);
+        assert_eq!(
+            multiline.metadata(LeftPaneMetadata::all(), at(3)),
+            "2s ago · 4 chars · 3 lines"
+        );
+    }
+
+    #[test]
+    fn rendered_lines_keep_a_single_line_whole() {
+        let mut picker = Picker::new(&Settings {
+            filter_mode: FilterMode::Substring,
+            ..Settings::default()
+        });
+        picker.capture(Capture::new("ab cd", at(1)));
+        picker.set_query("cd");
+        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Hidden);
+        assert_eq!(lines.line_count(), 1);
+        assert_eq!(lines.lines().len(), 1);
+        assert_eq!(
+            lines.lines()[0].segments(),
+            &[
+                PreparedSegment {
+                    text: "ab ",
+                    bold: false
+                },
+                PreparedSegment {
+                    text: "cd",
+                    bold: true
+                },
+            ]
+        );
+        assert!(lines.lines()[0].marks().is_empty());
+    }
+
+    #[test]
+    fn rendered_lines_keep_a_trailing_empty_line() {
+        let picker = captured("ab\n");
+        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Hidden);
+        assert_eq!(lines.line_count(), 2);
+        assert_eq!(lines.lines().len(), 2);
+        assert_eq!(
+            lines.lines()[0].segments(),
+            &[PreparedSegment {
+                text: "ab",
+                bold: false
+            }]
+        );
+        assert!(lines.lines()[1].segments().is_empty());
+        assert!(lines.lines()[1].marks().is_empty());
+    }
+
+    #[test]
+    fn rendered_lines_keep_adjacent_empty_lines() {
+        let picker = captured("a\n\nb");
+        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Hidden);
+        assert_eq!(lines.line_count(), 3);
+        assert_eq!(lines.lines().len(), 3);
+        assert_eq!(
+            lines.lines()[0].segments(),
+            &[PreparedSegment {
+                text: "a",
+                bold: false
+            }]
+        );
+        assert!(lines.lines()[1].segments().is_empty());
+        assert!(lines.lines()[1].marks().is_empty());
+        assert_eq!(
+            lines.lines()[2].segments(),
+            &[PreparedSegment {
+                text: "b",
+                bold: false
+            }]
+        );
+    }
+
+    #[test]
+    fn rendered_lines_keep_a_bold_span_that_crosses_a_break() {
+        let mut picker = Picker::new(&Settings {
+            filter_mode: FilterMode::Substring,
+            ..Settings::default()
+        });
+        picker.capture(Capture::new("ab\ncd", at(1)));
+        picker.set_query("b\nc");
+        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Hidden);
+        assert_eq!(
+            lines.lines()[0].segments(),
+            &[
+                PreparedSegment {
+                    text: "a",
+                    bold: false
+                },
+                PreparedSegment {
+                    text: "b",
+                    bold: true
+                },
+            ]
+        );
+        assert_eq!(
+            lines.lines()[1].segments(),
+            &[
+                PreparedSegment {
+                    text: "c",
+                    bold: true
+                },
+                PreparedSegment {
+                    text: "d",
+                    bold: false
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn rendered_lines_for_empty_text_prepare_one_empty_line() {
+        // History drops empty captures, so this builds the same prepared
+        // parts RenderedEntry::new makes for empty text: its empty plain
+        // sentinel segment must normalise to one line with an empty segment
+        // list, not a sentinel segment.
+        let entry = RenderedEntry {
+            segments: prepared_segments("", &[]),
+            marks: prepared_marks("", WhiteSpaceHints::Visible),
+            char_count: 0,
+            line_count: 1,
+            recency: at(1),
+        };
+        let lines = RenderedLines::new(&entry);
+        assert_eq!(lines.line_count(), 1);
+        assert_eq!(lines.lines().len(), 1);
+        assert!(lines.lines()[0].segments().is_empty());
+        assert!(lines.lines()[0].marks().is_empty());
+    }
+
+    #[test]
+    fn rendered_lines_do_not_split_on_a_lone_carriage_return() {
+        // Capture keeps the raw text and only `\r\n` folds to `\n`, so a lone
+        // `\r` is ordinary content and never splits a line.
+        let picker = captured("a\rb");
+        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Visible);
+        assert_eq!(lines.line_count(), 1);
+        assert_eq!(lines.lines().len(), 1);
+        assert_eq!(
+            lines.lines()[0].segments(),
+            &[PreparedSegment {
+                text: "a\rb",
+                bold: false
+            }]
+        );
+        assert!(lines.lines()[0].marks().is_empty());
+    }
+
+    #[test]
+    fn rendered_lines_carry_the_line_count_of_the_entry() {
+        let trailing_picker = captured("a\n");
+        let trailing = rendered_lines_of(&trailing_picker, WhiteSpaceHints::Hidden);
+        assert_eq!(trailing.line_count(), 2);
+        assert_eq!(trailing.lines().len(), 2);
+        let windows_picker = captured("a\r\nb");
+        let windows = rendered_lines_of(&windows_picker, WhiteSpaceHints::Hidden);
+        assert_eq!(windows.line_count(), 2);
+        assert_eq!(windows.lines().len(), 2);
+        let single_picker = captured("ab");
+        let single = rendered_lines_of(&single_picker, WhiteSpaceHints::Hidden);
+        assert_eq!(single.line_count(), 1);
+        assert_eq!(single.lines().len(), 1);
+    }
+
+    #[test]
+    fn rendered_lines_reconstruct_the_normalised_text() {
+        let mut picker = Picker::new(&Settings {
+            filter_mode: FilterMode::Substring,
+            ..Settings::default()
+        });
+        picker.capture(Capture::new("a\r\nb cd", at(1)));
+        picker.set_query("cd");
+        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Visible);
+        let rebuilt = lines
+            .lines()
+            .iter()
+            .map(|line| {
+                line.segments()
+                    .iter()
+                    .map(|segment| segment.text)
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(rebuilt, "a\nb cd");
+        assert_eq!(lines.line_count(), 2);
+    }
+
+    #[test]
+    fn rendered_lines_keep_a_hinted_run_on_its_own_line() {
+        let picker = captured(" a \n b");
+        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Visible);
+        assert_eq!(
+            lines.lines()[0].marks(),
+            &[mark(0, HINT_GLYPH), mark(2, HINT_GLYPH)]
+        );
+        assert_eq!(lines.lines()[1].marks(), &[mark(0, HINT_GLYPH)]);
+    }
+
+    #[test]
+    fn rendered_lines_restart_their_mark_indices_on_each_line() {
+        let picker = captured(" a\nb \nc\t");
+        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Visible);
+        assert_eq!(lines.lines()[0].marks(), &[mark(0, HINT_GLYPH)]);
+        assert_eq!(lines.lines()[1].marks(), &[mark(1, HINT_GLYPH)]);
+        assert_eq!(lines.lines()[2].marks(), &[mark(1, TAB_HINT_GLYPH)]);
+    }
+
+    #[test]
+    fn rendered_lines_keep_a_whitespace_only_line_with_its_marks() {
+        let picker = captured("a\n \t\nb");
+        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Visible);
+        assert!(lines.lines()[0].marks().is_empty());
+        assert_eq!(
+            lines.lines()[1].marks(),
+            &[mark(0, HINT_GLYPH), mark(1, TAB_HINT_GLYPH)]
+        );
+        assert!(lines.lines()[2].marks().is_empty());
+    }
+
+    #[test]
+    fn rendered_lines_keep_a_matched_hint_on_its_own_line() {
+        let mut picker = Picker::new(&Settings {
+            filter_mode: FilterMode::Substring,
+            ..Settings::default()
+        });
+        picker.capture(Capture::new("a\n b", at(1)));
+        picker.set_query(" b");
+        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Visible);
+        assert!(lines.lines()[0].marks().is_empty());
+        assert_eq!(lines.lines()[1].marks(), &[mark(0, HINT_GLYPH)]);
+        assert_eq!(
+            lines.lines()[1].segments(),
+            &[PreparedSegment {
+                text: " b",
+                bold: true
+            }]
+        );
+    }
+
+    #[test]
+    fn rendered_lines_mark_indices_count_characters_not_bytes() {
+        let picker = captured("a\u{a0}\t😀\nb ");
+        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Visible);
+        assert_eq!(lines.line_count(), 2);
+        assert_eq!(
+            lines.lines()[0].marks(),
+            &[mark(1, HINT_GLYPH), mark(2, TAB_HINT_GLYPH)]
+        );
+        assert_eq!(lines.lines()[1].marks(), &[mark(1, HINT_GLYPH)]);
+    }
+
+    #[test]
+    fn rendered_lines_hidden_hints_have_no_marks() {
+        let picker = captured(" a\tb\n\u{a0}");
+        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Hidden);
+        assert_eq!(lines.lines().len(), 2);
+        for line in lines.lines() {
+            assert!(line.marks().is_empty());
+        }
     }
 }
