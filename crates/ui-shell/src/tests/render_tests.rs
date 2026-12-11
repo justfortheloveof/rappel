@@ -1368,6 +1368,49 @@ fn the_history_rows_share_one_text_column_clear_of_the_accent_bar() {
     );
 }
 
+/// The row slot the pane measures is the pitch its rows are painted at: the
+/// scroll area and the paging step both rely on the height being known
+/// before any row is drawn.
+#[test]
+fn the_measured_row_height_is_the_painted_row_pitch() {
+    for metadata in [LeftPaneMetadata::none(), LeftPaneMetadata::all()] {
+        let settings = Settings {
+            left_pane_metadata: metadata,
+            ..Settings::default()
+        };
+        let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
+        shell.first_frame = false;
+        for text in ["alpha", "beta", "gamma"] {
+            shell
+                .picker
+                .capture(Capture::new(text, RecencyTime::new(Duration::from_secs(1))));
+        }
+        // Every row carries a Match, so the matched face is exercised too.
+        shell.picker.set_query("a");
+
+        let texts = render_frame(&mut shell, &frame_context(), Vec::new());
+        let measure = shell
+            .row_measure
+            .expect("the pane measured its rows while painting them");
+        let split_x = panes_split_x(&shell);
+        let mut rows: Vec<&PaintedText> = texts
+            .iter()
+            .filter(|text| {
+                text.centre.x < split_x && ["alpha", "beta", "gamma"].contains(&text.text.as_str())
+            })
+            .collect();
+        rows.sort_by(|left, right| left.top.total_cmp(&right.top));
+        assert_eq!(rows.len(), 3, "the pane paints every row of the short list");
+        let pitch = rows[1].top - rows[0].top;
+
+        assert!(
+            (pitch - (measure.row_height + measure.gap)).abs() < 0.01,
+            "the painted pitch {pitch} is not the measured row height {} (metadata {metadata:?})",
+            measure.row_height + measure.gap
+        );
+    }
+}
+
 /// A drag that starts in the Details pane's entry text and crosses its
 /// metadata line, which sits above the text. The copy carries the entry
 /// text and no metadata, because the metadata lines are not selectable.

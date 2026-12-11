@@ -208,9 +208,11 @@ pub(crate) fn left_pane(
     });
     let drawn = frame.show(ui, |ui| {
         ui.add_space(PANE_INSET);
-        // One read per frame: the metadata setting is global, so every row
-        // has the same content height.
-        let row_height = row_content_height(ui, metadata);
+        // Read once per frame, before any row is painted: the metadata setting
+        // is global, so every row has the same slot height, and the slot is
+        // what the scroll area and paging measure.
+        let content_height = row_content_height(ui, metadata);
+        let slot_height = content_height + 2.0 * ROW_PADDING;
         let scroll = egui::ScrollArea::vertical()
             .id_salt("left_pane")
             .auto_shrink([false, false])
@@ -225,14 +227,13 @@ pub(crate) fn left_pane(
                 // set on the outer frame, where it would also widen the space
                 // above the scroll area and move the list's frame.
                 ui.spacing_mut().item_spacing.y = ROW_GAP;
-                let mut drawn_row_height = None;
                 for (rank, result) in picker.results().enumerate() {
                     let highlighted = picker.highlight() == Some(rank);
                     let (content, marks, details) =
                         left_row_parts(ui, &result, now, metadata, white_space_hints, highlighted);
                     let row_origin = ui.cursor().min;
                     let row_width = ui.available_width();
-                    let allocated_height = egui::Frame::new()
+                    egui::Frame::new()
                         .inner_margin(egui::Margin {
                             // The widened left inset reserves the Accent bar,
                             // so the gap behind the bar matches the band's
@@ -248,7 +249,7 @@ pub(crate) fn left_pane(
                             // label's selectable rect, where no drag can
                             // reach it. The row only needs vertical centering.
                             ui.allocate_ui_with_layout(
-                                Vec2::new(ui.available_width(), row_height),
+                                Vec2::new(ui.available_width(), content_height),
                                 egui::Layout::from_main_dir_and_cross_align(
                                     egui::Direction::TopDown,
                                     Align::LEFT,
@@ -275,15 +276,12 @@ pub(crate) fn left_pane(
                                     }
                                 },
                             );
-                        })
-                        .response
-                        .rect
-                        .height();
-                    drawn_row_height.get_or_insert(allocated_height);
-                    let row_rect = Rect::from_min_size(
-                        row_origin,
-                        Vec2::new(row_width, allocated_height.max(row_height)),
-                    );
+                        });
+                    // The slot is the analytic height of the whole row, so the
+                    // click target, the band and the next row's origin agree
+                    // with what the scroll area reserved for this row.
+                    let row_rect =
+                        Rect::from_min_size(row_origin, Vec2::new(row_width, slot_height));
                     // Registered after the frame so the full-width row, not the
                     // inset label, stays the click target.
                     let response = ui.interact(
@@ -312,11 +310,11 @@ pub(crate) fn left_pane(
                         response.scroll_to_me(None);
                     }
                 }
-                drawn_row_height
+                Some(slot_height)
             });
-        scroll.inner.map(|drawn_row_height| RowMeasure {
+        scroll.inner.map(|slot_height| RowMeasure {
             viewport: scroll.inner_rect.height(),
-            row_height: drawn_row_height,
+            row_height: slot_height,
             // The constant, not a spacing read: this scope still carries the
             // inherited 3 px default, the zero set in the scroll closure does
             // not propagate up.
@@ -335,15 +333,27 @@ fn line_height(ui: &egui::Ui, size: f32) -> f32 {
         .fonts_mut(|fonts| fonts.row_height(&FontId::new(size, FontFamily::Proportional)))
 }
 
-/// The height of the content one Entry's row holds, from the installed font's
-/// line metrics: the content line always, the metadata line when shown. The
-/// row frame then adds the padding around it.
+/// One line's painted height: the face's row height rounded to the pixel grid,
+/// exactly as the text layout rounds a galley's rows. The unrounded metric is
+/// fractional, but a painted row is not.
+fn painted_line_height(ui: &egui::Ui, size: f32) -> f32 {
+    let pixels_per_point = ui.ctx().pixels_per_point();
+    (line_height(ui, size) * pixels_per_point).round() / pixels_per_point
+}
+
+/// The height of the content one Entry's row holds, as painted: the content
+/// line always, the metadata line when shown. The row frame then adds the
+/// padding around it.
+///
+/// Both faces the content can use — regular and the matched text's bold face —
+/// share one row height, so every row is the same height and the scroll area
+/// can reserve its slot before any row is painted.
 fn row_content_height(ui: &egui::Ui, metadata: LeftPaneMetadata) -> f32 {
-    let content = line_height(ui, TextStyle::Body.resolve(ui.style()).size);
+    let content = painted_line_height(ui, TextStyle::Body.resolve(ui.style()).size);
     if metadata == LeftPaneMetadata::none() {
         content
     } else {
-        content + line_height(ui, METADATA_FONT_SIZE)
+        content + painted_line_height(ui, METADATA_FONT_SIZE)
     }
 }
 
