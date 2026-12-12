@@ -234,13 +234,25 @@ pub(crate) struct RenderedLines<'a> {
     line_count: usize,
 }
 
+/// One whole-text mark shifted onto a line: its character index restarts at
+/// the line's start. Line breaks are never hinted and carry no marks, so a
+/// mark never falls behind the line it is shifted onto.
+fn mark_on_line(mark: &HintMark, line_start: usize) -> HintMark {
+    debug_assert!(mark.index >= line_start, "marks stay within their line");
+    HintMark {
+        index: mark.index - line_start,
+        glyph: mark.glyph,
+    }
+}
+
 impl<'a> RenderedLines<'a> {
     /// Splits one prepared result into Logical lines. The entry's segments are
     /// split at `\n` only: the result text is CRLF-normalised, so a lone `\r`
     /// is ordinary content and never splits a line. A bold run crossing a
     /// break stays bold on both sides, because the pieces keep their parent
     /// segment's boldness. Empty text keeps its single empty plain sentinel
-    /// segment, which walks to one empty line.
+    /// segment, which walks to one empty line: the empty segment list every
+    /// empty line carries, not the sentinel segment.
     ///
     /// Each line takes the whole-text marks whose indices fall in its span and
     /// shifts them so the indices restart at zero. Marks are sorted ascending
@@ -265,14 +277,7 @@ impl<'a> RenderedLines<'a> {
                 if index > 0 {
                     while marks.peek().is_some_and(|mark| mark.index < offset) {
                         let mark = marks.next().expect("the peek just matched");
-                        debug_assert!(
-                            mark.index >= line_start,
-                            "a line break never sits on a mark"
-                        );
-                        line.marks.push(HintMark {
-                            index: mark.index - line_start,
-                            glyph: mark.glyph,
-                        });
+                        line.marks.push(mark_on_line(mark, line_start));
                     }
                     lines.push(line);
                     line = RenderedLine {
@@ -294,13 +299,14 @@ impl<'a> RenderedLines<'a> {
         // The final line takes every mark from its start to the end of the
         // text; line breaks are never hinted, so none are left behind.
         for mark in marks {
-            debug_assert!(mark.index >= line_start, "marks stay within their line");
-            line.marks.push(HintMark {
-                index: mark.index - line_start,
-                glyph: mark.glyph,
-            });
+            line.marks.push(mark_on_line(mark, line_start));
         }
         lines.push(line);
+        debug_assert_eq!(
+            lines.len(),
+            entry.line_count,
+            "one line per break, so the line list and the Line count always agree"
+        );
         Self {
             lines,
             line_count: entry.line_count,
