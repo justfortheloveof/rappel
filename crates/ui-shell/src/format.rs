@@ -326,6 +326,24 @@ impl<'a> RenderedLines<'a> {
     }
 }
 
+/// The Highlighted entry's two prepared shapes for one frame: the stretched
+/// representation and the per-Logical-line shape built from it. The shell
+/// prepares both once per frame, in this order, and passes references to
+/// both panes; nothing survives the frame.
+pub(crate) struct PreparedHighlightedEntry<'a> {
+    pub entry: RenderedEntry<'a>,
+    pub lines: RenderedLines<'a>,
+}
+
+impl<'a> PreparedHighlightedEntry<'a> {
+    /// Prepares the stretched representation first, then the per-line shape.
+    pub(crate) fn new(result: PickerResult<'a>, hints: WhiteSpaceHints) -> Self {
+        let entry = RenderedEntry::new(result, hints);
+        let lines = RenderedLines::new(&entry);
+        Self { entry, lines }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;

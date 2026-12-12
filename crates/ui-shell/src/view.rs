@@ -6,7 +6,10 @@ use eframe::egui::{
 };
 use rappel_core::{FilterMode, Focus, LeftPaneMetadata, Picker, RecencyTime, WhiteSpaceHints};
 
-use crate::format::{HintMark, PreparedSegment, RenderedEntry, RenderedLines, gutter_digit_count};
+use crate::format::{
+    HintMark, PreparedHighlightedEntry, PreparedSegment, RenderedEntry, RenderedLines,
+    gutter_digit_count,
+};
 use crate::layout::{PaneLayout, RowMeasure};
 use crate::marked_label::clickable_label_with_marks;
 use crate::{
@@ -175,9 +178,8 @@ pub(crate) struct LeftPaneView {
     pub scroll_to_highlight: bool,
 }
 
-/// Presentation inputs that change how the right pane is drawn this frame.
+/// The Details pane's layout flags that change how it is drawn this frame.
 pub(crate) struct RightPaneView {
-    pub white_space_hints: WhiteSpaceHints,
     pub show_gutter: bool,
     pub scroll_to_top: bool,
 }
@@ -188,6 +190,7 @@ pub(crate) fn left_pane(
     picker: &Picker,
     now: RecencyTime,
     view: LeftPaneView,
+    prepared: Option<&PreparedHighlightedEntry<'_>>,
 ) -> (Vec<PaneEvent>, Option<RowMeasure>) {
     let LeftPaneView {
         metadata,
@@ -245,10 +248,23 @@ pub(crate) fn left_pane(
                         .expect("a rank inside the result window");
                     let highlighted = picker.highlight() == Some(rank);
                     // One prepared value per visible row, borrowed for this
-                    // frame only; it never escapes the row.
-                    let rendered = RenderedEntry::new(result, white_space_hints);
+                    // frame only; it never escapes the row. The highlighted
+                    // row paints from the value the shell prepared and shares
+                    // with the Details pane; every other visible row is
+                    // prepared here, once each.
+                    let own_row =
+                        (!highlighted).then(|| RenderedEntry::new(result, white_space_hints));
+                    let rendered = match (highlighted, prepared) {
+                        (true, Some(prepared)) => &prepared.entry,
+                        // Unreachable: the shell prepares the value exactly
+                        // when the picker has a Highlighted entry, and the
+                        // picker is immutable this frame.
+                        _ => own_row
+                            .as_ref()
+                            .expect("the shell prepares the highlighted row's value"),
+                    };
                     let (content, marks, details) =
-                        left_row_parts(ui, &rendered, now, metadata, highlighted);
+                        left_row_parts(ui, rendered, now, metadata, highlighted);
                     let row_origin = ui.cursor().min;
                     let row_width = ui.available_width();
                     egui::Frame::new()
@@ -415,20 +431,14 @@ fn left_content_job(rendered: &RenderedEntry<'_>, ui: &egui::Ui, foreground: Col
 
 pub(crate) fn right_pane(
     ui: &mut egui::Ui,
-    picker: &Picker,
     now: RecencyTime,
     view: RightPaneView,
+    prepared: Option<&PreparedHighlightedEntry<'_>>,
 ) -> Option<PaneEvent> {
     let RightPaneView {
-        white_space_hints: hints,
         show_gutter,
         scroll_to_top,
     } = view;
-    let highlighted = picker.highlighted();
-    // One prepared value per frame, borrowed for this frame only; nothing
-    // survives the frame.
-    let rendered = highlighted.map(|result| RenderedEntry::new(result, hints));
-    let lines = rendered.as_ref().map(RenderedLines::new);
     // Invisible frame: keeps the metadata line and content off the divider.
     let frame = egui::Frame::new().inner_margin(egui::Margin {
         left: PANE_INSET as i8,
@@ -439,12 +449,12 @@ pub(crate) fn right_pane(
         // below the metadata line measures exactly one pane inset.
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(PANE_INSET);
-        if let Some(rendered) = &rendered {
+        if let Some(prepared) = prepared {
             // The Details pane always shows all three values. Not selectable:
             // a drag across the line copies no metadata text.
             ui.add(
                 egui::Label::new(entry_metadata(
-                    rendered.metadata(LeftPaneMetadata::all(), now),
+                    prepared.entry.metadata(LeftPaneMetadata::all(), now),
                     ui,
                 ))
                 .selectable(false),
@@ -460,13 +470,13 @@ pub(crate) fn right_pane(
             area = area.vertical_scroll_offset(0.0);
         }
         area.show(ui, |ui| {
-            let (Some(rendered), Some(lines)) = (rendered.as_ref(), lines.as_ref()) else {
+            let Some(prepared) = prepared else {
                 return;
             };
             if show_gutter {
-                numbered_rows(ui, lines);
+                numbered_rows(ui, &prepared.lines);
             } else {
-                let (text, marks) = rich_text(ui, rendered);
+                let (text, marks) = rich_text(ui, &prepared.entry);
                 clickable_label_with_marks(ui, egui::Label::new(text).wrap(), marks);
             }
         });

@@ -23,6 +23,7 @@ use rappel_core::{
     SettingsKeeper, WindowSize, placement,
 };
 
+use crate::format::PreparedHighlightedEntry;
 use crate::input::{CaptureOutcome, take_capture_key};
 use crate::layout::{PaneSplit, RowMeasure};
 use crate::settings_form::SettingsForm;
@@ -782,6 +783,14 @@ impl UiShell {
         let mut filter_row: Option<FilterRowReport> = None;
         let mut panes_left = 0.0;
 
+        // The Highlighted entry's shapes, prepared once per frame — the
+        // stretched representation first, then the per-line shape — and
+        // shared by both panes. The History pane prepares the other visible
+        // rows itself. Nothing survives the frame.
+        let prepared_highlight = self.picker.highlighted().map(|result| {
+            PreparedHighlightedEntry::new(result, self.keeper.values().white_space_hints)
+        });
+
         let panel = egui::CentralPanel::default().frame(panel_frame(ui));
         panel.show(ui, |ui| {
             StripBuilder::new(ui)
@@ -817,6 +826,7 @@ impl UiShell {
                                         white_space_hints: self.keeper.values().white_space_hints,
                                         scroll_to_highlight: self.scroll_left,
                                     },
+                                    prepared_highlight.as_ref(),
                                 );
                                 events.extend(pane_events);
                                 self.row_measure = row_measure.or(self.row_measure);
@@ -825,19 +835,15 @@ impl UiShell {
                                 strip.cell(|ui| {
                                     if let Some(event) = view::right_pane(
                                         ui,
-                                        &self.picker,
                                         now,
                                         RightPaneView {
-                                            white_space_hints: self
-                                                .keeper
-                                                .values()
-                                                .white_space_hints,
                                             show_gutter: self
                                                 .keeper
                                                 .values()
                                                 .right_pane_line_numbers,
                                             scroll_to_top: self.scroll_right_top,
                                         },
+                                        prepared_highlight.as_ref(),
                                     ) {
                                         events.push(event);
                                     }
