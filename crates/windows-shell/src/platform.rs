@@ -11,7 +11,7 @@ use rappel_core::CapturedContent;
 
 use crate::budget::SharedSizeBudget;
 use crate::capture_policy::{ClipboardSource, capture_from};
-use crate::echo::{EchoGuard, Observation, Sequence};
+use crate::echo::legacy::{EchoGuard, Observation, Sequence};
 use crate::win32_source::Win32Source;
 use crate::{ClipboardError, WakeSignal};
 
