@@ -6,6 +6,9 @@ edition.workspace = true
 [lib]
 path = "src/lib.rs"
 
+[dev-dependencies]
+rappel-core = { path = "../core" }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 rappel-core = { path = "../core" }
 arboard = { version = "3.7.0", default-features = false }

@@ -7,6 +7,9 @@ use std::fmt;
 use std::sync::Arc;
 
 #[cfg(any(target_os = "windows", test))]
+mod capture_policy;
+
+#[cfg(any(target_os = "windows", test))]
 mod echo;
 
 #[cfg(target_os = "windows")]
