@@ -14,12 +14,13 @@ pub const MAX_ENTRIES_RANGE: RangeInclusive<u32> = 1..=u32::MAX;
 pub const SIZE_BUDGET_BYTES_RANGE: RangeInclusive<u64> = 1_048_576..=1_073_741_824;
 pub const AGE_WINDOW_DAYS_RANGE: RangeInclusive<u32> = 1..=u32::MAX;
 
-/// The total bytes held by entry texts, not a per-entry cap.
+/// The total bytes held by the entries, not a per-entry cap.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct SizeBudget(u64);
 
 impl SizeBudget {
-    pub const DEFAULT_BYTES: u64 = 10 * 1024 * 1024;
+    /// 256 MiB.
+    pub const DEFAULT_BYTES: u64 = 256 * 1024 * 1024;
 
     pub const fn new(bytes: u64) -> Self {
         Self(bytes)

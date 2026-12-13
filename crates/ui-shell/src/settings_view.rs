@@ -406,7 +406,7 @@ fn capped(input: egui::DragValue<'_>, cap: Option<i64>) -> egui::DragValue<'_> {
     }
 }
 
-/// Shows only the decimals a budget needs, so 10 MiB reads `10`, not `10.00`.
+/// Shows only the decimals a budget needs, so 256 MiB reads `256`, not `256.00`.
 fn size_budget_input(draft: &mut f64) -> egui::DragValue<'_> {
     egui::DragValue::new(draft)
         .max_decimals(SIZE_BUDGET_DECIMALS)

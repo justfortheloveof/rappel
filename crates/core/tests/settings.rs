@@ -46,6 +46,49 @@ fn missing_settings_file_loads_shipped_defaults() {
 }
 
 #[test]
+fn a_file_without_a_size_budget_gets_the_shipped_default() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+
+    fs::write(store.path(), "max_entries = 12\n").expect("write file without a budget");
+    let loaded = store.load();
+    assert_eq!(loaded.size_budget, SizeBudget::new(268_435_456));
+    assert_eq!(loaded.size_budget, Settings::default().size_budget);
+}
+
+#[test]
+fn a_stored_old_default_budget_is_not_migrated() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    store.save(&Settings::default()).expect("save defaults");
+
+    let old_budget = "size_budget_bytes = 10485760";
+    let saved = fs::read_to_string(store.path()).expect("read saved file");
+    let written: String = saved
+        .split_inclusive('\n')
+        .map(|line| {
+            if line.starts_with("size_budget_bytes = ") {
+                format!("{old_budget}\n")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    assert!(written.contains(old_budget));
+    fs::write(store.path(), written).expect("write the old budget by hand");
+
+    let loaded = store.load();
+    assert_eq!(loaded.size_budget, SizeBudget::new(10_485_760));
+    assert_eq!(
+        loaded,
+        Settings {
+            size_budget: SizeBudget::new(10_485_760),
+            ..Settings::default()
+        }
+    );
+}
+
+#[test]
 fn corrupt_settings_file_loads_shipped_defaults() {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());

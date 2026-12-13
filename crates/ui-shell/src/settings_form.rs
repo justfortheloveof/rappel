@@ -202,7 +202,7 @@ mod tests {
         assert_eq!(form.draft(NumberField::WindowWidth), 800.0);
         assert_eq!(form.draft(NumberField::WindowHeight), 600.0);
         assert_eq!(form.draft(NumberField::MaxEntries), 1000.0);
-        assert_eq!(form.draft(NumberField::SizeBudgetMib), 10.0);
+        assert_eq!(form.draft(NumberField::SizeBudgetMib), 256.0);
         assert_eq!(form.draft(NumberField::AgeWindowDays), 30.0);
     }
 

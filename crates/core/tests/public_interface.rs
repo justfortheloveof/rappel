@@ -9,7 +9,7 @@ use rappel_core::{
 fn settings_ship_the_shipped_defaults() {
     let settings = Settings::default();
     assert_eq!(settings.max_entries, 1000);
-    assert_eq!(settings.size_budget, SizeBudget::new(10_485_760));
+    assert_eq!(settings.size_budget, SizeBudget::new(268_435_456));
     assert_eq!(settings.age_window_days, 30);
     assert_eq!(settings.filter_mode, FilterMode::Fuzzy);
     assert_eq!(settings.clear_filter_field, ClearFilterField::OnSelection);
