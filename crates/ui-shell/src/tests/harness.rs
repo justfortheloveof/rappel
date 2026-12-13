@@ -7,7 +7,7 @@ use eframe::egui::{
     Shape, pos2,
 };
 
-use rappel_core::{Capture, RecencyTime, Settings, SettingsKeeper};
+use rappel_core::{Capture, CapturedContent, RecencyTime, Settings, SettingsKeeper};
 
 use crate::layout::{PANEL_MARGIN, pane_layout, panes_width};
 use crate::{UiShell, install_fonts, install_input_options};
@@ -337,6 +337,19 @@ pub(super) fn shell_with_marked_entry_and_settings(text: &str, settings: Setting
     shell
         .picker
         .capture(Capture::new(text, RecencyTime::new(Duration::from_secs(1))));
+    shell.picker.highlight_rank(0);
+    shell
+}
+
+/// A shell with one Captured content captured and highlighted, under the
+/// given settings.
+pub(super) fn shell_with_captured_content(content: CapturedContent, settings: Settings) -> UiShell {
+    let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
+    shell.first_frame = false;
+    shell.picker.capture(Capture::from_content(
+        content,
+        RecencyTime::new(Duration::from_secs(1)),
+    ));
     shell.picker.highlight_rank(0);
     shell
 }

@@ -28,8 +28,8 @@ pub(crate) fn age(elapsed: Duration) -> String {
 /// whole unit with one decimal place and a zero fraction dropped, capped at
 /// GiB. Kept in one place so the metadata line and the Details inventory can
 /// never report the same bytes differently.
-pub(crate) fn format_size(bytes: usize) -> String {
-    const UNITS: [(&str, usize); 3] = [
+pub(crate) fn format_size(bytes: u64) -> String {
+    const UNITS: [(&str, u64); 3] = [
         ("KiB", 1024),
         ("MiB", 1024 * 1024),
         ("GiB", 1024 * 1024 * 1024),
@@ -54,7 +54,7 @@ pub(crate) fn format_size(bytes: usize) -> String {
 }
 
 /// `bytes` in units of `scale`, rounded to one decimal place.
-fn rounded_tenths(bytes: usize, scale: usize) -> f64 {
+fn rounded_tenths(bytes: u64, scale: u64) -> f64 {
     (bytes as f64 * 10.0 / scale as f64).round() / 10.0
 }
 
@@ -102,11 +102,35 @@ pub(crate) fn metadata(entry: &Entry, now: RecencyTime) -> String {
     if entry.format_count() > 0 {
         parts.push(counted(entry.format_count(), "format"));
     }
-    parts.push(format_size(held_size(entry)));
+    parts.push(format_size(held_size(entry) as u64));
     if !entry.is_restorable() {
         parts.push("view only".to_owned());
     }
     parts.join(" · ")
+}
+
+/// One inventory line per recorded Representation, in recorded order, shaped
+/// `label · size · state`. The size is the recorded byte length through the
+/// shared IEC formatter, or `size unknown` when the platform reported none; the
+/// state is exactly `retained` or `not retained`. An Entry with an empty Bundle
+/// yields an empty Vec, with no placeholder line, and the inventory never
+/// guesses a size.
+pub(crate) fn inventory(entry: &Entry) -> Vec<String> {
+    entry
+        .bundle()
+        .iter()
+        .map(|representation| {
+            let size = representation
+                .size()
+                .map_or_else(|| "size unknown".to_owned(), format_size);
+            let state = if representation.is_retained() {
+                "retained"
+            } else {
+                "not retained"
+            };
+            format!("{} · {size} · {state}", representation.label())
+        })
+        .collect()
 }
 
 fn is_hintable(ch: char) -> bool {
@@ -260,6 +284,21 @@ impl<'a> RenderedEntry<'a> {
     /// facts this Entry's Kind supports, then the size Rappel holds.
     pub(crate) fn metadata(&self, now: RecencyTime) -> String {
         metadata(self.entry, now)
+    }
+
+    /// The painted Entry's Kind, which decides whether line numbers apply.
+    pub(crate) fn kind(&self) -> Kind {
+        self.entry.kind()
+    }
+
+    /// The Details pane's Representation inventory for this Entry.
+    pub(crate) fn inventory(&self) -> Vec<String> {
+        inventory(self.entry)
+    }
+
+    /// True when the Entry has no restorable content.
+    pub(crate) fn is_view_only(&self) -> bool {
+        !self.entry.is_restorable()
     }
 }
 
@@ -424,7 +463,8 @@ mod tests {
 
     use super::{
         HINT_GLYPH, HintMark, PreparedSegment, RenderedEntry, RenderedLines, TAB_HINT_GLYPH, age,
-        format_size, gutter_digit_count, marks_within, metadata, prepared_marks, prepared_segments,
+        format_size, gutter_digit_count, inventory, marks_within, metadata, prepared_marks,
+        prepared_segments,
     };
 
     #[test]
@@ -928,6 +968,65 @@ mod tests {
         );
     }
 
+    #[test]
+    fn inventory_lists_every_representation_in_recorded_order_with_its_state() {
+        // Three recorded formats in recorded order, with two states: the first
+        // and last retain their blocks, the middle one was never read. Each
+        // line's size is the recorded byte length, through the same IEC
+        // formatter the metadata line uses: 1024 is one KiB, 45 000 bytes is
+        // 43.9 KiB at one decimal place and 1023 below one KiB stays plain.
+        let picker = captured_content(
+            "Image · 32×32 · PNG",
+            Kind::Image,
+            Bundle::new(vec![
+                Representation::new(49354, "PNG", Some(1024), Some(Arc::from(vec![0u8; 1024]))),
+                Representation::new(8, "CF_DIB", Some(45_000), None),
+                Representation::new(2, "CF_BITMAP", Some(1023), Some(Arc::from(vec![0u8; 1023]))),
+            ]),
+            None,
+        );
+        assert_eq!(
+            inventory(entry_of(&picker)),
+            vec![
+                "PNG · 1 KiB · retained".to_owned(),
+                "CF_DIB · 43.9 KiB · not retained".to_owned(),
+                "CF_BITMAP · 1023 B · retained".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn inventory_reports_an_unknown_size_instead_of_guessing() {
+        // The first format reported no size and holds no block, so its line
+        // says so rather than guessing from anything else. The second retains
+        // its block and reports the size the platform recorded for it.
+        let picker = captured_content(
+            "Image · CF_BITMAP",
+            Kind::Image,
+            Bundle::new(vec![
+                Representation::new(2, "CF_BITMAP", None, None),
+                Representation::new(49354, "PNG", Some(1024), Some(Arc::from(vec![0u8; 1024]))),
+            ]),
+            None,
+        );
+        assert_eq!(
+            inventory(entry_of(&picker)),
+            vec![
+                "CF_BITMAP · size unknown · not retained".to_owned(),
+                "PNG · 1 KiB · retained".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn inventory_of_an_entry_with_an_empty_bundle_is_empty() {
+        // A plain-text capture records no format, so the inventory has no line
+        // at all: no placeholder stands in for a Bundle that is not there.
+        let picker = captured("ab");
+        assert!(entry_of(&picker).bundle().is_empty());
+        assert!(inventory(entry_of(&picker)).is_empty());
+    }
+
     fn rendered_of(picker: &Picker, hints: WhiteSpaceHints) -> RenderedEntry<'_> {
         let result = picker
             .highlighted()
@@ -937,6 +1036,38 @@ mod tests {
 
     fn rendered_lines_of(picker: &Picker, hints: WhiteSpaceHints) -> RenderedLines<'_> {
         RenderedLines::new(&rendered_of(picker, hints))
+    }
+
+    #[test]
+    fn rendered_entry_reports_its_kind_and_whether_it_is_view_only() {
+        // A View-only Image retains nothing restorable: its one block was
+        // never read, so the Entry cannot be pasted back.
+        let view_only = captured_content(
+            "Image · CF_BITMAP",
+            Kind::Image,
+            Bundle::new(vec![Representation::new(2, "CF_BITMAP", None, None)]),
+            None,
+        );
+        let view_only = rendered_of(&view_only, WhiteSpaceHints::Hidden);
+        assert_eq!(view_only.kind(), Kind::Image);
+        assert!(view_only.is_view_only());
+
+        // A retained PNG makes the same Kind restorable, so it is not
+        // View-only.
+        let restorable = captured_content(
+            "Image · 32×32 · PNG",
+            Kind::Image,
+            Bundle::new(vec![Representation::new(
+                49354,
+                "PNG",
+                Some(1024),
+                Some(Arc::from(vec![0u8; 1024])),
+            )]),
+            None,
+        );
+        let restorable = rendered_of(&restorable, WhiteSpaceHints::Hidden);
+        assert_eq!(restorable.kind(), Kind::Image);
+        assert!(!restorable.is_view_only());
     }
 
     #[test]

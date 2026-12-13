@@ -1,6 +1,9 @@
 //! The painted-output tests.
 
+use std::sync::Arc;
+
 use eframe::egui::{Color32, CornerRadius, Id};
+use rappel_core::{Bundle, CapturedContent, ContentFingerprint, Kind, Representation};
 
 use crate::accent_fill;
 
@@ -1763,5 +1766,188 @@ fn the_final_empty_line_is_numbered_like_any_other_logical_line() {
         "the final empty line's number at {} does not sit below the first line's at {}",
         last.top,
         first.top,
+    );
+}
+
+/// One Image CapturedContent for the Details pane fixtures, identified by its
+/// Display text.
+fn image_content(display: &str, representations: Vec<Representation>) -> CapturedContent {
+    CapturedContent::new(
+        display,
+        Kind::Image,
+        Bundle::new(representations),
+        None,
+        ContentFingerprint::of_display_text(display),
+    )
+}
+
+/// A non-text Entry's Details pane lists one line per recorded Representation,
+/// in recorded order, inside its scroll area and below its Display text. The
+/// inventory is not selectable: a drag across the Display text copies that text
+/// alone, with no inventory line.
+#[test]
+fn the_details_pane_lists_the_representations_in_recorded_order_inside_its_scroll_area() {
+    const DISPLAY: &str = "Image · 32×32 · PNG";
+    let content = image_content(
+        DISPLAY,
+        vec![
+            Representation::new(49354, "PNG", Some(1024), Some(Arc::from(vec![0u8; 1024]))),
+            Representation::new(8, "CF_DIB", Some(45_000), None),
+            Representation::new(2, "CF_BITMAP", None, None),
+        ],
+    );
+    let mut shell = shell_with_captured_content(content, Settings::default());
+    let ctx = frame_context();
+    let texts = render_frame(&mut shell, &ctx, Vec::new());
+    let split_x = panes_split_x(&shell);
+
+    let display = find_details_text(&texts, &shell, DISPLAY);
+    let metadata = texts
+        .iter()
+        .find(|text| is_metadata_line(text) && text.centre.x >= split_x)
+        .expect("the Details pane paints no metadata line");
+    let lines = [
+        "PNG · 1 KiB · retained",
+        "CF_DIB · 43.9 KiB · not retained",
+        "CF_BITMAP · size unknown · not retained",
+    ];
+    let painted: Vec<&PaintedText> = lines
+        .iter()
+        .map(|line| find_details_text(&texts, &shell, line))
+        .collect();
+
+    // The metadata line is painted outside the scroll area, above the whole
+    // inventory block.
+    assert!(
+        painted[0].top >= metadata.top + galley_height(metadata) - 0.5,
+        "the inventory at {} does not sit below the Details metadata line ending at {}",
+        painted[0].top,
+        metadata.top + galley_height(metadata),
+    );
+    // The inventory follows the Display text, then each line follows the one
+    // recorded before it.
+    let mut previous_bottom = display.top + galley_height(display);
+    for (line, entry) in painted.iter().zip(lines) {
+        assert!(
+            line.top >= previous_bottom - 0.5,
+            "the inventory line {entry:?} at {} does not sit below the previous line ending at {previous_bottom}",
+            line.top,
+        );
+        previous_bottom = line.top + galley_height(line);
+    }
+
+    // A drag from the Display text down into the inventory selects only the
+    // Display text. The copy holds no inventory text: no state, no size and
+    // no size unit, because the inventory lines are not selectable.
+    let press = pos2(
+        display.centre.x - display.width / 2.0 + 1.0,
+        display.centre.y,
+    );
+    let last = painted[2];
+    let drag_to = pos2(last.centre.x - last.width / 2.0 + 1.0, last.centre.y);
+    copied_texts(&mut shell, &ctx, press_at(press));
+    copied_texts(&mut shell, &ctx, vec![Event::PointerMoved(drag_to)]);
+    copied_texts(&mut shell, &ctx, release_at(drag_to));
+
+    let copied = copied_texts(&mut shell, &ctx, vec![Event::Copy]);
+    assert_eq!(
+        copied.len(),
+        1,
+        "the copy key issued {} copies",
+        copied.len()
+    );
+    assert_eq!(
+        copied[0], DISPLAY,
+        "the copy is not the Display text alone: {:?}",
+        copied[0]
+    );
+    for leaked in ["retained", "size unknown", "KiB"] {
+        assert!(
+            !copied[0].contains(leaked),
+            "the copy took the inventory: {:?}",
+            copied[0]
+        );
+    }
+}
+
+/// A View-only Entry explains itself after the inventory, inside the Details
+/// scroll area. A restorable Entry shows the inventory without that
+/// explanation.
+#[test]
+fn a_view_only_entry_explains_after_the_inventory_that_it_cannot_be_pasted_back() {
+    const EXPLANATION: &str = "View only: the copy cannot be pasted back.";
+    let view_only = image_content(
+        "Image · CF_BITMAP",
+        vec![Representation::new(2, "CF_BITMAP", None, None)],
+    );
+    let mut shell = shell_with_captured_content(view_only, Settings::default());
+    let ctx = frame_context();
+    let texts = render_frame(&mut shell, &ctx, Vec::new());
+
+    let inventory = find_details_text(&texts, &shell, "CF_BITMAP · size unknown · not retained");
+    let explanation = find_details_text(&texts, &shell, EXPLANATION);
+    assert!(
+        explanation.top >= inventory.top + galley_height(inventory) - 0.5,
+        "the explanation at {} does not sit below the inventory ending at {}",
+        explanation.top,
+        inventory.top + galley_height(inventory),
+    );
+
+    let restorable = image_content(
+        "Image · 32×32 · PNG",
+        vec![Representation::new(
+            49354,
+            "PNG",
+            Some(1024),
+            Some(Arc::from(vec![0u8; 1024])),
+        )],
+    );
+    let mut shell = shell_with_captured_content(restorable, Settings::default());
+    let texts = render_frame(&mut shell, &ctx, Vec::new());
+    let split_x = panes_split_x(&shell);
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text.text == EXPLANATION && text.centre.x >= split_x),
+        "a restorable Image Entry paints the View-only explanation"
+    );
+}
+
+/// Line numbers count a text Entry's Logical lines. A non-text Entry's Display
+/// text is a one-line summary, so the gutter is absent even with the user
+/// setting on; a text Entry still paints its numbers.
+#[test]
+fn the_line_number_gutter_is_absent_for_an_image_entry_and_present_for_text() {
+    const DISPLAY: &str = "Image · 32×32 · PNG";
+    let content = image_content(
+        DISPLAY,
+        vec![Representation::new(
+            49354,
+            "PNG",
+            Some(1024),
+            Some(Arc::from(vec![0u8; 1024])),
+        )],
+    );
+    let mut image_shell = shell_with_captured_content(content, Settings::default());
+    let texts = render_frame(&mut image_shell, &frame_context(), Vec::new());
+    let split_x = panes_split_x(&image_shell);
+
+    // The Image's Display text is still painted in the Details pane.
+    find_details_text(&texts, &image_shell, DISPLAY);
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text.text == "1" && text.centre.x >= split_x),
+        "an Image Entry paints a line-number gutter"
+    );
+
+    let mut text_shell = shell_with_marked_entry("alpha");
+    let texts = render_frame(&mut text_shell, &frame_context(), Vec::new());
+    let split_x = panes_split_x(&text_shell);
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.text == "1" && text.centre.x >= split_x),
+        "a text Entry paints no line-number gutter"
     );
 }
