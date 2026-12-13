@@ -3,8 +3,8 @@ use std::path::Path;
 
 use rappel_core::{
     ClearFilterField, FilterMode, Keybind, KeybindChange, KeybindKey, KeybindModifiers,
-    KeybindRegistration, LeftPaneMetadata, SettingChange, Settings, SettingsError, SettingsKeeper,
-    SettingsStore, SettingsStoreError, SizeBudget, WhiteSpaceHints, WindowSize,
+    KeybindRegistration, SettingChange, Settings, SettingsError, SettingsKeeper, SettingsStore,
+    SettingsStoreError, SizeBudget, WhiteSpaceHints, WindowSize,
 };
 use tempfile::tempdir;
 
@@ -68,16 +68,24 @@ fn a_white_space_hints_change_survives_a_store_round_trip() {
 fn a_left_pane_metadata_change_survives_a_store_round_trip() {
     let dir = tempdir().expect("temporary directory");
     let mut keeper = SettingsKeeper::load(Some(store_in(dir.path())));
-    let metadata = LeftPaneMetadata::age().union(LeftPaneMetadata::line_count());
 
     let effects = keeper
-        .apply(SettingChange::Metadata(metadata))
+        .apply(SettingChange::Metadata(true))
         .expect("valid change");
 
     assert!(effects.save_error.is_none());
-    assert_eq!(keeper.values().left_pane_metadata, metadata);
+    assert!(keeper.values().left_pane_metadata);
     let reloaded = SettingsKeeper::load(Some(store_in(dir.path())));
-    assert_eq!(reloaded.values().left_pane_metadata, metadata);
+    assert!(reloaded.values().left_pane_metadata);
+
+    let effects = keeper
+        .apply(SettingChange::Metadata(false))
+        .expect("valid change");
+
+    assert!(effects.save_error.is_none());
+    assert!(!keeper.values().left_pane_metadata);
+    let reloaded = SettingsKeeper::load(Some(store_in(dir.path())));
+    assert!(!reloaded.values().left_pane_metadata);
 }
 
 #[test]
@@ -144,7 +152,7 @@ fn an_unchanged_value_writes_no_file() {
     let mut keeper = SettingsKeeper::load(Some(store.clone()));
 
     let effects = keeper
-        .apply(SettingChange::Metadata(LeftPaneMetadata::none()))
+        .apply(SettingChange::Metadata(false))
         .expect("valid change");
 
     assert!(effects.save_error.is_none());
@@ -167,7 +175,7 @@ fn an_unchanged_value_writes_no_file() {
     assert!(!store.path().exists());
 
     keeper
-        .apply(SettingChange::Metadata(LeftPaneMetadata::age()))
+        .apply(SettingChange::Metadata(true))
         .expect("valid change");
     assert!(store.path().exists());
 }
@@ -349,7 +357,7 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
         clear_filter_field: ClearFilterField::Always,
         keybind: ctrl_k(),
         white_space_hints: WhiteSpaceHints::Hidden,
-        left_pane_metadata: LeftPaneMetadata::age(),
+        left_pane_metadata: true,
         right_pane_line_numbers: false,
         ..Settings::default()
     };

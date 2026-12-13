@@ -1586,7 +1586,7 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
         left_pane_percent: 90,
         filter_mode: FilterMode::Substring,
         keybind: ctrl_k(),
-        left_pane_metadata: LeftPaneMetadata::age(),
+        left_pane_metadata: true,
         right_pane_line_numbers: false,
         ..Settings::default()
     };

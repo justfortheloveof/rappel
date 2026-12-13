@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use rappel_core::{LeftPaneMetadata, MatchRange, PickerResult, RecencyTime, WhiteSpaceHints};
+use rappel_core::{MatchRange, PickerResult, RecencyTime, WhiteSpaceHints};
 
 /// The glyph that marks a hinted space or other hintable whitespace.
 pub(crate) const HINT_GLYPH: char = '\u{ec07}';
@@ -176,22 +176,16 @@ impl<'a> RenderedEntry<'a> {
         &self.marks
     }
 
-    /// The Entry metadata line for the chosen flag set at the frame's time
-    /// `now`: the age first when its flag is set, then the character count,
-    /// then the Line count, joined with " · ". Empty when no flag is set.
-    /// The age is not cached, so the caller supplies the frame's time.
-    pub(crate) fn metadata(&self, flags: LeftPaneMetadata, now: RecencyTime) -> String {
-        let mut details = Vec::new();
-        if flags.contains(LeftPaneMetadata::age()) {
-            details.push(age(now.get().saturating_sub(self.recency.get())));
-        }
-        if flags.contains(LeftPaneMetadata::char_count()) {
-            details.push(format!("{} chars", self.char_count));
-        }
-        if flags.contains(LeftPaneMetadata::line_count()) {
-            details.push(format!("{} lines", self.line_count));
-        }
-        details.join(" · ")
+    /// The Entry metadata line at the frame's time `now`: the age, then the
+    /// character count, then the Line count, joined with " · ". The age is not
+    /// cached, so the caller supplies the frame's time.
+    pub(crate) fn metadata(&self, now: RecencyTime) -> String {
+        [
+            age(now.get().saturating_sub(self.recency.get())),
+            format!("{} chars", self.char_count),
+            format!("{} lines", self.line_count),
+        ]
+        .join(" · ")
     }
 }
 
@@ -349,8 +343,7 @@ mod tests {
     use std::time::Duration;
 
     use rappel_core::{
-        Capture, FilterMode, LeftPaneMetadata, MatchRange, Picker, RecencyTime, Settings,
-        WhiteSpaceHints,
+        Capture, FilterMode, MatchRange, Picker, RecencyTime, Settings, WhiteSpaceHints,
     };
 
     use super::{
@@ -674,104 +667,24 @@ mod tests {
     }
 
     #[test]
-    fn prepared_carries_the_counts_and_recency_of_the_entry() {
-        let picker = captured("a\r\nb");
-        let rendered = rendered_of(&picker, WhiteSpaceHints::Hidden);
+    fn metadata_composes_the_age_the_character_count_and_the_line_count() {
+        let ab_picker = captured("ab");
+        let ab = rendered_of(&ab_picker, WhiteSpaceHints::Hidden);
+        assert_eq!(ab.metadata(at(3)), "2s ago · 2 chars · 1 lines");
         // A Windows line break counts as one character and one line break.
-        assert_eq!(
-            rendered.metadata(LeftPaneMetadata::char_count(), at(3)),
-            "3 chars"
-        );
-        assert_eq!(
-            rendered.metadata(LeftPaneMetadata::line_count(), at(3)),
-            "2 lines"
-        );
-        assert_eq!(rendered.metadata(LeftPaneMetadata::age(), at(3)), "2s ago");
-    }
-
-    #[test]
-    fn prepared_a_trailing_break_adds_a_final_empty_line() {
-        let picker = captured("a\n");
-        let rendered = rendered_of(&picker, WhiteSpaceHints::Hidden);
-        assert_eq!(
-            rendered.metadata(LeftPaneMetadata::line_count(), at(3)),
-            "2 lines"
-        );
-    }
-
-    #[test]
-    fn prepared_metadata_is_empty_when_no_flag_is_set() {
-        let picker = captured("a\nb");
-        let rendered = rendered_of(&picker, WhiteSpaceHints::Hidden);
-        assert_eq!(rendered.metadata(LeftPaneMetadata::none(), at(3)), "");
-    }
-
-    #[test]
-    fn prepared_metadata_joins_selected_values_in_pill_order() {
-        let age_flag = LeftPaneMetadata::age();
-        let char_count = LeftPaneMetadata::char_count();
-        let line_count = LeftPaneMetadata::line_count();
-        let picker = captured("a\nb");
-        let rendered = rendered_of(&picker, WhiteSpaceHints::Hidden);
-        let cases = [
-            (LeftPaneMetadata::none(), LeftPaneMetadata::none(), ""),
-            (age_flag, age_flag, "2s ago"),
-            (char_count, char_count, "3 chars"),
-            (line_count, line_count, "2 lines"),
-            (
-                age_flag.union(char_count),
-                char_count.union(age_flag),
-                "2s ago · 3 chars",
-            ),
-            (
-                age_flag.union(line_count),
-                line_count.union(age_flag),
-                "2s ago · 2 lines",
-            ),
-            (
-                char_count.union(line_count),
-                line_count.union(char_count),
-                "3 chars · 2 lines",
-            ),
-            (
-                age_flag.union(char_count).union(line_count),
-                line_count.union(char_count).union(age_flag),
-                "2s ago · 3 chars · 2 lines",
-            ),
-        ];
-
-        for (forward, reverse, expected) in cases {
-            assert_eq!(
-                rendered.metadata(forward, at(3)),
-                expected,
-                "forward {expected}"
-            );
-            assert_eq!(
-                rendered.metadata(reverse, at(3)),
-                expected,
-                "reverse {expected}"
-            );
-        }
-        let ab_picker = captured("ab");
-        let ab = rendered_of(&ab_picker, WhiteSpaceHints::Hidden);
-        assert_eq!(ab.metadata(line_count, at(3)), "1 lines");
-    }
-
-    #[test]
-    fn prepared_metadata_always_shows_age_chars_and_lines() {
-        // The Details pane always asks for all three values.
-        let ab_picker = captured("ab");
-        let ab = rendered_of(&ab_picker, WhiteSpaceHints::Hidden);
-        assert_eq!(
-            ab.metadata(LeftPaneMetadata::all(), at(3)),
-            "2s ago · 2 chars · 1 lines"
-        );
+        let windows_picker = captured("a\r\nb");
+        let windows = rendered_of(&windows_picker, WhiteSpaceHints::Hidden);
+        assert_eq!(windows.metadata(at(3)), "2s ago · 3 chars · 2 lines");
         let multiline_picker = captured("a\nb\n");
         let multiline = rendered_of(&multiline_picker, WhiteSpaceHints::Hidden);
-        assert_eq!(
-            multiline.metadata(LeftPaneMetadata::all(), at(3)),
-            "2s ago · 4 chars · 3 lines"
-        );
+        assert_eq!(multiline.metadata(at(3)), "2s ago · 4 chars · 3 lines");
+    }
+
+    #[test]
+    fn metadata_counts_a_trailing_break_as_a_final_empty_line() {
+        let picker = captured("a\n");
+        let rendered = rendered_of(&picker, WhiteSpaceHints::Hidden);
+        assert_eq!(rendered.metadata(at(3)), "2s ago · 2 chars · 2 lines");
     }
 
     #[test]

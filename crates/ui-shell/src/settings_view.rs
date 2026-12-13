@@ -5,8 +5,7 @@ use eframe::egui::{
     self, Align2, Color32, FontFamily, FontId, Id, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
 };
 use rappel_core::{
-    ClearFilterField, FilterMode, Keybind, KeybindRegistration, LeftPaneMetadata, Settings,
-    WhiteSpaceHints,
+    ClearFilterField, FilterMode, Keybind, KeybindRegistration, Settings, WhiteSpaceHints,
 };
 
 use crate::settings_form::{NumberField, SIZE_BUDGET_DECIMALS, SettingsForm};
@@ -46,7 +45,7 @@ pub(crate) enum SettingsEvent {
     Done,
     RestoreDefaults,
     Number(NumberField),
-    Metadata(LeftPaneMetadata),
+    Metadata(bool),
     RightPane(bool),
     RightPaneLineNumbers(bool),
     FilterMode(FilterMode),
@@ -98,12 +97,13 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     section_header(ui, "Display", |_| {});
 
                     ui.label("Left-Pane Metadata");
-                    if let Some(metadata) = left_pane_metadata_selector(
+                    if let Some(visible) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_metadata"),
+                        &[(true, "Visible"), (false, "Hidden")],
                         view.settings.left_pane_metadata,
                     ) {
-                        events.push(SettingsEvent::Metadata(metadata));
+                        events.push(SettingsEvent::Metadata(visible));
                     }
                     ui.end_row();
 
@@ -513,68 +513,6 @@ fn segmented_selector<T: Copy + Eq>(
     segmented_container(ui, id, &segments).map(|index| options[index].0)
 }
 
-// The row's segments in display order, each with the metadata a click picks;
-// `None` and `All` sit at the ends of the row.
-const LEFT_PANE_METADATA_SEGMENTS: [(LeftPaneMetadata, &str); 5] = [
-    (LeftPaneMetadata::none(), "None"),
-    (LeftPaneMetadata::age(), "Age"),
-    (LeftPaneMetadata::char_count(), "Char Count"),
-    (LeftPaneMetadata::line_count(), "Line Count"),
-    (LeftPaneMetadata::all(), "All"),
-];
-
-fn left_pane_metadata_selector(
-    ui: &mut egui::Ui,
-    id: Id,
-    selected: LeftPaneMetadata,
-) -> Option<LeftPaneMetadata> {
-    let segments: [Segment; 5] = LEFT_PANE_METADATA_SEGMENTS.map(|(value, label)| Segment {
-        label,
-        lit: metadata_segment_lit(selected, value),
-    });
-    let clicked = segmented_container(ui, id, &segments);
-    clicked.map(|index| {
-        let picked = LEFT_PANE_METADATA_SEGMENTS[index].0;
-        pick_left_pane_metadata(selected, picked)
-    })
-}
-
-/// Which of the row's segments light: `None` and `All` are exclusive against
-/// the middle choices, and a middle choice stays unlit while `All` owns the
-/// whole set.
-fn metadata_segment_lit(selected: LeftPaneMetadata, value: LeftPaneMetadata) -> bool {
-    if value == LeftPaneMetadata::none() {
-        selected == LeftPaneMetadata::none()
-    } else if value == LeftPaneMetadata::all() {
-        selected == LeftPaneMetadata::all()
-    } else {
-        selected != LeftPaneMetadata::all() && selected.contains(value)
-    }
-}
-
-/// `picked` is `none()`, `all()` or one of the three flags.
-fn pick_left_pane_metadata(
-    current: LeftPaneMetadata,
-    picked: LeftPaneMetadata,
-) -> LeftPaneMetadata {
-    if picked == LeftPaneMetadata::none() {
-        return LeftPaneMetadata::none();
-    }
-    if picked == LeftPaneMetadata::all() {
-        return LeftPaneMetadata::all();
-    }
-    // All is exclusive: a middle pick starts a fresh combination instead of
-    // switching one flag off inside the full set.
-    if current == LeftPaneMetadata::all() {
-        return picked;
-    }
-    if current.contains(picked) {
-        current.without(picked)
-    } else {
-        current.union(picked)
-    }
-}
-
 fn button_width(label: &str) -> f32 {
     label.chars().count() as f32 * BUTTON_CHAR_WIDTH + BUTTON_PADDING
 }
@@ -632,55 +570,4 @@ fn button(ui: &mut egui::Ui, id: Id, label: &str, treatment: ButtonTreatment) ->
         text_color,
     );
     response
-}
-
-#[cfg(test)]
-mod tests {
-    use rappel_core::LeftPaneMetadata;
-
-    use super::pick_left_pane_metadata;
-
-    #[test]
-    fn left_pane_none_and_all_pills_clear_or_fill_every_flag() {
-        let combined = LeftPaneMetadata::age().union(LeftPaneMetadata::line_count());
-        assert_eq!(
-            pick_left_pane_metadata(combined, LeftPaneMetadata::none()),
-            LeftPaneMetadata::none()
-        );
-        assert_eq!(
-            pick_left_pane_metadata(combined, LeftPaneMetadata::all()),
-            LeftPaneMetadata::all()
-        );
-        assert_eq!(
-            pick_left_pane_metadata(LeftPaneMetadata::none(), LeftPaneMetadata::all()),
-            LeftPaneMetadata::all()
-        );
-    }
-
-    #[test]
-    fn left_pane_middle_pills_toggle_and_combine() {
-        let age = LeftPaneMetadata::age();
-        let char_count = LeftPaneMetadata::char_count();
-        assert_eq!(pick_left_pane_metadata(LeftPaneMetadata::none(), age), age);
-        assert_eq!(
-            pick_left_pane_metadata(age, char_count),
-            age.union(char_count)
-        );
-        assert_eq!(
-            pick_left_pane_metadata(age.union(char_count), age),
-            char_count
-        );
-        assert_eq!(
-            pick_left_pane_metadata(char_count, char_count),
-            LeftPaneMetadata::none()
-        );
-    }
-
-    #[test]
-    fn left_pane_middle_pill_while_all_is_selected_leaves_only_that_pill() {
-        assert_eq!(
-            pick_left_pane_metadata(LeftPaneMetadata::all(), LeftPaneMetadata::line_count()),
-            LeftPaneMetadata::line_count()
-        );
-    }
 }

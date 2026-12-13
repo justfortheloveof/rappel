@@ -3,8 +3,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use rappel_core::{
-    Capture, ClearFilterField, FilterMode, Keybind, KeybindKey, KeybindModifiers, LeftPaneMetadata,
-    Picker, RecencyTime, Settings, SettingsError, SettingsStore, SettingsStoreError, SizeBudget,
+    Capture, ClearFilterField, FilterMode, Keybind, KeybindKey, KeybindModifiers, Picker,
+    RecencyTime, Settings, SettingsError, SettingsStore, SettingsStoreError, SizeBudget,
     WhiteSpaceHints,
 };
 use tempfile::tempdir;
@@ -23,7 +23,7 @@ fn customized() -> Settings {
             },
             KeybindKey::KeyK,
         ),
-        left_pane_metadata: LeftPaneMetadata::age().union(LeftPaneMetadata::line_count()),
+        left_pane_metadata: true,
         left_pane_percent: 55,
         right_pane_line_numbers: false,
         window_width: 640,
@@ -112,7 +112,7 @@ max_entries = 0
 size_budget_bytes = 0
 age_window_days = 7
 filter_mode = "substring"
-left_pane_metadata = "age"
+left_pane_metadata = true
 left_pane_percent = 101
 window_width = 640
 window_height = 9999
@@ -136,7 +136,7 @@ window_height = 9999
     assert_eq!(loaded.size_budget, defaults.size_budget);
     assert_eq!(loaded.age_window_days, 7);
     assert_eq!(loaded.filter_mode, FilterMode::Substring);
-    assert_eq!(loaded.left_pane_metadata, LeftPaneMetadata::age());
+    assert!(loaded.left_pane_metadata);
     assert_eq!(loaded.left_pane_percent, defaults.left_pane_percent);
     assert_eq!(loaded.window_width, 640);
     assert_eq!(loaded.window_height, 9999);
@@ -178,7 +178,7 @@ window_height = 500
     assert_eq!(loaded.size_budget, defaults.size_budget);
     assert_eq!(loaded.age_window_days, defaults.age_window_days);
     assert_eq!(loaded.filter_mode, defaults.filter_mode);
-    assert_eq!(loaded.left_pane_metadata, defaults.left_pane_metadata);
+    assert!(!loaded.left_pane_metadata);
     assert_eq!(loaded.left_pane_percent, defaults.left_pane_percent);
     assert_eq!(loaded.window_width, defaults.window_width);
     assert_eq!(loaded.window_height, 500);
@@ -211,7 +211,7 @@ fn save_then_load_round_trips_every_knob() {
     assert!(text.contains("age_window_days = 7"));
     assert!(text.contains("filter_mode = \"substring\""));
     assert!(text.contains("clear_filter_field = \"always\""));
-    assert!(text.contains("left_pane_metadata = \"age+line_count\""));
+    assert!(text.contains("left_pane_metadata = true"));
     assert!(text.contains("left_pane_percent = 55"));
     assert!(text.contains("right_pane_line_numbers = false"));
     assert!(text.contains("window_width = 640"));
@@ -252,71 +252,84 @@ fn both_canonical_white_space_hint_strings_survive_a_file_round_trip() {
 }
 
 #[test]
-fn every_canonical_left_pane_metadata_string_survives_a_file_round_trip() {
+fn left_pane_metadata_round_trips_both_values() {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());
-    let cases = [
-        ("none", LeftPaneMetadata::none()),
-        ("age", LeftPaneMetadata::age()),
-        ("char_count", LeftPaneMetadata::char_count()),
-        ("line_count", LeftPaneMetadata::line_count()),
-        (
-            "age+char_count",
-            LeftPaneMetadata::age().union(LeftPaneMetadata::char_count()),
-        ),
-        (
-            "age+line_count",
-            LeftPaneMetadata::age().union(LeftPaneMetadata::line_count()),
-        ),
-        (
-            "char_count+line_count",
-            LeftPaneMetadata::char_count().union(LeftPaneMetadata::line_count()),
-        ),
-        ("all", LeftPaneMetadata::all()),
-    ];
 
-    for (text, expected) in cases {
-        fs::write(store.path(), format!("left_pane_metadata = \"{text}\"\n"))
+    for (text, visible) in [("true", true), ("false", false)] {
+        fs::write(store.path(), format!("left_pane_metadata = {text}\n"))
             .expect("write metadata by hand");
-        assert_eq!(store.load().left_pane_metadata, expected, "decode {text}");
+        assert_eq!(store.load().left_pane_metadata, visible, "decode {text}");
 
         let settings = Settings {
-            left_pane_metadata: expected,
+            left_pane_metadata: visible,
             ..Settings::default()
         };
         store.save(&settings).expect("save metadata");
         let saved = fs::read_to_string(store.path()).expect("read saved file");
         assert!(
-            saved.contains(&format!("left_pane_metadata = \"{text}\"")),
+            saved.contains(&format!("left_pane_metadata = {text}")),
             "encode {text}"
         );
         assert_eq!(
             store.load().left_pane_metadata,
-            expected,
+            visible,
             "round trip {text}"
         );
     }
 }
 
 #[test]
-fn unreadable_left_pane_metadata_falls_back_to_none() {
+fn legacy_left_pane_metadata_strings_load_as_hidden() {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());
 
+    for text in ["none", "all", "age", "age+line_count"] {
+        fs::write(store.path(), format!("left_pane_metadata = \"{text}\"\n"))
+            .expect("write legacy metadata");
+        assert!(!store.load().left_pane_metadata, "{text}");
+    }
+}
+
+#[test]
+fn a_missing_or_wrong_type_left_pane_metadata_loads_as_hidden() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+
+    fs::write(store.path(), "max_entries = 12\n").expect("write file without metadata");
+    assert!(!store.load().left_pane_metadata, "missing key");
+    assert_eq!(store.load().max_entries, 12);
+
     for text in [
-        "left_pane_metadata = \"both\"",
-        "left_pane_metadata = \"none+age\"",
-        "left_pane_metadata = \"all+age\"",
-        "left_pane_metadata = \"age+\"",
-        "left_pane_metadata = \"\"",
-        "left_pane_metadata = \"unknown\"",
-        "left_pane_metadata = 3",
+        "left_pane_metadata = 1",
+        "left_pane_metadata = \"true\"",
+        "left_pane_metadata = \"false\"",
+        "left_pane_metadata = [true]",
     ] {
-        fs::write(store.path(), format!("{text}\n")).expect("write bad metadata");
-        assert_eq!(
-            store.load().left_pane_metadata,
-            LeftPaneMetadata::none(),
-            "{text}"
+        fs::write(store.path(), format!("{text}\n")).expect("write wrong-type metadata");
+        assert!(!store.load().left_pane_metadata, "{text}");
+    }
+}
+
+#[test]
+fn saving_left_pane_metadata_never_writes_a_string() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+
+    for visible in [true, false] {
+        let settings = Settings {
+            left_pane_metadata: visible,
+            ..Settings::default()
+        };
+        store.save(&settings).expect("save metadata");
+        let saved = fs::read_to_string(store.path()).expect("read saved file");
+        assert!(
+            saved.contains(&format!("left_pane_metadata = {visible}")),
+            "unquoted {visible}"
+        );
+        assert!(
+            !saved.contains("left_pane_metadata = \""),
+            "quoted {visible}"
         );
     }
 }
@@ -357,10 +370,10 @@ fn right_pane_line_numbers_round_trips_both_values() {
 fn unreadable_right_pane_line_numbers_fall_back_to_visible() {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());
-    let others = "max_entries = 12\nleft_pane_metadata = \"age+line_count\"\nwindow_width = 640\n";
+    let others = "max_entries = 12\nleft_pane_metadata = true\nwindow_width = 640\n";
     let expected = Settings {
         max_entries: 12,
-        left_pane_metadata: LeftPaneMetadata::age().union(LeftPaneMetadata::line_count()),
+        left_pane_metadata: true,
         window_width: 640,
         ..Settings::default()
     };

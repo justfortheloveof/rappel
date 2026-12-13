@@ -461,8 +461,8 @@ impl UiShell {
                     self.apply_setting(ctx, change);
                 }
             }
-            SettingsEvent::Metadata(metadata) => {
-                self.apply_setting(ctx, SettingChange::Metadata(metadata));
+            SettingsEvent::Metadata(visible) => {
+                self.apply_setting(ctx, SettingChange::Metadata(visible));
             }
             SettingsEvent::RightPane(visible) => {
                 let percent = layout::visibility_percent(

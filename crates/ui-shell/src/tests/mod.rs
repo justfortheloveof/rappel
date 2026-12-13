@@ -8,7 +8,7 @@ use rappel_core::Capture;
 
 use rappel_core::{
     AppAction, ClearFilterField, CursorMonitor, FilterMode, Focus, Keybind, KeybindChange,
-    KeybindKey, KeybindModifiers, KeybindRegistration, LeftPaneMetadata, SettingsKeeper, WorkArea,
+    KeybindKey, KeybindModifiers, KeybindRegistration, SettingsKeeper, WorkArea,
 };
 
 use crate::format::{HINT_GLYPH, TAB_HINT_GLYPH};

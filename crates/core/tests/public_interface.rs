@@ -1,8 +1,8 @@
 use rappel_core::{
     AGE_WINDOW_DAYS_RANGE, AppAction, ClearFilterField, FilterMode, FocusDirection, Key,
-    KeyCommand, KeyContext, Keyboard, LEFT_PANE_PERCENT_RANGE, LeftPaneMetadata, MAX_ENTRIES_RANGE,
-    Modifiers, Navigation, SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError, SizeBudget,
-    WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WhiteSpaceHints,
+    KeyCommand, KeyContext, Keyboard, LEFT_PANE_PERCENT_RANGE, MAX_ENTRIES_RANGE, Modifiers,
+    Navigation, SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError, SizeBudget, WINDOW_HEIGHT_RANGE,
+    WINDOW_WIDTH_RANGE, WhiteSpaceHints,
 };
 
 #[test]
@@ -15,7 +15,7 @@ fn settings_ship_the_shipped_defaults() {
     assert_eq!(settings.clear_filter_field, ClearFilterField::OnSelection);
     assert_eq!(settings.left_pane_percent, 34);
     assert!(settings.right_pane_line_numbers);
-    assert_eq!(settings.left_pane_metadata, LeftPaneMetadata::none());
+    assert!(!settings.left_pane_metadata);
     assert_eq!(settings.window_width, 800);
     assert_eq!(settings.window_height, 600);
     assert_eq!(settings.keybind.to_string(), "alt+backquote");

@@ -4,7 +4,7 @@ use eframe::egui::{
     self, Align, Align2, Color32, FontFamily, FontId, FontSelection, Id, Rect, RichText, Sense,
     Stroke, StrokeKind, TextStyle, Vec2, WidgetText, text::LayoutJob,
 };
-use rappel_core::{FilterMode, Focus, LeftPaneMetadata, Picker, RecencyTime, WhiteSpaceHints};
+use rappel_core::{FilterMode, Focus, Picker, RecencyTime, WhiteSpaceHints};
 
 use crate::format::{
     HintMark, PreparedHighlightedEntry, PreparedSegment, RenderedEntry, RenderedLines,
@@ -173,7 +173,7 @@ fn gear(ui: &mut egui::Ui, id: Id, center_y: f32, focus: Focus) -> bool {
 
 /// Presentation inputs that change how the left pane is drawn this frame.
 pub(crate) struct LeftPaneView {
-    pub metadata: LeftPaneMetadata,
+    pub metadata: bool,
     pub white_space_hints: WhiteSpaceHints,
     pub scroll_to_highlight: bool,
 }
@@ -378,12 +378,12 @@ fn painted_line_height(ui: &egui::Ui, size: f32) -> f32 {
 /// Both faces the content can use — regular and the matched text's bold face —
 /// share one row height, so every row is the same height and the scroll area
 /// can reserve its slot before any row is painted.
-fn row_content_height(ui: &egui::Ui, metadata: LeftPaneMetadata) -> f32 {
+fn row_content_height(ui: &egui::Ui, metadata: bool) -> f32 {
     let content = painted_line_height(ui, TextStyle::Body.resolve(ui.style()).size);
-    if metadata == LeftPaneMetadata::none() {
-        content
-    } else {
+    if metadata {
         content + painted_line_height(ui, METADATA_FONT_SIZE)
+    } else {
+        content
     }
 }
 
@@ -393,7 +393,7 @@ fn left_row_parts<'a>(
     ui: &egui::Ui,
     rendered: &'a RenderedEntry<'_>,
     now: RecencyTime,
-    metadata: LeftPaneMetadata,
+    metadata: bool,
     highlighted: bool,
 ) -> (WidgetText, &'a [HintMark], Option<String>) {
     // The accent wash paints over the row, so the highlighted row inks its
@@ -404,12 +404,8 @@ fn left_row_parts<'a>(
         ui.visuals().widgets.inactive.fg_stroke.color
     };
     let job = left_content_job(rendered, ui, foreground);
-    let details = rendered.metadata(metadata, now);
-    (
-        WidgetText::LayoutJob(job.into()),
-        rendered.marks(),
-        (!details.is_empty()).then_some(details),
-    )
+    let details = metadata.then(|| rendered.metadata(now));
+    (WidgetText::LayoutJob(job.into()), rendered.marks(), details)
 }
 
 /// The History pane's label from one prepared Entry: each segment's text with
@@ -453,11 +449,8 @@ pub(crate) fn right_pane(
             // The Details pane always shows all three values. Not selectable:
             // a drag across the line copies no metadata text.
             ui.add(
-                egui::Label::new(entry_metadata(
-                    prepared.entry.metadata(LeftPaneMetadata::all(), now),
-                    ui,
-                ))
-                .selectable(false),
+                egui::Label::new(entry_metadata(prepared.entry.metadata(now), ui))
+                    .selectable(false),
             );
         }
         ui.add_space(PANE_INSET);

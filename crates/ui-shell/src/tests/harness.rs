@@ -7,7 +7,7 @@ use eframe::egui::{
     Shape, pos2,
 };
 
-use rappel_core::{Capture, LeftPaneMetadata, RecencyTime, Settings, SettingsKeeper};
+use rappel_core::{Capture, RecencyTime, Settings, SettingsKeeper};
 
 use crate::layout::{PANEL_MARGIN, pane_layout, panes_width};
 use crate::{UiShell, install_fonts, install_input_options};
@@ -346,7 +346,7 @@ pub(super) fn shell_with_marked_entry_and_settings(text: &str, settings: Setting
 /// entry is highlighted.
 pub(super) fn shell_with_entry_metadata() -> UiShell {
     let settings = Settings {
-        left_pane_metadata: LeftPaneMetadata::all(),
+        left_pane_metadata: true,
         ..Settings::default()
     };
     let mut shell = UiShell::new(SettingsKeeper::new(settings, None));

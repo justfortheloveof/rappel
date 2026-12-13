@@ -3,15 +3,15 @@
 
 use crate::keybind::{Keybind, KeybindRegistration};
 use crate::settings::{
-    ClearFilterField, FilterMode, HIDDEN_PERCENT, LeftPaneMetadata, Settings, SettingsError,
-    SizeBudget, WhiteSpaceHints, WindowSize,
+    ClearFilterField, FilterMode, HIDDEN_PERCENT, Settings, SettingsError, SizeBudget,
+    WhiteSpaceHints, WindowSize,
 };
 use crate::settings_store::{SettingsStore, SettingsStoreError};
 
 /// One user-facing change to a single setting.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SettingChange {
-    Metadata(LeftPaneMetadata),
+    Metadata(bool),
     WhiteSpaceHints(WhiteSpaceHints),
     FilterMode(FilterMode),
     ClearFilterField(ClearFilterField),
@@ -36,7 +36,7 @@ pub enum SettingChange {
 impl SettingChange {
     fn write_to(self, settings: &mut Settings) {
         match self {
-            Self::Metadata(metadata) => settings.left_pane_metadata = metadata,
+            Self::Metadata(visible) => settings.left_pane_metadata = visible,
             Self::WhiteSpaceHints(hints) => settings.white_space_hints = hints,
             Self::FilterMode(mode) => settings.filter_mode = mode,
             Self::ClearFilterField(choice) => settings.clear_filter_field = choice,
