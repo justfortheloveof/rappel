@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::content::{Bundle, CapturedContent, ContentFingerprint, Kind};
+use crate::content::{Bundle, CapturedContent, ContentFingerprint, Kind, Representation};
 use crate::settings::{Settings, SizeBudget};
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
@@ -55,12 +55,7 @@ pub struct Entry {
 
 impl Entry {
     pub fn new(text: impl Into<String>, recency: RecencyTime) -> Self {
-        let text = text.into();
-        let fingerprint = ContentFingerprint::of_display_text(&text);
-        Self::from_content(
-            CapturedContent::new(text, Kind::Text, Bundle::default(), None, fingerprint),
-            recency,
-        )
+        Self::from_content(text_content(text), recency)
     }
 
     pub(crate) fn from_content(content: CapturedContent, recency: RecencyTime) -> Self {
@@ -117,10 +112,7 @@ impl Entry {
             .content
             .bundle()
             .iter()
-            .map(|representation| {
-                let retained_bytes = representation.bytes().map_or(0, |bytes| bytes.len());
-                retained_bytes + representation.label().len()
-            })
+            .map(Representation::stored_bytes)
             .sum::<usize>();
         text_bytes + bundle_bytes
     }
@@ -149,6 +141,20 @@ fn line_count_of(text: &str) -> usize {
     text.matches('\n').count() + 1
 }
 
+/// The Captured content of a plain-text capture: the text, no Bundle, and the
+/// Display text as its identity.
+fn text_content(text: impl Into<String>) -> CapturedContent {
+    let display_text = text.into();
+    let fingerprint = ContentFingerprint::of_display_text(&display_text);
+    CapturedContent::new(
+        display_text,
+        Kind::Text,
+        Bundle::default(),
+        None,
+        fingerprint,
+    )
+}
+
 /// An opaque identity the core assigns to each Entry when it is captured.
 ///
 /// It survives promotion and is never reused, even across History values,
@@ -173,12 +179,7 @@ pub struct Capture {
 
 impl Capture {
     pub fn new(text: impl Into<String>, recency: RecencyTime) -> Self {
-        let text = text.into();
-        let fingerprint = ContentFingerprint::of_display_text(&text);
-        Self::from_content(
-            CapturedContent::new(text, Kind::Text, Bundle::default(), None, fingerprint),
-            recency,
-        )
+        Self::from_content(text_content(text), recency)
     }
 
     pub fn from_content(content: CapturedContent, recency: RecencyTime) -> Self {

@@ -56,6 +56,12 @@ impl Representation {
     pub fn is_retained(&self) -> bool {
         self.bytes().is_some()
     }
+
+    /// Bytes this format is charged for: its label plus any retained block. A
+    /// dropped block is not charged, though its label still is.
+    pub(crate) fn stored_bytes(&self) -> usize {
+        self.label.len() + self.bytes.as_ref().map_or(0, |bytes| bytes.len())
+    }
 }
 
 /// The ordered Representations captured from one copy.
@@ -98,10 +104,12 @@ const DISPLAY_TEXT_TAG: u8 = 2;
 
 /// An opaque identity for the content of one copy.
 ///
-/// Two fingerprints compare equal only when every folded component matched, in
-/// the same order. The digest stays private: callers can compare identities but
-/// never inspect or recombine them. It is an in-memory identity, never stored
-/// and never compared across runs, so it may change with the Rust version.
+/// Two fingerprints compare equal when every folded component matched, in the
+/// same order. The digest stays private, so callers can compare identities but
+/// never inspect or recombine them. It is an in-memory identity, never stored or
+/// compared across runs, so it may change with the Rust version. Being a 64-bit
+/// digest, it cannot prove equality: a collision can in principle make two
+/// different copies look the same.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct ContentFingerprint(u64);
 
@@ -138,23 +146,23 @@ pub struct FingerprintBuilder {
 impl FingerprintBuilder {
     /// Folds one block the capture read, identified by its native format id.
     pub fn block(&mut self, format_id: u32, bytes: &[u8]) -> &mut Self {
-        let format_id = format_id.to_le_bytes();
-        self.fold(READ_BLOCK_TAG, &[&format_id, bytes]);
+        let format_id_bytes = format_id.to_le_bytes();
+        self.fold(READ_BLOCK_TAG, &[&format_id_bytes, bytes]);
         self
     }
 
     /// Folds one block the capture did not read, represented by its native
     /// format id and the size it reported, when known.
     pub fn unread(&mut self, format_id: u32, size: Option<u64>) -> &mut Self {
-        let format_id = format_id.to_le_bytes();
+        let format_id_bytes = format_id.to_le_bytes();
         let present = [u8::from(size.is_some())];
         match size {
             Some(size) => {
-                let size = size.to_le_bytes();
-                self.fold(UNREAD_BLOCK_TAG, &[&format_id, &present, &size]);
+                let size_bytes = size.to_le_bytes();
+                self.fold(UNREAD_BLOCK_TAG, &[&format_id_bytes, &present, &size_bytes]);
             }
             None => {
-                self.fold(UNREAD_BLOCK_TAG, &[&format_id, &present]);
+                self.fold(UNREAD_BLOCK_TAG, &[&format_id_bytes, &present]);
             }
         }
         self
