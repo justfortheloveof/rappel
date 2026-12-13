@@ -4,6 +4,10 @@
 //! module decides what each one is and what it is called. It is unit-tested on
 //! Linux and has no `windows` imports (no `windows-sys`, no `clipboard-win`).
 
+// The capture assembly and the Win32 source adapter are this module's callers;
+// the policy is pinned here before them.
+#![allow(dead_code)]
+
 use std::sync::Arc;
 
 /// The most Rappel ever reads from one Representation.
