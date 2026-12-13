@@ -11,7 +11,9 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use rappel_core::{Bundle, ContentFingerprint, FingerprintBuilder, Representation, SizeBudget};
+use rappel_core::{
+    Bundle, CapturedContent, ContentFingerprint, FingerprintBuilder, Representation, SizeBudget,
+};
 
 /// The most Rappel ever reads from one Representation.
 ///
@@ -244,7 +246,7 @@ impl Descriptor {
 /// Retention never changes the fingerprint: a block is read and hashed once,
 /// then kept only when it fits, so the same copy hashes the same under any
 /// budget. Descriptors past [`MAX_REPRESENTATIONS`] are ignored entirely.
-pub(crate) fn retain_and_fingerprint(
+fn retain_and_fingerprint(
     descriptors: &[Descriptor],
     read: impl FnMut(u32) -> Option<Arc<[u8]>>,
     size_budget: SizeBudget,
@@ -322,19 +324,18 @@ impl<R: FnMut(u32) -> Option<Arc<[u8]>>> Recorder<R> {
 
 /// The Display text, the branch that produced it, and the parsed file count.
 ///
-/// The fields are crate-visible so the capture assembly can consume them
-/// without re-deriving anything.
+/// Only the capture assembly consumes this, so it never leaves the module.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct DerivedDisplayText {
-    pub(crate) display_text: String,
-    pub(crate) kind: rappel_core::Kind,
-    pub(crate) file_count: Option<usize>,
+struct DerivedDisplayText {
+    display_text: String,
+    kind: rappel_core::Kind,
+    file_count: Option<usize>,
 }
 
 /// Derives the Display text from the recorded descriptors.
-pub(crate) fn derive_display_text(
+fn derive_display_text(
     descriptors: &[Descriptor],
-    mut read: impl FnMut(u32) -> Option<Arc<[u8]>>,
+    mut read: impl FnMut(&Descriptor) -> Option<Arc<[u8]>>,
 ) -> DerivedDisplayText {
     if let Some(paths) = first_file_list(descriptors, &mut read) {
         return DerivedDisplayText {
@@ -375,17 +376,43 @@ pub(crate) fn derive_display_text(
     }
 }
 
+/// Assembles one clipboard observation into a capture, or `None` when it
+/// carries neither Representations nor Display text.
+pub(crate) fn capture_from(
+    source: &mut impl ClipboardSource,
+    size_budget: SizeBudget,
+) -> Option<CapturedContent> {
+    let descriptors = source.descriptors();
+    let recorded = &descriptors[..descriptors.len().min(MAX_REPRESENTATIONS)];
+    let (bundle, fingerprint) = retain_and_fingerprint(recorded, |id| source.read(id), size_budget);
+    let derived = derive_display_text(recorded, |descriptor| {
+        descriptor
+            .readable_size()
+            .and_then(|_| source.read(descriptor.id))
+    });
+    if bundle.is_empty() && derived.display_text.is_empty() {
+        return None;
+    }
+    Some(CapturedContent::new(
+        derived.display_text,
+        derived.kind,
+        bundle,
+        derived.file_count,
+        fingerprint,
+    ))
+}
+
 /// The first readable `CF_HDROP` block whose list holds at least one path.
 fn first_file_list(
     descriptors: &[Descriptor],
-    read: &mut impl FnMut(u32) -> Option<Arc<[u8]>>,
+    read: &mut impl FnMut(&Descriptor) -> Option<Arc<[u8]>>,
 ) -> Option<Vec<String>> {
     descriptors
         .iter()
         .filter(|descriptor| {
             descriptor.class() == FormatClass::Content && descriptor.id == CF_HDROP
         })
-        .find_map(|descriptor| read(descriptor.id).and_then(|block| parse_dropfiles(&block)))
+        .find_map(|descriptor| read(descriptor).and_then(|block| parse_dropfiles(&block)))
 }
 
 /// The first image whose header parses, else the first image whose block was
@@ -395,7 +422,7 @@ fn first_file_list(
 /// rule instead of naming an image Rappel could not inspect.
 fn first_image<'a>(
     descriptors: &'a [Descriptor],
-    read: &mut impl FnMut(u32) -> Option<Arc<[u8]>>,
+    read: &mut impl FnMut(&Descriptor) -> Option<Arc<[u8]>>,
 ) -> Option<(&'a Descriptor, Option<(u32, u32)>)> {
     let mut first_readable = None;
     for descriptor in descriptors {
@@ -405,7 +432,7 @@ fn first_image<'a>(
         let Some(format) = descriptor.image_format() else {
             continue;
         };
-        let Some(block) = read(descriptor.id) else {
+        let Some(block) = read(descriptor) else {
             continue;
         };
         if let Some(dimensions) = parse_image_dimensions(format, &block) {
@@ -420,14 +447,14 @@ fn first_image<'a>(
 /// ANSI, so an available `CF_UNICODETEXT` wins wherever it sits.
 fn first_plain_text(
     descriptors: &[Descriptor],
-    read: &mut impl FnMut(u32) -> Option<Arc<[u8]>>,
+    read: &mut impl FnMut(&Descriptor) -> Option<Arc<[u8]>>,
 ) -> Option<String> {
     for id in [CF_UNICODETEXT, CF_TEXT, CF_OEMTEXT] {
         for descriptor in descriptors {
             if descriptor.class() != FormatClass::Content || descriptor.id != id {
                 continue;
             }
-            let Some(block) = read(descriptor.id) else {
+            let Some(block) = read(descriptor) else {
                 continue;
             };
             let text = if id == CF_UNICODETEXT {
@@ -712,7 +739,7 @@ mod tests {
     fn derive(recorded: &[Descriptor], blocks: &[(u32, Arc<[u8]>)]) -> DerivedDisplayText {
         let mut source = fake_source(recorded.to_vec(), blocks.to_vec());
         let descriptors = source.descriptors();
-        derive_display_text(&descriptors, |id| source.read(id))
+        derive_display_text(&descriptors, |descriptor| source.read(descriptor.id))
     }
 
     fn dropfiles(list: &[u8], wide: bool) -> Arc<[u8]> {
@@ -1898,6 +1925,277 @@ mod tests {
             Some(4),
             "a refused read keeps its reported size"
         );
+    }
+
+    #[test]
+    fn a_text_copy_is_assembled_as_kind_text() {
+        let text = "hello from the clipboard";
+        let block = utf16(text);
+        let block_len = block.len() as u64;
+
+        let mut source = fake_source(
+            vec![sized(CF_UNICODETEXT, "CF_UNICODETEXT", block_len)],
+            vec![(CF_UNICODETEXT, Arc::clone(&block))],
+        );
+        let captured = capture_from(&mut source, SizeBudget::default()).expect("a text capture");
+
+        assert_eq!(captured.display_text(), text);
+        assert_eq!(captured.kind(), rappel_core::Kind::Text);
+        assert_eq!(
+            kept_block(captured.bundle(), CF_UNICODETEXT),
+            Some(&block[..]),
+            "the text block is retained in the bundle"
+        );
+
+        let mut same_source = fake_source(
+            vec![sized(CF_UNICODETEXT, "CF_UNICODETEXT", block_len)],
+            vec![(CF_UNICODETEXT, Arc::clone(&block))],
+        );
+        let same = capture_from(&mut same_source, SizeBudget::default()).expect("a text capture");
+        assert!(
+            captured.fingerprint() == same.fingerprint(),
+            "the same bytes derive the same fingerprint"
+        );
+
+        let mut other_source = fake_source(
+            vec![sized(CF_UNICODETEXT, "CF_UNICODETEXT", block_len)],
+            vec![(CF_UNICODETEXT, utf16("a different clipboard"))],
+        );
+        let other = capture_from(&mut other_source, SizeBudget::default()).expect("a text capture");
+        assert!(
+            captured.fingerprint() != other.fingerprint(),
+            "different bytes derive a different fingerprint"
+        );
+    }
+
+    #[test]
+    fn a_file_copy_is_assembled_as_kind_files() {
+        let block = wide_dropfiles(&["C:\\one.txt", "D:\\two.txt"]);
+        let block_len = block.len() as u64;
+        let mut source = fake_source(
+            vec![sized(CF_HDROP, "CF_HDROP", block_len)],
+            vec![(CF_HDROP, Arc::clone(&block))],
+        );
+        let captured = capture_from(&mut source, SizeBudget::default()).expect("a file capture");
+
+        assert_eq!(captured.display_text(), "C:\\one.txt · D:\\two.txt");
+        assert_eq!(captured.kind(), rappel_core::Kind::Files);
+        assert_eq!(captured.file_count(), Some(2));
+        assert_eq!(
+            kept_block(captured.bundle(), CF_HDROP),
+            Some(&block[..]),
+            "the file list is retained in the bundle"
+        );
+    }
+
+    #[test]
+    fn an_image_copy_is_assembled_as_kind_image() {
+        let block = png(1280, 720);
+        let block_len = block.len() as u64;
+        let mut source = fake_source(
+            vec![sized(0xC000, "PNG", block_len)],
+            vec![(0xC000, Arc::clone(&block))],
+        );
+        let captured = capture_from(&mut source, SizeBudget::default()).expect("an image capture");
+
+        assert_eq!(captured.display_text(), "Image · 1280×720 · PNG");
+        assert_eq!(captured.kind(), rappel_core::Kind::Image);
+        assert_eq!(
+            kept_block(captured.bundle(), 0xC000),
+            Some(&block[..]),
+            "the image block is retained in the bundle"
+        );
+    }
+
+    #[test]
+    fn an_html_only_capture_is_assembled_as_kind_rich_text() {
+        let mut source = fake_source(vec![named(0xC000, "HTML Format")], vec![]);
+        let captured =
+            capture_from(&mut source, SizeBudget::default()).expect("a rich text capture");
+
+        assert_eq!(captured.display_text(), "HTML Format");
+        assert_eq!(captured.kind(), rappel_core::Kind::RichText);
+        assert_eq!(captured.format_count(), 1);
+    }
+
+    #[test]
+    fn a_marker_only_capture_is_a_view_only_kind_other() {
+        let mut source = fake_source(vec![named(0xC000, "Clipboard Viewer Ignore")], vec![]);
+        let captured = capture_from(&mut source, SizeBudget::default()).expect("a marker capture");
+
+        assert_eq!(captured.kind(), rappel_core::Kind::Other);
+        assert_eq!(captured.display_text(), "Clipboard Viewer Ignore");
+        assert!(
+            !captured.display_text().is_empty(),
+            "markers are content enough to store"
+        );
+        assert!(
+            !captured.is_restorable(),
+            "markers never make an entry restorable on their own"
+        );
+    }
+
+    #[test]
+    fn a_context_only_capture_is_a_view_only_kind_other() {
+        let mut source = fake_source(vec![descriptor(CF_LOCALE)], vec![]);
+        let captured = capture_from(&mut source, SizeBudget::default()).expect("a context capture");
+
+        assert_eq!(captured.kind(), rappel_core::Kind::Other);
+        assert_eq!(captured.display_text(), "CF_LOCALE");
+        assert!(
+            !captured.is_restorable(),
+            "context never makes an entry restorable on its own"
+        );
+    }
+
+    #[test]
+    fn an_empty_copy_is_not_captured() {
+        let mut source = fake_source(vec![], vec![]);
+
+        assert!(
+            capture_from(&mut source, SizeBudget::default()).is_none(),
+            "no representations and no display text is not a capture"
+        );
+    }
+
+    #[test]
+    fn a_whitespace_only_text_copy_is_stored_as_kind_text() {
+        let text = "  \t\r\n";
+        let block = utf16(text);
+        let block_len = block.len() as u64;
+        let mut source = fake_source(
+            vec![sized(CF_UNICODETEXT, "CF_UNICODETEXT", block_len)],
+            vec![(CF_UNICODETEXT, Arc::clone(&block))],
+        );
+        let captured =
+            capture_from(&mut source, SizeBudget::default()).expect("a whitespace text capture");
+
+        assert_eq!(captured.display_text(), text);
+        assert_eq!(captured.kind(), rappel_core::Kind::Text);
+        assert_eq!(
+            kept_block(captured.bundle(), CF_UNICODETEXT),
+            Some(&block[..])
+        );
+    }
+
+    #[test]
+    fn a_file_list_over_the_retention_cap_still_supplies_its_paths_and_count() {
+        let one_mib = 1024 * 1024;
+        let mut block = wide_dropfiles(&["C:\\one.txt", "D:\\two.txt"]).to_vec();
+        let padding = one_mib;
+        let offset = DROPFILES_HEADER_SIZE + padding;
+        block[0..4].copy_from_slice(&(offset as u32).to_le_bytes());
+        block.splice(
+            DROPFILES_HEADER_SIZE..DROPFILES_HEADER_SIZE,
+            vec![0u8; padding],
+        );
+        let block: Arc<[u8]> = Arc::from(block);
+        let block_len = block.len() as u64;
+
+        let mut source = fake_source(
+            vec![sized(CF_HDROP, "CF_HDROP", block_len)],
+            vec![(CF_HDROP, block)],
+        );
+        let captured = capture_from(&mut source, SizeBudget::new(one_mib as u64))
+            .expect("an over-cap file capture");
+
+        assert!(
+            !recorded(captured.bundle(), CF_HDROP).is_retained(),
+            "a file list over the retention cap is not retained"
+        );
+        assert_eq!(
+            recorded(captured.bundle(), CF_HDROP).size(),
+            Some(block_len),
+            "the dropped file list keeps its reported size"
+        );
+        assert_eq!(captured.display_text(), "C:\\one.txt · D:\\two.txt");
+        assert_eq!(captured.kind(), rappel_core::Kind::Files);
+        assert_eq!(captured.file_count(), Some(2));
+    }
+
+    #[test]
+    fn a_text_block_over_the_retention_cap_keeps_its_full_display_text() {
+        let one_mib = 1024 * 1024;
+        let text = "x".repeat(one_mib);
+        let block = utf16(&text);
+        let block_len = block.len() as u64;
+
+        let mut source = fake_source(
+            vec![sized(CF_UNICODETEXT, "CF_UNICODETEXT", block_len)],
+            vec![(CF_UNICODETEXT, block)],
+        );
+        let captured = capture_from(&mut source, SizeBudget::new(one_mib as u64))
+            .expect("an over-cap text capture");
+
+        assert_eq!(captured.display_text(), text);
+        assert_eq!(captured.kind(), rappel_core::Kind::Text);
+        assert!(
+            captured.is_restorable(),
+            "a kind text entry is restorable through its display text"
+        );
+        assert!(
+            !recorded(captured.bundle(), CF_UNICODETEXT).is_retained(),
+            "the text block over the retention cap records no bytes"
+        );
+    }
+
+    #[test]
+    fn a_block_above_the_read_ceiling_supplies_no_content() {
+        let reported = READ_CEILING + 1;
+        let block = utf16("must not appear");
+        let mut source = fake_source(
+            vec![sized(CF_UNICODETEXT, "CF_UNICODETEXT", reported)],
+            vec![(CF_UNICODETEXT, block)],
+        );
+        let captured = capture_from(&mut source, SizeBudget::default())
+            .expect("an unread format is a capture");
+
+        assert!(
+            kept_block(captured.bundle(), CF_UNICODETEXT).is_none(),
+            "a block above the read ceiling records no bytes"
+        );
+        assert_eq!(
+            recorded(captured.bundle(), CF_UNICODETEXT).size(),
+            Some(reported),
+            "the reported size is still recorded"
+        );
+        assert_eq!(
+            captured.display_text(),
+            "CF_UNICODETEXT",
+            "the over-ceiling block supplies no display text"
+        );
+        assert_eq!(captured.kind(), rappel_core::Kind::Other);
+        assert!(
+            !captured.is_restorable(),
+            "an unread block alone makes a view-only entry"
+        );
+    }
+
+    #[test]
+    fn the_two_hundred_and_fifty_seventh_format_is_dropped_entirely() {
+        let dropped = 0x3001;
+        let descriptors: Vec<Descriptor> = (0..MAX_REPRESENTATIONS)
+            .map(|_| named(0x3000, "Custom"))
+            .chain(std::iter::once(named(dropped, "HTML Format")))
+            .collect();
+        let mut source = fake_source(descriptors, vec![]);
+        let captured =
+            capture_from(&mut source, SizeBudget::default()).expect("a many-format capture");
+
+        assert_eq!(captured.format_count(), MAX_REPRESENTATIONS);
+        assert!(
+            captured
+                .bundle()
+                .iter()
+                .all(|representation| representation.format_id() != dropped),
+            "the 257th descriptor records no representation"
+        );
+        assert_eq!(
+            captured.display_text(),
+            "Custom",
+            "the 257th descriptor does not influence the display text"
+        );
+        assert_eq!(captured.kind(), rappel_core::Kind::Other);
     }
 
     #[test]
