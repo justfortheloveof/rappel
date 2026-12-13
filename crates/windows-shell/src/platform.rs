@@ -11,7 +11,7 @@ use rappel_core::CapturedContent;
 use crate::budget::SharedSizeBudget;
 use crate::capture_policy::{ClipboardSource, capture_from};
 use crate::echo::{EchoGuard, Sequence, Verdict};
-use crate::restore::{ClipboardWrite, RestoreFailure};
+use crate::restore::{ClipboardWrite, RestoreFailure, execute};
 use crate::win32_source::Win32Source;
 use crate::{ClipboardError, WakeSignal};
 
@@ -173,7 +173,7 @@ fn run_owner(
 /// one content-free ERROR here: a restore that half-succeeded is not surfaced to
 /// the user, so the log is the only trace it leaves.
 fn restore(guard: &mut EchoGuard, content: CapturedContent) {
-    for failure in crate::restore::execute(&content, guard, &mut RawClipboard) {
+    for failure in execute(&content, guard, &mut RawClipboard) {
         match failure {
             RestoreFailure::Open => {
                 tracing::error!("clipboard restore could not open the clipboard");
