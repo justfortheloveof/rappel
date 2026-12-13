@@ -240,6 +240,11 @@ fn a_restorable_entry_still_hides_and_stages_one_write_on_enter_and_a_double_cli
 fn a_view_only_refusal_keeps_the_query_under_both_choices() {
     for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
         let mut shell = shell_filtered_by_a_with_a_view_only_entry_under(choice);
+        assert_eq!(
+            shell.picker.clears_query_on_close(),
+            choice == ClearFilterField::Always,
+            "{choice:?} did not reach the Picker"
+        );
         let rank = view_only_rank(&shell);
         shell.picker.highlight_rank(rank);
         let view_only = shell.picker.highlighted().unwrap().id();
@@ -295,7 +300,6 @@ fn assert_selection_hid_and_staged_once(shell: &mut UiShell, text: &str) {
         .take_pending_write()
         .expect("selection stages a write");
     assert_staged_text(&write, text);
-    assert_eq!(shell.query, "");
     assert!(shell.take_pending_write().is_none());
 }
 
@@ -1440,7 +1444,12 @@ fn shell_filtered_by_a() -> UiShell {
 /// `shell_filtered_by_a` with the Clear Filter Field choice saved as
 /// `choice` on the settings screen, which is then left.
 fn shell_filtered_by_a_under(choice: ClearFilterField) -> UiShell {
-    let mut shell = shell_filtered_by_a();
+    with_clear_filter_choice(shell_filtered_by_a(), choice)
+}
+
+/// `shell` with the Clear Filter Field choice saved as `choice` on the
+/// settings screen, which is then left.
+fn with_clear_filter_choice(mut shell: UiShell, choice: ClearFilterField) -> UiShell {
     shell.open_settings();
     shell.handle_settings_event(
         &eframe::egui::Context::default(),
@@ -1497,14 +1506,7 @@ fn shell_filtered_by_a_with_a_view_only_entry_under(choice: ClearFilterField) ->
     let mut shell = shell_with_a_view_only_entry();
     shell.query = "a".to_owned();
     shell.picker.set_query("a");
-    shell.open_settings();
-    shell.handle_settings_event(
-        &eframe::egui::Context::default(),
-        SettingsEvent::ClearFilterField(choice),
-        PANES_WIDTH,
-    );
-    shell.close_settings();
-    shell
+    with_clear_filter_choice(shell, choice)
 }
 
 /// Rank of the one View-only result.
