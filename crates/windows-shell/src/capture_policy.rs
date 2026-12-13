@@ -8,7 +8,8 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use rappel_core::{
-    Bundle, CapturedContent, ContentFingerprint, FingerprintBuilder, Representation, SizeBudget,
+    Bundle, CapturedContent, ContentFingerprint, FingerprintBuilder, Kind, Representation,
+    SizeBudget,
 };
 
 /// The most Rappel ever reads from one Representation.
@@ -64,6 +65,9 @@ pub(crate) const CF_DSPENHMETAFILE: u32 = 0x008E;
 pub(crate) const CF_GDIOBJFIRST: u32 = 0x0300;
 /// Last id of the private GDI-object range.
 pub(crate) const CF_GDIOBJLAST: u32 = 0x03FF;
+
+/// The plain-text formats, in the order the Display text prefers them.
+const PLAIN_TEXT_FORMATS: [u32; 3] = [CF_UNICODETEXT, CF_TEXT, CF_OEMTEXT];
 
 /// One enumerated clipboard format: its native id, the registered name when the
 /// platform has one, and the reported byte length when the platform has one.
@@ -407,6 +411,72 @@ pub(crate) fn capture_from(
     ))
 }
 
+// The raw write consumes this plan; until then only its tests exercise it, so
+// the dead-code lint is suppressed on the plan itself.
+/// One format's block as the restore writes it.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum WriteOp {
+    /// Writes one format's block.
+    Set { format_id: u32, bytes: Arc<[u8]> },
+}
+
+/// Plans the writes that restore one capture.
+///
+/// A View-only capture plans nothing. Otherwise one write is planned per
+/// Representation in recorded order, carrying the same shared buffer the
+/// content's Bundle holds rather than a copy; a Representation without retained
+/// bytes plans nothing, and the model guarantees a retained block is never
+/// empty. A Kind Text capture with no retained plain-text Representation gains
+/// its Display text as a final `CF_UNICODETEXT` write.
+#[allow(dead_code)]
+pub(crate) fn restore_plan(content: &CapturedContent) -> Vec<WriteOp> {
+    if !content.is_restorable() {
+        return Vec::new();
+    }
+    let mut plan: Vec<WriteOp> = content
+        .bundle()
+        .iter()
+        .filter_map(|representation| {
+            let bytes = representation.bytes()?;
+            Some(WriteOp::Set {
+                format_id: representation.format_id(),
+                bytes: Arc::clone(bytes),
+            })
+        })
+        .collect();
+    let retains_plain_text = content.bundle().iter().any(|representation| {
+        is_plain_text_format(representation.format_id()) && representation.is_retained()
+    });
+    if content.kind() == Kind::Text
+        && !retains_plain_text
+        && let Some(bytes) = unicode_text_block(content.display_text())
+    {
+        plan.push(WriteOp::Set {
+            format_id: CF_UNICODETEXT,
+            bytes,
+        });
+    }
+    plan
+}
+
+/// Whether a format id is one of the plain-text formats.
+fn is_plain_text_format(format_id: u32) -> bool {
+    PLAIN_TEXT_FORMATS.contains(&format_id)
+}
+
+/// Encodes text as UTF-16LE with a trailing NUL unit, the `CF_UNICODETEXT`
+/// convention, or nothing when the text is empty.
+fn unicode_text_block(text: &str) -> Option<Arc<[u8]>> {
+    if text.is_empty() {
+        return None;
+    }
+    let units = text.encode_utf16().chain(std::iter::once(0));
+    Some(Arc::from(
+        units.flat_map(u16::to_le_bytes).collect::<Vec<u8>>(),
+    ))
+}
+
 /// The first readable `CF_HDROP` block whose list holds at least one path.
 fn first_file_list(
     descriptors: &[Descriptor],
@@ -454,7 +524,7 @@ fn first_plain_text(
     descriptors: &[Descriptor],
     read: &mut impl FnMut(&Descriptor) -> Option<Arc<[u8]>>,
 ) -> Option<String> {
-    for id in [CF_UNICODETEXT, CF_TEXT, CF_OEMTEXT] {
+    for id in PLAIN_TEXT_FORMATS {
         for descriptor in descriptors {
             if descriptor.class() != FormatClass::Content || descriptor.id != id {
                 continue;
@@ -781,6 +851,219 @@ mod tests {
                 .flat_map(u16::to_le_bytes)
                 .collect::<Vec<u8>>(),
         )
+    }
+
+    fn utf16_nul(text: &str) -> Arc<[u8]> {
+        let mut block = utf16(text).to_vec();
+        block.extend_from_slice(&[0, 0]);
+        Arc::from(block)
+    }
+
+    fn representation(format_id: u32, label: &str, bytes: Option<&[u8]>) -> Representation {
+        Representation::new(
+            format_id,
+            label,
+            bytes.map(|bytes| bytes.len() as u64),
+            bytes.map(Arc::from),
+        )
+    }
+
+    fn captured(
+        display_text: &str,
+        kind: Kind,
+        formats: &[(u32, &str, Option<&[u8]>)],
+    ) -> CapturedContent {
+        let representations = formats
+            .iter()
+            .map(|(format_id, label, bytes)| representation(*format_id, label, *bytes))
+            .collect();
+        CapturedContent::new(
+            display_text,
+            kind,
+            Bundle::new(representations),
+            None,
+            ContentFingerprint::of_display_text(display_text),
+        )
+    }
+
+    fn set(format_id: u32, bytes: &[u8]) -> WriteOp {
+        WriteOp::Set {
+            format_id,
+            bytes: Arc::from(bytes),
+        }
+    }
+
+    #[test]
+    fn a_text_entry_without_a_text_representation_appends_the_display_text() {
+        let content = captured(
+            "hello",
+            Kind::Text,
+            &[(0xC000, "HTML Format", Some(&b"<p>hello</p>"[..]))],
+        );
+
+        assert_eq!(
+            restore_plan(&content),
+            vec![
+                set(0xC000, b"<p>hello</p>"),
+                set(CF_UNICODETEXT, &utf16_nul("hello")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_representation_without_bytes_plans_no_write() {
+        let content = captured(
+            "display",
+            Kind::Other,
+            &[
+                (CF_TEXT, "CF_TEXT", Some(&b"body"[..])),
+                (0xC000, "PNG", None),
+            ],
+        );
+
+        assert_eq!(restore_plan(&content), vec![set(CF_TEXT, b"body")]);
+    }
+
+    #[test]
+    fn markers_and_locale_are_planned_with_the_rest() {
+        let content = captured(
+            "display",
+            Kind::Other,
+            &[
+                (0xC000, "Clipboard Viewer Ignore", Some(&b"marker"[..])),
+                (CF_LOCALE, "CF_LOCALE", Some(&b"\x09\x04"[..])),
+                (CF_TEXT, "CF_TEXT", Some(&b"body"[..])),
+            ],
+        );
+
+        assert_eq!(
+            restore_plan(&content),
+            vec![
+                set(0xC000, b"marker"),
+                set(CF_LOCALE, b"\x09\x04"),
+                set(CF_TEXT, b"body"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_text_entry_with_a_retained_text_representation_appends_nothing() {
+        for id in PLAIN_TEXT_FORMATS {
+            let content = captured("hello", Kind::Text, &[(id, "text", Some(&b"body"[..]))]);
+
+            assert_eq!(
+                restore_plan(&content),
+                vec![set(id, b"body")],
+                "id {id:#06X}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_text_entry_whose_text_representation_was_not_retained_appends_the_display_text() {
+        let content = captured(
+            "hello",
+            Kind::Text,
+            &[
+                (CF_TEXT, "CF_TEXT", None),
+                (CF_UNICODETEXT, "CF_UNICODETEXT", None),
+            ],
+        );
+
+        assert_eq!(
+            restore_plan(&content),
+            vec![set(CF_UNICODETEXT, &utf16_nul("hello"))]
+        );
+    }
+
+    #[test]
+    fn a_view_only_entry_plans_nothing_even_with_a_marker() {
+        let content = captured(
+            "marker",
+            Kind::Other,
+            &[(0xC000, "Clipboard Viewer Ignore", Some(&b"marker"[..]))],
+        );
+
+        assert!(restore_plan(&content).is_empty());
+    }
+
+    #[test]
+    fn two_representations_with_the_same_format_id_are_both_planned() {
+        let content = captured(
+            "display",
+            Kind::Other,
+            &[
+                (0xC000, "PNG", Some(&b"first"[..])),
+                (0xC000, "PNG", Some(&b"second"[..])),
+            ],
+        );
+
+        assert_eq!(
+            restore_plan(&content),
+            vec![set(0xC000, b"first"), set(0xC000, b"second")]
+        );
+    }
+
+    #[test]
+    fn planned_bytes_share_the_representation_buffer() {
+        let block: Arc<[u8]> = Arc::from(&b"shared payload"[..]);
+        let content = CapturedContent::new(
+            "display",
+            Kind::Other,
+            Bundle::new(vec![Representation::new(
+                0xC000,
+                "PNG",
+                Some(block.len() as u64),
+                Some(Arc::clone(&block)),
+            )]),
+            None,
+            ContentFingerprint::of_display_text("display"),
+        );
+
+        let plan = restore_plan(&content);
+        let [WriteOp::Set { bytes, .. }] = plan.as_slice() else {
+            panic!("one write is planned, got {plan:?}");
+        };
+        assert!(
+            Arc::ptr_eq(bytes, &block),
+            "the plan shares the representation buffer instead of copying it"
+        );
+    }
+
+    #[test]
+    fn the_appended_text_is_utf16le_and_nul_terminated() {
+        let content = captured("Hi 😀", Kind::Text, &[]);
+
+        let plan = restore_plan(&content);
+        let [
+            WriteOp::Set {
+                format_id, bytes, ..
+            },
+        ] = plan.as_slice()
+        else {
+            panic!("one write is planned, got {plan:?}");
+        };
+        assert_eq!(*format_id, CF_UNICODETEXT);
+        assert_eq!(bytes, &utf16_nul("Hi 😀"));
+        assert_eq!(&bytes[bytes.len() - 2..], &[0, 0]);
+    }
+
+    #[test]
+    fn the_plan_keeps_recorded_order_across_missing_formats() {
+        let content = captured(
+            "display",
+            Kind::Other,
+            &[
+                (CF_TEXT, "CF_TEXT", Some(&b"ansi"[..])),
+                (0xC000, "PNG", None),
+                (CF_HDROP, "CF_HDROP", Some(&b"files"[..])),
+            ],
+        );
+
+        assert_eq!(
+            restore_plan(&content),
+            vec![set(CF_TEXT, b"ansi"), set(CF_HDROP, b"files")]
+        );
     }
 
     fn dib(width: i32, height: i32) -> Arc<[u8]> {
