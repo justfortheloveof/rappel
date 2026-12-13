@@ -22,6 +22,7 @@ use super::{
 
 mod accent_tests;
 mod harness;
+mod highlight_tests;
 mod render_tests;
 mod shell_tests;
 

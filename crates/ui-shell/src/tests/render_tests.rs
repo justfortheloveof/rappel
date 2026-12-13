@@ -1253,12 +1253,12 @@ fn a_drag_across_history_rows_copies_entry_text_and_no_metadata() {
     );
 }
 
-/// The History rows' Entry text shares one left edge, clear of the Accent
+/// The History rows' Entry text shares one left edge, clear of the Highlight
 /// bar painted at the row's left edge. The edge is pinned literally at
 /// 27 px — the panel margin (16), the pane inset (8) and the bar's width
 /// (3) — so the composition itself is the assertion, not the constants.
 #[test]
-fn the_history_rows_share_one_text_column_clear_of_the_accent_bar() {
+fn the_history_rows_share_one_text_column_clear_of_the_highlight_bar() {
     let mut shell = shell_with_entry_metadata();
     let texts = render_frame(&mut shell, &frame_context(), Vec::new());
 
@@ -1273,7 +1273,96 @@ fn the_history_rows_share_one_text_column_clear_of_the_accent_bar() {
     );
     assert_eq!(
         alpha_left, 27.0,
-        "the Entry text column does not start at the panel margin, the pane inset and the Accent bar's width"
+        "the Entry text column does not start at the panel margin, the pane inset and the Highlight bar's width"
+    );
+}
+
+/// The highlighted row's one band in `frame`: the translucent rect at the
+/// accent wash's alpha with the row's 3 px rounded corners. Both tones paint
+/// a translucent band, so this locates either one.
+fn highlight_band(frame: &PaintedFrame) -> &PaintedRect {
+    let bands: Vec<&PaintedRect> = frame
+        .rects
+        .iter()
+        // Alpha survives premultiplication, so the stored byte is the wash's
+        // unmultiplied alpha.
+        .filter(|rect| {
+            rect.fill.a() == crate::ACCENT_ALPHA && rect.corner_radius == CornerRadius::same(3)
+        })
+        .collect();
+    assert_eq!(
+        bands.len(),
+        1,
+        "the frame paints {} translucent 3 px bands, not the highlighted row's one",
+        bands.len()
+    );
+    bands[0]
+}
+
+/// The highlighted row's one bar in `frame`: the solid 3 px strip whose left
+/// edge and height are the band's, so the bar spans exactly the band it marks.
+/// Its tone is not read here: the band's reach is the contract under test.
+fn highlight_bar<'a>(frame: &'a PaintedFrame, band: &PaintedRect) -> &'a PaintedRect {
+    let bars: Vec<&PaintedRect> = frame
+        .rects
+        .iter()
+        .filter(|rect| {
+            rect.rect.min == band.rect.min
+                && rect.rect.width() == 3.0
+                && rect.rect.height() == band.rect.height()
+                && rect.fill.a() == 255
+        })
+        .collect();
+    assert_eq!(
+        bars.len(),
+        1,
+        "the frame paints {} solid 3 px bars along the band's left edge, not one",
+        bars.len()
+    );
+    bars[0]
+}
+
+/// A View-only Entry takes the theme neutral tone, but its band keeps the same
+/// reach: in one 800x600 window a Restorable text row and a View-only Image row
+/// paint the same band rect at the accent wash's alpha, with the same 3 px bar
+/// along its left edge. Only the tone differs; the ink's readability over it is
+/// judged by eye, not here.
+#[test]
+fn the_band_keeps_one_geometry_and_alpha_for_both_highlight_tones() {
+    let mut text_shell = shell_with_marked_entry("alpha");
+    let text_frame = render_frame_shapes(&mut text_shell, &frame_context(), Vec::new());
+
+    let view_only = image_content(
+        "Image · CF_BITMAP",
+        vec![Representation::new(2, "CF_BITMAP", None, None)],
+    );
+    let mut image_shell = shell_with_captured_content(view_only, Settings::default());
+    let image_frame = render_frame_shapes(&mut image_shell, &frame_context(), Vec::new());
+
+    let text_band = highlight_band(&text_frame);
+    let image_band = highlight_band(&image_frame);
+    assert_eq!(
+        text_band.rect, image_band.rect,
+        "the View-only band spans {:?}, not the Restorable band's {:?}",
+        image_band.rect, text_band.rect,
+    );
+    assert_eq!(
+        text_band.fill.a(),
+        crate::ACCENT_ALPHA,
+        "the Restorable band's wash is not at the accent wash's alpha"
+    );
+    assert_eq!(
+        image_band.fill.a(),
+        crate::ACCENT_ALPHA,
+        "the View-only band's wash is not at the accent wash's alpha"
+    );
+
+    let text_bar = highlight_bar(&text_frame, text_band);
+    let image_bar = highlight_bar(&image_frame, image_band);
+    assert_eq!(
+        text_bar.rect, image_bar.rect,
+        "the View-only bar spans {:?}, not the Restorable bar's {:?}",
+        image_bar.rect, text_bar.rect,
     );
 }
 

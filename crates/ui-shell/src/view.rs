@@ -14,7 +14,7 @@ use crate::layout::{PaneLayout, RowMeasure};
 use crate::marked_label::clickable_label_with_marks;
 use crate::{
     ACCENT, BOLD_FONT_NAME, DragState, FILTER_ROW_HEIGHT, GEAR_FONT_SIZE, GEAR_GLYPH, GEAR_SIZE,
-    GEAR_X_OFFSET, MATCH_CHIP, MATCH_INK, accent_fill, scroll_content_margin,
+    GEAR_X_OFFSET, MATCH_CHIP, MATCH_INK, accent_fill, alpha_fill, scroll_content_margin,
 };
 
 const EMPTY_LEFT: &str = "No matches";
@@ -28,8 +28,8 @@ const ROW_GAP: f32 = 0.0;
 /// With no gap between rows, this padding is the band's whole reach past the
 /// content: a row's band is its full slot in the list.
 const ROW_PADDING: f32 = 8.0;
-/// The width of the Accent bar painted at a highlighted row's left edge.
-const ACCENT_BAR_WIDTH: f32 = 3.0;
+/// The width of the Highlight bar painted at a highlighted row's left edge.
+const HIGHLIGHT_BAR_WIDTH: f32 = 3.0;
 /// The metadata line's face, quieter than the 13 px content it accompanies.
 const METADATA_FONT_SIZE: f32 = 11.0;
 /// The gap between the Details pane's Line-number gutter and its text.
@@ -37,6 +37,45 @@ const GUTTER_GAP: f32 = PANE_INSET / 2.0;
 /// The Details pane's explanation for a View-only Entry: it is listed, but the
 /// copy cannot be pasted back.
 pub(crate) const VIEW_ONLY_EXPLANATION: &str = "View only: the copy cannot be pasted back.";
+
+/// The colours a highlighted row paints: the Highlight band's translucent
+/// wash, the Highlight bar's solid fill, and the ink its text takes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct HighlightColors {
+    /// The band's translucent wash over the row content.
+    pub band: Color32,
+    /// The bar's solid fill at the row's left edge.
+    pub bar: Color32,
+    /// The row content's ink.
+    pub ink: Color32,
+}
+
+/// The highlighted row's colours: the accent for a Restorable entry, the
+/// theme neutral for a View-only one.
+///
+/// The band is the chosen tone at the accent wash's alpha in both cases,
+/// so it stays translucent and its text legible in both themes; only the
+/// bar is solid. A Restorable row brightens its ink to stay as bright as
+/// the other rows over the accent wash, while a View-only row keeps the
+/// normal ink.
+pub(crate) fn highlight_colors(visuals: &egui::Visuals, restorable: bool) -> HighlightColors {
+    let widgets = &visuals.widgets;
+    let tone = if restorable {
+        ACCENT
+    } else {
+        widgets.noninteractive.fg_stroke.color
+    };
+    let ink = if restorable {
+        widgets.hovered.fg_stroke.color
+    } else {
+        widgets.inactive.fg_stroke.color
+    };
+    HighlightColors {
+        band: alpha_fill(tone),
+        bar: tone,
+        ink,
+    }
+}
 
 /// A widget-only intent; core policy is applied by the shell.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -272,10 +311,10 @@ pub(crate) fn left_pane(
                     let row_width = ui.available_width();
                     egui::Frame::new()
                         .inner_margin(egui::Margin {
-                            // The widened left inset reserves the Accent bar,
-                            // so the gap behind the bar matches the band's
-                            // reserved right edge.
-                            left: (PANE_INSET + ACCENT_BAR_WIDTH) as i8,
+                            // The widened left inset reserves the Highlight
+                            // bar, so the gap behind the bar matches the
+                            // band's reserved right edge.
+                            left: (PANE_INSET + HIGHLIGHT_BAR_WIDTH) as i8,
                             right: PANE_INSET as i8,
                             top: ROW_PADDING as i8,
                             bottom: ROW_PADDING as i8,
@@ -330,14 +369,15 @@ pub(crate) fn left_pane(
                         Sense::CLICK,
                     );
                     if highlighted {
-                        ui.painter().rect_filled(response.rect, 3.0, accent_fill());
+                        let colors = highlight_colors(ui.visuals(), rendered.is_restorable());
+                        ui.painter().rect_filled(response.rect, 3.0, colors.band);
                         ui.painter().rect_filled(
                             Rect::from_min_size(
                                 response.rect.min,
-                                Vec2::new(ACCENT_BAR_WIDTH, response.rect.height()),
+                                Vec2::new(HIGHLIGHT_BAR_WIDTH, response.rect.height()),
                             ),
                             3.0,
-                            ACCENT,
+                            colors.bar,
                         );
                     }
                     if response.double_clicked() {
@@ -402,10 +442,11 @@ fn left_row_parts<'a>(
     metadata_visible: bool,
     highlighted: bool,
 ) -> (WidgetText, &'a [HintMark], Option<String>) {
-    // The accent wash paints over the row, so the highlighted row inks its
-    // content with the brighter token to stay as bright as the other rows.
+    // A highlighted row's ink follows its wash: the accent wash calls for the
+    // brighter token so the row stays as bright as the others, while the
+    // neutral wash keeps the normal ink.
     let foreground = if highlighted {
-        ui.visuals().widgets.hovered.fg_stroke.color
+        highlight_colors(ui.visuals(), rendered.is_restorable()).ink
     } else {
         ui.visuals().widgets.inactive.fg_stroke.color
     };
