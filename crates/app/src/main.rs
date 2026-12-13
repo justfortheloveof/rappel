@@ -55,10 +55,7 @@ struct App {
 impl App {
     fn flush_writes(&mut self) {
         while let Some(content) = self.shell.take_pending_write() {
-            #[cfg(target_os = "windows")]
             let result = self.native.write(content);
-            #[cfg(target_os = "linux")]
-            let result = self.native.write(content.display_text().to_owned());
             if let Err(error) = result {
                 tracing::error!("clipboard write failed: {error}");
             }
@@ -141,14 +138,8 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Linux still yields the copied text from its adapter; Windows hands
-        // over the whole capture it observed.
+        // Both shells hand over the whole capture they observed.
         let mut captures: Vec<CapturedContent> = Vec::new();
-        #[cfg(target_os = "linux")]
-        while let Some(text) = self.native.try_take_capture() {
-            captures.push(CapturedContent::text(text));
-        }
-        #[cfg(target_os = "windows")]
         while let Some(content) = self.native.try_take_capture() {
             captures.push(content);
         }

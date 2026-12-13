@@ -942,6 +942,18 @@ mod tests {
     }
 
     #[test]
+    fn metadata_of_a_bundleless_text_capture_has_no_format_or_file_count() {
+        // A text-only capture records no format and no file list, so its line
+        // carries the age, the Line and character counts and the held bytes;
+        // the exact line proves neither a format nor a file count appears.
+        let picker = captured("hello");
+        assert_eq!(
+            metadata(entry_of(&picker), at(121)),
+            "2m ago · 1 line · 5 chars · 5 B"
+        );
+    }
+
+    #[test]
     fn metadata_composes_the_age_the_line_count_and_the_character_count() {
         let ab_picker = captured("ab");
         assert_eq!(

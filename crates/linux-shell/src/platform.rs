@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use rappel_core::CapturedContent;
 use wl_clipboard_rs::copy::{self, MimeType, Source};
 use wl_clipboard_rs::paste::{self, Seat};
 use wl_clipboard_rs::watch::{self, CancelHandle, ClipboardEvent, Watcher};
@@ -38,7 +39,7 @@ enum Command {
 /// The OS handles and threads behind [`crate::LinuxShell`].
 pub(crate) struct ClipboardAdapter {
     commands: Sender<Command>,
-    captures: Receiver<String>,
+    captures: Receiver<CapturedContent>,
     guard: Arc<Mutex<EchoGuard>>,
     stopping: Arc<AtomicBool>,
     cancel: Arc<Mutex<Option<CancelHandle>>>,
@@ -91,8 +92,10 @@ impl ClipboardAdapter {
     }
 
     /// Arms the echo expectation first, then waits for the owner's reply so a
-    /// failed write is an error the app logs rather than a silent drop.
-    pub(crate) fn write(&self, text: String) -> Result<(), ShellError> {
+    /// failed write is an error the app logs rather than a silent drop. Only
+    /// the Display text reaches the clipboard: this shell records no formats.
+    pub(crate) fn write(&self, content: CapturedContent) -> Result<(), ShellError> {
+        let text = write_text(&content);
         let (reply, response) = mpsc::sync_channel(1);
         lock(&self.guard).write(&text, Instant::now());
 
@@ -116,7 +119,7 @@ impl ClipboardAdapter {
         result
     }
 
-    pub(crate) fn try_take_capture(&mut self) -> Option<String> {
+    pub(crate) fn try_take_capture(&mut self) -> Option<CapturedContent> {
         self.captures.try_recv().ok()
     }
 
@@ -174,7 +177,7 @@ fn run_owner(commands: Receiver<Command>) {
 fn run_watcher(
     mut watcher: Watcher,
     wake: WakeSignal,
-    captures: Sender<String>,
+    captures: Sender<CapturedContent>,
     guard: Arc<Mutex<EchoGuard>>,
     stopping: Arc<AtomicBool>,
     cancel: Arc<Mutex<Option<CancelHandle>>>,
@@ -253,7 +256,7 @@ pub(crate) fn sleep_unless_stopped(duration: Duration, stopping: &AtomicBool) ->
 fn handle_event(
     event: ClipboardEvent<'_>,
     guard: &Mutex<EchoGuard>,
-    captures: &Sender<String>,
+    captures: &Sender<CapturedContent>,
     wake: &WakeSignal,
 ) {
     let ClipboardEvent::Changed {
@@ -283,10 +286,20 @@ fn handle_event(
 
     let observation = lock(guard).observe(Some(text), Instant::now());
     if let Observation::Capture(text) = observation
-        && captures.send(text).is_ok()
+        && captures.send(text_capture(text)).is_ok()
     {
         wake();
     }
+}
+
+/// A Linux capture: the copied text as Kind Text, with no Bundle.
+fn text_capture(text: String) -> CapturedContent {
+    CapturedContent::text(text)
+}
+
+/// The only part of a capture this shell writes: its Display text.
+fn write_text(content: &CapturedContent) -> String {
+    content.display_text().to_owned()
 }
 
 /// Bounds a stalled clipboard owner at 2 s. A helper thread may remain blocked
@@ -397,4 +410,49 @@ pub(crate) fn hyprland_active_window_is_app(
     let reply = hyprland_request(socket_path, &ipc::active_window_query())?;
     let active_pid = ipc::parse_active_window_pid(&reply)?;
     Ok(active_pid == pid)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use rappel_core::{Bundle, CapturedContent, ContentFingerprint, Kind, Representation};
+
+    use super::{text_capture, write_text};
+
+    #[test]
+    fn a_text_capture_is_kind_text_with_an_empty_bundle() {
+        let content = text_capture("copied text".to_owned());
+        assert_eq!(content.display_text(), "copied text");
+        assert_eq!(content.kind(), Kind::Text);
+        assert!(content.bundle().is_empty());
+        assert_eq!(content.format_count(), 0);
+        assert_eq!(content.file_count(), None);
+    }
+
+    #[test]
+    fn the_write_path_uses_the_display_text_not_the_bundle() {
+        // Linux never records a Bundle, but the write surface is shared: a
+        // content that carries one still writes only its Display text.
+        let content = CapturedContent::new(
+            "display",
+            Kind::Image,
+            Bundle::new(vec![Representation::new(
+                1,
+                "PNG",
+                Some(3),
+                Some(Arc::from(vec![9u8, 8, 7])),
+            )]),
+            None,
+            ContentFingerprint::of_display_text("display"),
+        );
+        assert!(
+            content
+                .bundle()
+                .get(0)
+                .is_some_and(Representation::is_retained),
+            "the capture must carry a retained block for this test to mean anything"
+        );
+        assert_eq!(write_text(&content), "display");
+    }
 }

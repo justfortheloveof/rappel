@@ -42,7 +42,7 @@ mod vicinae;
 mod workspace_watch;
 
 #[cfg(target_os = "linux")]
-use rappel_core::{Keybind, KeybindChange, KeybindRegistration, SizeBudget};
+use rappel_core::{CapturedContent, Keybind, KeybindChange, KeybindRegistration, SizeBudget};
 
 #[cfg(target_os = "linux")]
 use churn_guard::{
@@ -206,11 +206,12 @@ impl LinuxShell {
         }
     }
 
-    /// Sends text to the clipboard owner and waits for its result. Writes on an
-    /// unstarted or stopped shell are errors, never silent no-ops.
-    pub fn write(&self, text: String) -> Result<(), ShellError> {
+    /// Sends the captured content's Display text to the clipboard owner and
+    /// waits for its result. Writes on an unstarted or stopped shell are
+    /// errors, never silent no-ops.
+    pub fn write(&self, content: CapturedContent) -> Result<(), ShellError> {
         match &self.adapter {
-            Some(adapter) => adapter.write(text),
+            Some(adapter) => adapter.write(content),
             None => Err(ShellError::Write(
                 "clipboard adapter is not running".to_owned(),
             )),
@@ -218,7 +219,7 @@ impl LinuxShell {
     }
 
     /// Takes one capture queued by the clipboard watcher, if any.
-    pub fn try_take_capture(&mut self) -> Option<String> {
+    pub fn try_take_capture(&mut self) -> Option<CapturedContent> {
         self.adapter.as_mut()?.try_take_capture()
     }
 
@@ -444,7 +445,7 @@ mod shell_contract {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use rappel_core::{Keybind, KeybindChange, KeybindRegistration, SizeBudget};
+    use rappel_core::{CapturedContent, Keybind, KeybindChange, KeybindRegistration, SizeBudget};
 
     use crate::churn_guard::{churn_guard_is_active, summon_churn_guard_deadline};
 
@@ -478,7 +479,7 @@ mod shell_contract {
 
         if started.is_err() {
             assert!(matches!(
-                shell.write("text".into()),
+                shell.write(CapturedContent::text("text")),
                 Err(ShellError::Write(_))
             ));
         }
@@ -488,7 +489,7 @@ mod shell_contract {
     fn write_on_an_unstarted_or_stopped_shell_is_an_error() {
         let shell = LinuxShell::new();
         assert!(matches!(
-            shell.write("text".into()),
+            shell.write(CapturedContent::text("text")),
             Err(ShellError::Write(_))
         ));
 
@@ -496,7 +497,7 @@ mod shell_contract {
         let _ = shell.start(noop_wake(), SizeBudget::default());
         shell.shutdown();
         assert!(matches!(
-            shell.write("text".into()),
+            shell.write(CapturedContent::text("text")),
             Err(ShellError::Write(_))
         ));
     }
@@ -540,7 +541,7 @@ mod shell_contract {
         shell.hide();
         // The gate does not disturb the adapter side: the shell keeps working.
         assert!(matches!(
-            shell.write("text".into()),
+            shell.write(CapturedContent::text("text")),
             Err(ShellError::Write(_))
         ));
         shell.shutdown();
@@ -578,7 +579,7 @@ mod shell_contract {
         ));
         // The gate does not disturb the adapter side: the shell keeps working.
         assert!(matches!(
-            shell.write("text".into()),
+            shell.write(CapturedContent::text("text")),
             Err(ShellError::Write(_))
         ));
         shell.shutdown();
@@ -595,7 +596,7 @@ mod shell_contract {
             Err(ShellError::Ipc(_))
         ));
         assert!(matches!(
-            shell.write("text".into()),
+            shell.write(CapturedContent::text("text")),
             Err(ShellError::Write(_))
         ));
         shell.shutdown();
@@ -642,7 +643,7 @@ mod shell_contract {
         shell.summon();
         shell.hide();
         assert!(matches!(
-            shell.write("text".into()),
+            shell.write(CapturedContent::text("text")),
             Err(ShellError::Write(_))
         ));
         shell.shutdown();
