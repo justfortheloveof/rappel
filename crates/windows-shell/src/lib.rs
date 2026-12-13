@@ -24,6 +24,9 @@ mod monitor;
 #[cfg(target_os = "windows")]
 mod platform;
 
+#[cfg(any(target_os = "windows", test))]
+mod restore;
+
 #[cfg(target_os = "windows")]
 mod win32_source;
 
@@ -101,8 +104,8 @@ impl WindowsShell {
 
     /// Queues a write for the clipboard owner; no OS call happens here.
     ///
-    /// Temporary: the owner writes the content's Display text only, ignoring
-    /// its retained Representations.
+    /// The queued write restores the content's retained Representations on the
+    /// clipboard owner thread.
     pub fn write(&self, content: CapturedContent) -> Result<(), ClipboardError> {
         match &self.adapter {
             Some(adapter) => adapter.write(content),

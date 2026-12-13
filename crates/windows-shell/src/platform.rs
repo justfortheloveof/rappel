@@ -4,19 +4,24 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use arboard::Clipboard;
 use clipboard_win::monitor::{Monitor, Shutdown};
-use clipboard_win::raw::seq_num;
+use clipboard_win::raw;
 use rappel_core::CapturedContent;
 
 use crate::budget::SharedSizeBudget;
 use crate::capture_policy::{ClipboardSource, capture_from};
-use crate::echo::legacy::{EchoGuard, Observation, Sequence};
+use crate::echo::{EchoGuard, Sequence, Verdict};
+use crate::restore::{ClipboardWrite, RestoreFailure};
 use crate::win32_source::Win32Source;
 use crate::{ClipboardError, WakeSignal};
 
-const WRITE_ATTEMPTS: usize = 3;
-const WRITE_BACKOFF: Duration = Duration::from_millis(10);
+/// How often the clipboard is reopened while another process holds it.
+const OPEN_ATTEMPTS: usize = 3;
+
+/// The pause between two clipboard open attempts.
+const OPEN_BACKOFF: Duration = Duration::from_millis(10);
+
+/// How long a thread may take to report its startup.
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Commands from the UI and the listener, all handled by the clipboard owner.
@@ -139,7 +144,7 @@ fn run_monitor(commands: Sender<ClipboardCommand>, ready: SyncSender<Result<Shut
     }
 }
 
-/// Only this thread calls into `arboard`, reads the clipboard or samples its
+/// Only this thread calls into the clipboard, reads or writes it and samples its
 /// sequence number; the monitor only posts changes.
 fn run_owner(
     commands: Receiver<ClipboardCommand>,
@@ -148,13 +153,6 @@ fn run_owner(
     wake: WakeSignal,
     ready: SyncSender<Result<(), String>>,
 ) {
-    let mut clipboard = match Clipboard::new() {
-        Ok(clipboard) => clipboard,
-        Err(err) => {
-            let _ = ready.send(Err(err.to_string()));
-            return;
-        }
-    };
     if ready.send(Ok(())).is_err() {
         return;
     }
@@ -162,22 +160,39 @@ fn run_owner(
     let mut guard = EchoGuard::new();
     while let Ok(command) = commands.recv() {
         match command {
-            ClipboardCommand::Write(content) => write(&mut clipboard, &mut guard, content),
+            ClipboardCommand::Write(content) => restore(&mut guard, content),
             ClipboardCommand::Changed => observe(&wake, &captures, &budget, &mut guard),
             ClipboardCommand::Stop => break,
         }
     }
 }
 
-fn write(clipboard: &mut Clipboard, guard: &mut EchoGuard, content: CapturedContent) {
-    let text = content.display_text();
-    let before = sequence();
-    if set_text_with_retry(clipboard, text).is_err() {
-        guard.write_failed();
-        return;
+/// Replaces the clipboard with one capture's retained Representations.
+///
+/// The executor reports each failed clipboard call, and every failure becomes
+/// one content-free ERROR here: a restore that half-succeeded is not surfaced to
+/// the user, so the log is the only trace it leaves.
+fn restore(guard: &mut EchoGuard, content: CapturedContent) {
+    for failure in crate::restore::execute(&content, guard, &mut RawClipboard) {
+        match failure {
+            RestoreFailure::Open => {
+                tracing::error!("clipboard restore could not open the clipboard");
+            }
+            RestoreFailure::Empty => {
+                tracing::error!("clipboard restore could not empty the clipboard");
+            }
+            RestoreFailure::Set(format_id) => {
+                // A native format id names the failed write, never its bytes.
+                tracing::error!(
+                    format_id = format_id,
+                    "clipboard restore could not write a clipboard format"
+                );
+            }
+            RestoreFailure::Close => {
+                tracing::error!("clipboard restore could not close the clipboard");
+            }
+        }
     }
-    let after = sequence();
-    guard.write(text, before, after);
 }
 
 /// Reads the clipboard once for one change and queues the capture the guard
@@ -185,7 +200,7 @@ fn write(clipboard: &mut Clipboard, guard: &mut EchoGuard, content: CapturedCont
 ///
 /// The sequence number is sampled while the source still holds the clipboard
 /// open, so it describes the same state as the blocks. The guard only
-/// classifies: the queued capture is that one observation, never text taken
+/// classifies: the queued capture is that one observation, never anything taken
 /// from the guard's verdict.
 fn observe(
     wake: &WakeSignal,
@@ -200,30 +215,48 @@ fn observe(
     let sequence = source.sequence();
     drop(source);
 
-    let observed_text = captured
-        .as_ref()
-        .map(|content| content.display_text().to_owned());
-    let verdict = guard.observe(observed_text, sequence);
+    let verdict = guard.observe(sequence, captured.as_ref());
     let Some(content) = captured else {
         return;
     };
-    if matches!(verdict, Observation::Capture(_)) && captures.send(content).is_ok() {
+    if matches!(verdict, Verdict::Accept) && captures.send(content).is_ok() {
         wake();
     }
 }
 
-fn set_text_with_retry(clipboard: &mut Clipboard, text: &str) -> Result<(), arboard::Error> {
-    for attempt in 0..WRITE_ATTEMPTS {
-        match clipboard.set_text(text) {
-            Err(arboard::Error::ClipboardOccupied) if attempt + 1 < WRITE_ATTEMPTS => {
-                thread::sleep(WRITE_BACKOFF);
-            }
-            result => return result,
-        }
-    }
-    unreachable!()
-}
+/// The clipboard as the restore executor writes through, on the owner thread.
+///
+/// Each call is one raw Win32 call: the block's memory belongs to the clipboard
+/// after a successful set, so nothing is freed here.
+struct RawClipboard;
 
-fn sequence() -> Sequence {
-    seq_num().map(|value| value.get())
+impl ClipboardWrite for RawClipboard {
+    /// Opens the clipboard, backing off while another process holds it.
+    fn open(&mut self) -> bool {
+        for attempt in 0..OPEN_ATTEMPTS {
+            if raw::open().is_ok() {
+                return true;
+            }
+            if attempt + 1 < OPEN_ATTEMPTS {
+                thread::sleep(OPEN_BACKOFF);
+            }
+        }
+        false
+    }
+
+    fn empty(&mut self) -> bool {
+        raw::empty().is_ok()
+    }
+
+    fn set(&mut self, format_id: u32, bytes: &[u8]) -> bool {
+        raw::set_without_clear(format_id, bytes).is_ok()
+    }
+
+    fn sequence(&mut self) -> Sequence {
+        raw::seq_num().map(|value| value.get())
+    }
+
+    fn close(&mut self) -> bool {
+        raw::close().is_ok()
+    }
 }

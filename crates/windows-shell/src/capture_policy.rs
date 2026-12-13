@@ -411,10 +411,7 @@ pub(crate) fn capture_from(
     ))
 }
 
-// The raw write consumes this plan; until then only its tests exercise it, so
-// the dead-code lint is suppressed on the plan itself.
 /// One format's block as the restore writes it.
-#[allow(dead_code)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum WriteOp {
     /// Writes one format's block.
@@ -428,7 +425,6 @@ pub(crate) enum WriteOp {
 /// carrying the same shared buffer the content's Bundle holds rather than a
 /// copy. A Kind Text capture with no retained plain-text Representation gains its
 /// Display text as a final `CF_UNICODETEXT` write.
-#[allow(dead_code)]
 pub(crate) fn restore_plan(content: &CapturedContent) -> Vec<WriteOp> {
     if !content.is_restorable() {
         return Vec::new();

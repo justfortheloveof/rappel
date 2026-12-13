@@ -2402,10 +2402,10 @@ dependencies = [
 name = "rappel-windows-shell"
 version = "0.1.0"
 dependencies = [
- "arboard",
  "clipboard-win",
  "global-hotkey",
  "rappel-core",
+ "tracing",
  "windows-sys 0.52.0",
 ]
 
