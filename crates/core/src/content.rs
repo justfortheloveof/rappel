@@ -1,5 +1,7 @@
-//! Captured clipboard content: the Display text, its Kind, the Bundle of
-//! Representations behind it and the optional file count.
+//! Captured clipboard content: the model a platform adapter hands the core.
+//!
+//! Everything here is derived once, at capture time, and then treated as
+//! immutable, so a later query or selection never reinterprets the bytes.
 
 use std::sync::Arc;
 

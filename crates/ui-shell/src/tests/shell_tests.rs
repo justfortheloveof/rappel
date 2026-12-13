@@ -2,6 +2,8 @@
 
 use super::*;
 
+use rappel_core::{CapturedContent, Kind};
+
 const PANES_LEFT: f32 = 16.0;
 const PANES_WIDTH: f32 = 768.0;
 const PRIMARY_WORK_AREA: WorkArea = WorkArea {
@@ -30,9 +32,7 @@ fn selection_stages_one_write_and_promotes_once() {
     let write = shell
         .take_pending_write()
         .expect("selection stages a write");
-    assert_eq!(write.display_text(), "beta");
-    assert_eq!(write.kind(), rappel_core::Kind::Text);
-    assert!(write.bundle().is_empty());
+    assert_staged_text(&write, "beta");
     assert_eq!(result_texts(&shell), ["beta", "alpha"]);
     assert!(shell.take_pending_write().is_none());
 }
@@ -142,15 +142,20 @@ fn press_key(shell: &mut UiShell, key: eframe::egui::Key) {
     shell.logic(&ctx, FrameEvents::default());
 }
 
+/// Asserts that a staged write is the plain text `text` with no Bundle.
+fn assert_staged_text(content: &CapturedContent, text: &str) {
+    assert_eq!(content.display_text(), text);
+    assert_eq!(content.kind(), Kind::Text);
+    assert!(content.bundle().is_empty());
+}
+
 /// Asserts that choosing `chosen` staged it, emptied the query, and left
 /// the whole History with the chosen entry first and highlighted.
 fn assert_selection_cleared_the_query(shell: &mut UiShell, chosen: &str) {
     let write = shell
         .take_pending_write()
         .expect("selection stages a write");
-    assert_eq!(write.display_text(), chosen);
-    assert_eq!(write.kind(), rappel_core::Kind::Text);
-    assert!(write.bundle().is_empty());
+    assert_staged_text(&write, chosen);
     assert_eq!(shell.query, "");
     assert_eq!(result_texts(shell), [chosen, "zed", "alpha"]);
     assert_eq!(shell.picker.highlight(), Some(0));
