@@ -25,13 +25,13 @@ const FIRST_REGISTERED_FORMAT: u32 = 0xC000;
 pub(crate) struct Win32Source {
     /// Never read: it is here so that dropping the source closes the clipboard
     /// on every exit path, early returns included.
-    _clipboard: OpenClipboard,
+    _clipboard: ClipboardGuard,
 }
 
 /// Closes the clipboard when the source that opened it is dropped.
-struct OpenClipboard;
+struct ClipboardGuard;
 
-impl Drop for OpenClipboard {
+impl Drop for ClipboardGuard {
     fn drop(&mut self) {
         let _ = raw::close();
     }
@@ -47,7 +47,7 @@ impl Win32Source {
         for attempt in 0..OPEN_ATTEMPTS {
             if raw::open().is_ok() {
                 return Some(Self {
-                    _clipboard: OpenClipboard,
+                    _clipboard: ClipboardGuard,
                 });
             }
             if attempt + 1 < OPEN_ATTEMPTS {
