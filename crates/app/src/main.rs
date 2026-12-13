@@ -55,7 +55,11 @@ struct App {
 impl App {
     fn flush_writes(&mut self) {
         while let Some(content) = self.shell.take_pending_write() {
-            if let Err(error) = self.native.write(content.display_text().to_owned()) {
+            #[cfg(target_os = "windows")]
+            let result = self.native.write(content);
+            #[cfg(target_os = "linux")]
+            let result = self.native.write(content.display_text().to_owned());
+            if let Err(error) = result {
                 tracing::error!("clipboard write failed: {error}");
             }
         }

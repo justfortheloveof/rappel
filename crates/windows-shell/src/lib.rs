@@ -28,7 +28,7 @@ mod platform;
 mod win32_source;
 
 #[cfg(target_os = "windows")]
-use rappel_core::{Keybind, KeybindChange, KeybindRegistration, SizeBudget};
+use rappel_core::{CapturedContent, Keybind, KeybindChange, KeybindRegistration, SizeBudget};
 
 /// Wakes the UI thread after a capture is queued from the clipboard thread.
 pub type WakeSignal = Arc<dyn Fn() + Send + Sync>;
@@ -100,9 +100,11 @@ impl WindowsShell {
     }
 
     /// Queues a write for the clipboard owner; no OS call happens here.
-    pub fn write(&self, text: String) -> Result<(), ClipboardError> {
+    ///
+    /// The owner extracts the Display text for the temporary text write.
+    pub fn write(&self, content: CapturedContent) -> Result<(), ClipboardError> {
         match &self.adapter {
-            Some(adapter) => adapter.write(text),
+            Some(adapter) => adapter.write(content),
             None => Err(ClipboardError::Stopped),
         }
     }

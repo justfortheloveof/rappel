@@ -21,7 +21,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Commands from the UI and the listener, all handled by the clipboard owner.
 enum ClipboardCommand {
-    Write(String),
+    Write(CapturedContent),
     Changed,
     Stop,
 }
@@ -88,9 +88,9 @@ impl ClipboardAdapter {
         })
     }
 
-    pub(crate) fn write(&self, text: String) -> Result<(), ClipboardError> {
+    pub(crate) fn write(&self, content: CapturedContent) -> Result<(), ClipboardError> {
         self.commands
-            .send(ClipboardCommand::Write(text))
+            .send(ClipboardCommand::Write(content))
             .map_err(|_| ClipboardError::Stopped)
     }
 
@@ -162,21 +162,22 @@ fn run_owner(
     let mut guard = EchoGuard::new();
     while let Ok(command) = commands.recv() {
         match command {
-            ClipboardCommand::Write(text) => write(&mut clipboard, &mut guard, text),
+            ClipboardCommand::Write(content) => write(&mut clipboard, &mut guard, content),
             ClipboardCommand::Changed => observe(&wake, &captures, &budget, &mut guard),
             ClipboardCommand::Stop => break,
         }
     }
 }
 
-fn write(clipboard: &mut Clipboard, guard: &mut EchoGuard, text: String) {
+fn write(clipboard: &mut Clipboard, guard: &mut EchoGuard, content: CapturedContent) {
+    let text = content.display_text();
     let before = sequence();
-    if set_text_with_retry(clipboard, &text).is_err() {
+    if set_text_with_retry(clipboard, text).is_err() {
         guard.write_failed();
         return;
     }
     let after = sequence();
-    guard.write(&text, before, after);
+    guard.write(text, before, after);
 }
 
 /// Reads the clipboard once for one change and queues the capture the guard
