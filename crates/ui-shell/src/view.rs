@@ -4,7 +4,7 @@ use eframe::egui::{
     self, Align, Align2, Color32, FontFamily, FontId, FontSelection, Id, Rect, RichText, Sense,
     Stroke, StrokeKind, TextStyle, Vec2, WidgetText, text::LayoutJob,
 };
-use rappel_core::{FilterMode, Focus, Kind, Picker, RecencyTime, WhiteSpaceHints};
+use rappel_core::{FilterMode, Focus, Picker, RecencyTime, WhiteSpaceHints};
 
 use crate::format::{
     HintMark, PreparedHighlightedEntry, PreparedSegment, RenderedEntry, RenderedLines,
@@ -36,7 +36,7 @@ const METADATA_FONT_SIZE: f32 = 11.0;
 const GUTTER_GAP: f32 = PANE_INSET / 2.0;
 /// The Details pane's explanation for a View-only Entry: it is listed, but the
 /// copy cannot be pasted back.
-const VIEW_ONLY_EXPLANATION: &str = "View only: the copy cannot be pasted back.";
+pub(crate) const VIEW_ONLY_EXPLANATION: &str = "View only: the copy cannot be pasted back.";
 
 /// A widget-only intent; core policy is applied by the shell.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -308,7 +308,7 @@ pub(crate) fn left_pane(
                                         // the line never wraps past the slot the
                                         // scroll area measured for this row.
                                         ui.add(
-                                            egui::Label::new(entry_metadata(details, ui))
+                                            egui::Label::new(quiet_text(details, ui))
                                                 .truncate()
                                                 .halign(Align::LEFT)
                                                 .selectable(false),
@@ -455,8 +455,7 @@ pub(crate) fn right_pane(
             // The Details pane always shows its line. Not selectable: a drag
             // across the line copies no metadata text.
             ui.add(
-                egui::Label::new(entry_metadata(prepared.entry.metadata(now), ui))
-                    .selectable(false),
+                egui::Label::new(quiet_text(prepared.entry.metadata(now), ui)).selectable(false),
             );
         }
         ui.add_space(PANE_INSET);
@@ -472,11 +471,9 @@ pub(crate) fn right_pane(
             let Some(prepared) = prepared else {
                 return;
             };
-            // Line numbers count the Logical lines of a text Entry. A non-text
-            // Entry's Display text is a one-line summary, not text with lines
-            // to number, so the gutter stays off whatever the user setting
-            // says; the setting still decides it for text.
-            let number_lines = show_gutter && prepared.entry.kind() == Kind::Text;
+            // The setting decides whether text Entries are numbered; a
+            // non-text Entry has no lines to count.
+            let number_lines = show_gutter && prepared.entry.numbers_lines();
             if number_lines {
                 numbered_rows(ui, &prepared.lines);
             } else {
@@ -487,13 +484,13 @@ pub(crate) fn right_pane(
             // Display text. Not selectable: a drag across it copies no
             // inventory text.
             for line in prepared.entry.inventory() {
-                ui.add(egui::Label::new(entry_metadata(line, ui)).selectable(false));
+                ui.add(egui::Label::new(quiet_text(line, ui)).selectable(false));
             }
-            if prepared.entry.is_view_only() {
+            if !prepared.entry.is_restorable() {
                 // After the inventory, inside the same scroll area. Not
                 // selectable, like the inventory and the metadata line.
                 ui.add(
-                    egui::Label::new(entry_metadata(VIEW_ONLY_EXPLANATION.to_owned(), ui))
+                    egui::Label::new(quiet_text(VIEW_ONLY_EXPLANATION.to_owned(), ui))
                         .selectable(false),
                 );
             }
@@ -565,9 +562,10 @@ fn rich_text<'a>(ui: &egui::Ui, rendered: &'a RenderedEntry<'_>) -> (WidgetText,
     (WidgetText::LayoutJob(job.into()), rendered.marks())
 }
 
-/// Entry metadata is quieter than the content it accompanies. Keeping this
-/// style in one place leaves every content section at Body 13 px.
-fn entry_metadata(text: String, ui: &egui::Ui) -> RichText {
+/// Secondary pane text is quieter than the content it accompanies: the Entry
+/// metadata line, the Representation inventory and the View-only explanation.
+/// Keeping this style in one place leaves every content section at Body 13 px.
+fn quiet_text(text: String, ui: &egui::Ui) -> RichText {
     RichText::new(text)
         .size(METADATA_FONT_SIZE)
         .color(ui.visuals().weak_text_color())

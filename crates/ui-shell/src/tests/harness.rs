@@ -15,7 +15,8 @@ use crate::{UiShell, install_fonts, install_input_options};
 use super::window_rect;
 
 /// One painted text shape: its full text, painted centre, top edge, galley
-/// width and effective glyph colour, for geometry and colour assertions.
+/// width, effective glyph colour and the clip rect the shape was painted
+/// under, for geometry, colour and scroll-containment assertions.
 #[derive(Clone)]
 pub(super) struct PaintedText {
     pub(super) text: String,
@@ -25,6 +26,9 @@ pub(super) struct PaintedText {
     pub(super) top: f32,
     pub(super) width: f32,
     pub(super) colour: Color32,
+    /// The clip rect the shape was painted under: a scroll area's viewport
+    /// narrows it, so shapes inside one share it.
+    pub(super) clip_rect: Rect,
 }
 
 /// Every text shape the frame painted. The root ui paints into the
@@ -56,6 +60,7 @@ fn painted_texts(ui: &mut eframe::egui::Ui) -> Vec<PaintedText> {
                 top: shape.pos.y + shape.galley.rect.top(),
                 width: shape.galley.size().x,
                 colour,
+                clip_rect: clipped.clip_rect,
             });
         }
     });
@@ -332,24 +337,27 @@ pub(super) fn shell_with_marked_entry(text: &str) -> UiShell {
 /// A shell with the one given entry captured and highlighted, under the
 /// given settings.
 pub(super) fn shell_with_marked_entry_and_settings(text: &str, settings: Settings) -> UiShell {
-    let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
-    shell.first_frame = false;
-    shell
-        .picker
-        .capture(Capture::new(text, RecencyTime::new(Duration::from_secs(1))));
-    shell.picker.highlight_rank(0);
-    shell
+    shell_with_capture(
+        Capture::new(text, RecencyTime::new(Duration::from_secs(1))),
+        settings,
+    )
 }
 
 /// A shell with one Captured content captured and highlighted, under the
 /// given settings.
 pub(super) fn shell_with_captured_content(content: CapturedContent, settings: Settings) -> UiShell {
+    shell_with_capture(
+        Capture::from_content(content, RecencyTime::new(Duration::from_secs(1))),
+        settings,
+    )
+}
+
+/// A shell whose Picker holds the one given capture, with that capture
+/// highlighted and the one-shot summon already behind it.
+fn shell_with_capture(capture: Capture, settings: Settings) -> UiShell {
     let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
     shell.first_frame = false;
-    shell.picker.capture(Capture::from_content(
-        content,
-        RecencyTime::new(Duration::from_secs(1)),
-    ));
+    shell.picker.capture(capture);
     shell.picker.highlight_rank(0);
     shell
 }

@@ -6,6 +6,7 @@ use eframe::egui::{Color32, CornerRadius, Id};
 use rappel_core::{Bundle, CapturedContent, ContentFingerprint, Kind, Representation};
 
 use crate::accent_fill;
+use crate::view::VIEW_ONLY_EXPLANATION;
 
 use super::harness::*;
 use super::*;
@@ -1824,6 +1825,19 @@ fn the_details_pane_lists_the_representations_in_recorded_order_inside_its_scrol
         painted[0].top,
         metadata.top + galley_height(metadata),
     );
+    // The inventory shares the Display text's clip rect, which begins below
+    // the metadata line's: the block is painted inside the existing scroll
+    // area, not after it.
+    for (line, entry) in painted.iter().zip(lines) {
+        assert_eq!(
+            line.clip_rect, display.clip_rect,
+            "the inventory line {entry:?} is not painted inside the Display text's scroll area"
+        );
+    }
+    assert!(
+        display.clip_rect.top() > metadata.clip_rect.top(),
+        "the scroll area's clip does not begin below the Details metadata line"
+    );
     // The inventory follows the Display text, then each line follows the one
     // recorded before it.
     let mut previous_bottom = display.top + galley_height(display);
@@ -1837,8 +1851,7 @@ fn the_details_pane_lists_the_representations_in_recorded_order_inside_its_scrol
     }
 
     // A drag from the Display text down into the inventory selects only the
-    // Display text. The copy holds no inventory text: no state, no size and
-    // no size unit, because the inventory lines are not selectable.
+    // Display text: the inventory lines are not selectable.
     let press = pos2(
         display.centre.x - display.width / 2.0 + 1.0,
         display.centre.y,
@@ -1851,23 +1864,10 @@ fn the_details_pane_lists_the_representations_in_recorded_order_inside_its_scrol
 
     let copied = copied_texts(&mut shell, &ctx, vec![Event::Copy]);
     assert_eq!(
-        copied.len(),
-        1,
-        "the copy key issued {} copies",
-        copied.len()
+        copied,
+        vec![DISPLAY.to_owned()],
+        "the copy is not the Display text alone"
     );
-    assert_eq!(
-        copied[0], DISPLAY,
-        "the copy is not the Display text alone: {:?}",
-        copied[0]
-    );
-    for leaked in ["retained", "size unknown", "KiB"] {
-        assert!(
-            !copied[0].contains(leaked),
-            "the copy took the inventory: {:?}",
-            copied[0]
-        );
-    }
 }
 
 /// A View-only Entry explains itself after the inventory, inside the Details
@@ -1875,22 +1875,49 @@ fn the_details_pane_lists_the_representations_in_recorded_order_inside_its_scrol
 /// explanation.
 #[test]
 fn a_view_only_entry_explains_after_the_inventory_that_it_cannot_be_pasted_back() {
-    const EXPLANATION: &str = "View only: the copy cannot be pasted back.";
+    const DISPLAY: &str = "Image · CF_BITMAP";
     let view_only = image_content(
-        "Image · CF_BITMAP",
+        DISPLAY,
         vec![Representation::new(2, "CF_BITMAP", None, None)],
     );
     let mut shell = shell_with_captured_content(view_only, Settings::default());
     let ctx = frame_context();
     let texts = render_frame(&mut shell, &ctx, Vec::new());
 
+    let display = find_details_text(&texts, &shell, DISPLAY);
     let inventory = find_details_text(&texts, &shell, "CF_BITMAP · size unknown · not retained");
-    let explanation = find_details_text(&texts, &shell, EXPLANATION);
+    let explanation = find_details_text(&texts, &shell, VIEW_ONLY_EXPLANATION);
     assert!(
         explanation.top >= inventory.top + galley_height(inventory) - 0.5,
         "the explanation at {} does not sit below the inventory ending at {}",
         explanation.top,
         inventory.top + galley_height(inventory),
+    );
+    // The explanation shares the Display text's clip rect, so it is painted
+    // inside the same scroll area.
+    assert_eq!(
+        explanation.clip_rect, display.clip_rect,
+        "the explanation is not painted inside the Display text's scroll area"
+    );
+
+    // A drag from the Display text down to the explanation selects only the
+    // Display text: neither the inventory nor the explanation is selectable.
+    let press = pos2(
+        display.centre.x - display.width / 2.0 + 1.0,
+        display.centre.y,
+    );
+    let drag_to = pos2(
+        explanation.centre.x - explanation.width / 2.0 + 1.0,
+        explanation.centre.y,
+    );
+    copied_texts(&mut shell, &ctx, press_at(press));
+    copied_texts(&mut shell, &ctx, vec![Event::PointerMoved(drag_to)]);
+    copied_texts(&mut shell, &ctx, release_at(drag_to));
+    let copied = copied_texts(&mut shell, &ctx, vec![Event::Copy]);
+    assert_eq!(
+        copied,
+        vec![DISPLAY.to_owned()],
+        "the copy took the inventory or the explanation"
     );
 
     let restorable = image_content(
@@ -1903,12 +1930,12 @@ fn a_view_only_entry_explains_after_the_inventory_that_it_cannot_be_pasted_back(
         )],
     );
     let mut shell = shell_with_captured_content(restorable, Settings::default());
-    let texts = render_frame(&mut shell, &ctx, Vec::new());
+    let texts = render_frame(&mut shell, &frame_context(), Vec::new());
     let split_x = panes_split_x(&shell);
     assert!(
         !texts
             .iter()
-            .any(|text| text.text == EXPLANATION && text.centre.x >= split_x),
+            .any(|text| text.text == VIEW_ONLY_EXPLANATION && text.centre.x >= split_x),
         "a restorable Image Entry paints the View-only explanation"
     );
 }

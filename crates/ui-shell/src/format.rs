@@ -286,9 +286,11 @@ impl<'a> RenderedEntry<'a> {
         metadata(self.entry, now)
     }
 
-    /// The painted Entry's Kind, which decides whether line numbers apply.
-    pub(crate) fn kind(&self) -> Kind {
-        self.entry.kind()
+    /// Whether the Details pane numbers this Entry's lines: only a text Entry
+    /// is line-oriented, while every other Kind's Display text is a one-line
+    /// summary with no lines to count.
+    pub(crate) fn numbers_lines(&self) -> bool {
+        self.entry.kind() == Kind::Text
     }
 
     /// The Details pane's Representation inventory for this Entry.
@@ -296,9 +298,10 @@ impl<'a> RenderedEntry<'a> {
         inventory(self.entry)
     }
 
-    /// True when the Entry has no restorable content.
-    pub(crate) fn is_view_only(&self) -> bool {
-        !self.entry.is_restorable()
+    /// Whether the Entry's content can be pasted back. The Details pane adds
+    /// its View-only explanation when it cannot.
+    pub(crate) fn is_restorable(&self) -> bool {
+        self.entry.is_restorable()
     }
 }
 
@@ -1020,8 +1023,9 @@ mod tests {
 
     #[test]
     fn inventory_of_an_entry_with_an_empty_bundle_is_empty() {
-        // A plain-text capture records no format, so the inventory has no line
-        // at all: no placeholder stands in for a Bundle that is not there.
+        // A text-only capture, as on Linux, records no format, so the
+        // inventory has no line at all: no placeholder stands in for a Bundle
+        // that is not there.
         let picker = captured("ab");
         assert!(entry_of(&picker).bundle().is_empty());
         assert!(inventory(entry_of(&picker)).is_empty());
@@ -1039,35 +1043,18 @@ mod tests {
     }
 
     #[test]
-    fn rendered_entry_reports_its_kind_and_whether_it_is_view_only() {
-        // A View-only Image retains nothing restorable: its one block was
-        // never read, so the Entry cannot be pasted back.
-        let view_only = captured_content(
-            "Image · CF_BITMAP",
-            Kind::Image,
-            Bundle::new(vec![Representation::new(2, "CF_BITMAP", None, None)]),
-            None,
-        );
-        let view_only = rendered_of(&view_only, WhiteSpaceHints::Hidden);
-        assert_eq!(view_only.kind(), Kind::Image);
-        assert!(view_only.is_view_only());
-
-        // A retained PNG makes the same Kind restorable, so it is not
-        // View-only.
-        let restorable = captured_content(
-            "Image · 32×32 · PNG",
-            Kind::Image,
-            Bundle::new(vec![Representation::new(
-                49354,
-                "PNG",
-                Some(1024),
-                Some(Arc::from(vec![0u8; 1024])),
-            )]),
-            None,
-        );
-        let restorable = rendered_of(&restorable, WhiteSpaceHints::Hidden);
-        assert_eq!(restorable.kind(), Kind::Image);
-        assert!(!restorable.is_view_only());
+    fn rendered_entry_numbers_lines_for_text_entries_only() {
+        // Only a text Entry's Display text is line-oriented. Every other Kind
+        // shows a one-line summary, so the gutter never applies to it.
+        let text = captured("alpha");
+        assert!(rendered_of(&text, WhiteSpaceHints::Hidden).numbers_lines());
+        for kind in [Kind::RichText, Kind::Image, Kind::Files, Kind::Other] {
+            let picker = captured_content("summary", kind, Bundle::default(), None);
+            assert!(
+                !rendered_of(&picker, WhiteSpaceHints::Hidden).numbers_lines(),
+                "{kind:?} is numbered like a text Entry"
+            );
+        }
     }
 
     #[test]
