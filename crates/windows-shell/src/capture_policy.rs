@@ -11,10 +11,15 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use rappel_core::{Bundle, ContentFingerprint, FingerprintBuilder, Representation, SizeBudget};
+
 /// The most Rappel ever reads from one Representation.
 ///
 /// The retention caps and the adapter's read guard both derive from it.
 pub(crate) const READ_CEILING: u64 = 128 * 1024 * 1024;
+
+/// The most Representations one Entry records, however many the source offers.
+pub(crate) const MAX_REPRESENTATIONS: usize = 256;
 
 /// The most path or label text one Display text ever carries.
 const DISPLAY_TEXT_CAP: usize = 64 * 1024;
@@ -210,6 +215,109 @@ impl Descriptor {
                 | CF_DSPENHMETAFILE
         ) || (CF_GDIOBJFIRST..=CF_GDIOBJLAST).contains(&id)
     }
+}
+
+/// Retains the blocks that fit the retention caps and fingerprints every block
+/// the policy read.
+///
+/// Retention never changes the fingerprint: a block is read and hashed once,
+/// then kept only when it fits, so the same copy hashes the same under any
+/// budget. Descriptors past [`MAX_REPRESENTATIONS`] are ignored entirely.
+pub(crate) fn retain_and_fingerprint(
+    descriptors: &[Descriptor],
+    mut read: impl FnMut(u32) -> Option<Arc<[u8]>>,
+    size_budget: SizeBudget,
+) -> (Bundle, ContentFingerprint) {
+    let mut retention = Retention::new(retention_cap(size_budget));
+    let mut fingerprint = ContentFingerprint::builder();
+    let mut recorded = Vec::new();
+    for descriptor in descriptors.iter().take(MAX_REPRESENTATIONS) {
+        recorded.push(record(
+            descriptor,
+            &mut read,
+            &mut retention,
+            &mut fingerprint,
+        ));
+    }
+    (Bundle::new(recorded), fingerprint.finish())
+}
+
+/// The per-Representation and per-Entry retention cap: the smaller of the Read
+/// ceiling and the Size budget.
+fn retention_cap(size_budget: SizeBudget) -> u64 {
+    READ_CEILING.min(size_budget.bytes())
+}
+
+/// The Entry's retained bytes, which the per-Entry cap bounds.
+///
+/// A block that does not fit is not charged, so a later small block can still
+/// be retained.
+struct Retention {
+    cap: u64,
+    kept: u64,
+}
+
+impl Retention {
+    const fn new(cap: u64) -> Self {
+        Self { cap, kept: 0 }
+    }
+
+    /// Keeps a block only when it fits the per-Representation and the per-Entry
+    /// cap.
+    fn keep(&mut self, block: Arc<[u8]>) -> Option<Arc<[u8]>> {
+        let length = block.len() as u64;
+        if length > self.cap || self.kept.saturating_add(length) > self.cap {
+            return None;
+        }
+        self.kept = self.kept.saturating_add(length);
+        Some(block)
+    }
+}
+
+/// Whether the policy reads this descriptor's block: a denied handle never
+/// qualifies, and otherwise only a known, non-zero size at or below the Read
+/// ceiling does.
+fn should_read(descriptor: &Descriptor) -> bool {
+    descriptor.class() != FormatClass::Denied
+        && descriptor
+            .size
+            .is_some_and(|size| size != 0 && size <= READ_CEILING)
+}
+
+/// The size an unread block contributes to the fingerprint.
+///
+/// A denied handle has no byte length, whatever the platform reported, so it
+/// always folds without one.
+fn fingerprint_size(descriptor: &Descriptor) -> Option<u64> {
+    match descriptor.class() {
+        FormatClass::Denied => None,
+        _ => descriptor.size,
+    }
+}
+
+/// Reads, hashes and records one descriptor.
+fn record(
+    descriptor: &Descriptor,
+    read: &mut impl FnMut(u32) -> Option<Arc<[u8]>>,
+    retention: &mut Retention,
+    fingerprint: &mut FingerprintBuilder,
+) -> Representation {
+    if !should_read(descriptor) {
+        fingerprint.unread(descriptor.id, fingerprint_size(descriptor));
+        return unread_representation(descriptor);
+    }
+    let Some(block) = read(descriptor.id) else {
+        fingerprint.unread(descriptor.id, descriptor.size);
+        return unread_representation(descriptor);
+    };
+    fingerprint.block(descriptor.id, &block);
+    let retained = retention.keep(block);
+    Representation::new(descriptor.id, descriptor.label(), descriptor.size, retained)
+}
+
+/// A recorded format whose bytes Rappel does not hold.
+fn unread_representation(descriptor: &Descriptor) -> Representation {
+    Representation::new(descriptor.id, descriptor.label(), descriptor.size, None)
 }
 
 /// The Display text, the branch that produced it, and the parsed file count.
@@ -1294,5 +1402,520 @@ mod tests {
         assert_eq!(source.sequence(), Some(42));
         assert_eq!(source.read(CF_TEXT), Some(block));
         assert_eq!(source.read(CF_DIB), None);
+    }
+
+    fn retain(
+        descriptors: &[Descriptor],
+        blocks: &[(u32, Arc<[u8]>)],
+        budget_bytes: u64,
+    ) -> (Bundle, ContentFingerprint) {
+        let (bundle, fingerprint, _) = retain_tracking_reads(descriptors, blocks, budget_bytes);
+        (bundle, fingerprint)
+    }
+
+    fn retain_tracking_reads(
+        descriptors: &[Descriptor],
+        blocks: &[(u32, Arc<[u8]>)],
+        budget_bytes: u64,
+    ) -> (Bundle, ContentFingerprint, Vec<u32>) {
+        let mut source = FakeSource {
+            descriptors: descriptors.to_vec(),
+            blocks: blocks.to_vec(),
+            refused: Vec::new(),
+            sequence: None,
+        };
+        let descriptors = source.descriptors();
+        let mut read_ids = Vec::new();
+        let (bundle, fingerprint) = retain_and_fingerprint(
+            &descriptors,
+            |id| {
+                read_ids.push(id);
+                source.read(id)
+            },
+            SizeBudget::new(budget_bytes),
+        );
+        (bundle, fingerprint, read_ids)
+    }
+
+    fn recorded(bundle: &Bundle, id: u32) -> &Representation {
+        bundle
+            .iter()
+            .find(|representation| representation.format_id() == id)
+            .unwrap_or_else(|| panic!("format {id:#06X} is recorded"))
+    }
+
+    fn kept_block(bundle: &Bundle, id: u32) -> Option<&[u8]> {
+        recorded(bundle, id).bytes().map(AsRef::as_ref)
+    }
+
+    #[test]
+    fn a_block_within_the_budget_is_retained() {
+        let (bundle, _) = retain(
+            &[sized(CF_TEXT, "CF_TEXT", 5)],
+            &[(CF_TEXT, Arc::from(&b"hello"[..]))],
+            SizeBudget::default().bytes(),
+        );
+
+        assert_eq!(bundle.len(), 1, "one descriptor is one representation");
+        assert_eq!(
+            kept_block(&bundle, CF_TEXT),
+            Some(&b"hello"[..]),
+            "the block is retained"
+        );
+        assert_eq!(
+            recorded(&bundle, CF_TEXT).size(),
+            Some(5),
+            "the reported size is recorded"
+        );
+    }
+
+    #[test]
+    fn a_block_at_the_one_mib_budget_is_retained() {
+        let one_mib = 1024 * 1024;
+        let (bundle, _) = retain(
+            &[sized(0xC000, "PNG", one_mib as u64)],
+            &[(0xC000, Arc::from(vec![0u8; one_mib]))],
+            one_mib as u64,
+        );
+
+        assert_eq!(
+            kept_block(&bundle, 0xC000).map(<[u8]>::len),
+            Some(one_mib),
+            "a block exactly at the budget is retained"
+        );
+    }
+
+    #[test]
+    fn a_block_one_byte_over_the_budget_is_not_retained() {
+        let one_mib = 1024 * 1024;
+        let oversized = one_mib + 1;
+        let (bundle, _) = retain(
+            &[sized(0xC000, "PNG", oversized as u64)],
+            &[(0xC000, Arc::from(vec![0u8; oversized]))],
+            one_mib as u64,
+        );
+
+        assert!(
+            kept_block(&bundle, 0xC000).is_none(),
+            "a block one byte over the budget is not retained"
+        );
+        assert_eq!(
+            recorded(&bundle, 0xC000).size(),
+            Some(oversized as u64),
+            "the dropped block keeps its reported size"
+        );
+    }
+
+    #[test]
+    fn an_oversized_text_block_does_not_consume_the_entry_cap() {
+        let one_mib = 1024 * 1024;
+        let text = CF_UNICODETEXT;
+        let png = 0xC000;
+        let (bundle, _) = retain(
+            &[
+                sized(text, "CF_UNICODETEXT", (one_mib + 1) as u64),
+                sized(png, "PNG", 4),
+            ],
+            &[
+                (text, Arc::from(vec![0u8; one_mib + 1])),
+                (png, Arc::from(&b"\x89PNG"[..])),
+            ],
+            one_mib as u64,
+        );
+
+        assert!(
+            kept_block(&bundle, text).is_none(),
+            "the oversized text block is not retained"
+        );
+        assert_eq!(
+            kept_block(&bundle, png),
+            Some(&b"\x89PNG"[..]),
+            "the later small format is still retained"
+        );
+    }
+
+    #[test]
+    fn an_oversized_representation_does_not_starve_later_small_ones() {
+        let one_mib = 1024 * 1024;
+        let image = CF_DIB;
+        let png = 0xC000;
+        let text = CF_TEXT;
+        let (bundle, _) = retain(
+            &[
+                sized(image, "CF_DIB", (one_mib + 1) as u64),
+                sized(png, "PNG", 4),
+                sized(text, "CF_TEXT", 5),
+            ],
+            &[
+                (image, Arc::from(vec![0u8; one_mib + 1])),
+                (png, Arc::from(&b"\x89PNG"[..])),
+                (text, Arc::from(&b"hello"[..])),
+            ],
+            one_mib as u64,
+        );
+
+        assert_eq!(bundle.len(), 3, "every descriptor is still recorded");
+        assert!(
+            kept_block(&bundle, image).is_none(),
+            "the oversized image is not retained"
+        );
+        assert_eq!(
+            kept_block(&bundle, png),
+            Some(&b"\x89PNG"[..]),
+            "the first later small format is retained"
+        );
+        assert_eq!(
+            kept_block(&bundle, text),
+            Some(&b"hello"[..]),
+            "the second later small format is retained too"
+        );
+    }
+
+    #[test]
+    fn recorded_order_is_preserved() {
+        let ids = [CF_TEXT, 0xC000, CF_HDROP];
+        let (bundle, _) = retain(
+            &[
+                sized(CF_TEXT, "CF_TEXT", 2),
+                sized(0xC000, "PNG", 4),
+                sized(CF_HDROP, "CF_HDROP", 3),
+            ],
+            &[
+                (CF_TEXT, Arc::from(&b"ok"[..])),
+                (0xC000, Arc::from(&b"\x89PNG"[..])),
+                (CF_HDROP, Arc::from(&b"abc"[..])),
+            ],
+            SizeBudget::default().bytes(),
+        );
+
+        let recorded_ids: Vec<u32> = bundle
+            .iter()
+            .map(|representation| representation.format_id())
+            .collect();
+        assert_eq!(
+            recorded_ids, ids,
+            "representations keep recorded enumeration order"
+        );
+    }
+
+    #[test]
+    fn only_the_first_two_hundred_and_fifty_six_representations_are_recorded() {
+        let budget = SizeBudget::default().bytes();
+        let descriptors: Vec<Descriptor> = (0..=MAX_REPRESENTATIONS)
+            .map(|index| sized(0x2000 + index as u32, "Custom", 4))
+            .collect();
+        let blocks: Vec<(u32, Arc<[u8]>)> = (0..=MAX_REPRESENTATIONS)
+            .map(|index| (0x2000 + index as u32, Arc::from(vec![index as u8; 4])))
+            .collect();
+
+        let (bundle, fingerprint, read_ids) = retain_tracking_reads(&descriptors, &blocks, budget);
+
+        assert_eq!(
+            bundle.len(),
+            MAX_REPRESENTATIONS,
+            "the bundle stops at the representation bound"
+        );
+        assert_eq!(
+            bundle
+                .get(MAX_REPRESENTATIONS - 1)
+                .map(Representation::format_id),
+            Some(0x2000 + MAX_REPRESENTATIONS as u32 - 1),
+            "the last recorded representation is the 256th descriptor"
+        );
+        let dropped_id = 0x2000 + MAX_REPRESENTATIONS as u32;
+        assert!(
+            !read_ids.contains(&dropped_id),
+            "the 257th descriptor is never read"
+        );
+
+        let mut changed = blocks.clone();
+        changed[MAX_REPRESENTATIONS].1 = Arc::from(&b"\xFF\xFF\xFF\xFF"[..]);
+        let (_, changed_fingerprint, _) = retain_tracking_reads(&descriptors, &changed, budget);
+        assert!(
+            fingerprint == changed_fingerprint,
+            "the 257th descriptor's differing bytes do not change the fingerprint"
+        );
+    }
+
+    #[test]
+    fn a_block_above_the_read_ceiling_is_not_read() {
+        let id = 0xC000;
+        let reported = READ_CEILING + 1;
+        let (bundle, _, read_ids) = retain_tracking_reads(
+            &[sized(id, "PNG", reported)],
+            &[(id, Arc::from(&b"\x89PNG"[..]))],
+            SizeBudget::default().bytes(),
+        );
+
+        assert!(
+            read_ids.is_empty(),
+            "a block above the read ceiling is never read"
+        );
+        assert_eq!(
+            recorded(&bundle, id).size(),
+            Some(reported),
+            "the reported size is recorded"
+        );
+        assert!(
+            kept_block(&bundle, id).is_none(),
+            "an unread block records no bytes"
+        );
+    }
+
+    #[test]
+    fn a_descriptor_without_a_reported_size_is_not_read() {
+        let id = 0xC000;
+        let (bundle, _, read_ids) = retain_tracking_reads(
+            &[named(id, "PNG")],
+            &[(id, Arc::from(&b"\x89PNG"[..]))],
+            SizeBudget::default().bytes(),
+        );
+
+        assert!(
+            read_ids.is_empty(),
+            "a descriptor with no reported size is never read"
+        );
+        assert_eq!(
+            recorded(&bundle, id).size(),
+            None,
+            "no size is recorded when the platform reports none"
+        );
+        assert!(
+            kept_block(&bundle, id).is_none(),
+            "an unread block records no bytes"
+        );
+    }
+
+    #[test]
+    fn a_zero_length_block_is_not_read() {
+        let id = 0xC000;
+        let (bundle, _, read_ids) = retain_tracking_reads(
+            &[sized(id, "PNG", 0)],
+            &[(id, Arc::from(&b""[..]))],
+            SizeBudget::default().bytes(),
+        );
+
+        assert!(read_ids.is_empty(), "a zero-length block is never read");
+        assert_eq!(
+            recorded(&bundle, id).size(),
+            Some(0),
+            "it reports its zero size"
+        );
+        assert!(
+            kept_block(&bundle, id).is_none(),
+            "it records no bytes, so no empty block is ever stored"
+        );
+    }
+
+    #[test]
+    fn the_read_ceiling_is_inclusive() {
+        let id = 0xC000;
+        let (_, _, read_ids) = retain_tracking_reads(
+            &[sized(id, "PNG", READ_CEILING)],
+            &[(id, Arc::from(&b"\x89PNG"[..]))],
+            SizeBudget::default().bytes(),
+        );
+
+        assert_eq!(
+            read_ids,
+            [id],
+            "a block exactly at the read ceiling is read"
+        );
+    }
+
+    #[test]
+    fn a_denied_handle_format_has_no_size_and_no_bytes() {
+        let bitmap = CF_BITMAP;
+        let (bundle, _, read_ids) = retain_tracking_reads(
+            &[descriptor(bitmap)],
+            &[(bitmap, Arc::from(&b"\x01\x02"[..]))],
+            SizeBudget::default().bytes(),
+        );
+
+        assert!(read_ids.is_empty(), "a denied handle format is never read");
+        assert_eq!(
+            recorded(&bundle, bitmap).label(),
+            "CF_BITMAP",
+            "the label is kept"
+        );
+        assert_eq!(
+            recorded(&bundle, bitmap).size(),
+            None,
+            "a handle has no reported size"
+        );
+        assert!(
+            kept_block(&bundle, bitmap).is_none(),
+            "a denied handle records no bytes"
+        );
+    }
+
+    #[test]
+    fn a_denied_handle_folds_without_a_size_even_when_one_is_reported() {
+        let budget = SizeBudget::default().bytes();
+        let with_size = Descriptor {
+            id: CF_BITMAP,
+            name: None,
+            size: Some(4_096),
+        };
+
+        let (bundle, sized_fingerprint, read_ids) =
+            retain_tracking_reads(std::slice::from_ref(&with_size), &[], budget);
+        assert!(
+            read_ids.is_empty(),
+            "a denied handle is not read even when it reports a size"
+        );
+        assert_eq!(
+            recorded(&bundle, CF_BITMAP).size(),
+            Some(4_096),
+            "the inventory keeps the reported size"
+        );
+
+        let (_, plain_fingerprint, _) =
+            retain_tracking_reads(&[descriptor(CF_BITMAP)], &[], budget);
+        assert!(
+            sized_fingerprint == plain_fingerprint,
+            "a denied handle folds as unread with no size"
+        );
+    }
+
+    #[test]
+    fn the_fingerprint_does_not_depend_on_the_budget() {
+        let one_mib = 1024 * 1024;
+        let text = CF_UNICODETEXT;
+        let png = 0xC000;
+        let descriptors = [
+            sized(text, "CF_UNICODETEXT", (one_mib + 1) as u64),
+            sized(png, "PNG", 4),
+        ];
+        let blocks = [
+            (text, Arc::from(vec![7u8; one_mib + 1])),
+            (png, Arc::from(&b"\x89PNG"[..])),
+        ];
+
+        let (small_bundle, small_fingerprint) = retain(&descriptors, &blocks, one_mib as u64);
+        let (large_bundle, large_fingerprint) =
+            retain(&descriptors, &blocks, SizeBudget::default().bytes());
+
+        assert!(
+            kept_block(&small_bundle, text).is_none(),
+            "the 1 MiB budget drops the oversized block"
+        );
+        assert_eq!(
+            kept_block(&large_bundle, text).map(<[u8]>::len),
+            Some(one_mib + 1),
+            "the default budget retains it"
+        );
+        assert!(
+            small_fingerprint == large_fingerprint,
+            "the same blocks hash the same under any budget"
+        );
+    }
+
+    #[test]
+    fn the_fingerprint_covers_a_block_that_is_not_retained() {
+        let one_mib = 1024 * 1024;
+        let filler = 0xC000;
+        let tail = 0xC001;
+        let descriptors = [
+            sized(filler, "Filler", one_mib as u64),
+            sized(tail, "Tail", 4),
+        ];
+
+        let (first_bundle, first_fingerprint) = retain(
+            &descriptors,
+            &[
+                (filler, Arc::from(vec![0u8; one_mib])),
+                (tail, Arc::from(&b"\xAA\xAA\xAA\xAA"[..])),
+            ],
+            one_mib as u64,
+        );
+        let (second_bundle, second_fingerprint) = retain(
+            &descriptors,
+            &[
+                (filler, Arc::from(vec![0u8; one_mib])),
+                (tail, Arc::from(&b"\xBB\xBB\xBB\xBB"[..])),
+            ],
+            one_mib as u64,
+        );
+
+        assert!(
+            kept_block(&first_bundle, tail).is_none() && kept_block(&second_bundle, tail).is_none(),
+            "the entry cap drops the tail block in both captures"
+        );
+        assert!(
+            first_fingerprint != second_fingerprint,
+            "a differing non-retained block still changes the fingerprint"
+        );
+    }
+
+    #[test]
+    fn a_block_above_the_ceiling_is_fingerprinted_by_id_and_size() {
+        let budget = SizeBudget::default().bytes();
+        let over_ceiling = READ_CEILING + 1;
+        let id = 0xC000;
+        let same = retain(&[sized(id, "PNG", over_ceiling)], &[], budget).1;
+        let same_again = retain(&[sized(id, "PNG", over_ceiling)], &[], budget).1;
+        assert!(
+            same == same_again,
+            "two unread blocks with the same id and size match"
+        );
+
+        let different_id = retain(&[sized(0xC001, "PNG", over_ceiling)], &[], budget).1;
+        assert!(same != different_id, "a different id differs");
+
+        let different_size = retain(&[sized(id, "PNG", over_ceiling + 1)], &[], budget).1;
+        assert!(same != different_size, "a different size differs");
+    }
+
+    #[test]
+    fn a_refused_read_is_folded_as_unread_with_its_size() {
+        let id = 0xC000;
+        let mut source = FakeSource {
+            descriptors: vec![sized(id, "PNG", 4)],
+            blocks: vec![(id, Arc::from(&b"\x89PNG"[..]))],
+            refused: vec![id],
+            sequence: None,
+        };
+        let descriptors = source.descriptors();
+        let mut read_ids = Vec::new();
+        let (bundle, _) = retain_and_fingerprint(
+            &descriptors,
+            |id| {
+                read_ids.push(id);
+                source.read(id)
+            },
+            SizeBudget::default(),
+        );
+
+        assert_eq!(read_ids, [id], "the descriptor qualifies for reading");
+        assert!(
+            kept_block(&bundle, id).is_none(),
+            "a refused read records no bytes"
+        );
+        assert_eq!(
+            recorded(&bundle, id).size(),
+            Some(4),
+            "a refused read keeps its reported size"
+        );
+    }
+
+    #[test]
+    fn retained_bytes_are_the_source_arc_not_a_copy() {
+        let block: Arc<[u8]> = Arc::from(&b"shared payload"[..]);
+        let mut source = FakeSource {
+            descriptors: vec![sized(CF_TEXT, "CF_TEXT", block.len() as u64)],
+            blocks: vec![(CF_TEXT, Arc::clone(&block))],
+            refused: Vec::new(),
+            sequence: None,
+        };
+        let descriptors = source.descriptors();
+        let (bundle, _) =
+            retain_and_fingerprint(&descriptors, |id| source.read(id), SizeBudget::default());
+
+        let retained = recorded(&bundle, CF_TEXT).bytes().expect("retained bytes");
+        assert!(
+            Arc::ptr_eq(retained, &block),
+            "the retained bytes share the source allocation instead of copying it"
+        );
     }
 }
