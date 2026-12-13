@@ -14,7 +14,7 @@ use rappel_core::CapturedContent;
 /// Clipboard sequence number when `GetClipboardSequenceNumber` reports one.
 pub(crate) type Sequence = Option<u32>;
 
-// Temporary: ticket 13 deletes this once the raw write replaces arboard.
+// Temporary: deleted once the raw write replaces arboard.
 pub(crate) mod legacy {
     pub(crate) use super::Sequence;
 
@@ -219,7 +219,10 @@ pub(crate) mod legacy {
     }
 }
 
+// The raw write consumes this guard; until then only its tests exercise it, so
+// the dead-code lint is suppressed for the group below.
 /// What one clipboard-change observation means for the echo guard.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Verdict {
     /// The change is the echo of our own write; promotion already happened.
@@ -231,18 +234,21 @@ pub(crate) enum Verdict {
 }
 
 /// The post-write state one observation is judged against.
-#[derive(Clone, Debug)]
+#[allow(dead_code)]
+#[derive(Debug)]
 struct ExpectedEcho {
     sequence: Sequence,
     written: Vec<(u32, Arc<[u8]>)>,
 }
 
 /// One-shot expectation of the echo of the most recent write.
+#[allow(dead_code)]
 #[derive(Debug, Default)]
 pub(crate) struct EchoGuard {
     expected: Option<ExpectedEcho>,
 }
 
+#[allow(dead_code)]
 impl EchoGuard {
     pub(crate) fn new() -> Self {
         Self::default()
@@ -316,7 +322,7 @@ impl EchoGuard {
     }
 
     /// One entry per Representation that carries bytes, in recorded order.
-    pub(crate) fn observed(content: &CapturedContent) -> Vec<(u32, &[u8])> {
+    fn observed(content: &CapturedContent) -> Vec<(u32, &[u8])> {
         content
             .bundle()
             .iter()
@@ -395,6 +401,26 @@ mod tests {
     }
 
     #[test]
+    fn the_fallback_suppresses_when_the_observation_has_no_sequence() {
+        let mut guard = EchoGuard::new();
+        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+
+        let observation = content(&[(TEXT, Some(b"alpha"))]);
+
+        assert_eq!(guard.observe(None, Some(&observation)), Verdict::Echo);
+    }
+
+    #[test]
+    fn the_fallback_suppresses_when_the_write_had_no_sequence() {
+        let mut guard = EchoGuard::new();
+        guard.arm(None, &written(&[(TEXT, b"alpha")]));
+
+        let observation = content(&[(TEXT, Some(b"alpha"))]);
+
+        assert_eq!(guard.observe(Some(8), Some(&observation)), Verdict::Echo);
+    }
+
+    #[test]
     fn a_different_sequence_with_identical_content_is_a_capture() {
         let mut guard = EchoGuard::new();
         guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
@@ -459,6 +485,15 @@ mod tests {
     fn a_capture_with_no_retained_bytes_is_a_real_capture() {
         let mut guard = EchoGuard::new();
         guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+
+        let observation = content(&[(TEXT, None), (IMAGE, None)]);
+
+        assert_eq!(guard.observe(Some(8), Some(&observation)), Verdict::Accept);
+    }
+
+    #[test]
+    fn a_capture_with_no_retained_bytes_is_accepted_without_an_expectation() {
+        let mut guard = EchoGuard::new();
 
         let observation = content(&[(TEXT, None), (IMAGE, None)]);
 
