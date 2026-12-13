@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use rappel_core::{MatchRange, PickerResult, RecencyTime, WhiteSpaceHints};
+use rappel_core::{Entry, Kind, MatchRange, PickerResult, RecencyTime, WhiteSpaceHints};
 
 /// The glyph that marks a hinted space or other hintable whitespace.
 pub(crate) const HINT_GLYPH: char = '\u{ec07}';
@@ -22,6 +22,91 @@ pub(crate) fn age(elapsed: Duration) -> String {
     } else {
         format!("{}d ago", seconds / (24 * 60 * 60))
     }
+}
+
+/// A compact IEC byte size: plain bytes below one KiB, otherwise the largest
+/// whole unit with one decimal place and a zero fraction dropped, capped at
+/// GiB. Kept in one place so the metadata line and the Details inventory can
+/// never report the same bytes differently.
+pub(crate) fn format_size(bytes: usize) -> String {
+    const UNITS: [(&str, usize); 3] = [
+        ("KiB", 1024),
+        ("MiB", 1024 * 1024),
+        ("GiB", 1024 * 1024 * 1024),
+    ];
+    if bytes < UNITS[0].1 {
+        return format!("{bytes} B");
+    }
+    let mut unit = 0;
+    while unit + 1 < UNITS.len() && bytes >= UNITS[unit + 1].1 {
+        unit += 1;
+    }
+    let mut value = rounded_tenths(bytes, UNITS[unit].1);
+    // A value just below the next unit can round up to 1024.0 of the one
+    // below; report it as the next unit instead of "1024 KiB".
+    if value >= 1024.0 && unit + 1 < UNITS.len() {
+        unit += 1;
+        value = rounded_tenths(bytes, UNITS[unit].1);
+    }
+    let value = format!("{value:.1}");
+    let value = value.strip_suffix(".0").unwrap_or(&value);
+    format!("{value} {}", UNITS[unit].0)
+}
+
+/// `bytes` in units of `scale`, rounded to one decimal place.
+fn rounded_tenths(bytes: usize, scale: usize) -> f64 {
+    (bytes as f64 * 10.0 / scale as f64).round() / 10.0
+}
+
+/// One count with its noun, pluralised by adding `s` to anything but one.
+fn counted(count: usize, noun: &str) -> String {
+    if count == 1 {
+        format!("{count} {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
+/// The bytes the metadata line reports for an Entry. A Restorable entry holds
+/// its Display text, its retained Representation blocks and the recorded
+/// labels, which `Entry::byte_len` already sums. A View-only entry can be
+/// pasted back nowhere, so its line reports only the Display text and the
+/// recorded labels: a retained block it still carries, such as a marker's
+/// DWORD, is left out.
+fn held_size(entry: &Entry) -> usize {
+    if entry.is_restorable() {
+        return entry.byte_len();
+    }
+    let labels: usize = entry
+        .bundle()
+        .iter()
+        .map(|representation| representation.label().len())
+        .sum();
+    entry.display_text().len() + labels
+}
+
+/// The Entry metadata line at the frame's time `now`: the age, then the facts
+/// this Entry's content supports, joined with " · ". The age is not cached, so
+/// the caller supplies the frame's time.
+pub(crate) fn metadata(entry: &Entry, now: RecencyTime) -> String {
+    let mut parts = vec![age(now.get().saturating_sub(entry.recency().get()))];
+    if entry.kind() == Kind::Text {
+        parts.push(counted(entry.line_count(), "line"));
+        parts.push(counted(entry.char_count(), "char"));
+    }
+    if entry.kind() == Kind::Files
+        && let Some(file_count) = entry.file_count()
+    {
+        parts.push(counted(file_count, "file"));
+    }
+    if entry.format_count() > 0 {
+        parts.push(counted(entry.format_count(), "format"));
+    }
+    parts.push(format_size(held_size(entry)));
+    if !entry.is_restorable() {
+        parts.push("view only".to_owned());
+    }
+    parts.join(" · ")
 }
 
 fn is_hintable(ch: char) -> bool {
@@ -136,31 +221,26 @@ fn prepared_marks(text: &str, hints: WhiteSpaceHints) -> Vec<HintMark> {
 /// One result's stretched prepared representation: the History pane's view of
 /// a painted Entry. It carries the borrowed bold/plain segments over the
 /// result's CRLF-normalised text, one whole-text White-space hint mark list
-/// prepared with the current hint setting, the Entry's cached character and
-/// Line count, and the Entry's recency.
+/// prepared with the current hint setting, and the Entry it paints, whose
+/// metadata line is composed beside it.
 ///
 /// The value borrows the result's text for the frame in which it is painted
 /// and never escapes it; there is no cross-frame prepared cache.
 #[derive(Debug)]
 pub(crate) struct RenderedEntry<'a> {
+    entry: &'a Entry,
     segments: Vec<PreparedSegment<'a>>,
     marks: Vec<HintMark>,
-    char_count: usize,
-    line_count: usize,
-    recency: RecencyTime,
 }
 
 impl<'a> RenderedEntry<'a> {
     /// Prepares one result for painting with the given hint setting. The
     /// segments and marks are built once, over the result's text, here.
     pub(crate) fn new(result: PickerResult<'a>, hints: WhiteSpaceHints) -> Self {
-        let entry = result.entry();
         Self {
+            entry: result.entry(),
             segments: prepared_segments(result.display_text(), result.ranges()),
             marks: prepared_marks(result.display_text(), hints),
-            char_count: entry.char_count(),
-            line_count: entry.line_count(),
-            recency: entry.recency(),
         }
     }
 
@@ -177,15 +257,9 @@ impl<'a> RenderedEntry<'a> {
     }
 
     /// The Entry metadata line at the frame's time `now`: the age, then the
-    /// character count, then the Line count, joined with " · ". The age is not
-    /// cached, so the caller supplies the frame's time.
+    /// facts this Entry's Kind supports, then the size Rappel holds.
     pub(crate) fn metadata(&self, now: RecencyTime) -> String {
-        [
-            age(now.get().saturating_sub(self.recency.get())),
-            format!("{} chars", self.char_count),
-            format!("{} lines", self.line_count),
-        ]
-        .join(" · ")
+        metadata(self.entry, now)
     }
 }
 
@@ -298,12 +372,12 @@ impl<'a> RenderedLines<'a> {
         lines.push(line);
         debug_assert_eq!(
             lines.len(),
-            entry.line_count,
+            entry.entry.line_count(),
             "one line per break, so the line list and the Line count always agree"
         );
         Self {
             lines,
-            line_count: entry.line_count,
+            line_count: entry.entry.line_count(),
         }
     }
 
@@ -340,16 +414,35 @@ impl<'a> PreparedHighlightedEntry<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::Duration;
 
     use rappel_core::{
-        Capture, FilterMode, MatchRange, Picker, RecencyTime, Settings, WhiteSpaceHints,
+        Bundle, Capture, CapturedContent, ContentFingerprint, Entry, FilterMode, Kind, MatchRange,
+        Picker, RecencyTime, Representation, Settings, WhiteSpaceHints,
     };
 
     use super::{
         HINT_GLYPH, HintMark, PreparedSegment, RenderedEntry, RenderedLines, TAB_HINT_GLYPH, age,
-        gutter_digit_count, marks_within, prepared_marks, prepared_segments,
+        format_size, gutter_digit_count, marks_within, metadata, prepared_marks, prepared_segments,
     };
+
+    #[test]
+    fn size_uses_binary_units_to_one_decimal_and_drops_a_zero_fraction() {
+        // Each pinned value is the unit's own multiple, not the formatter's
+        // arithmetic: 1 KiB = 1024, 1.5 KiB = 1536, 45 KiB = 46080,
+        // 1.5 MiB = 1.5 × 1024² = 1572864 and 1 GiB = 1024³ = 1073741824.
+        // The last two pins are one byte below a unit and round up to it.
+        assert_eq!(format_size(0), "0 B");
+        assert_eq!(format_size(1023), "1023 B");
+        assert_eq!(format_size(1024), "1 KiB");
+        assert_eq!(format_size(1536), "1.5 KiB");
+        assert_eq!(format_size(46080), "45 KiB");
+        assert_eq!(format_size(1_048_575), "1 MiB");
+        assert_eq!(format_size(1572864), "1.5 MiB");
+        assert_eq!(format_size(1073741824), "1 GiB");
+        assert_eq!(format_size(1_073_741_823), "1 GiB");
+    }
 
     #[test]
     fn age_uses_the_largest_whole_unit() {
@@ -526,6 +619,315 @@ mod tests {
         picker
     }
 
+    /// The one Entry a capture left in History. Non-text Entries are built
+    /// through the public capture surface: the Display text, Kind, Bundle and
+    /// File count are what a platform adapter hands the core.
+    fn captured_content(
+        display: &str,
+        kind: Kind,
+        bundle: Bundle,
+        file_count: Option<usize>,
+    ) -> Picker {
+        let mut picker = Picker::new(&Settings::default());
+        picker.capture(Capture::from_content(
+            CapturedContent::new(
+                display,
+                kind,
+                bundle,
+                file_count,
+                ContentFingerprint::of_display_text(display),
+            ),
+            at(1),
+        ));
+        picker
+    }
+
+    fn entry_of(picker: &Picker) -> &Entry {
+        picker
+            .highlighted()
+            .expect("a captured entry is highlighted")
+            .entry()
+    }
+
+    #[test]
+    fn metadata_records_a_text_entrys_format_count() {
+        // "ab\ncd" is 5 bytes. The one recorded format holds no retained block
+        // but is charged its 14-byte label, so the Entry holds 5 + 14 = 19.
+        let picker = captured_content(
+            "ab\ncd",
+            Kind::Text,
+            Bundle::new(vec![Representation::new(
+                13,
+                "CF_UNICODETEXT",
+                Some(5),
+                None,
+            )]),
+            None,
+        );
+        assert_eq!(
+            metadata(entry_of(&picker), at(121)),
+            "2m ago · 2 lines · 5 chars · 1 format · 19 B"
+        );
+    }
+
+    #[test]
+    fn metadata_ends_with_a_view_only_marker_and_leaves_out_retained_bytes() {
+        // A marker makes the Entry View-only even though it retains its 4-byte
+        // DWORD. The label and the Display text are 28 bytes each, so the line
+        // reports 28 + 28 = 56, not the 56 + 4 = 60 that `byte_len` charges.
+        let marker = "CanIncludeInClipboardHistory";
+        let picker = captured_content(
+            marker,
+            Kind::Other,
+            Bundle::new(vec![Representation::new(
+                1,
+                marker,
+                Some(4),
+                Some(Arc::from(vec![0u8, 0, 0, 0])),
+            )]),
+            None,
+        );
+        let entry = entry_of(&picker);
+        assert_eq!(entry.byte_len(), 60, "the retained DWORD is still held");
+        assert_eq!(
+            metadata(entry, at(121)),
+            "2m ago · 1 format · 56 B · view only"
+        );
+    }
+
+    #[test]
+    fn metadata_composes_an_image_entrys_format_count_and_size() {
+        // "Image · 32×32 · PNG" is 22 bytes: 5 (Image) + 1 + 2 (·) + 1 + 2
+        // (32) + 2 (×) + 2 (32) + 1 + 2 (·) + 1 + 3 (PNG). The first format
+        // takes its 3-byte "PNG" label plus 1536 retained bytes; the other two
+        // take their 6-byte and 9-byte labels only:
+        // 22 + 1539 + 6 + 9 = 1576, which one decimal place reports as
+        // "1.5 KiB".
+        let picker = captured_content(
+            "Image · 32×32 · PNG",
+            Kind::Image,
+            Bundle::new(vec![
+                Representation::new(49354, "PNG", Some(1536), Some(Arc::from(vec![0u8; 1536]))),
+                Representation::new(8, "CF_DIB", None, None),
+                Representation::new(49355, "image/png", None, None),
+            ]),
+            None,
+        );
+        assert_eq!(
+            metadata(entry_of(&picker), at(121)),
+            "2m ago · 3 formats · 1.5 KiB"
+        );
+    }
+
+    #[test]
+    fn metadata_composes_an_other_entrys_format_count_and_size() {
+        // The Display text is 11 bytes. The first format takes its 11-byte
+        // label plus 51 retained bytes; the second takes its 14-byte label
+        // only: 11 + (11 + 51) + 14 = 87.
+        let picker = captured_content(
+            "SomeAppData",
+            Kind::Other,
+            Bundle::new(vec![
+                Representation::new(
+                    49152,
+                    "SomeAppData",
+                    Some(51),
+                    Some(Arc::from(vec![0u8; 51])),
+                ),
+                Representation::new(49153, "AnotherAppData", None, None),
+            ]),
+            None,
+        );
+        assert_eq!(
+            metadata(entry_of(&picker), at(121)),
+            "2m ago · 2 formats · 87 B"
+        );
+    }
+
+    #[test]
+    fn metadata_pluralises_every_count() {
+        // One line, one character and one format: "a" is 1 byte and its
+        // 7-byte "CF_TEXT" label is charged, so the Entry holds 8.
+        let one = captured_content(
+            "a",
+            Kind::Text,
+            Bundle::new(vec![Representation::new(1, "CF_TEXT", Some(1), None)]),
+            None,
+        );
+        assert_eq!(
+            metadata(entry_of(&one), at(121)),
+            "2m ago · 1 line · 1 char · 1 format · 8 B"
+        );
+        // Two lines and two characters: "a\n" is 2 bytes.
+        let two = captured("a\n");
+        assert_eq!(
+            metadata(entry_of(&two), at(121)),
+            "2m ago · 2 lines · 2 chars · 2 B"
+        );
+        // Two formats: the 1-byte "a" with its 7-byte and 10-byte labels is
+        // 1 + 7 + 10 = 18.
+        let two_formats = captured_content(
+            "a",
+            Kind::Text,
+            Bundle::new(vec![
+                Representation::new(1, "CF_TEXT", Some(1), None),
+                Representation::new(7, "CF_OEMTEXT", Some(1), None),
+            ]),
+            None,
+        );
+        assert_eq!(
+            metadata(entry_of(&two_formats), at(121)),
+            "2m ago · 1 line · 1 char · 2 formats · 18 B"
+        );
+        // One file: the 10-byte path plus its 8-byte label and 10 retained
+        // bytes is 10 + (8 + 10) = 28.
+        let one_file = captured_content(
+            "/tmp/a.txt",
+            Kind::Files,
+            Bundle::new(vec![Representation::new(
+                15,
+                "CF_HDROP",
+                Some(10),
+                Some(Arc::from(vec![0u8; 10])),
+            )]),
+            Some(1),
+        );
+        assert_eq!(
+            metadata(entry_of(&one_file), at(121)),
+            "2m ago · 1 file · 1 format · 28 B"
+        );
+        // Two files: the 24 bytes of both paths plus the 8-byte label and the
+        // same 24 retained bytes is 24 + (8 + 24) = 56.
+        let two_files = captured_content(
+            "/tmp/a.txt · /tmp/b.txt",
+            Kind::Files,
+            Bundle::new(vec![Representation::new(
+                15,
+                "CF_HDROP",
+                Some(24),
+                Some(Arc::from(vec![0u8; 24])),
+            )]),
+            Some(2),
+        );
+        assert_eq!(
+            metadata(entry_of(&two_files), at(121)),
+            "2m ago · 2 files · 1 format · 56 B"
+        );
+    }
+
+    #[test]
+    fn metadata_is_composed_beside_the_display_text_not_inside_it() {
+        // A View-only Image: "Image · CF_BITMAP" is 5 + 4 + 9 = 18 bytes, and
+        // the 9-byte label is charged, so the line reports 27. The Display text
+        // stays the identity a filter searches and a copy takes: no size, no
+        // count and no View-only marker enters it.
+        let picker = captured_content(
+            "Image · CF_BITMAP",
+            Kind::Image,
+            Bundle::new(vec![Representation::new(2, "CF_BITMAP", None, None)]),
+            None,
+        );
+        let entry = entry_of(&picker);
+        assert_eq!(entry.display_text(), "Image · CF_BITMAP");
+        assert!(!entry.display_text().contains("27 B"));
+        assert!(!entry.display_text().contains("format"));
+        assert!(!entry.display_text().contains("view only"));
+        assert_eq!(
+            metadata(entry, at(121)),
+            "2m ago · 1 format · 27 B · view only"
+        );
+    }
+
+    #[test]
+    fn metadata_shows_no_line_or_character_counts_for_a_rich_text_entry() {
+        // The Display text "HTML Format" is 11 bytes. The first format takes
+        // its 11-byte label plus a retained 1024-byte block; the second takes
+        // its 16-byte label and retains nothing: 11 + (11 + 1024) + 16 = 1062.
+        // 1062 / 1024 is 1.037, which one decimal place reports as "1 KiB".
+        let picker = captured_content(
+            "HTML Format",
+            Kind::RichText,
+            Bundle::new(vec![
+                Representation::new(
+                    49328,
+                    "HTML Format",
+                    Some(1035),
+                    Some(Arc::from(vec![0u8; 1024])),
+                ),
+                Representation::new(49330, "Rich Text Format", Some(32), None),
+            ]),
+            None,
+        );
+        assert_eq!(
+            metadata(entry_of(&picker), at(121)),
+            "2m ago · 2 formats · 1 KiB"
+        );
+    }
+
+    #[test]
+    fn metadata_omits_a_zero_format_count_for_a_non_text_entry() {
+        // A View-only Image with no recorded format has nothing to count, so
+        // the line carries no format segment. "Image" is 5 bytes and no label
+        // is held, so the size is 5 B and the marker still comes last.
+        let picker = captured_content("Image", Kind::Image, Bundle::default(), None);
+        assert_eq!(
+            metadata(entry_of(&picker), at(121)),
+            "2m ago · 5 B · view only"
+        );
+    }
+
+    #[test]
+    fn metadata_omits_the_file_count_when_the_adapter_parsed_no_list() {
+        // The one path is 10 bytes; its format is charged an 8-byte "CF_HDROP"
+        // label plus the same 10 retained bytes: 10 + (8 + 10) = 28. No File
+        // count was recorded, so the line has no file segment.
+        let picker = captured_content(
+            "/tmp/a.txt",
+            Kind::Files,
+            Bundle::new(vec![Representation::new(
+                15,
+                "CF_HDROP",
+                Some(10),
+                Some(Arc::from(vec![0u8; 10])),
+            )]),
+            None,
+        );
+        assert_eq!(
+            metadata(entry_of(&picker), at(121)),
+            "2m ago · 1 format · 28 B"
+        );
+    }
+
+    #[test]
+    fn metadata_composes_the_age_the_line_count_and_the_character_count() {
+        let ab_picker = captured("ab");
+        assert_eq!(
+            metadata(entry_of(&ab_picker), at(3)),
+            "2s ago · 1 line · 2 chars · 2 B"
+        );
+        // A Windows line break counts as one character and one line break, so
+        // "a\r\nb" is three characters and two lines, held as four bytes.
+        let windows_picker = captured("a\r\nb");
+        assert_eq!(
+            metadata(entry_of(&windows_picker), at(3)),
+            "2s ago · 2 lines · 3 chars · 4 B"
+        );
+        let multiline_picker = captured("a\nb\n");
+        assert_eq!(
+            metadata(entry_of(&multiline_picker), at(3)),
+            "2s ago · 3 lines · 4 chars · 4 B"
+        );
+    }
+
+    #[test]
+    fn metadata_counts_a_trailing_break_as_a_final_empty_line() {
+        let picker = captured("a\n");
+        assert_eq!(
+            metadata(entry_of(&picker), at(3)),
+            "2s ago · 2 lines · 2 chars · 2 B"
+        );
+    }
+
     fn rendered_of(picker: &Picker, hints: WhiteSpaceHints) -> RenderedEntry<'_> {
         let result = picker
             .highlighted()
@@ -667,27 +1069,6 @@ mod tests {
     }
 
     #[test]
-    fn metadata_composes_the_age_the_character_count_and_the_line_count() {
-        let ab_picker = captured("ab");
-        let ab = rendered_of(&ab_picker, WhiteSpaceHints::Hidden);
-        assert_eq!(ab.metadata(at(3)), "2s ago · 2 chars · 1 lines");
-        // A Windows line break counts as one character and one line break.
-        let windows_picker = captured("a\r\nb");
-        let windows = rendered_of(&windows_picker, WhiteSpaceHints::Hidden);
-        assert_eq!(windows.metadata(at(3)), "2s ago · 3 chars · 2 lines");
-        let multiline_picker = captured("a\nb\n");
-        let multiline = rendered_of(&multiline_picker, WhiteSpaceHints::Hidden);
-        assert_eq!(multiline.metadata(at(3)), "2s ago · 4 chars · 3 lines");
-    }
-
-    #[test]
-    fn metadata_counts_a_trailing_break_as_a_final_empty_line() {
-        let picker = captured("a\n");
-        let rendered = rendered_of(&picker, WhiteSpaceHints::Hidden);
-        assert_eq!(rendered.metadata(at(3)), "2s ago · 2 chars · 2 lines");
-    }
-
-    #[test]
     fn rendered_lines_keep_a_single_line_whole() {
         let mut picker = Picker::new(&Settings {
             filter_mode: FilterMode::Substring,
@@ -794,18 +1175,17 @@ mod tests {
 
     #[test]
     fn rendered_lines_for_empty_text_prepare_one_empty_line() {
-        // History drops empty captures, so this builds the same prepared
-        // parts RenderedEntry::new makes for empty text: its empty plain
-        // sentinel segment must normalise to one line with an empty segment
-        // list, not a sentinel segment.
-        let entry = RenderedEntry {
+        // History drops empty captures, so this builds the same prepared parts
+        // RenderedEntry::new makes for empty text: its empty plain sentinel
+        // segment must normalise to one line with an empty segment list, not a
+        // sentinel segment.
+        let entry = Entry::new("", at(1));
+        let rendered = RenderedEntry {
+            entry: &entry,
             segments: prepared_segments("", &[]),
             marks: prepared_marks("", WhiteSpaceHints::Visible),
-            char_count: 0,
-            line_count: 1,
-            recency: at(1),
         };
-        let lines = RenderedLines::new(&entry);
+        let lines = RenderedLines::new(&rendered);
         assert_eq!(lines.line_count(), 1);
         assert_eq!(lines.lines().len(), 1);
         assert!(lines.lines()[0].segments().is_empty());

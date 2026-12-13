@@ -1105,6 +1105,12 @@ fn clicks_on_the_entry_metadata_row_pick_visible_and_hidden() {
     assert_metadata_answer(&frame, false);
 }
 
+/// Whether a painted text is an Entry metadata line. Every composed line opens
+/// with the age, whatever the Entry's Kind, size unit or view-only tail.
+fn is_metadata_line(text: &PaintedText) -> bool {
+    text.text.contains(" ago · ")
+}
+
 /// The setting hides only the History pane's metadata line: under Hidden the
 /// row paints its entry text alone, while the Details pane keeps its line.
 #[test]
@@ -1117,8 +1123,6 @@ fn the_metadata_setting_hides_only_the_history_rows_metadata_line() {
         let mut shell = shell_with_marked_entry_and_settings("alpha", settings);
         let texts = render_frame(&mut shell, &frame_context(), Vec::new());
         let split_x = panes_split_x(&shell);
-        let is_metadata =
-            |text: &&PaintedText| text.text.contains(" chars · ") && text.text.contains(" lines");
 
         let history: Vec<&PaintedText> = texts
             .iter()
@@ -1129,7 +1133,7 @@ fn the_metadata_setting_hides_only_the_history_rows_metadata_line() {
             "the History pane painted no entry text (visible {visible})"
         );
         assert_eq!(
-            history.iter().any(is_metadata),
+            history.iter().any(|text| is_metadata_line(text)),
             visible,
             "the History pane's metadata line did not follow the setting (visible {visible})"
         );
@@ -1139,7 +1143,7 @@ fn the_metadata_setting_hides_only_the_history_rows_metadata_line() {
             .filter(|text| text.centre.x >= split_x)
             .collect();
         assert!(
-            details.iter().any(is_metadata),
+            details.iter().any(|text| is_metadata_line(text)),
             "the Details pane hid its metadata line (visible {visible})"
         );
     }
@@ -1240,7 +1244,7 @@ fn a_drag_across_history_rows_copies_entry_text_and_no_metadata() {
         "the copy lost the dragged rows: {text:?}"
     );
     assert!(
-        !text.contains("chars") && !text.contains("lines"),
+        !text.contains(" ago"),
         "the copy took the metadata line: {text:?}"
     );
 }
@@ -1439,7 +1443,7 @@ fn a_drag_across_the_details_metadata_line_copies_entry_text_and_no_metadata() {
         .expect("the Details pane paints no entry text");
     let metadata = texts
         .iter()
-        .find(|text| text.text.contains("chars") && text.centre.x > split_x)
+        .find(|text| is_metadata_line(text) && text.centre.x > split_x)
         .expect("the Details pane paints no metadata");
 
     // Press the entry text's last character and drag up into the metadata
@@ -1469,7 +1473,7 @@ fn a_drag_across_the_details_metadata_line_copies_entry_text_and_no_metadata() {
         "the copy lost the dragged entry: {text:?}"
     );
     assert!(
-        !text.contains("chars") && !text.contains("lines"),
+        !text.contains(" ago"),
         "the copy took the metadata line: {text:?}"
     );
 }
@@ -1734,7 +1738,7 @@ fn the_gutter_digit_keeps_the_weak_text_colour() {
     let digit = find_details_text(&texts, &shell, "1");
     let metadata = texts
         .iter()
-        .find(|text| text.text.contains("chars") && text.centre.x > split_x)
+        .find(|text| is_metadata_line(text) && text.centre.x > split_x)
         .expect("the Details pane paints no metadata line");
 
     assert_eq!(

@@ -301,9 +301,12 @@ pub(crate) fn left_pane(
                                     );
                                     if let Some(details) = details {
                                         // Not selectable: a drag across the row
-                                        // copies no metadata text.
+                                        // copies no metadata text. Truncated so
+                                        // the line never wraps past the slot the
+                                        // scroll area measured for this row.
                                         ui.add(
                                             egui::Label::new(entry_metadata(details, ui))
+                                                .truncate()
                                                 .halign(Align::LEFT)
                                                 .selectable(false),
                                         );
@@ -446,8 +449,8 @@ pub(crate) fn right_pane(
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(PANE_INSET);
         if let Some(prepared) = prepared {
-            // The Details pane always shows all three values. Not selectable:
-            // a drag across the line copies no metadata text.
+            // The Details pane always shows its line. Not selectable: a drag
+            // across the line copies no metadata text.
             ui.add(
                 egui::Label::new(entry_metadata(prepared.entry.metadata(now), ui))
                     .selectable(false),
