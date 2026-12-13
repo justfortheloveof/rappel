@@ -4,8 +4,8 @@
 //! module decides what each one is and what it is called. It is unit-tested on
 //! Linux and has no `windows` imports (no `windows-sys`, no `clipboard-win`).
 
-// The capture assembly and the Win32 source adapter are this module's callers;
-// the policy is pinned here before them.
+// The Win32 source adapter is this module's caller; the capture assembly is
+// pinned here before it.
 #![allow(dead_code)]
 
 use std::borrow::Cow;
@@ -240,6 +240,17 @@ impl Descriptor {
     }
 }
 
+/// Reads a descriptor's block when the policy may read it.
+///
+/// Every read goes through this one gate, so a denied handle, an unknown size,
+/// a zero-length block and one above the Read ceiling are never fetched.
+fn read_block(
+    descriptor: &Descriptor,
+    read: &mut impl FnMut(u32) -> Option<Arc<[u8]>>,
+) -> Option<Arc<[u8]>> {
+    descriptor.readable_size().and_then(|_| read(descriptor.id))
+}
+
 /// Retains the blocks that fit the retention caps and fingerprints every block
 /// the policy read.
 ///
@@ -283,10 +294,7 @@ impl<R: FnMut(u32) -> Option<Arc<[u8]>>> Recorder<R> {
     /// Reads and hashes one descriptor's block when allowed, then records the
     /// Representation with the bytes that fit.
     fn record(&mut self, descriptor: &Descriptor) -> Representation {
-        let Some(block) = descriptor
-            .readable_size()
-            .and_then(|_| (self.read)(descriptor.id))
-        else {
+        let Some(block) = read_block(descriptor, &mut self.read) else {
             return self.record_unread(descriptor);
         };
         self.fingerprint.block(descriptor.id, &block);
@@ -383,12 +391,12 @@ pub(crate) fn capture_from(
     size_budget: SizeBudget,
 ) -> Option<CapturedContent> {
     let descriptors = source.descriptors();
-    let recorded = &descriptors[..descriptors.len().min(MAX_REPRESENTATIONS)];
-    let (bundle, fingerprint) = retain_and_fingerprint(recorded, |id| source.read(id), size_budget);
-    let derived = derive_display_text(recorded, |descriptor| {
-        descriptor
-            .readable_size()
-            .and_then(|_| source.read(descriptor.id))
+    let recorded_descriptors = &descriptors[..descriptors.len().min(MAX_REPRESENTATIONS)];
+    let (bundle, fingerprint) =
+        retain_and_fingerprint(recorded_descriptors, |id| source.read(id), size_budget);
+    let mut read = |id: u32| source.read(id);
+    let derived = derive_display_text(recorded_descriptors, |descriptor| {
+        read_block(descriptor, &mut read)
     });
     if bundle.is_empty() && derived.display_text.is_empty() {
         return None;
