@@ -2,27 +2,71 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rappel_core::{
-    Bundle, Capture, CapturedContent, ClearFilterField, Entry, EntryId, FilterMode, Kind,
-    MatchRange, Navigation, Picker, Promotion, RecencyTime, Representation, Settings, SizeBudget,
+    Bundle, Capture, CapturedContent, ClearFilterField, ContentFingerprint, Entry, EntryId,
+    FilterMode, Kind, MatchRange, Navigation, Picker, Promotion, RecencyTime, Representation,
+    Settings, SizeBudget,
 };
 
 /// The Display text of the marker-only fixture below.
 const VIEW_ONLY_TEXT: &str = "CanIncludeInClipboardHistory";
 
+/// The fingerprint a capture of `bundle` carries, folded in recorded order.
+fn fingerprint_of(bundle: &Bundle) -> ContentFingerprint {
+    let mut builder = ContentFingerprint::builder();
+    for representation in bundle.iter() {
+        match representation.bytes() {
+            Some(bytes) => {
+                builder.block(representation.format_id(), bytes);
+            }
+            None => {
+                builder.unread(representation.format_id(), representation.size());
+            }
+        }
+    }
+    builder.finish()
+}
+
+/// The fingerprint folding one read block.
+fn read_block_fingerprint(format_id: u32, bytes: &[u8]) -> ContentFingerprint {
+    let mut builder = ContentFingerprint::builder();
+    builder.block(format_id, bytes);
+    builder.finish()
+}
+
+/// Kind Text content carrying an explicit read-block fingerprint.
+fn text_content(text: &str, bytes: &[u8]) -> CapturedContent {
+    CapturedContent::new(
+        text,
+        Kind::Text,
+        Bundle::default(),
+        None,
+        read_block_fingerprint(13, bytes),
+    )
+}
+
+/// Non-text content retaining one custom block holding `bytes`.
+fn other_content(display_text: &str, bytes: &[u8]) -> CapturedContent {
+    let bundle = Bundle::new(vec![Representation::new(
+        0x0110,
+        "Custom Format",
+        Some(bytes.len() as u64),
+        Some(Arc::from(bytes)),
+    )]);
+    let fingerprint = read_block_fingerprint(0x0110, bytes);
+    CapturedContent::new(display_text, Kind::Other, bundle, None, fingerprint)
+}
+
 /// A capture whose only Representation is a clipboard marker, so it can be
 /// inspected but never selected.
 fn view_only_content() -> CapturedContent {
-    CapturedContent::new(
+    let bundle = Bundle::new(vec![Representation::new(
+        0xC0DE,
         VIEW_ONLY_TEXT,
-        Kind::Other,
-        Bundle::new(vec![Representation::new(
-            0xC0DE,
-            VIEW_ONLY_TEXT,
-            Some(4),
-            Some(Arc::from(&[0u8, 0, 0, 0][..])),
-        )]),
-        None,
-    )
+        Some(4),
+        Some(Arc::from(&[0u8, 0, 0, 0][..])),
+    )]);
+    let fingerprint = fingerprint_of(&bundle);
+    CapturedContent::new(VIEW_ONLY_TEXT, Kind::Other, bundle, None, fingerprint)
 }
 
 fn at(seconds: u64) -> RecencyTime {
@@ -167,10 +211,57 @@ fn capture_stores_whitespace_only_text() {
 }
 
 #[test]
-fn entry_byte_len_counts_utf8_bytes_of_text_only() {
+fn entry_byte_len_counts_utf8_bytes_of_display_text() {
     let mut picker = Picker::new(&Settings::default());
     picker.capture(Capture::new("é😀", at(1)));
     assert_eq!(entries(&picker)[0].byte_len(), 6);
+}
+
+#[test]
+fn kind_text_line_ending_equivalence_overrides_a_different_fingerprint() {
+    for (head, candidate) in [("a\r\nb", "a\nb"), ("a\nb", "a\r\nb")] {
+        let mut picker = Picker::new(&Settings::default());
+        picker.capture(Capture::from_content(
+            text_content(head, b"head block"),
+            at(1),
+        ));
+        picker.capture(Capture::from_content(
+            text_content(candidate, b"candidate block"),
+            at(5),
+        ));
+
+        assert_eq!(texts(&picker), [head], "{head:?} then {candidate:?}");
+        assert_eq!(recencies(&picker), [at(1)]);
+    }
+}
+
+#[test]
+fn a_non_text_pair_is_not_line_ending_folded() {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::from_content(
+        other_content("a\r\nb", &[1u8, 2, 3]),
+        at(1),
+    ));
+    picker.capture(Capture::from_content(
+        other_content("a\nb", &[4u8, 5, 6]),
+        at(2),
+    ));
+
+    assert_eq!(texts(&picker), ["a\nb", "a\r\nb"]);
+}
+
+#[test]
+fn an_oversized_non_text_entry_is_kept_as_the_only_entry_and_a_later_capture_evicts_it() {
+    let mut picker = Picker::new(&settings_with_limits(10, 10, 1));
+    picker.capture(Capture::from_content(
+        other_content("Image · 4×3 · PNG", &[9u8; 32]),
+        at(1),
+    ));
+    assert_eq!(entries(&picker).len(), 1);
+
+    picker.capture(Capture::new("x", at(2)));
+
+    assert_eq!(texts(&picker), ["x"]);
 }
 
 #[test]

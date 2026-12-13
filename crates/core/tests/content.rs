@@ -2,7 +2,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rappel_core::{
-    Bundle, Capture, CapturedContent, Entry, Kind, Picker, RecencyTime, Representation, Settings,
+    Bundle, Capture, CapturedContent, ContentFingerprint, Entry, Kind, Picker, RecencyTime,
+    Representation, Settings,
 };
 
 fn plain(format_id: u32, label: &str) -> Representation {
@@ -22,6 +23,50 @@ fn retained(format_id: u32, label: &str, bytes: &[u8]) -> Representation {
 /// A format observed on the clipboard whose bytes Rappel did not keep.
 fn unretained(format_id: u32, label: &str) -> Representation {
     Representation::new(format_id, label, Some(64), None)
+}
+
+/// A fingerprint folded from read blocks, in the order given.
+fn fingerprint_of_blocks(blocks: &[(u32, &[u8])]) -> ContentFingerprint {
+    let mut builder = ContentFingerprint::builder();
+    for (format_id, bytes) in blocks {
+        builder.block(*format_id, bytes);
+    }
+    builder.finish()
+}
+
+/// A fingerprint folding one unread block's format id and reported size.
+fn fingerprint_of_unread(format_id: u32, size: Option<u64>) -> ContentFingerprint {
+    let mut builder = ContentFingerprint::builder();
+    builder.unread(format_id, size);
+    builder.finish()
+}
+
+/// A fingerprint folded from every Representation of `bundle`, as a capture of
+/// that bundle would fold it.
+fn fingerprint_of(bundle: &Bundle) -> ContentFingerprint {
+    let mut builder = ContentFingerprint::builder();
+    for representation in bundle.iter() {
+        match representation.bytes() {
+            Some(bytes) => {
+                builder.block(representation.format_id(), bytes);
+            }
+            None => {
+                builder.unread(representation.format_id(), representation.size());
+            }
+        }
+    }
+    builder.finish()
+}
+
+/// Captured content whose fingerprint folds `bundle`.
+fn captured(
+    display_text: &str,
+    kind: Kind,
+    bundle: Bundle,
+    file_count: Option<usize>,
+) -> CapturedContent {
+    let fingerprint = fingerprint_of(&bundle);
+    CapturedContent::new(display_text, kind, bundle, file_count, fingerprint)
 }
 
 /// Captures `content` and returns its Entry, so the delegating predicate can be
@@ -136,8 +181,105 @@ fn a_bundle_from_a_vec_equals_the_same_recorded_order() {
 }
 
 #[test]
+fn equal_read_blocks_fingerprint_equally() {
+    assert_eq!(
+        fingerprint_of_blocks(&[(13, &[1, 2, 3])]),
+        fingerprint_of_blocks(&[(13, &[1, 2, 3])])
+    );
+}
+
+#[test]
+fn read_blocks_with_a_different_id_or_bytes_differ() {
+    let recorded = fingerprint_of_blocks(&[(13, &[1, 2, 3])]);
+
+    assert_ne!(recorded, fingerprint_of_blocks(&[(12, &[1, 2, 3])]));
+    assert_ne!(recorded, fingerprint_of_blocks(&[(13, &[1, 2, 4])]));
+    assert_ne!(recorded, fingerprint_of_blocks(&[(13, &[1, 2])]));
+}
+
+#[test]
+fn the_fingerprint_fold_is_order_sensitive() {
+    assert_ne!(
+        fingerprint_of_blocks(&[(1, &[2]), (3, &[])]),
+        fingerprint_of_blocks(&[(3, &[]), (1, &[2])])
+    );
+}
+
+#[test]
+fn block_payloads_are_length_prefixed_so_a_split_cannot_collide() {
+    assert_ne!(
+        fingerprint_of_blocks(&[(1, &[2, 3, 4, 0, 0, 0])]),
+        fingerprint_of_blocks(&[(1, &[2, 3]), (4, &[])])
+    );
+}
+
+#[test]
+fn equal_unread_blocks_fingerprint_equally() {
+    assert_eq!(
+        fingerprint_of_unread(3, Some(64)),
+        fingerprint_of_unread(3, Some(64))
+    );
+}
+
+#[test]
+fn unread_blocks_with_a_different_id_or_size_differ() {
+    let recorded = fingerprint_of_unread(3, Some(64));
+
+    assert_ne!(recorded, fingerprint_of_unread(4, Some(64)));
+    assert_ne!(recorded, fingerprint_of_unread(3, Some(65)));
+}
+
+#[test]
+fn an_unknown_unread_size_differs_from_a_known_one() {
+    assert_ne!(
+        fingerprint_of_unread(3, None),
+        fingerprint_of_unread(3, Some(0))
+    );
+}
+
+#[test]
+fn a_read_block_differs_from_an_unread_block_of_the_same_id_and_size() {
+    assert_ne!(
+        fingerprint_of_blocks(&[(13, &[0, 0, 0, 0])]),
+        fingerprint_of_unread(13, Some(4))
+    );
+}
+
+#[test]
+fn equal_display_text_fingerprints_equally() {
+    assert_eq!(
+        ContentFingerprint::of_display_text("alpha"),
+        ContentFingerprint::of_display_text("alpha")
+    );
+}
+
+#[test]
+fn different_display_text_fingerprints_differently() {
+    assert_ne!(
+        ContentFingerprint::of_display_text("alpha"),
+        ContentFingerprint::of_display_text("alpha ")
+    );
+}
+
+#[test]
+fn a_display_text_fingerprint_differs_from_a_block_or_unread_fold() {
+    assert_ne!(
+        ContentFingerprint::of_display_text(""),
+        fingerprint_of_blocks(&[(0, &[])])
+    );
+    assert_ne!(
+        ContentFingerprint::of_display_text("alpha"),
+        fingerprint_of_blocks(&[(0, &[97, 108, 112, 104, 97])])
+    );
+    assert_ne!(
+        ContentFingerprint::of_display_text("alpha"),
+        fingerprint_of_unread(0, None)
+    );
+}
+
+#[test]
 fn captured_content_exposes_its_display_text_and_kind() {
-    let content = CapturedContent::new("alpha\nbeta", Kind::Text, Bundle::default(), None);
+    let content = captured("alpha\nbeta", Kind::Text, Bundle::default(), None);
 
     assert_eq!(content.display_text(), "alpha\nbeta");
     assert_eq!(content.kind(), Kind::Text);
@@ -148,7 +290,7 @@ fn captured_content_exposes_its_display_text_and_kind() {
 
 #[test]
 fn captured_content_counts_every_recorded_representation() {
-    let content = CapturedContent::new(
+    let content = captured(
         "CF_BITMAP · PNG",
         Kind::Image,
         Bundle::new(vec![
@@ -186,7 +328,7 @@ fn at(seconds: u64) -> RecencyTime {
 }
 
 fn image_content() -> CapturedContent {
-    CapturedContent::new(
+    captured(
         "Image · 4×3 · PNG",
         Kind::Image,
         Bundle::new(vec![Representation::new(49161, "PNG", None, None)]),
@@ -217,7 +359,7 @@ fn a_capture_carries_content_and_gives_it_up_on_request() {
 
 #[test]
 fn an_entry_delegates_its_content_accessors_to_the_capture() {
-    let content = CapturedContent::new(
+    let content = captured(
         "a.txt · b.txt",
         Kind::Files,
         Bundle::new(vec![plain(15, "CF_HDROP"), plain(1, "CF_TEXT")]),
@@ -232,11 +374,12 @@ fn an_entry_delegates_its_content_accessors_to_the_capture() {
     assert_eq!(entry.bundle(), content.bundle());
     assert_eq!(entry.file_count(), Some(2));
     assert_eq!(entry.format_count(), 2);
+    assert_eq!(entry.fingerprint(), content.fingerprint());
 }
 
 #[test]
 fn an_entry_keeps_its_char_and_line_counts_from_the_display_text() {
-    let content = CapturedContent::new("a\r\nb", Kind::Text, Bundle::default(), None);
+    let content = captured("a\r\nb", Kind::Text, Bundle::default(), None);
     let mut picker = Picker::new(&Settings::default());
     picker.capture(Capture::from_content(content, at(1)));
 
@@ -247,25 +390,81 @@ fn an_entry_keeps_its_char_and_line_counts_from_the_display_text() {
 }
 
 #[test]
-fn deduplication_compares_only_the_display_text_of_a_content_capture() {
+fn byte_len_counts_display_text_retained_bytes_and_every_label() {
+    let bundle = Bundle::new(vec![
+        retained(49161, "PNG", &[9u8, 8, 7]),
+        unretained(2, "CF_BITMAP"),
+    ]);
+    let entry = entry_of(captured("PNG · CF_BITMAP", Kind::Image, bundle, None));
+
+    assert_eq!(entry.byte_len(), 31);
+}
+
+#[test]
+fn a_dropped_representation_contributes_its_label_but_not_its_bytes() {
+    let dropped = Representation::new(49161, "PNG", Some(4_096), None);
+    let entry = entry_of(captured(
+        "PNG",
+        Kind::Image,
+        Bundle::new(vec![dropped]),
+        None,
+    ));
+
+    assert_eq!(entry.byte_len(), 6);
+}
+
+#[test]
+fn a_matching_fingerprint_collapses_the_head() {
+    let bundle = Bundle::new(vec![retained(49161, "PNG", &[9u8, 8, 7])]);
     let mut picker = Picker::new(&Settings::default());
-    picker.capture(Capture::from_content(image_content(), at(1)));
     picker.capture(Capture::from_content(
-        CapturedContent::new(
+        captured("Image · 4×3 · PNG", Kind::Image, bundle.clone(), None),
+        at(1),
+    ));
+    picker.capture(Capture::from_content(
+        captured("Image · 4×3 · PNG (again)", Kind::Image, bundle, None),
+        at(2),
+    ));
+
+    assert_eq!(picker.results().count(), 1);
+    let entry = picker.results().next().expect("the captured entry").entry();
+    assert_eq!(entry.display_text(), "Image · 4×3 · PNG");
+    assert_eq!(entry.recency(), at(1));
+}
+
+#[test]
+fn the_same_display_text_with_a_different_bundle_does_not_collapse() {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::from_content(
+        captured(
             "Image · 4×3 · PNG",
             Kind::Image,
-            Bundle::new(vec![plain(1, "CF_TEXT")]),
+            Bundle::new(vec![retained(49161, "PNG", &[9u8, 8, 7])]),
+            None,
+        ),
+        at(1),
+    ));
+    picker.capture(Capture::from_content(
+        captured(
+            "Image · 4×3 · PNG",
+            Kind::Image,
+            Bundle::new(vec![retained(49161, "PNG", &[1u8, 2, 3])]),
             None,
         ),
         at(2),
     ));
 
-    assert_eq!(picker.results().count(), 1);
+    assert_eq!(picker.results().count(), 2);
+    let texts: Vec<&str> = picker
+        .results()
+        .map(|result| result.display_text())
+        .collect();
+    assert_eq!(texts, ["Image · 4×3 · PNG", "Image · 4×3 · PNG"]);
 }
 
 #[test]
 fn a_marker_only_entry_is_view_only() {
-    let content = CapturedContent::new(
+    let content = captured(
         "CanIncludeInClipboardHistory",
         Kind::Other,
         Bundle::new(vec![retained(
@@ -282,7 +481,7 @@ fn a_marker_only_entry_is_view_only() {
 
 #[test]
 fn a_cf_locale_only_entry_is_view_only() {
-    let content = CapturedContent::new(
+    let content = captured(
         "CF_LOCALE",
         Kind::Other,
         Bundle::new(vec![retained(0x0010, "CF_LOCALE", &[0u8, 0, 0, 0])]),
@@ -295,7 +494,7 @@ fn a_cf_locale_only_entry_is_view_only() {
 
 #[test]
 fn an_entry_whose_only_non_marker_format_has_no_bytes_is_view_only() {
-    let content = CapturedContent::new(
+    let content = captured(
         "CF_BITMAP",
         Kind::Other,
         Bundle::new(vec![unretained(2, "CF_BITMAP")]),
@@ -308,7 +507,7 @@ fn an_entry_whose_only_non_marker_format_has_no_bytes_is_view_only() {
 
 #[test]
 fn a_real_representation_mixed_with_a_marker_is_restorable() {
-    let content = CapturedContent::new(
+    let content = captured(
         "PNG · CanIncludeInClipboardHistory",
         Kind::Image,
         Bundle::new(vec![
@@ -324,7 +523,7 @@ fn a_real_representation_mixed_with_a_marker_is_restorable() {
 
 #[test]
 fn a_real_representation_mixed_with_cf_locale_is_restorable() {
-    let content = CapturedContent::new(
+    let content = captured(
         "CF_UNICODETEXT · CF_LOCALE",
         Kind::RichText,
         Bundle::new(vec![
@@ -340,7 +539,7 @@ fn a_real_representation_mixed_with_cf_locale_is_restorable() {
 
 #[test]
 fn a_kind_text_entry_with_an_empty_bundle_is_restorable() {
-    let content = CapturedContent::new("alpha", Kind::Text, Bundle::default(), None);
+    let content = captured("alpha", Kind::Text, Bundle::default(), None);
 
     assert!(content.bundle().is_empty());
     assert!(content.is_restorable());
@@ -354,7 +553,7 @@ fn marker_names_match_case_insensitively() {
         "CLIPBOARD VIEWER IGNORE",
         "canincludeinclipboardhistory",
     ] {
-        let content = CapturedContent::new(
+        let content = captured(
             label,
             Kind::Other,
             Bundle::new(vec![retained(0xC0DE, label, &[1u8, 2, 3])]),
@@ -373,7 +572,7 @@ fn the_real_case_marker_names_are_view_only() {
         "Clipboard Viewer Ignore",
         "CanIncludeInClipboardHistory",
     ] {
-        let content = CapturedContent::new(
+        let content = captured(
             label,
             Kind::Other,
             Bundle::new(vec![retained(0xC0DE, label, &[1u8, 2, 3])]),
@@ -386,7 +585,7 @@ fn the_real_case_marker_names_are_view_only() {
 
 #[test]
 fn cf_locale_matches_case_insensitively() {
-    let content = CapturedContent::new(
+    let content = captured(
         "cf_locale",
         Kind::Other,
         Bundle::new(vec![retained(0x0010, "cf_locale", &[1u8, 2, 3])]),
@@ -401,7 +600,7 @@ fn entry_and_content_restorability_agree_for_the_same_content() {
     let cases = [
         (
             "restorable real format",
-            CapturedContent::new(
+            captured(
                 "PNG",
                 Kind::Image,
                 Bundle::new(vec![retained(49161, "PNG", &[9u8, 8, 7])]),
@@ -410,7 +609,7 @@ fn entry_and_content_restorability_agree_for_the_same_content() {
         ),
         (
             "marker only",
-            CapturedContent::new(
+            captured(
                 "CanIncludeInClipboardHistory",
                 Kind::Other,
                 Bundle::new(vec![retained(
@@ -423,7 +622,7 @@ fn entry_and_content_restorability_agree_for_the_same_content() {
         ),
         (
             "CF_LOCALE only",
-            CapturedContent::new(
+            captured(
                 "CF_LOCALE",
                 Kind::Other,
                 Bundle::new(vec![retained(0x0010, "CF_LOCALE", &[0u8, 0, 0, 0])]),
@@ -432,7 +631,7 @@ fn entry_and_content_restorability_agree_for_the_same_content() {
         ),
         (
             "no bytes only",
-            CapturedContent::new(
+            captured(
                 "CF_BITMAP",
                 Kind::Other,
                 Bundle::new(vec![unretained(2, "CF_BITMAP")]),
@@ -441,7 +640,7 @@ fn entry_and_content_restorability_agree_for_the_same_content() {
         ),
         (
             "Kind Text with an empty bundle",
-            CapturedContent::new("alpha", Kind::Text, Bundle::default(), None),
+            captured("alpha", Kind::Text, Bundle::default(), None),
         ),
     ];
 
@@ -454,7 +653,7 @@ fn entry_and_content_restorability_agree_for_the_same_content() {
 #[test]
 fn a_promotion_carries_the_bundle_without_copying_its_bytes() {
     let bytes: Arc<[u8]> = Arc::from(&[7u8, 8, 9][..]);
-    let content = CapturedContent::new(
+    let content = captured(
         "Report",
         Kind::Other,
         Bundle::new(vec![Representation::new(

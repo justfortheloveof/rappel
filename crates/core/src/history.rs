@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::content::{Bundle, CapturedContent, Kind};
+use crate::content::{Bundle, CapturedContent, ContentFingerprint, Kind};
 use crate::settings::{Settings, SizeBudget};
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
@@ -55,8 +55,10 @@ pub struct Entry {
 
 impl Entry {
     pub fn new(text: impl Into<String>, recency: RecencyTime) -> Self {
+        let text = text.into();
+        let fingerprint = ContentFingerprint::of_display_text(&text);
         Self::from_content(
-            CapturedContent::new(text, Kind::Text, Bundle::default(), None),
+            CapturedContent::new(text, Kind::Text, Bundle::default(), None, fingerprint),
             recency,
         )
     }
@@ -87,6 +89,10 @@ impl Entry {
         self.content.file_count()
     }
 
+    pub const fn fingerprint(&self) -> ContentFingerprint {
+        self.content.fingerprint()
+    }
+
     pub fn format_count(&self) -> usize {
         self.content.format_count()
     }
@@ -101,9 +107,22 @@ impl Entry {
         self.recency
     }
 
-    /// UTF-8 bytes held by this entry's Display text; the unit of the size budget.
+    /// Bytes this entry is charged for: its Display text, the bytes of every
+    /// Representation it retains and the label of every recorded
+    /// Representation, retained or not. Native format ids and struct overhead
+    /// are excluded.
     pub fn byte_len(&self) -> usize {
-        self.content.display_text().len()
+        let text_bytes = self.content.display_text().len();
+        let bundle_bytes = self
+            .content
+            .bundle()
+            .iter()
+            .map(|representation| {
+                let retained_bytes = representation.bytes().map_or(0, |bytes| bytes.len());
+                retained_bytes + representation.label().len()
+            })
+            .sum::<usize>();
+        text_bytes + bundle_bytes
     }
 
     /// Codepoints in this entry's Display text once `\r\n` is normalised to
@@ -154,8 +173,10 @@ pub struct Capture {
 
 impl Capture {
     pub fn new(text: impl Into<String>, recency: RecencyTime) -> Self {
+        let text = text.into();
+        let fingerprint = ContentFingerprint::of_display_text(&text);
         Self::from_content(
-            CapturedContent::new(text, Kind::Text, Bundle::default(), None),
+            CapturedContent::new(text, Kind::Text, Bundle::default(), None, fingerprint),
             recency,
         )
     }
@@ -211,13 +232,6 @@ impl Promotion {
     }
 }
 
-/// Whether a text is byte-for-byte identical to the newest entry's text.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Duplicate {
-    No,
-    Yes,
-}
-
 /// An entry position outside the history.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct SelectionError;
@@ -251,16 +265,11 @@ impl History {
     }
 
     /// Adds a non-empty capture as the newest entry unless it repeats the newest
-    /// or is dropped as line-ending-equivalent to it.
+    /// entry's content.
     pub fn capture(&mut self, capture: Capture) {
         let recency = capture.recency;
         let content = capture.content;
-        if content.display_text().is_empty()
-            || self.duplicate_of_head(content.display_text()) == Duplicate::Yes
-            || self.entries.first().is_some_and(|head| {
-                line_ending_equivalent(head.display_text(), content.display_text())
-            })
-        {
+        if content.display_text().is_empty() || self.is_duplicate_of_head(&content) {
             return;
         }
         self.entries
@@ -339,10 +348,18 @@ impl History {
         &self.ids
     }
 
-    pub fn duplicate_of_head(&self, text: &str) -> Duplicate {
-        match self.entries.first() {
-            Some(head) if head.display_text() == text => Duplicate::Yes,
-            _ => Duplicate::No,
+    /// Whether `content` repeats the newest entry.
+    ///
+    /// Two Kind Text contents compare by Display text with `\r\n` folded to
+    /// `\n`, so the text rule overrides their fingerprints. Every other pair
+    /// collapses only when the fingerprints match.
+    fn is_duplicate_of_head(&self, content: &CapturedContent) -> bool {
+        let Some(head) = self.entries.first() else {
+            return false;
+        };
+        if head.kind() == Kind::Text && content.kind() == Kind::Text {
+            return line_ending_equivalent(head.display_text(), content.display_text());
         }
+        head.fingerprint() == content.fingerprint()
     }
 }

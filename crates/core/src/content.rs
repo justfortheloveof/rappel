@@ -3,6 +3,9 @@
 //! Everything here is derived once, at capture time, and then treated as
 //! immutable, so a later query or selection never reinterprets the bytes.
 
+use std::collections::hash_map::DefaultHasher;
+use std::fmt;
+use std::hash::Hasher;
 use std::sync::Arc;
 
 /// One recorded clipboard format together with the bytes Rappel retains.
@@ -87,6 +90,93 @@ impl From<Vec<Representation>> for Bundle {
     }
 }
 
+/// Component tags keep a read block, an unread block and a Display text from
+/// ever folding to the same bytes.
+const READ_BLOCK_TAG: u8 = 0;
+const UNREAD_BLOCK_TAG: u8 = 1;
+const DISPLAY_TEXT_TAG: u8 = 2;
+
+/// An opaque identity for the content of one copy.
+///
+/// Two fingerprints compare equal only when every folded component matched, in
+/// the same order. The digest stays private: callers can compare identities but
+/// never inspect or recombine them. It is an in-memory identity, never stored
+/// and never compared across runs, so it may change with the Rust version.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct ContentFingerprint(u64);
+
+impl fmt::Debug for ContentFingerprint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ContentFingerprint(..)")
+    }
+}
+
+impl ContentFingerprint {
+    /// Folds one Display text, the identity a text-only capture carries.
+    pub fn of_display_text(text: &str) -> Self {
+        let mut builder = Self::builder();
+        builder.fold(DISPLAY_TEXT_TAG, &[text.as_bytes()]);
+        builder.finish()
+    }
+
+    /// Starts a fingerprint folding the blocks of one copy in recorded order.
+    pub fn builder() -> FingerprintBuilder {
+        FingerprintBuilder {
+            hasher: DefaultHasher::new(),
+        }
+    }
+}
+
+/// Builds a [`ContentFingerprint`] by folding one component per call.
+///
+/// Call order matters, and every component is length-prefixed, so one block's
+/// bytes can never be read as the next component's format id.
+pub struct FingerprintBuilder {
+    hasher: DefaultHasher,
+}
+
+impl FingerprintBuilder {
+    /// Folds one block the capture read, identified by its native format id.
+    pub fn block(&mut self, format_id: u32, bytes: &[u8]) -> &mut Self {
+        let format_id = format_id.to_le_bytes();
+        self.fold(READ_BLOCK_TAG, &[&format_id, bytes]);
+        self
+    }
+
+    /// Folds one block the capture did not read, represented by its native
+    /// format id and the size it reported, when known.
+    pub fn unread(&mut self, format_id: u32, size: Option<u64>) -> &mut Self {
+        let format_id = format_id.to_le_bytes();
+        let present = [u8::from(size.is_some())];
+        match size {
+            Some(size) => {
+                let size = size.to_le_bytes();
+                self.fold(UNREAD_BLOCK_TAG, &[&format_id, &present, &size]);
+            }
+            None => {
+                self.fold(UNREAD_BLOCK_TAG, &[&format_id, &present]);
+            }
+        }
+        self
+    }
+
+    /// The identity folded from every component added so far.
+    pub fn finish(self) -> ContentFingerprint {
+        ContentFingerprint(self.hasher.finish())
+    }
+
+    /// Writes a kind tag, the whole payload's length and the payload itself
+    /// into the one hasher.
+    fn fold(&mut self, tag: u8, parts: &[&[u8]]) {
+        let payload_len: usize = parts.iter().map(|part| part.len()).sum();
+        self.hasher.write(&[tag]);
+        self.hasher.write(&(payload_len as u64).to_le_bytes());
+        for part in parts {
+            self.hasher.write(part);
+        }
+    }
+}
+
 /// The Display-text branch that produced a capture's string.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
@@ -120,13 +210,14 @@ fn is_context(label: &str) -> bool {
 }
 
 /// One copy's Captured content: the Display text, its Kind, the Bundle behind
-/// it and the optional file count.
+/// it, the optional file count and the fingerprint of the content it came from.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CapturedContent {
     display_text: String,
     kind: Kind,
     bundle: Bundle,
     file_count: Option<usize>,
+    fingerprint: ContentFingerprint,
 }
 
 impl CapturedContent {
@@ -135,12 +226,14 @@ impl CapturedContent {
         kind: Kind,
         bundle: Bundle,
         file_count: Option<usize>,
+        fingerprint: ContentFingerprint,
     ) -> Self {
         Self {
             display_text: display_text.into(),
             kind,
             bundle,
             file_count,
+            fingerprint,
         }
     }
 
@@ -158,6 +251,10 @@ impl CapturedContent {
 
     pub const fn file_count(&self) -> Option<usize> {
         self.file_count
+    }
+
+    pub const fn fingerprint(&self) -> ContentFingerprint {
+        self.fingerprint
     }
 
     pub fn format_count(&self) -> usize {
