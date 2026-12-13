@@ -215,6 +215,27 @@ impl Descriptor {
                 | CF_DSPENHMETAFILE
         ) || (CF_GDIOBJFIRST..=CF_GDIOBJLAST).contains(&id)
     }
+
+    /// The reported size when the policy may read this block.
+    ///
+    /// Only a known, non-zero size at or below the Read ceiling qualifies: the
+    /// size gates the read, and a denied handle never does.
+    fn readable_size(&self) -> Option<u64> {
+        if self.class() == FormatClass::Denied {
+            return None;
+        }
+        self.size.filter(|&size| size != 0 && size <= READ_CEILING)
+    }
+
+    /// The size recorded in the Entry's inventory.
+    ///
+    /// A denied handle carries no byte length, whatever the platform reported.
+    fn recorded_size(&self) -> Option<u64> {
+        match self.class() {
+            FormatClass::Denied => None,
+            _ => self.size,
+        }
+    }
 }
 
 /// Retains the blocks that fit the retention caps and fingerprints every block
@@ -225,99 +246,78 @@ impl Descriptor {
 /// budget. Descriptors past [`MAX_REPRESENTATIONS`] are ignored entirely.
 pub(crate) fn retain_and_fingerprint(
     descriptors: &[Descriptor],
-    mut read: impl FnMut(u32) -> Option<Arc<[u8]>>,
+    read: impl FnMut(u32) -> Option<Arc<[u8]>>,
     size_budget: SizeBudget,
 ) -> (Bundle, ContentFingerprint) {
-    let mut retention = Retention::new(retention_cap(size_budget));
-    let mut fingerprint = ContentFingerprint::builder();
-    let mut recorded = Vec::new();
-    for descriptor in descriptors.iter().take(MAX_REPRESENTATIONS) {
-        recorded.push(record(
-            descriptor,
-            &mut read,
-            &mut retention,
-            &mut fingerprint,
-        ));
-    }
-    (Bundle::new(recorded), fingerprint.finish())
+    let mut recorder = Recorder::new(read, size_budget);
+    let recorded: Vec<Representation> = descriptors
+        .iter()
+        .take(MAX_REPRESENTATIONS)
+        .map(|descriptor| recorder.record(descriptor))
+        .collect();
+    (Bundle::new(recorded), recorder.finish())
 }
 
-/// The per-Representation and per-Entry retention cap: the smaller of the Read
-/// ceiling and the Size budget.
-fn retention_cap(size_budget: SizeBudget) -> u64 {
-    READ_CEILING.min(size_budget.bytes())
-}
-
-/// The Entry's retained bytes, which the per-Entry cap bounds.
-///
-/// A block that does not fit is not charged, so a later small block can still
-/// be retained.
-struct Retention {
+/// Reads, fingerprints and retains the blocks of one copy.
+struct Recorder<R> {
+    read: R,
     cap: u64,
-    kept: u64,
+    retained_bytes: u64,
+    fingerprint: FingerprintBuilder,
 }
 
-impl Retention {
-    const fn new(cap: u64) -> Self {
-        Self { cap, kept: 0 }
+impl<R: FnMut(u32) -> Option<Arc<[u8]>>> Recorder<R> {
+    /// Starts a recording whose per-Representation and per-Entry caps are both
+    /// the smaller of the Read ceiling and the Size budget.
+    fn new(read: R, size_budget: SizeBudget) -> Self {
+        Self {
+            read,
+            cap: READ_CEILING.min(size_budget.bytes()),
+            retained_bytes: 0,
+            fingerprint: ContentFingerprint::builder(),
+        }
     }
 
-    /// Keeps a block only when it fits the per-Representation and the per-Entry
-    /// cap.
-    fn keep(&mut self, block: Arc<[u8]>) -> Option<Arc<[u8]>> {
+    /// Reads and hashes one descriptor's block when allowed, then records the
+    /// Representation with the bytes that fit.
+    fn record(&mut self, descriptor: &Descriptor) -> Representation {
+        let Some(block) = descriptor
+            .readable_size()
+            .and_then(|_| (self.read)(descriptor.id))
+        else {
+            return self.record_unread(descriptor);
+        };
+        self.fingerprint.block(descriptor.id, &block);
+        let retained = self.retain(block);
+        Representation::new(
+            descriptor.id,
+            descriptor.label(),
+            descriptor.recorded_size(),
+            retained,
+        )
+    }
+
+    /// The fingerprint folded from every block recorded so far.
+    fn finish(self) -> ContentFingerprint {
+        self.fingerprint.finish()
+    }
+
+    /// Folds a block the policy did not read and records it without bytes.
+    fn record_unread(&mut self, descriptor: &Descriptor) -> Representation {
+        let size = descriptor.recorded_size();
+        self.fingerprint.unread(descriptor.id, size);
+        Representation::new(descriptor.id, descriptor.label(), size, None)
+    }
+
+    /// Keeps a block only when it fits the caps, charging retained bytes only.
+    fn retain(&mut self, block: Arc<[u8]>) -> Option<Arc<[u8]>> {
         let length = block.len() as u64;
-        if length > self.cap || self.kept.saturating_add(length) > self.cap {
+        if length > self.cap || self.retained_bytes.saturating_add(length) > self.cap {
             return None;
         }
-        self.kept = self.kept.saturating_add(length);
+        self.retained_bytes = self.retained_bytes.saturating_add(length);
         Some(block)
     }
-}
-
-/// Whether the policy reads this descriptor's block: a denied handle never
-/// qualifies, and otherwise only a known, non-zero size at or below the Read
-/// ceiling does.
-fn should_read(descriptor: &Descriptor) -> bool {
-    descriptor.class() != FormatClass::Denied
-        && descriptor
-            .size
-            .is_some_and(|size| size != 0 && size <= READ_CEILING)
-}
-
-/// The size an unread block contributes to the fingerprint.
-///
-/// A denied handle has no byte length, whatever the platform reported, so it
-/// always folds without one.
-fn fingerprint_size(descriptor: &Descriptor) -> Option<u64> {
-    match descriptor.class() {
-        FormatClass::Denied => None,
-        _ => descriptor.size,
-    }
-}
-
-/// Reads, hashes and records one descriptor.
-fn record(
-    descriptor: &Descriptor,
-    read: &mut impl FnMut(u32) -> Option<Arc<[u8]>>,
-    retention: &mut Retention,
-    fingerprint: &mut FingerprintBuilder,
-) -> Representation {
-    if !should_read(descriptor) {
-        fingerprint.unread(descriptor.id, fingerprint_size(descriptor));
-        return unread_representation(descriptor);
-    }
-    let Some(block) = read(descriptor.id) else {
-        fingerprint.unread(descriptor.id, descriptor.size);
-        return unread_representation(descriptor);
-    };
-    fingerprint.block(descriptor.id, &block);
-    let retained = retention.keep(block);
-    Representation::new(descriptor.id, descriptor.label(), descriptor.size, retained)
-}
-
-/// A recorded format whose bytes Rappel does not hold.
-fn unread_representation(descriptor: &Descriptor) -> Representation {
-    Representation::new(descriptor.id, descriptor.label(), descriptor.size, None)
 }
 
 /// The Display text, the branch that produced it, and the parsed file count.
@@ -710,12 +710,7 @@ mod tests {
     }
 
     fn derive(recorded: &[Descriptor], blocks: &[(u32, Arc<[u8]>)]) -> DerivedDisplayText {
-        let mut source = FakeSource {
-            descriptors: recorded.to_vec(),
-            blocks: blocks.to_vec(),
-            refused: Vec::new(),
-            sequence: None,
-        };
+        let mut source = fake_source(recorded.to_vec(), blocks.to_vec());
         let descriptors = source.descriptors();
         derive_display_text(&descriptors, |id| source.read(id))
     }
@@ -1385,15 +1380,24 @@ mod tests {
         }
     }
 
+    fn fake_source(descriptors: Vec<Descriptor>, blocks: Vec<(u32, Arc<[u8]>)>) -> FakeSource {
+        FakeSource {
+            descriptors,
+            blocks,
+            refused: Vec::new(),
+            sequence: None,
+        }
+    }
+
     #[test]
     fn a_fake_source_supplies_canned_blocks_sequence_and_refusals() {
         let block: Arc<[u8]> = Arc::from(&b"\x01\x02"[..]);
-        let mut source = FakeSource {
-            descriptors: vec![descriptor(CF_TEXT), descriptor(CF_DIB)],
-            blocks: vec![(CF_TEXT, Arc::clone(&block))],
-            refused: vec![CF_DIB],
-            sequence: Some(42),
-        };
+        let mut source = fake_source(
+            vec![descriptor(CF_TEXT), descriptor(CF_DIB)],
+            vec![(CF_TEXT, Arc::clone(&block))],
+        );
+        source.refused = vec![CF_DIB];
+        source.sequence = Some(42);
 
         assert_eq!(
             source.descriptors(),
@@ -1418,12 +1422,14 @@ mod tests {
         blocks: &[(u32, Arc<[u8]>)],
         budget_bytes: u64,
     ) -> (Bundle, ContentFingerprint, Vec<u32>) {
-        let mut source = FakeSource {
-            descriptors: descriptors.to_vec(),
-            blocks: blocks.to_vec(),
-            refused: Vec::new(),
-            sequence: None,
-        };
+        let mut source = fake_source(descriptors.to_vec(), blocks.to_vec());
+        retain_source(&mut source, budget_bytes)
+    }
+
+    fn retain_source(
+        source: &mut FakeSource,
+        budget_bytes: u64,
+    ) -> (Bundle, ContentFingerprint, Vec<u32>) {
         let descriptors = source.descriptors();
         let mut read_ids = Vec::new();
         let (bundle, fingerprint) = retain_and_fingerprint(
@@ -1750,7 +1756,7 @@ mod tests {
     }
 
     #[test]
-    fn a_denied_handle_folds_without_a_size_even_when_one_is_reported() {
+    fn a_denied_handle_records_no_size_even_when_one_is_reported() {
         let budget = SizeBudget::default().bytes();
         let with_size = Descriptor {
             id: CF_BITMAP,
@@ -1766,12 +1772,16 @@ mod tests {
         );
         assert_eq!(
             recorded(&bundle, CF_BITMAP).size(),
-            Some(4_096),
-            "the inventory keeps the reported size"
+            None,
+            "a denied handle records no size, whatever the platform reported"
         );
 
-        let (_, plain_fingerprint, _) =
+        let (plain_bundle, plain_fingerprint, _) =
             retain_tracking_reads(&[descriptor(CF_BITMAP)], &[], budget);
+        assert_eq!(
+            bundle, plain_bundle,
+            "a reported size never enters a denied handle's inventory"
+        );
         assert!(
             sized_fingerprint == plain_fingerprint,
             "a denied handle folds as unread with no size"
@@ -1870,22 +1880,13 @@ mod tests {
     #[test]
     fn a_refused_read_is_folded_as_unread_with_its_size() {
         let id = 0xC000;
-        let mut source = FakeSource {
-            descriptors: vec![sized(id, "PNG", 4)],
-            blocks: vec![(id, Arc::from(&b"\x89PNG"[..]))],
-            refused: vec![id],
-            sequence: None,
-        };
-        let descriptors = source.descriptors();
-        let mut read_ids = Vec::new();
-        let (bundle, _) = retain_and_fingerprint(
-            &descriptors,
-            |id| {
-                read_ids.push(id);
-                source.read(id)
-            },
-            SizeBudget::default(),
+        let mut source = fake_source(
+            vec![sized(id, "PNG", 4)],
+            vec![(id, Arc::from(&b"\x89PNG"[..]))],
         );
+        source.refused = vec![id];
+
+        let (bundle, _, read_ids) = retain_source(&mut source, SizeBudget::default().bytes());
 
         assert_eq!(read_ids, [id], "the descriptor qualifies for reading");
         assert!(
@@ -1902,15 +1903,11 @@ mod tests {
     #[test]
     fn retained_bytes_are_the_source_arc_not_a_copy() {
         let block: Arc<[u8]> = Arc::from(&b"shared payload"[..]);
-        let mut source = FakeSource {
-            descriptors: vec![sized(CF_TEXT, "CF_TEXT", block.len() as u64)],
-            blocks: vec![(CF_TEXT, Arc::clone(&block))],
-            refused: Vec::new(),
-            sequence: None,
-        };
-        let descriptors = source.descriptors();
-        let (bundle, _) =
-            retain_and_fingerprint(&descriptors, |id| source.read(id), SizeBudget::default());
+        let mut source = fake_source(
+            vec![sized(CF_TEXT, "CF_TEXT", block.len() as u64)],
+            vec![(CF_TEXT, Arc::clone(&block))],
+        );
+        let (bundle, _, _) = retain_source(&mut source, SizeBudget::default().bytes());
 
         let retained = recorded(&bundle, CF_TEXT).bytes().expect("retained bytes");
         assert!(
