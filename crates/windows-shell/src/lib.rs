@@ -101,7 +101,8 @@ impl WindowsShell {
 
     /// Queues a write for the clipboard owner; no OS call happens here.
     ///
-    /// The owner extracts the Display text for the temporary text write.
+    /// Temporary: the owner writes the content's Display text only, ignoring
+    /// its retained Representations.
     pub fn write(&self, content: CapturedContent) -> Result<(), ClipboardError> {
         match &self.adapter {
             Some(adapter) => adapter.write(content),
