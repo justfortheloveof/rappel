@@ -134,8 +134,8 @@ pub fn install_input_options(ctx: &egui::Context) {
 /// with.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FrameEvents {
-    /// The plain text of the captures queued since the last frame.
-    pub captures: Vec<String>,
+    /// The captured content queued since the last frame.
+    pub captures: Vec<CapturedContent>,
     /// The registered keybind was pressed.
     pub keybind_pressed: bool,
     /// The window lost focus, for example on an Alt-Tab.
@@ -704,8 +704,9 @@ impl UiShell {
         }
         // Each capture is stamped with its own `now()`, so recencies stay
         // monotonic in the order the clipboard queued them.
-        for text in std::mem::take(&mut events.captures) {
-            self.picker.capture(Capture::new(text, self.now()));
+        for content in std::mem::take(&mut events.captures) {
+            self.picker
+                .capture(Capture::from_content(content, self.now()));
         }
         if self.first_frame {
             self.first_frame = false;

@@ -7,12 +7,14 @@ use std::time::Duration;
 use arboard::Clipboard;
 use clipboard_win::monitor::{Monitor, Shutdown};
 use clipboard_win::raw::seq_num;
+use rappel_core::CapturedContent;
 
+use crate::budget::SharedSizeBudget;
+use crate::capture_policy::{ClipboardSource, capture_from};
 use crate::echo::{EchoGuard, Observation, Sequence};
+use crate::win32_source::Win32Source;
 use crate::{ClipboardError, WakeSignal};
 
-const READ_ATTEMPTS: usize = 8;
-const READ_BACKOFF: Duration = Duration::from_millis(20);
 const WRITE_ATTEMPTS: usize = 3;
 const WRITE_BACKOFF: Duration = Duration::from_millis(10);
 const START_TIMEOUT: Duration = Duration::from_secs(5);
@@ -27,7 +29,7 @@ enum ClipboardCommand {
 /// The OS handles and threads behind the front-end in [`crate::WindowsShell`].
 pub(crate) struct ClipboardAdapter {
     commands: Sender<ClipboardCommand>,
-    captures: Receiver<String>,
+    captures: Receiver<CapturedContent>,
     shutdown: Option<Shutdown>,
     monitor: Option<JoinHandle<()>>,
     owner: Option<JoinHandle<()>>,
@@ -47,7 +49,10 @@ impl Drop for ClipboardAdapter {
 }
 
 impl ClipboardAdapter {
-    pub(crate) fn start(wake: WakeSignal) -> Result<Self, ClipboardError> {
+    pub(crate) fn start(
+        wake: WakeSignal,
+        budget: SharedSizeBudget,
+    ) -> Result<Self, ClipboardError> {
         let (commands, command_rx) = mpsc::channel();
         let (capture_tx, captures) = mpsc::channel();
 
@@ -66,7 +71,7 @@ impl ClipboardAdapter {
         let (owner_ready_tx, owner_ready_rx) = mpsc::sync_channel(1);
         let owner = thread::Builder::new()
             .name("rappel-clipboard-owner".to_owned())
-            .spawn(move || run_owner(command_rx, capture_tx, wake, owner_ready_tx))
+            .spawn(move || run_owner(command_rx, capture_tx, budget, wake, owner_ready_tx))
             .map_err(|err| ClipboardError::Clipboard(err.to_string()))?;
 
         match await_ready(&owner_ready_rx, ClipboardError::Clipboard)? {
@@ -89,7 +94,7 @@ impl ClipboardAdapter {
             .map_err(|_| ClipboardError::Stopped)
     }
 
-    pub(crate) fn try_take_capture(&mut self) -> Option<String> {
+    pub(crate) fn try_take_capture(&mut self) -> Option<CapturedContent> {
         self.captures.try_recv().ok()
     }
 }
@@ -134,10 +139,12 @@ fn run_monitor(commands: Sender<ClipboardCommand>, ready: SyncSender<Result<Shut
     }
 }
 
-/// Only this thread calls into `arboard` or reads the clipboard sequence number.
+/// Only this thread calls into `arboard`, reads the clipboard or samples its
+/// sequence number; the monitor only posts changes.
 fn run_owner(
     commands: Receiver<ClipboardCommand>,
-    captures: Sender<String>,
+    captures: Sender<CapturedContent>,
+    budget: SharedSizeBudget,
     wake: WakeSignal,
     ready: SyncSender<Result<(), String>>,
 ) {
@@ -156,7 +163,7 @@ fn run_owner(
     while let Ok(command) = commands.recv() {
         match command {
             ClipboardCommand::Write(text) => write(&mut clipboard, &mut guard, text),
-            ClipboardCommand::Changed => observe(&mut clipboard, &wake, &captures, &mut guard),
+            ClipboardCommand::Changed => observe(&wake, &captures, &budget, &mut guard),
             ClipboardCommand::Stop => break,
         }
     }
@@ -172,37 +179,41 @@ fn write(clipboard: &mut Clipboard, guard: &mut EchoGuard, text: String) {
     guard.write(&text, before, after);
 }
 
+/// Reads the clipboard once for one change and queues the capture the guard
+/// does not attribute to our own write.
+///
+/// The sequence number is sampled while the source still holds the clipboard
+/// open, so it describes the same state as the blocks. The guard only
+/// classifies: the queued capture is that one observation, never text taken
+/// from the guard's verdict.
 fn observe(
-    clipboard: &mut Clipboard,
     wake: &WakeSignal,
-    captures: &Sender<String>,
+    captures: &Sender<CapturedContent>,
+    budget: &SharedSizeBudget,
     guard: &mut EchoGuard,
 ) {
-    let text = read_text_with_retry(clipboard);
-    let sequence = sequence();
-    match guard.observe(text, sequence) {
-        Observation::Echo | Observation::Ignored => {}
-        Observation::Capture(text) => {
-            if captures.send(text).is_ok() {
-                wake();
-            }
-        }
-    }
-}
+    let Some(mut source) = Win32Source::open() else {
+        return;
+    };
+    let captured = capture_from(&mut source, budget.load());
+    let sequence = source.sequence();
+    drop(source);
 
-/// `WM_CLIPBOARDUPDATE` is posted, so a read can lose a race with the writer.
-fn read_text_with_retry(clipboard: &mut Clipboard) -> Option<String> {
-    for attempt in 0..READ_ATTEMPTS {
-        match clipboard.get_text() {
-            Ok(text) => return Some(text),
-            Err(arboard::Error::ClipboardOccupied) if attempt + 1 < READ_ATTEMPTS => {
-                thread::sleep(READ_BACKOFF);
-            }
-            // Non-text content is skipped without ever changing the clipboard.
-            Err(_) => return None,
-        }
+    let display_text = captured
+        .as_ref()
+        .map(|content| content.display_text().to_owned());
+    if !matches!(
+        guard.observe(display_text, sequence),
+        Observation::Capture(_)
+    ) {
+        return;
     }
-    None
+    let Some(content) = captured else {
+        return;
+    };
+    if captures.send(content).is_ok() {
+        wake();
+    }
 }
 
 fn set_text_with_retry(clipboard: &mut Clipboard, text: &str) -> Result<(), arboard::Error> {

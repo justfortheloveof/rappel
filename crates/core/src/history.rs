@@ -144,15 +144,7 @@ fn line_count_of(text: &str) -> usize {
 /// The Captured content of a plain-text capture: the text, no Bundle, and the
 /// Display text as its identity.
 fn text_content(text: impl Into<String>) -> CapturedContent {
-    let display_text = text.into();
-    let fingerprint = ContentFingerprint::of_display_text(&display_text);
-    CapturedContent::new(
-        display_text,
-        Kind::Text,
-        Bundle::default(),
-        None,
-        fingerprint,
-    )
+    CapturedContent::text(text)
 }
 
 /// An opaque identity the core assigns to each Entry when it is captured.

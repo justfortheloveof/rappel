@@ -12,7 +12,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui;
-use rappel_core::{SettingsKeeper, SettingsStore, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE};
+use rappel_core::{
+    CapturedContent, SettingsKeeper, SettingsStore, SizeBudget, WINDOW_HEIGHT_RANGE,
+    WINDOW_WIDTH_RANGE,
+};
 use rappel_ui_shell::{FrameEvents, UiShell, VisibilityCommand};
 
 #[cfg(target_os = "linux")]
@@ -41,6 +44,9 @@ fn focus_lost(events: &[egui::Event]) -> bool {
 struct App {
     shell: UiShell,
     native: NativeShell,
+    /// The budget the native shell last received, so an unchanged settings
+    /// value never reaches it again.
+    size_budget: SizeBudget,
     // The icon is presence-only: dropping the adapter removes it on exit.
     #[cfg(target_os = "windows")]
     tray: Option<tray::TrayAdapter>,
@@ -70,6 +76,20 @@ impl App {
         while let Some(command) = self.shell.take_pending_visibility() {
             self.apply_visibility(command);
         }
+    }
+
+    /// Hands the settings' retention cap to the native shell when it changed.
+    ///
+    /// A changed budget applies to the next capture, never to one already
+    /// taken; this is the one shared call the composition root makes on both
+    /// platforms, and the Linux shell accepts it as a documented no-op.
+    fn flush_size_budget(&mut self) {
+        let budget = self.shell.settings().size_budget;
+        if budget == self.size_budget {
+            return;
+        }
+        self.native.set_size_budget(budget);
+        self.size_budget = budget;
     }
 
     /// Linux registration failures that land after the fact — the denial of
@@ -111,14 +131,20 @@ impl App {
         self.flush_keybind_changes(ctx);
         self.flush_keybind_reports(ctx);
         self.flush_visibility();
+        self.flush_size_budget();
     }
 }
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let mut captures = Vec::new();
+        let mut captures: Vec<CapturedContent> = Vec::new();
+        #[cfg(target_os = "linux")]
         while let Some(text) = self.native.try_take_capture() {
-            captures.push(text);
+            captures.push(CapturedContent::text(text));
+        }
+        #[cfg(target_os = "windows")]
+        while let Some(content) = self.native.try_take_capture() {
+            captures.push(content);
         }
         // The focus event is real egui input on every platform. On Linux the
         // edge first passes the adapter's post-summon churn guard: an edge the
@@ -302,7 +328,8 @@ fn main() -> eframe::Result {
             let mut native = NativeShell::new();
             let ctx = cc.egui_ctx.clone();
             let wake: WakeSignal = Arc::new(move || ctx.request_repaint());
-            if let Err(error) = native.start(wake) {
+            let size_budget = keeper.values().size_budget;
+            if let Err(error) = native.start(wake, size_budget) {
                 tracing::error!("clipboard monitor did not start: {error}");
             }
             let registration = native.start_keybind(&keeper.values().keybind);
@@ -321,6 +348,7 @@ fn main() -> eframe::Result {
             Ok(Box::new(App {
                 shell,
                 native,
+                size_budget,
                 #[cfg(target_os = "windows")]
                 tray,
             }))

@@ -7,6 +7,9 @@ use std::fmt;
 use std::sync::Arc;
 
 #[cfg(any(target_os = "windows", test))]
+mod budget;
+
+#[cfg(any(target_os = "windows", test))]
 mod capture_policy;
 
 #[cfg(any(target_os = "windows", test))]
@@ -25,7 +28,7 @@ mod platform;
 mod win32_source;
 
 #[cfg(target_os = "windows")]
-use rappel_core::{Keybind, KeybindChange, KeybindRegistration};
+use rappel_core::{Keybind, KeybindChange, KeybindRegistration, SizeBudget};
 
 /// Wakes the UI thread after a capture is queued from the clipboard thread.
 pub type WakeSignal = Arc<dyn Fn() + Send + Sync>;
@@ -56,6 +59,8 @@ pub struct WindowsShell {
     #[cfg(target_os = "windows")]
     adapter: Option<platform::ClipboardAdapter>,
     #[cfg(target_os = "windows")]
+    budget: budget::SharedSizeBudget,
+    #[cfg(target_os = "windows")]
     keybind_adapter: Option<keybind::KeybindAdapter>,
 }
 
@@ -73,9 +78,25 @@ impl WindowsShell {
     }
 
     /// Starts the monitor and clipboard owner threads.
-    pub fn start(&mut self, wake: WakeSignal) -> Result<(), ClipboardError> {
-        self.adapter = Some(platform::ClipboardAdapter::start(wake)?);
+    ///
+    /// The budget is stored before the owner thread starts, so its first
+    /// capture already reads the current value.
+    pub fn start(
+        &mut self,
+        wake: WakeSignal,
+        size_budget: SizeBudget,
+    ) -> Result<(), ClipboardError> {
+        self.budget.set(size_budget);
+        self.adapter = Some(platform::ClipboardAdapter::start(
+            wake,
+            self.budget.clone(),
+        )?);
         Ok(())
+    }
+
+    /// Replaces the budget later captures read; no OS call happens here.
+    pub fn set_size_budget(&self, size_budget: SizeBudget) {
+        self.budget.set(size_budget);
     }
 
     /// Queues a write for the clipboard owner; no OS call happens here.
@@ -87,7 +108,7 @@ impl WindowsShell {
     }
 
     /// Takes one capture queued by the clipboard owner, if any.
-    pub fn try_take_capture(&mut self) -> Option<String> {
+    pub fn try_take_capture(&mut self) -> Option<rappel_core::CapturedContent> {
         self.adapter.as_mut()?.try_take_capture()
     }
 

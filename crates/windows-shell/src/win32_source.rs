@@ -41,8 +41,6 @@ impl Win32Source {
     /// Opens the clipboard for one observation, backing off while it is busy.
     ///
     /// Returns `None` when every attempt fails, and no clipboard is left open.
-    // Nothing constructs a source yet; the capture assembly is wired later.
-    #[allow(dead_code)]
     pub(crate) fn open() -> Option<Self> {
         for attempt in 0..OPEN_ATTEMPTS {
             if raw::open().is_ok() {

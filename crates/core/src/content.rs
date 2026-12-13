@@ -245,6 +245,20 @@ impl CapturedContent {
         }
     }
 
+    /// The content of a plain-text capture: the text is its Display text, its
+    /// Kind is Text, the Bundle is empty and there is no File count.
+    pub fn text(text: impl Into<String>) -> Self {
+        let display_text = text.into();
+        let fingerprint = ContentFingerprint::of_display_text(&display_text);
+        Self::new(
+            display_text,
+            Kind::Text,
+            Bundle::default(),
+            None,
+            fingerprint,
+        )
+    }
+
     pub fn display_text(&self) -> &str {
         &self.display_text
     }

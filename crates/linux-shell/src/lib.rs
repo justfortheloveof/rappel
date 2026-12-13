@@ -42,7 +42,7 @@ mod vicinae;
 mod workspace_watch;
 
 #[cfg(target_os = "linux")]
-use rappel_core::{Keybind, KeybindChange, KeybindRegistration};
+use rappel_core::{Keybind, KeybindChange, KeybindRegistration, SizeBudget};
 
 #[cfg(target_os = "linux")]
 use churn_guard::{
@@ -164,7 +164,12 @@ impl LinuxShell {
     /// call on a running shell is harmless. The wake signal is kept for the
     /// keybind thread and the workspace watcher, both of which repaint without
     /// waiting for the next frame.
-    pub fn start(&mut self, wake: WakeSignal) -> Result<(), ShellError> {
+    ///
+    /// `_size_budget` is the retention cap the caller hands every adapter
+    /// start. The clipboard here retains only the Display text of one copy, so
+    /// the cap does not apply and the parameter is ignored; it exists so the
+    /// composition root starts both platforms the same way.
+    pub fn start(&mut self, wake: WakeSignal, _size_budget: SizeBudget) -> Result<(), ShellError> {
         self.wake = Some(wake.clone());
         self.start_workspace_watch(&wake);
         if self.adapter.is_some() {
@@ -173,6 +178,13 @@ impl LinuxShell {
         self.adapter = Some(platform::ClipboardAdapter::start(wake)?);
         Ok(())
     }
+
+    /// A no-op: nothing in this shell is capped by a size budget, because it
+    /// retains only the Display text of one capture and never a Bundle. The
+    /// call exists so a settings change reaches both platforms through the
+    /// same adapter method; the caller's change applies to the next capture
+    /// on the platform that does cap retention.
+    pub fn set_size_budget(&self, _size_budget: SizeBudget) {}
 
     /// Starts the workspace watcher when the gate is Available: it rides this
     /// start and the shutdown, and a failure to spawn it degrades to the
@@ -432,7 +444,7 @@ mod shell_contract {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use rappel_core::{Keybind, KeybindChange, KeybindRegistration};
+    use rappel_core::{Keybind, KeybindChange, KeybindRegistration, SizeBudget};
 
     use crate::churn_guard::{churn_guard_is_active, summon_churn_guard_deadline};
 
@@ -459,8 +471,8 @@ mod shell_contract {
         let mut shell = LinuxShell::with_availability(IpcAvailability::Absent);
         // Headless CI has no Wayland socket, so startup may legitimately fail.
         // Neither a repeated start nor a repeated shutdown may panic.
-        let started = shell.start(noop_wake());
-        let _ = shell.start(noop_wake());
+        let started = shell.start(noop_wake(), SizeBudget::default());
+        let _ = shell.start(noop_wake(), SizeBudget::default());
         shell.shutdown();
         shell.shutdown();
 
@@ -481,7 +493,7 @@ mod shell_contract {
         ));
 
         let mut shell = LinuxShell::with_availability(IpcAvailability::Absent);
-        let _ = shell.start(noop_wake());
+        let _ = shell.start(noop_wake(), SizeBudget::default());
         shell.shutdown();
         assert!(matches!(
             shell.write("text".into()),
@@ -642,8 +654,8 @@ mod shell_contract {
         // start, a repeated start and the shutdown all stay quiet, and the
         // change signal is never reported.
         let mut shell = LinuxShell::with_availability(IpcAvailability::Absent);
-        let _ = shell.start(noop_wake());
-        let _ = shell.start(noop_wake());
+        let _ = shell.start(noop_wake(), SizeBudget::default());
+        let _ = shell.start(noop_wake(), SizeBudget::default());
         assert!(!shell.try_take_workspace_change());
         shell.shutdown();
         shell.shutdown();
@@ -654,7 +666,7 @@ mod shell_contract {
         // Without a watcher — the absent gate spawns none — the exposure and
         // concealment edges are never raised, and the takes stay false.
         let mut shell = LinuxShell::with_availability(IpcAvailability::Absent);
-        let _ = shell.start(noop_wake());
+        let _ = shell.start(noop_wake(), SizeBudget::default());
         assert!(!shell.try_take_window_exposed());
         assert!(!shell.try_take_window_concealed());
         shell.shutdown();
@@ -667,7 +679,7 @@ mod shell_contract {
         // shutdown joins it cleanly, and the change signal stays absent.
         let socket_path = unreachable_socket_path();
         let mut shell = LinuxShell::with_availability(IpcAvailability::Available { socket_path });
-        let _ = shell.start(noop_wake());
+        let _ = shell.start(noop_wake(), SizeBudget::default());
         assert!(!shell.try_take_workspace_change());
         shell.shutdown();
         shell.shutdown();
@@ -697,7 +709,7 @@ mod shell_contract {
         let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
             socket_path: dir.join(".socket.sock"),
         });
-        let _ = shell.start(wake);
+        let _ = shell.start(wake, SizeBudget::default());
 
         // The signal is absent until a classified line arrives.
         assert!(!shell.try_take_workspace_change());
@@ -845,7 +857,7 @@ mod shell_contract {
         let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
             socket_path: path.clone(),
         });
-        let _ = shell.start(wake);
+        let _ = shell.start(wake, SizeBudget::default());
         shell.churn_guard_until = summon_churn_guard_deadline(Instant::now());
 
         // The deferred edge starts the confirmation and is not reported.

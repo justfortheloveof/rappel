@@ -289,6 +289,21 @@ fn captured_content_exposes_its_display_text_and_kind() {
 }
 
 #[test]
+fn text_content_holds_plain_text_with_no_bundle() {
+    let content = CapturedContent::text("alpha\nbeta");
+
+    assert_eq!(content.display_text(), "alpha\nbeta");
+    assert_eq!(content.kind(), Kind::Text);
+    assert!(content.bundle().is_empty());
+    assert_eq!(content.file_count(), None);
+    assert_eq!(content.format_count(), 0);
+    assert_eq!(
+        content.fingerprint(),
+        ContentFingerprint::of_display_text("alpha\nbeta")
+    );
+}
+
+#[test]
 fn captured_content_counts_every_recorded_representation() {
     let content = captured(
         "CF_BITMAP · PNG",

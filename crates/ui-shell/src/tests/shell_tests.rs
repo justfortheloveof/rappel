@@ -2,7 +2,9 @@
 
 use super::*;
 
-use rappel_core::{CapturedContent, Kind};
+use std::sync::Arc;
+
+use rappel_core::{Bundle, CapturedContent, ContentFingerprint, Kind, Representation};
 
 const PANES_LEFT: f32 = 16.0;
 const PANES_WIDTH: f32 = 768.0;
@@ -746,7 +748,7 @@ fn captures_in_a_summon_frame_are_applied_before_the_summon() {
     shell.logic(
         &ctx,
         FrameEvents {
-            captures: vec!["new".into()],
+            captures: vec![CapturedContent::text("new")],
             keybind_pressed: true,
             ..Default::default()
         },
@@ -755,6 +757,61 @@ fn captures_in_a_summon_frame_are_applied_before_the_summon() {
     assert!(!shell.is_hidden());
     assert_eq!(shell.picker.highlight(), Some(0));
     assert_eq!(shell.picker.highlighted().unwrap().display_text(), "new");
+}
+
+#[test]
+fn a_queued_capture_hands_over_its_content_rather_than_its_text() {
+    let mut shell = settled_shell();
+    let ctx = eframe::egui::Context::default();
+    let mut fingerprint = ContentFingerprint::builder();
+    fingerprint.block(49161, b"png bytes");
+    let content = CapturedContent::new(
+        "Image · 4×3 · PNG",
+        Kind::Image,
+        Bundle::new(vec![Representation::new(
+            49161,
+            "PNG",
+            Some(70),
+            Some(Arc::from(&b"png bytes"[..])),
+        )]),
+        None,
+        fingerprint.finish(),
+    );
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            captures: vec![content.clone()],
+            ..Default::default()
+        },
+    );
+
+    let entry = shell
+        .picker
+        .results()
+        .next()
+        .expect("the queued capture")
+        .entry()
+        .clone();
+    assert_eq!(shell.picker.results().count(), 1, "one capture, one entry");
+    assert_eq!(entry.display_text(), "Image · 4×3 · PNG");
+    assert_eq!(entry.kind(), Kind::Image);
+    assert_eq!(entry.bundle().len(), 1);
+    let representation = entry.bundle().get(0).expect("the recorded representation");
+    assert_eq!(representation.label(), "PNG");
+    assert_eq!(
+        representation.bytes().map(|bytes| &bytes[..]),
+        Some(&b"png bytes"[..])
+    );
+    assert_eq!(entry.fingerprint(), content.fingerprint());
+
+    shell.picker.highlight_rank(0);
+    assert!(shell.commit_highlighted());
+    let staged = shell
+        .take_pending_write()
+        .expect("selection stages the captured content");
+    assert_eq!(staged.kind(), Kind::Image);
+    assert_eq!(staged.bundle().len(), 1);
 }
 
 /// A shell taken to hidden through a Close on a separate context, so the

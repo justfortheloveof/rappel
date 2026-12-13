@@ -117,8 +117,6 @@ pub(crate) trait ClipboardSource: Sized {
     ///
     /// It belongs to the port because it is part of one clipboard observation,
     /// not a separate global read.
-    // The capture assembly that samples it is wired later.
-    #[allow(dead_code)]
     fn sequence(&mut self) -> Option<u32>;
 }
 
@@ -385,8 +383,6 @@ fn derive_display_text(
 
 /// Assembles one clipboard observation into a capture, or `None` when it
 /// carries neither Representations nor Display text.
-// The owner thread that assembles captures is wired later.
-#[allow(dead_code)]
 pub(crate) fn capture_from(
     source: &mut impl ClipboardSource,
     size_budget: SizeBudget,
