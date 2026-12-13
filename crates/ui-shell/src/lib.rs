@@ -39,14 +39,10 @@ use crate::window_size::WindowSizeWatch;
 pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x78, 0x50, 0xef);
 /// The accent family's translucent alpha, out of 255.
 pub(crate) const ACCENT_ALPHA: u8 = 64;
-/// `color` at the accent family's translucent alpha, for washes over content.
-pub(crate) const fn alpha_fill(color: egui::Color32) -> egui::Color32 {
-    egui::Color32::from_rgba_unmultiplied_const(color.r(), color.g(), color.b(), ACCENT_ALPHA)
-}
 /// The accent at the family's translucent alpha, computed from the accent
 /// constant's own channels.
 pub(crate) const fn accent_fill() -> egui::Color32 {
-    alpha_fill(ACCENT)
+    egui::Color32::from_rgba_unmultiplied_const(ACCENT.r(), ACCENT.g(), ACCENT.b(), ACCENT_ALPHA)
 }
 // Chips are the match green composited over the panel at a low alpha.
 const fn match_chip(alpha: u8) -> egui::Color32 {

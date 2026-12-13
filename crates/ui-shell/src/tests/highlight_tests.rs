@@ -10,6 +10,13 @@ fn theme_name(visuals: &Visuals) -> &'static str {
     if visuals.dark_mode { "dark" } else { "light" }
 }
 
+/// The band's expected colour: `tone` at the accent wash's alpha. egui stores
+/// translucent colours premultiplied, so the expectation is built with egui's
+/// own constructor and compared in that stored form.
+fn expected_band(tone: Color32) -> Color32 {
+    Color32::from_rgba_unmultiplied(tone.r(), tone.g(), tone.b(), ACCENT_ALPHA)
+}
+
 #[test]
 fn a_restorable_highlighted_row_takes_the_accent_band_bar_and_brightened_ink() {
     for visuals in [Visuals::dark(), Visuals::light()] {
@@ -17,8 +24,8 @@ fn a_restorable_highlighted_row_takes_the_accent_band_bar_and_brightened_ink() {
         let theme = theme_name(&visuals);
         assert_eq!(colors.bar, ACCENT, "the {theme} bar is not the accent");
         assert_eq!(
-            colors.band.to_srgba_unmultiplied(),
-            [ACCENT.r(), ACCENT.g(), ACCENT.b(), ACCENT_ALPHA],
+            colors.band,
+            expected_band(ACCENT),
             "the {theme} band is not the accent at the named alpha"
         );
         assert_eq!(
@@ -38,13 +45,9 @@ fn a_view_only_highlighted_row_takes_the_theme_neutral_band_bar_and_normal_ink()
             colors.bar, neutral,
             "the {theme} bar is not the theme's normal-text neutral"
         );
-        // egui stores translucent colours premultiplied, so the neutral at the
-        // wash's alpha is built the same way egui builds it: reading the band
-        // back unmultiplied loses up to a step on some channels.
-        let expected_band =
-            Color32::from_rgba_unmultiplied(neutral.r(), neutral.g(), neutral.b(), ACCENT_ALPHA);
         assert_eq!(
-            colors.band, expected_band,
+            colors.band,
+            expected_band(neutral),
             "the {theme} band is not the neutral at the named alpha"
         );
         assert_eq!(
@@ -60,7 +63,7 @@ fn every_highlighted_row_tone_keeps_the_accent_wash_alpha_in_both_themes() {
         for restorable in [true, false] {
             let band = highlight_colors(&visuals, restorable).band;
             assert_eq!(
-                band.to_srgba_unmultiplied()[3],
+                band.a(),
                 ACCENT_ALPHA,
                 "the {} band of a {} row is not at the accent wash's alpha",
                 theme_name(&visuals),

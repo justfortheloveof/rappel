@@ -13,8 +13,8 @@ use crate::format::{
 use crate::layout::{PaneLayout, RowMeasure};
 use crate::marked_label::clickable_label_with_marks;
 use crate::{
-    ACCENT, BOLD_FONT_NAME, DragState, FILTER_ROW_HEIGHT, GEAR_FONT_SIZE, GEAR_GLYPH, GEAR_SIZE,
-    GEAR_X_OFFSET, MATCH_CHIP, MATCH_INK, accent_fill, alpha_fill, scroll_content_margin,
+    ACCENT, ACCENT_ALPHA, BOLD_FONT_NAME, DragState, FILTER_ROW_HEIGHT, GEAR_FONT_SIZE, GEAR_GLYPH,
+    GEAR_SIZE, GEAR_X_OFFSET, MATCH_CHIP, MATCH_INK, accent_fill, scroll_content_margin,
 };
 
 const EMPTY_LEFT: &str = "No matches";
@@ -60,21 +60,25 @@ pub(crate) struct HighlightColors {
 /// normal ink.
 pub(crate) fn highlight_colors(visuals: &egui::Visuals, restorable: bool) -> HighlightColors {
     let widgets = &visuals.widgets;
-    let tone = if restorable {
-        ACCENT
+    let (tone, ink) = if restorable {
+        (ACCENT, widgets.hovered.fg_stroke.color)
     } else {
-        widgets.noninteractive.fg_stroke.color
-    };
-    let ink = if restorable {
-        widgets.hovered.fg_stroke.color
-    } else {
-        widgets.inactive.fg_stroke.color
+        (
+            widgets.noninteractive.fg_stroke.color,
+            widgets.inactive.fg_stroke.color,
+        )
     };
     HighlightColors {
-        band: alpha_fill(tone),
+        band: wash(tone),
         bar: tone,
         ink,
     }
+}
+
+/// `tone` at the accent wash's alpha: the translucency every Highlight band
+/// keeps, whichever tone it takes.
+const fn wash(tone: Color32) -> Color32 {
+    Color32::from_rgba_unmultiplied_const(tone.r(), tone.g(), tone.b(), ACCENT_ALPHA)
 }
 
 /// A widget-only intent; core policy is applied by the shell.
