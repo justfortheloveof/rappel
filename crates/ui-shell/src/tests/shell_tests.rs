@@ -4,7 +4,7 @@ use super::*;
 
 use std::sync::Arc;
 
-use rappel_core::{Bundle, CapturedContent, ContentFingerprint, Kind, Representation};
+use rappel_core::{Bundle, CapturedContent, ContentFingerprint, EntryId, Kind, Representation};
 
 const PANES_LEFT: f32 = 16.0;
 const PANES_WIDTH: f32 = 768.0;
@@ -196,6 +196,107 @@ fn enter_with_no_highlight_keeps_the_query() {
     assert!(result_texts(&shell).is_empty());
     assert_eq!(shell.picker.highlight(), None);
     assert!(!shell.is_hidden());
+}
+
+#[test]
+fn enter_on_a_view_only_entry_keeps_the_window_the_query_and_the_highlight() {
+    let mut shell = shell_filtered_by_a_with_a_view_only_entry();
+    let rank = view_only_rank(&shell);
+    shell.picker.highlight_rank(rank);
+    let view_only = shell.picker.highlighted().unwrap().id();
+
+    press_enter(&mut shell);
+
+    assert_selection_refused(&mut shell, rank, view_only, "a");
+}
+
+#[test]
+fn a_double_click_on_a_view_only_entry_keeps_the_window_the_query_and_the_highlight() {
+    let mut shell = shell_filtered_by_a_with_a_view_only_entry();
+    let rank = view_only_rank(&shell);
+    let view_only = shell.picker.result_at(rank).unwrap().id();
+    let ctx = eframe::egui::Context::default();
+
+    shell.handle_pane_event(&ctx, PaneEvent::EntryDoubleClicked(rank));
+
+    assert_eq!(hidden_commands(&ctx), 0);
+    assert_selection_refused(&mut shell, rank, view_only, "a");
+}
+
+#[test]
+fn a_restorable_entry_still_hides_and_stages_one_write_on_enter_and_a_double_click() {
+    let mut by_enter = shell_with_a_view_only_entry();
+    press_enter(&mut by_enter);
+    assert_selection_hid_and_staged_once(&mut by_enter, "alpha");
+
+    let mut by_double_click = shell_with_a_view_only_entry();
+    let ctx = eframe::egui::Context::default();
+    by_double_click.handle_pane_event(&ctx, PaneEvent::EntryDoubleClicked(0));
+    assert_eq!(hidden_commands(&ctx), 1);
+    assert_selection_hid_and_staged_once(&mut by_double_click, "alpha");
+}
+
+#[test]
+fn a_view_only_refusal_keeps_the_query_under_both_choices() {
+    for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+        let mut shell = shell_filtered_by_a_with_a_view_only_entry_under(choice);
+        let rank = view_only_rank(&shell);
+        shell.picker.highlight_rank(rank);
+        let view_only = shell.picker.highlighted().unwrap().id();
+
+        press_enter(&mut shell);
+
+        assert_eq!(shell.query, "a", "{choice:?} cleared the field");
+        assert_selection_refused(&mut shell, rank, view_only, "a");
+    }
+}
+
+#[test]
+fn moving_the_highlight_onto_a_view_only_entry_works_and_only_selection_is_refused() {
+    let mut shell = shell_with_a_view_only_entry();
+    assert_eq!(shell.picker.highlight(), Some(0));
+    let view_only = shell.picker.result_at(1).unwrap().id();
+    assert!(!shell.picker.result_at(1).unwrap().entry().is_restorable());
+
+    press_key(&mut shell, eframe::egui::Key::ArrowDown);
+
+    assert_eq!(shell.picker.highlight(), Some(1));
+    assert_eq!(shell.picker.highlighted().unwrap().id(), view_only);
+    assert_eq!(
+        shell.picker.highlighted().unwrap().display_text(),
+        "scanned page"
+    );
+
+    press_enter(&mut shell);
+
+    assert_selection_refused(&mut shell, 1, view_only, "");
+}
+
+/// Asserts the selection was refused: the window stays shown, the query and
+/// highlight are untouched, and nothing is staged for the OS adapter.
+fn assert_selection_refused(shell: &mut UiShell, rank: usize, id: EntryId, query: &str) {
+    assert!(!shell.is_hidden());
+    assert!(shell.take_pending_visibility().is_none());
+    assert_eq!(shell.query, query);
+    assert_eq!(shell.picker.highlight(), Some(rank));
+    assert_eq!(shell.picker.highlighted().unwrap().id(), id);
+    assert!(shell.pending_write.is_none());
+    assert!(shell.take_pending_write().is_none());
+}
+
+/// Asserts one hide and exactly one staged write of the plain text `text`.
+fn assert_selection_hid_and_staged_once(shell: &mut UiShell, text: &str) {
+    assert!(shell.is_hidden());
+    assert_eq!(
+        shell.take_pending_visibility(),
+        Some(VisibilityCommand::Hide)
+    );
+    let write = shell
+        .take_pending_write()
+        .expect("selection stages a write");
+    assert_staged_text(&write, text);
+    assert_eq!(shell.query, "");
+    assert!(shell.take_pending_write().is_none());
 }
 
 #[test]
@@ -1348,6 +1449,71 @@ fn shell_filtered_by_a_under(choice: ClearFilterField) -> UiShell {
     );
     shell.close_settings();
     shell
+}
+
+/// A View-only entry's content: a non-text Kind whose one retained
+/// Representation is a clipboard marker, so nothing can be written back.
+fn view_only_content(text: &str) -> CapturedContent {
+    let mut fingerprint = ContentFingerprint::builder();
+    fingerprint.block(16, &[0, 0, 0, 0]);
+    CapturedContent::new(
+        text,
+        Kind::Other,
+        Bundle::new(vec![Representation::new(
+            16,
+            "CanIncludeInClipboardHistory",
+            Some(4),
+            Some(Arc::from(&[0u8, 0, 0, 0][..])),
+        )]),
+        None,
+        fingerprint.finish(),
+    )
+}
+
+/// Two entries with the restorable one newest: rank 0 selects, rank 1 is the
+/// older View-only entry, reached by one step down.
+fn shell_with_a_view_only_entry() -> UiShell {
+    let mut shell = settled_shell();
+    shell.picker.capture(Capture::from_content(
+        view_only_content("scanned page"),
+        RecencyTime::new(Duration::from_secs(1)),
+    ));
+    shell.picker.capture(Capture::new(
+        "alpha",
+        RecencyTime::new(Duration::from_secs(2)),
+    ));
+    shell.picker.highlight_rank(0);
+    shell
+}
+
+/// `shell_with_a_view_only_entry` filtered by "a", which both entries match.
+fn shell_filtered_by_a_with_a_view_only_entry() -> UiShell {
+    shell_filtered_by_a_with_a_view_only_entry_under(ClearFilterField::OnSelection)
+}
+
+/// `shell_filtered_by_a_with_a_view_only_entry` with the Clear Filter Field
+/// choice saved as `choice` on the settings screen, which is then left.
+fn shell_filtered_by_a_with_a_view_only_entry_under(choice: ClearFilterField) -> UiShell {
+    let mut shell = shell_with_a_view_only_entry();
+    shell.query = "a".to_owned();
+    shell.picker.set_query("a");
+    shell.open_settings();
+    shell.handle_settings_event(
+        &eframe::egui::Context::default(),
+        SettingsEvent::ClearFilterField(choice),
+        PANES_WIDTH,
+    );
+    shell.close_settings();
+    shell
+}
+
+/// Rank of the one View-only result.
+fn view_only_rank(shell: &UiShell) -> usize {
+    shell
+        .picker
+        .results()
+        .position(|result| !result.entry().is_restorable())
+        .expect("a View-only result")
 }
 
 /// Asserts the field still reads "a", with the two results it filters to
