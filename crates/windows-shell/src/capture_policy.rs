@@ -423,12 +423,11 @@ pub(crate) enum WriteOp {
 
 /// Plans the writes that restore one capture.
 ///
-/// A View-only capture plans nothing. Otherwise one write is planned per
-/// Representation in recorded order, carrying the same shared buffer the
-/// content's Bundle holds rather than a copy; a Representation without retained
-/// bytes plans nothing, and the model guarantees a retained block is never
-/// empty. A Kind Text capture with no retained plain-text Representation gains
-/// its Display text as a final `CF_UNICODETEXT` write.
+/// A capture with nothing restorable plans nothing, and no write is ever planned
+/// empty. Otherwise one write is planned per Representation in recorded order,
+/// carrying the same shared buffer the content's Bundle holds rather than a
+/// copy. A Kind Text capture with no retained plain-text Representation gains its
+/// Display text as a final `CF_UNICODETEXT` write.
 #[allow(dead_code)]
 pub(crate) fn restore_plan(content: &CapturedContent) -> Vec<WriteOp> {
     if !content.is_restorable() {
@@ -873,10 +872,21 @@ mod tests {
         kind: Kind,
         formats: &[(u32, &str, Option<&[u8]>)],
     ) -> CapturedContent {
-        let representations = formats
-            .iter()
-            .map(|(format_id, label, bytes)| representation(*format_id, label, *bytes))
-            .collect();
+        captured_from(
+            display_text,
+            kind,
+            formats
+                .iter()
+                .map(|(format_id, label, bytes)| representation(*format_id, label, *bytes))
+                .collect(),
+        )
+    }
+
+    fn captured_from(
+        display_text: &str,
+        kind: Kind,
+        representations: Vec<Representation>,
+    ) -> CapturedContent {
         CapturedContent::new(
             display_text,
             kind,
@@ -891,6 +901,13 @@ mod tests {
             format_id,
             bytes: Arc::from(bytes),
         }
+    }
+
+    fn only_write(plan: &[WriteOp]) -> (u32, &Arc<[u8]>) {
+        let [WriteOp::Set { format_id, bytes }] = plan else {
+            panic!("one write is planned, got {plan:?}");
+        };
+        (*format_id, bytes)
     }
 
     #[test]
@@ -961,12 +978,17 @@ mod tests {
 
     #[test]
     fn a_text_entry_whose_text_representation_was_not_retained_appends_the_display_text() {
-        let content = captured(
+        let content = captured_from(
             "hello",
             Kind::Text,
-            &[
-                (CF_TEXT, "CF_TEXT", None),
-                (CF_UNICODETEXT, "CF_UNICODETEXT", None),
+            vec![
+                Representation::new(CF_TEXT, "CF_TEXT", Some(9 * 1024 * 1024), None),
+                Representation::new(
+                    CF_UNICODETEXT,
+                    "CF_UNICODETEXT",
+                    Some(9 * 1024 * 1024),
+                    None,
+                ),
             ],
         );
 
@@ -974,6 +996,13 @@ mod tests {
             restore_plan(&content),
             vec![set(CF_UNICODETEXT, &utf16_nul("hello"))]
         );
+    }
+
+    #[test]
+    fn an_empty_display_text_plans_no_empty_write() {
+        let content = captured("", Kind::Text, &[]);
+
+        assert!(restore_plan(&content).is_empty());
     }
 
     #[test]
@@ -1007,23 +1036,19 @@ mod tests {
     #[test]
     fn planned_bytes_share_the_representation_buffer() {
         let block: Arc<[u8]> = Arc::from(&b"shared payload"[..]);
-        let content = CapturedContent::new(
+        let content = captured_from(
             "display",
             Kind::Other,
-            Bundle::new(vec![Representation::new(
+            vec![Representation::new(
                 0xC000,
                 "PNG",
                 Some(block.len() as u64),
                 Some(Arc::clone(&block)),
-            )]),
-            None,
-            ContentFingerprint::of_display_text("display"),
+            )],
         );
 
         let plan = restore_plan(&content);
-        let [WriteOp::Set { bytes, .. }] = plan.as_slice() else {
-            panic!("one write is planned, got {plan:?}");
-        };
+        let (_, bytes) = only_write(&plan);
         assert!(
             Arc::ptr_eq(bytes, &block),
             "the plan shares the representation buffer instead of copying it"
@@ -1035,15 +1060,8 @@ mod tests {
         let content = captured("Hi 😀", Kind::Text, &[]);
 
         let plan = restore_plan(&content);
-        let [
-            WriteOp::Set {
-                format_id, bytes, ..
-            },
-        ] = plan.as_slice()
-        else {
-            panic!("one write is planned, got {plan:?}");
-        };
-        assert_eq!(*format_id, CF_UNICODETEXT);
+        let (format_id, bytes) = only_write(&plan);
+        assert_eq!(format_id, CF_UNICODETEXT);
         assert_eq!(bytes, &utf16_nul("Hi 😀"));
         assert_eq!(&bytes[bytes.len() - 2..], &[0, 0]);
     }
