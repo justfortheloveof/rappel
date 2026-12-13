@@ -938,27 +938,17 @@ fn metadata_cells(container: &PaintedRect) -> (Rect, Rect) {
     )
 }
 
-/// Asserts the metadata row's answer is `choice` and only `choice`: one accent
-/// fill, inset inside the container, over that choice's cell with white text
-/// on it, while the other choice keeps accent text and no fill.
-fn assert_metadata_answer(frame: &PaintedFrame, choice: &str) {
-    let other = if choice == "Visible" {
-        "Hidden"
-    } else {
-        "Visible"
-    };
+/// Asserts the metadata row lights Visible when `visible`, and only that
+/// choice: one accent fill, inset inside the container, over that choice's cell
+/// with white text on it, while the other choice keeps accent text and no fill.
+fn assert_metadata_answer(frame: &PaintedFrame, visible: bool) {
     let container = settings_container(frame, "Left-Pane Metadata");
     let label = find_text(&frame.texts, "Left-Pane Metadata");
     let (visible_cell, hidden_cell) = metadata_cells(container);
-    let lit_cell = if choice == "Visible" {
-        visible_cell
+    let (choice, other, lit_cell, plain_cell) = if visible {
+        ("Visible", "Hidden", visible_cell, hidden_cell)
     } else {
-        hidden_cell
-    };
-    let plain_cell = if choice == "Visible" {
-        hidden_cell
-    } else {
-        visible_cell
+        ("Hidden", "Visible", hidden_cell, visible_cell)
     };
 
     assert_eq!(
@@ -1061,7 +1051,7 @@ fn the_entry_metadata_row_paints_one_rounded_container_across_both_choices() {
 fn the_entry_metadata_row_lights_hidden_by_default() {
     let (shell, _, frame) = settled_settings_frame();
 
-    assert_metadata_answer(&frame, "Hidden");
+    assert_metadata_answer(&frame, false);
     assert!(
         !shell.settings().left_pane_metadata,
         "the shipped default is not Hidden"
@@ -1077,7 +1067,7 @@ fn the_entry_metadata_row_lights_visible_on_its_own() {
         ..Settings::default()
     });
 
-    assert_metadata_answer(&frame, "Visible");
+    assert_metadata_answer(&frame, true);
     assert!(
         shell.settings().left_pane_metadata,
         "the Visible setting was not read back"
@@ -1102,7 +1092,7 @@ fn clicks_on_the_entry_metadata_row_pick_visible_and_hidden() {
         shell.settings().left_pane_metadata,
         "a click on Visible did not store true"
     );
-    assert_metadata_answer(&frame, "Visible");
+    assert_metadata_answer(&frame, true);
 
     let container = settings_container(&frame, "Left-Pane Metadata");
     let (_, hidden_cell) = metadata_cells(container);
@@ -1112,7 +1102,47 @@ fn clicks_on_the_entry_metadata_row_pick_visible_and_hidden() {
         !shell.settings().left_pane_metadata,
         "a click on Hidden did not store false"
     );
-    assert_metadata_answer(&frame, "Hidden");
+    assert_metadata_answer(&frame, false);
+}
+
+/// The setting hides only the History pane's metadata line: under Hidden the
+/// row paints its entry text alone, while the Details pane keeps its line.
+#[test]
+fn the_metadata_setting_hides_only_the_history_rows_metadata_line() {
+    for visible in [false, true] {
+        let settings = Settings {
+            left_pane_metadata: visible,
+            ..Settings::default()
+        };
+        let mut shell = shell_with_marked_entry_and_settings("alpha", settings);
+        let texts = render_frame(&mut shell, &frame_context(), Vec::new());
+        let split_x = panes_split_x(&shell);
+        let is_metadata =
+            |text: &&PaintedText| text.text.contains(" chars · ") && text.text.contains(" lines");
+
+        let history: Vec<&PaintedText> = texts
+            .iter()
+            .filter(|text| text.centre.x < split_x)
+            .collect();
+        assert!(
+            history.iter().any(|text| text.text == "alpha"),
+            "the History pane painted no entry text (visible {visible})"
+        );
+        assert_eq!(
+            history.iter().any(is_metadata),
+            visible,
+            "the History pane's metadata line did not follow the setting (visible {visible})"
+        );
+
+        let details: Vec<&PaintedText> = texts
+            .iter()
+            .filter(|text| text.centre.x >= split_x)
+            .collect();
+        assert!(
+            details.iter().any(is_metadata),
+            "the Details pane hid its metadata line (visible {visible})"
+        );
+    }
 }
 
 #[test]

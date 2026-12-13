@@ -824,7 +824,7 @@ impl UiShell {
                                     &self.picker,
                                     now,
                                     LeftPaneView {
-                                        metadata: self.keeper.values().left_pane_metadata,
+                                        metadata_visible: self.keeper.values().left_pane_metadata,
                                         white_space_hints: self.keeper.values().white_space_hints,
                                         scroll_to_highlight: self.scroll_left,
                                     },

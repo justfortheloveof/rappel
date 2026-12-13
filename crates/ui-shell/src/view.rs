@@ -173,7 +173,7 @@ fn gear(ui: &mut egui::Ui, id: Id, center_y: f32, focus: Focus) -> bool {
 
 /// Presentation inputs that change how the left pane is drawn this frame.
 pub(crate) struct LeftPaneView {
-    pub metadata: bool,
+    pub metadata_visible: bool,
     pub white_space_hints: WhiteSpaceHints,
     pub scroll_to_highlight: bool,
 }
@@ -193,7 +193,7 @@ pub(crate) fn left_pane(
     prepared: Option<&PreparedHighlightedEntry<'_>>,
 ) -> (Vec<PaneEvent>, Option<RowMeasure>) {
     let LeftPaneView {
-        metadata,
+        metadata_visible,
         white_space_hints,
         scroll_to_highlight,
     } = view;
@@ -209,7 +209,7 @@ pub(crate) fn left_pane(
         // Read once per frame, before any row is painted: the metadata setting
         // is global, so every row has the same slot height, and the slot is
         // what the scroll area and paging measure.
-        let content_height = row_content_height(ui, metadata);
+        let content_height = row_content_height(ui, metadata_visible);
         let slot_height = content_height + 2.0 * ROW_PADDING;
         // Local to the list: the gap between Entries. It must not be set on
         // the outer frame, where it would also widen the space above the
@@ -264,7 +264,7 @@ pub(crate) fn left_pane(
                             .expect("the shell prepares the highlighted row's value"),
                     };
                     let (content, marks, details) =
-                        left_row_parts(ui, rendered, now, metadata, highlighted);
+                        left_row_parts(ui, rendered, now, metadata_visible, highlighted);
                     let row_origin = ui.cursor().min;
                     let row_width = ui.available_width();
                     egui::Frame::new()
@@ -378,9 +378,9 @@ fn painted_line_height(ui: &egui::Ui, size: f32) -> f32 {
 /// Both faces the content can use — regular and the matched text's bold face —
 /// share one row height, so every row is the same height and the scroll area
 /// can reserve its slot before any row is painted.
-fn row_content_height(ui: &egui::Ui, metadata: bool) -> f32 {
+fn row_content_height(ui: &egui::Ui, metadata_visible: bool) -> f32 {
     let content = painted_line_height(ui, TextStyle::Body.resolve(ui.style()).size);
-    if metadata {
+    if metadata_visible {
         content + painted_line_height(ui, METADATA_FONT_SIZE)
     } else {
         content
@@ -393,7 +393,7 @@ fn left_row_parts<'a>(
     ui: &egui::Ui,
     rendered: &'a RenderedEntry<'_>,
     now: RecencyTime,
-    metadata: bool,
+    metadata_visible: bool,
     highlighted: bool,
 ) -> (WidgetText, &'a [HintMark], Option<String>) {
     // The accent wash paints over the row, so the highlighted row inks its
@@ -404,7 +404,7 @@ fn left_row_parts<'a>(
         ui.visuals().widgets.inactive.fg_stroke.color
     };
     let job = left_content_job(rendered, ui, foreground);
-    let details = metadata.then(|| rendered.metadata(now));
+    let details = metadata_visible.then(|| rendered.metadata(now));
     (WidgetText::LayoutJob(job.into()), rendered.marks(), details)
 }
 
