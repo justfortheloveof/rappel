@@ -199,19 +199,14 @@ fn observe(
     let sequence = source.sequence();
     drop(source);
 
-    let display_text = captured
+    let observed_text = captured
         .as_ref()
         .map(|content| content.display_text().to_owned());
-    if !matches!(
-        guard.observe(display_text, sequence),
-        Observation::Capture(_)
-    ) {
-        return;
-    }
+    let verdict = guard.observe(observed_text, sequence);
     let Some(content) = captured else {
         return;
     };
-    if captures.send(content).is_ok() {
+    if matches!(verdict, Observation::Capture(_)) && captures.send(content).is_ok() {
         wake();
     }
 }

@@ -38,6 +38,7 @@ impl Default for SharedSizeBudget {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
     use std::thread;
 
     use super::*;
@@ -45,30 +46,32 @@ mod tests {
     #[test]
     fn the_budget_stored_before_a_read_is_the_value_the_owner_sees() {
         let shared = SharedSizeBudget::new(SizeBudget::new(2 * 1024 * 1024));
-        let owner = shared.clone();
 
-        let seen = thread::spawn(move || owner.load())
-            .join()
-            .expect("the owner thread runs");
-
-        assert_eq!(seen, SizeBudget::new(2 * 1024 * 1024));
+        assert_eq!(shared.load(), SizeBudget::new(2 * 1024 * 1024));
     }
 
     #[test]
     fn a_later_store_replaces_the_budget_the_owner_reads() {
         let shared = SharedSizeBudget::new(SizeBudget::new(2 * 1024 * 1024));
-        let owner = shared.clone();
+        let owner_cell = shared.clone();
+        let (read_now, wait_to_read) = mpsc::channel();
+        let owner = thread::spawn(move || {
+            wait_to_read.recv().expect("the owner is told to read");
+            owner_cell.load()
+        });
 
         shared.set(SizeBudget::new(8 * 1024 * 1024));
+        read_now.send(()).expect("the owner is told to read");
 
-        assert_eq!(owner.load(), SizeBudget::new(8 * 1024 * 1024));
+        let seen = owner.join().expect("the owner thread runs");
+        assert_eq!(seen, SizeBudget::new(8 * 1024 * 1024));
     }
 
     #[test]
     fn the_default_is_the_shipped_default() {
-        let shared = SharedSizeBudget::default();
-
-        assert_eq!(shared.load(), SizeBudget::default());
-        assert_eq!(shared.load(), SizeBudget::new(SizeBudget::DEFAULT_BYTES));
+        assert_eq!(
+            SharedSizeBudget::default().load().bytes(),
+            SizeBudget::DEFAULT_BYTES
+        );
     }
 }

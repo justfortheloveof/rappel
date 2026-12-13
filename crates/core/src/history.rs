@@ -55,7 +55,7 @@ pub struct Entry {
 
 impl Entry {
     pub fn new(text: impl Into<String>, recency: RecencyTime) -> Self {
-        Self::from_content(text_content(text), recency)
+        Self::from_content(CapturedContent::text(text), recency)
     }
 
     pub(crate) fn from_content(content: CapturedContent, recency: RecencyTime) -> Self {
@@ -141,12 +141,6 @@ fn line_count_of(text: &str) -> usize {
     text.matches('\n').count() + 1
 }
 
-/// The Captured content of a plain-text capture: the text, no Bundle, and the
-/// Display text as its identity.
-fn text_content(text: impl Into<String>) -> CapturedContent {
-    CapturedContent::text(text)
-}
-
 /// An opaque identity the core assigns to each Entry when it is captured.
 ///
 /// It survives promotion and is never reused, even across History values,
@@ -171,7 +165,7 @@ pub struct Capture {
 
 impl Capture {
     pub fn new(text: impl Into<String>, recency: RecencyTime) -> Self {
-        Self::from_content(text_content(text), recency)
+        Self::from_content(CapturedContent::text(text), recency)
     }
 
     pub fn from_content(content: CapturedContent, recency: RecencyTime) -> Self {

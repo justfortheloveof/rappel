@@ -165,9 +165,9 @@ impl LinuxShell {
     /// keybind thread and the workspace watcher, both of which repaint without
     /// waiting for the next frame.
     ///
-    /// `_size_budget` is the retention cap the caller hands every adapter
-    /// start. The clipboard here retains only the Display text of one copy, so
-    /// the cap does not apply and the parameter is ignored; it exists so the
+    /// `_size_budget` is the Size budget the caller hands every adapter start.
+    /// The clipboard here retains only the Display text of one copy, so the
+    /// budget does not apply and the parameter is ignored; it exists so the
     /// composition root starts both platforms the same way.
     pub fn start(&mut self, wake: WakeSignal, _size_budget: SizeBudget) -> Result<(), ShellError> {
         self.wake = Some(wake.clone());

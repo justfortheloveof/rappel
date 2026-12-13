@@ -44,9 +44,9 @@ fn focus_lost(events: &[egui::Event]) -> bool {
 struct App {
     shell: UiShell,
     native: NativeShell,
-    /// The budget the native shell last received, so an unchanged settings
-    /// value never reaches it again.
-    size_budget: SizeBudget,
+    /// The Size budget the native shell last received, so an unchanged
+    /// settings value never reaches it again.
+    applied_size_budget: SizeBudget,
     // The icon is presence-only: dropping the adapter removes it on exit.
     #[cfg(target_os = "windows")]
     tray: Option<tray::TrayAdapter>,
@@ -78,18 +78,18 @@ impl App {
         }
     }
 
-    /// Hands the settings' retention cap to the native shell when it changed.
+    /// Hands a changed Size budget to the native shell; a changed budget
+    /// applies to the next capture, never to one already taken.
     ///
-    /// A changed budget applies to the next capture, never to one already
-    /// taken; this is the one shared call the composition root makes on both
+    /// This is the one shared call the composition root makes on both
     /// platforms, and the Linux shell accepts it as a documented no-op.
     fn flush_size_budget(&mut self) {
         let budget = self.shell.settings().size_budget;
-        if budget == self.size_budget {
+        if budget == self.applied_size_budget {
             return;
         }
         self.native.set_size_budget(budget);
-        self.size_budget = budget;
+        self.applied_size_budget = budget;
     }
 
     /// Linux registration failures that land after the fact — the denial of
@@ -137,6 +137,8 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Linux still yields the copied text from its adapter; Windows hands
+        // over the whole capture it observed.
         let mut captures: Vec<CapturedContent> = Vec::new();
         #[cfg(target_os = "linux")]
         while let Some(text) = self.native.try_take_capture() {
@@ -348,7 +350,7 @@ fn main() -> eframe::Result {
             Ok(Box::new(App {
                 shell,
                 native,
-                size_budget,
+                applied_size_budget: size_budget,
                 #[cfg(target_os = "windows")]
                 tray,
             }))
