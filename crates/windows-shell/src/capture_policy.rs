@@ -8,6 +8,7 @@
 // the policy is pinned here before them.
 #![allow(dead_code)]
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 /// The most Rappel ever reads from one Representation.
@@ -16,16 +17,13 @@ use std::sync::Arc;
 pub(crate) const READ_CEILING: u64 = 128 * 1024 * 1024;
 
 /// The most path or label text one Display text ever carries.
-const DISPLAY_TEXT_BUDGET: usize = 64 * 1024;
+const DISPLAY_TEXT_CAP: usize = 64 * 1024;
 
 /// The separator between path list entries and between labels.
 const DISPLAY_SEPARATOR: &str = " · ";
 
 /// The fixed size of a `DROPFILES` header, in bytes.
 const DROPFILES_HEADER_SIZE: usize = 20;
-
-/// The size of a `BITMAPFILEHEADER` that precedes the DIB in a `.bmp` file.
-const BITMAPFILEHEADER_SIZE: usize = 14;
 
 /// ANSI text, a byte string in the clipboard's code page.
 pub(crate) const CF_TEXT: u32 = 1;
@@ -230,16 +228,7 @@ pub(crate) fn derive_display_text(
     descriptors: &[Descriptor],
     mut read: impl FnMut(u32) -> Option<Arc<[u8]>>,
 ) -> DerivedDisplayText {
-    for descriptor in descriptors {
-        if descriptor.class() != FormatClass::Content || descriptor.id != CF_HDROP {
-            continue;
-        }
-        let Some(block) = read(descriptor.id) else {
-            continue;
-        };
-        let Some(paths) = parse_dropfiles(&block) else {
-            continue;
-        };
+    if let Some(paths) = first_file_list(descriptors, &mut read) {
         return DerivedDisplayText {
             display_text: join_paths(&paths),
             kind: rappel_core::Kind::Files,
@@ -247,7 +236,60 @@ pub(crate) fn derive_display_text(
         };
     }
 
-    let mut first_readable_image = None;
+    if let Some((descriptor, dimensions)) = first_image(descriptors, &mut read) {
+        return DerivedDisplayText {
+            display_text: image_display_text(descriptor, dimensions),
+            kind: rappel_core::Kind::Image,
+            file_count: None,
+        };
+    }
+
+    if let Some(text) = first_plain_text(descriptors, &mut read) {
+        return DerivedDisplayText {
+            display_text: text,
+            kind: rappel_core::Kind::Text,
+            file_count: None,
+        };
+    }
+
+    if let Some(descriptor) = first_rich_text(descriptors) {
+        return DerivedDisplayText {
+            display_text: capped_label(&descriptor.label()).into_owned(),
+            kind: rappel_core::Kind::RichText,
+            file_count: None,
+        };
+    }
+
+    DerivedDisplayText {
+        display_text: summarise_labels(descriptors),
+        kind: rappel_core::Kind::Other,
+        file_count: None,
+    }
+}
+
+/// The first readable `CF_HDROP` block whose list holds at least one path.
+fn first_file_list(
+    descriptors: &[Descriptor],
+    read: &mut impl FnMut(u32) -> Option<Arc<[u8]>>,
+) -> Option<Vec<String>> {
+    descriptors
+        .iter()
+        .filter(|descriptor| {
+            descriptor.class() == FormatClass::Content && descriptor.id == CF_HDROP
+        })
+        .find_map(|descriptor| read(descriptor.id).and_then(|block| parse_dropfiles(&block)))
+}
+
+/// The first image whose header parses, else the first image whose block was
+/// readable.
+///
+/// A refused read never supplies the branch, so it falls through to the next
+/// rule instead of naming an image Rappel could not inspect.
+fn first_image<'a>(
+    descriptors: &'a [Descriptor],
+    read: &mut impl FnMut(u32) -> Option<Arc<[u8]>>,
+) -> Option<(&'a Descriptor, Option<(u32, u32)>)> {
+    let mut first_readable = None;
     for descriptor in descriptors {
         if descriptor.class() != FormatClass::Content {
             continue;
@@ -259,90 +301,64 @@ pub(crate) fn derive_display_text(
             continue;
         };
         if let Some(dimensions) = parse_image_dimensions(format, &block) {
-            return DerivedDisplayText {
-                display_text: image_display_text(descriptor, Some(dimensions)),
-                kind: rappel_core::Kind::Image,
-                file_count: None,
-            };
+            return Some((descriptor, Some(dimensions)));
         }
-        first_readable_image.get_or_insert(descriptor);
+        first_readable.get_or_insert(descriptor);
     }
-    if let Some(descriptor) = first_readable_image {
-        return DerivedDisplayText {
-            display_text: image_display_text(descriptor, None),
-            kind: rappel_core::Kind::Image,
-            file_count: None,
-        };
-    }
-
-    for descriptor in descriptors {
-        if descriptor.class() != FormatClass::Content || descriptor.id != CF_UNICODETEXT {
-            continue;
-        }
-        let Some(block) = read(descriptor.id) else {
-            continue;
-        };
-        if let Some(text) = decode_unicode_text(&block) {
-            return DerivedDisplayText {
-                display_text: text,
-                kind: rappel_core::Kind::Text,
-                file_count: None,
-            };
-        }
-    }
-
-    for descriptor in descriptors {
-        if descriptor.class() != FormatClass::Content
-            || !matches!(descriptor.id, CF_TEXT | CF_OEMTEXT)
-        {
-            continue;
-        }
-        let Some(block) = read(descriptor.id) else {
-            continue;
-        };
-        if let Some(text) = decode_ansi_text(&block) {
-            return DerivedDisplayText {
-                display_text: text,
-                kind: rappel_core::Kind::Text,
-                file_count: None,
-            };
-        }
-    }
-
-    for name in ["HTML Format", "Rich Text Format"] {
-        let found = descriptors.iter().find(|descriptor| {
-            descriptor.class() == FormatClass::Content
-                && descriptor
-                    .name
-                    .as_deref()
-                    .is_some_and(|recorded| recorded.eq_ignore_ascii_case(name))
-        });
-        if let Some(descriptor) = found {
-            return DerivedDisplayText {
-                display_text: descriptor.label(),
-                kind: rappel_core::Kind::RichText,
-                file_count: None,
-            };
-        }
-    }
-
-    DerivedDisplayText {
-        display_text: summarise_labels(descriptors),
-        kind: rappel_core::Kind::Other,
-        file_count: None,
-    }
+    first_readable.map(|descriptor| (descriptor, None))
 }
 
-/// Joins the file list paths, capped to the Display-text budget.
+/// The first non-empty text block: Unicode anywhere in the list first, then
+/// ANSI, so an available `CF_UNICODETEXT` wins wherever it sits.
+fn first_plain_text(
+    descriptors: &[Descriptor],
+    read: &mut impl FnMut(u32) -> Option<Arc<[u8]>>,
+) -> Option<String> {
+    for id in [CF_UNICODETEXT, CF_TEXT, CF_OEMTEXT] {
+        for descriptor in descriptors {
+            if descriptor.class() != FormatClass::Content || descriptor.id != id {
+                continue;
+            }
+            let Some(block) = read(descriptor.id) else {
+                continue;
+            };
+            let text = if id == CF_UNICODETEXT {
+                decode_unicode_text(&block)
+            } else {
+                decode_ansi_text(&block)
+            };
+            if text.is_some() {
+                return text;
+            }
+        }
+    }
+    None
+}
+
+/// The first recorded HTML or RTF content format: HTML before RTF.
+fn first_rich_text(descriptors: &[Descriptor]) -> Option<&Descriptor> {
+    ["HTML Format", "Rich Text Format"]
+        .into_iter()
+        .find_map(|name| {
+            descriptors.iter().find(|descriptor| {
+                descriptor.class() == FormatClass::Content
+                    && descriptor
+                        .name
+                        .as_deref()
+                        .is_some_and(|recorded| recorded.eq_ignore_ascii_case(name))
+            })
+        })
+}
+
+/// Joins the file list paths, capped to the Display-text cap.
 fn join_paths(paths: &[String]) -> String {
-    join_with_cap(paths.iter().map(String::as_str), |text, omitted| {
-        text.push_str(DISPLAY_SEPARATOR);
-        text.push_str(&format!("and {omitted} more"));
+    join_with_cap(paths.iter().map(String::as_str), |omitted| {
+        format!("{DISPLAY_SEPARATOR}and {omitted} more")
     })
 }
 
 /// Joins every distinct label in recorded order for the fallback rule,
-/// capped to the Display-text budget.
+/// capped to the Display-text cap.
 fn summarise_labels(descriptors: &[Descriptor]) -> String {
     let mut labels: Vec<String> = Vec::new();
     for descriptor in descriptors {
@@ -351,32 +367,31 @@ fn summarise_labels(descriptors: &[Descriptor]) -> String {
             labels.push(label);
         }
     }
-    join_with_cap(labels.iter().map(String::as_str), |text, _| {
-        text.push_str(DISPLAY_SEPARATOR);
-        text.push('…');
+    join_with_cap(labels.iter().map(String::as_str), |_| {
+        format!("{DISPLAY_SEPARATOR}…")
     })
 }
 
-/// Joins segments under the budget, always keeping the first one, and lets
-/// the caller append the rule's own omission suffix when some were dropped.
+/// Joins segments under the cap, always keeping the first one, and appends the
+/// rule's own omission suffix when some were dropped.
 fn join_with_cap<'a>(
     segments: impl IntoIterator<Item = &'a str>,
-    append_omitted: impl FnOnce(&mut String, usize),
+    omitted_suffix: impl FnOnce(usize) -> String,
 ) -> String {
     let segments: Vec<&str> = segments.into_iter().collect();
     let mut text = String::new();
     let mut shown = 0;
     for (index, segment) in segments.iter().enumerate() {
         if index == 0 {
-            if segment.len() <= DISPLAY_TEXT_BUDGET {
+            if segment.len() <= DISPLAY_TEXT_CAP {
                 text.push_str(segment);
             } else {
-                text.push_str(&ellipsise(segment, DISPLAY_TEXT_BUDGET));
+                text.push_str(&ellipsise(segment, DISPLAY_TEXT_CAP));
             }
             shown = 1;
             continue;
         }
-        if text.len() + DISPLAY_SEPARATOR.len() + segment.len() > DISPLAY_TEXT_BUDGET {
+        if text.len() + DISPLAY_SEPARATOR.len() + segment.len() > DISPLAY_TEXT_CAP {
             break;
         }
         text.push_str(DISPLAY_SEPARATOR);
@@ -385,15 +400,24 @@ fn join_with_cap<'a>(
     }
     let omitted = segments.len() - shown;
     if omitted > 0 {
-        append_omitted(&mut text, omitted);
+        text.push_str(&omitted_suffix(omitted));
     }
     text
 }
 
-/// Cuts text to fit `budget` bytes including a trailing ellipsis, on a UTF-8
+/// A single label capped to the Display-text cap.
+fn capped_label(label: &str) -> Cow<'_, str> {
+    if label.len() > DISPLAY_TEXT_CAP {
+        Cow::Owned(ellipsise(label, DISPLAY_TEXT_CAP))
+    } else {
+        Cow::Borrowed(label)
+    }
+}
+
+/// Cuts text to fit `cap` bytes including a trailing ellipsis, on a UTF-8
 /// character boundary.
-fn ellipsise(text: &str, budget: usize) -> String {
-    let mut end = budget.saturating_sub('…'.len_utf8()).min(text.len());
+fn ellipsise(text: &str, cap: usize) -> String {
+    let mut end = cap.saturating_sub('…'.len_utf8()).min(text.len());
     while !text.is_char_boundary(end) {
         end -= 1;
     }
@@ -437,6 +461,7 @@ const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 /// dimensions.
 fn image_display_text(descriptor: &Descriptor, dimensions: Option<(u32, u32)>) -> String {
     let label = descriptor.label();
+    let label = capped_label(&label);
     match dimensions {
         Some((width, height)) if width != 0 && height != 0 => {
             format!("Image · {width}×{height} · {label}")
@@ -446,31 +471,22 @@ fn image_display_text(descriptor: &Descriptor, dimensions: Option<(u32, u32)>) -
 }
 
 /// Reads the dimensions using the parser for the format's own encoding.
-///
-/// The other parser is tried only when the claimed one rejects the bytes, so
-/// a mislabeled block still yields a plausible size.
 fn parse_image_dimensions(format: ImageFormat, block: &[u8]) -> Option<(u32, u32)> {
     match format {
-        ImageFormat::Dib => parse_dib_dimensions(block).or_else(|| parse_png_dimensions(block)),
-        ImageFormat::Png => parse_png_dimensions(block).or_else(|| parse_dib_dimensions(block)),
+        ImageFormat::Dib => parse_dib_dimensions(block),
+        ImageFormat::Png => parse_png_dimensions(block),
     }
 }
 
 /// Reads a DIB's width and height; a top-down bitmap's negative height is
 /// made absolute.
 ///
-/// A whole `.bmp` file is accepted by skipping its file header first. PNG
-/// bytes are rejected here even though their first DWORD would look like a
+/// PNG bytes are rejected here even though their first DWORD would look like a
 /// huge header size.
 fn parse_dib_dimensions(block: &[u8]) -> Option<(u32, u32)> {
     if block.starts_with(&PNG_SIGNATURE) {
         return None;
     }
-    let block = if block.starts_with(b"BM") {
-        block.get(BITMAPFILEHEADER_SIZE..)?
-    } else {
-        block
-    };
     let header_size = u32::from_le_bytes(block.get(0..4)?.try_into().ok()?);
     match header_size {
         12 => {
@@ -585,18 +601,20 @@ mod tests {
         }
     }
 
-    fn derive(descriptors: &[Descriptor], blocks: &[(u32, Arc<[u8]>)]) -> DerivedDisplayText {
-        derive_display_text(descriptors, |id| {
-            blocks
-                .iter()
-                .find(|(block_id, _)| *block_id == id)
-                .map(|(_, block)| Arc::clone(block))
-        })
+    fn derive(recorded: &[Descriptor], blocks: &[(u32, Arc<[u8]>)]) -> DerivedDisplayText {
+        let mut source = FakeSource {
+            descriptors: recorded.to_vec(),
+            blocks: blocks.to_vec(),
+            refused: Vec::new(),
+            sequence: None,
+        };
+        let descriptors = source.descriptors();
+        derive_display_text(&descriptors, |id| source.read(id))
     }
 
     fn dropfiles(list: &[u8], wide: bool) -> Arc<[u8]> {
-        let mut block = vec![0u8; 20];
-        block[0..4].copy_from_slice(&20u32.to_le_bytes());
+        let mut block = vec![0u8; DROPFILES_HEADER_SIZE];
+        block[0..4].copy_from_slice(&(DROPFILES_HEADER_SIZE as u32).to_le_bytes());
         block[16..20].copy_from_slice(&u32::from(wide).to_le_bytes());
         block.extend_from_slice(list);
         Arc::from(block)
@@ -635,14 +653,6 @@ mod tests {
         block.extend_from_slice(&40u32.to_le_bytes());
         block.extend_from_slice(&width.to_le_bytes());
         block.extend_from_slice(&height.to_le_bytes());
-        Arc::from(block)
-    }
-
-    fn bmp(width: i32, height: i32) -> Arc<[u8]> {
-        let mut block = Vec::new();
-        block.extend_from_slice(b"BM");
-        block.extend_from_slice(&[0u8; BITMAPFILEHEADER_SIZE - 2]);
-        block.extend_from_slice(&dib(width, height));
         Arc::from(block)
     }
 
@@ -719,6 +729,17 @@ mod tests {
     }
 
     #[test]
+    fn a_file_list_offset_past_the_block_falls_through() {
+        let mut block = ansi_dropfiles(&["C:\\a"]).to_vec();
+        block[0..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        let derived = derive(&[descriptor(CF_HDROP)], &[(CF_HDROP, Arc::from(block))]);
+
+        assert_eq!(derived.display_text, "CF_HDROP");
+        assert_eq!(derived.kind, rappel_core::Kind::Other);
+        assert_eq!(derived.file_count, None);
+    }
+
+    #[test]
     fn text_stops_at_the_first_nul() {
         let unicode = derive(
             &[descriptor(CF_UNICODETEXT)],
@@ -781,6 +802,17 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_unicode_read_falls_through_to_ansi_text() {
+        let derived = derive(
+            &[descriptor(CF_UNICODETEXT), descriptor(CF_TEXT)],
+            &[(CF_TEXT, Arc::from(&b"still here"[..]))],
+        );
+
+        assert_eq!(derived.display_text, "still here");
+        assert_eq!(derived.kind, rappel_core::Kind::Text);
+    }
+
+    #[test]
     fn dib_dimensions_appear_in_the_image_label() {
         let derived = derive(&[descriptor(CF_DIB)], &[(CF_DIB, dib(800, 600))]);
 
@@ -796,15 +828,8 @@ mod tests {
         let core = derive(&[descriptor(CF_DIB)], &[(CF_DIB, core_dib(32, 24))]);
         assert_eq!(core.display_text, "Image · 32×24 · CF_DIB");
 
-        let file = derive(&[descriptor(CF_DIB)], &[(CF_DIB, bmp(64, 48))]);
-        assert_eq!(file.display_text, "Image · 64×48 · CF_DIB");
-    }
-
-    #[test]
-    fn a_png_block_mislabeled_as_a_dib_uses_its_png_dimensions() {
-        let derived = derive(&[descriptor(CF_DIB)], &[(CF_DIB, png(7, 5))]);
-
-        assert_eq!(derived.display_text, "Image · 7×5 · CF_DIB");
+        let v5 = derive(&[descriptor(CF_DIBV5)], &[(CF_DIBV5, dib(1024, 768))]);
+        assert_eq!(v5.display_text, "Image · 1024×768 · CF_DIBV5");
     }
 
     #[test]
@@ -1029,8 +1054,8 @@ mod tests {
     }
 
     #[test]
-    fn an_oversized_first_path_is_ellipsised_within_the_budget() {
-        let first = "a".repeat(DISPLAY_TEXT_BUDGET + 100);
+    fn an_oversized_first_path_is_ellipsised_within_the_cap() {
+        let first = "a".repeat(DISPLAY_TEXT_CAP + 100);
         let derived = derive(
             &[descriptor(CF_HDROP)],
             &[(CF_HDROP, ansi_dropfiles(&[first.as_str(), "second"]))],
@@ -1042,7 +1067,7 @@ mod tests {
             .expect("an omission suffix");
         assert_eq!(
             body,
-            format!("{}…", "a".repeat(DISPLAY_TEXT_BUDGET - '…'.len_utf8()))
+            format!("{}…", "a".repeat(DISPLAY_TEXT_CAP - '…'.len_utf8()))
         );
         assert_eq!(derived.file_count, Some(2));
     }
@@ -1066,12 +1091,12 @@ mod tests {
 
     #[test]
     fn an_oversized_single_label_is_ellipsised_within_the_budget() {
-        let label = "a".repeat(DISPLAY_TEXT_BUDGET + 1);
+        let label = "a".repeat(DISPLAY_TEXT_CAP + 1);
         let derived = derive(&[named(0xC000, &label)], &[]);
 
         assert_eq!(
             derived.display_text,
-            format!("{}…", "a".repeat(DISPLAY_TEXT_BUDGET - '…'.len_utf8()))
+            format!("{}…", "a".repeat(DISPLAY_TEXT_CAP - '…'.len_utf8()))
         );
     }
 
@@ -1079,7 +1104,7 @@ mod tests {
     fn an_ellipsised_label_cuts_on_a_char_boundary() {
         let label = "é".repeat(40 * 1024);
         let derived = derive(&[named(0xC000, &label)], &[]);
-        let kept = (DISPLAY_TEXT_BUDGET - '…'.len_utf8()) / 2;
+        let kept = (DISPLAY_TEXT_CAP - '…'.len_utf8()) / 2;
 
         assert_eq!(derived.display_text, format!("{}…", "é".repeat(kept)));
     }
