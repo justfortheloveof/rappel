@@ -1,9 +1,29 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rappel_core::{
-    Capture, ClearFilterField, Entry, EntryId, FilterMode, MatchRange, Navigation, Picker,
-    Promotion, RecencyTime, Settings, SizeBudget,
+    Bundle, Capture, CapturedContent, ClearFilterField, Entry, EntryId, FilterMode, Kind,
+    MatchRange, Navigation, Picker, Promotion, RecencyTime, Representation, Settings, SizeBudget,
 };
+
+/// The Display text of the marker-only fixture below.
+const VIEW_ONLY_TEXT: &str = "CanIncludeInClipboardHistory";
+
+/// A capture whose only Representation is a clipboard marker, so it can be
+/// inspected but never selected.
+fn view_only_content() -> CapturedContent {
+    CapturedContent::new(
+        VIEW_ONLY_TEXT,
+        Kind::Other,
+        Bundle::new(vec![Representation::new(
+            0xC0DE,
+            VIEW_ONLY_TEXT,
+            Some(4),
+            Some(Arc::from(&[0u8, 0, 0, 0][..])),
+        )]),
+        None,
+    )
+}
 
 fn at(seconds: u64) -> RecencyTime {
     RecencyTime::new(Duration::from_secs(seconds))
@@ -940,6 +960,67 @@ fn without_a_highlighted_entry_navigation_and_selection_are_no_ops() {
 
     assert!(picker.results().next().is_none());
     assert_eq!(picker.highlight(), None);
+}
+
+#[test]
+fn selecting_a_view_only_entry_is_refused_and_changes_nothing() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
+    picker.capture(Capture::new("one", at(1)));
+    picker.capture(Capture::new("two", at(2)));
+    picker.capture(Capture::from_content(view_only_content(), at(3)));
+    picker.set_query("o");
+    assert_eq!(
+        highlighted_text(&picker),
+        Some(VIEW_ONLY_TEXT),
+        "the View-only entry is first and highlighted"
+    );
+
+    let before = result_snapshot(&picker);
+    let before_recencies = recencies(&picker);
+    let before_highlight = picker.highlight();
+
+    assert!(picker.select(at(9)).is_none());
+
+    assert_eq!(result_snapshot(&picker), before);
+    assert_eq!(recencies(&picker), before_recencies);
+    assert_eq!(picker.highlight(), before_highlight);
+    assert!(
+        picker.results().all(|result| !result.ranges().is_empty()),
+        "the query still filters"
+    );
+    assert!(
+        texts(&picker).contains(&VIEW_ONLY_TEXT),
+        "the View-only entry is not removed"
+    );
+
+    // A second pass through the window-open and selection path is refused too,
+    // so the first refusal did not stage an accidental promotion.
+    picker.open_window(at(4));
+    assert_eq!(highlighted_text(&picker), Some(VIEW_ONLY_TEXT));
+    assert!(picker.select(at(10)).is_none());
+
+    assert_eq!(result_snapshot(&picker), before);
+    assert_eq!(recencies(&picker), before_recencies);
+    assert_eq!(picker.highlight(), Some(0));
+    assert_eq!(picker.result_count(), 3);
+}
+
+#[test]
+fn navigation_still_lands_on_a_view_only_entry_and_only_selection_is_refused() {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::new("one", at(1)));
+    picker.capture(Capture::from_content(view_only_content(), at(2)));
+    picker.capture(Capture::new("two", at(3)));
+    picker.open_window(at(4));
+
+    picker.move_highlight(Navigation::Next, 1);
+    assert_eq!(highlighted_text(&picker), Some(VIEW_ONLY_TEXT));
+    assert!(picker.select(at(5)).is_none(), "selection is refused");
+
+    picker.move_highlight(Navigation::Next, 1);
+    assert_eq!(highlighted_text(&picker), Some("one"));
+    let promoted = picker.select(at(6)).expect("a restorable entry");
+    assert_eq!(promoted.content().display_text(), "one");
 }
 
 #[test]

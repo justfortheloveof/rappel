@@ -91,6 +91,12 @@ impl Entry {
         self.content.format_count()
     }
 
+    /// Whether this entry can be written back to the clipboard. A View-only
+    /// entry cannot.
+    pub fn is_restorable(&self) -> bool {
+        self.content.is_restorable()
+    }
+
     pub const fn recency(&self) -> RecencyTime {
         self.recency
     }

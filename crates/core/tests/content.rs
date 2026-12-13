@@ -2,11 +2,39 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rappel_core::{
-    Bundle, Capture, CapturedContent, Kind, Picker, RecencyTime, Representation, Settings,
+    Bundle, Capture, CapturedContent, Entry, Kind, Picker, RecencyTime, Representation, Settings,
 };
 
 fn plain(format_id: u32, label: &str) -> Representation {
     Representation::new(format_id, label, Some(3), Some(Arc::from(&[1u8, 2, 3][..])))
+}
+
+/// A retained block carrying `bytes`, named by `label`.
+fn retained(format_id: u32, label: &str, bytes: &[u8]) -> Representation {
+    Representation::new(
+        format_id,
+        label,
+        Some(bytes.len() as u64),
+        Some(Arc::from(bytes)),
+    )
+}
+
+/// A format observed on the clipboard whose bytes Rappel did not keep.
+fn unretained(format_id: u32, label: &str) -> Representation {
+    Representation::new(format_id, label, Some(64), None)
+}
+
+/// Captures `content` and returns its Entry, so the delegating predicate can be
+/// compared with the content it derives from.
+fn entry_of(content: CapturedContent) -> Entry {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::from_content(content, at(1)));
+    picker
+        .results()
+        .next()
+        .expect("the captured entry")
+        .entry()
+        .clone()
 }
 
 #[test]
@@ -233,6 +261,194 @@ fn deduplication_compares_only_the_display_text_of_a_content_capture() {
     ));
 
     assert_eq!(picker.results().count(), 1);
+}
+
+#[test]
+fn a_marker_only_entry_is_view_only() {
+    let content = CapturedContent::new(
+        "CanIncludeInClipboardHistory",
+        Kind::Other,
+        Bundle::new(vec![retained(
+            0xC0DE,
+            "CanIncludeInClipboardHistory",
+            &[0u8, 0, 0, 0],
+        )]),
+        None,
+    );
+
+    assert!(!content.is_restorable());
+    assert!(!entry_of(content).is_restorable());
+}
+
+#[test]
+fn a_cf_locale_only_entry_is_view_only() {
+    let content = CapturedContent::new(
+        "CF_LOCALE",
+        Kind::Other,
+        Bundle::new(vec![retained(0x0010, "CF_LOCALE", &[0u8, 0, 0, 0])]),
+        None,
+    );
+
+    assert!(!content.is_restorable());
+    assert!(!entry_of(content).is_restorable());
+}
+
+#[test]
+fn an_entry_whose_only_non_marker_format_has_no_bytes_is_view_only() {
+    let content = CapturedContent::new(
+        "CF_BITMAP",
+        Kind::Other,
+        Bundle::new(vec![unretained(2, "CF_BITMAP")]),
+        None,
+    );
+
+    assert!(!content.is_restorable());
+    assert!(!entry_of(content).is_restorable());
+}
+
+#[test]
+fn a_real_representation_mixed_with_a_marker_is_restorable() {
+    let content = CapturedContent::new(
+        "PNG · CanIncludeInClipboardHistory",
+        Kind::Image,
+        Bundle::new(vec![
+            retained(49161, "PNG", &[9u8, 8, 7]),
+            retained(0xC0DE, "CanIncludeInClipboardHistory", &[0u8, 0, 0, 0]),
+        ]),
+        None,
+    );
+
+    assert!(content.is_restorable());
+    assert!(entry_of(content).is_restorable());
+}
+
+#[test]
+fn a_real_representation_mixed_with_cf_locale_is_restorable() {
+    let content = CapturedContent::new(
+        "CF_UNICODETEXT · CF_LOCALE",
+        Kind::RichText,
+        Bundle::new(vec![
+            retained(13, "CF_UNICODETEXT", &[1u8, 2, 3]),
+            retained(0x0010, "CF_LOCALE", &[0u8, 0, 0, 0]),
+        ]),
+        None,
+    );
+
+    assert!(content.is_restorable());
+    assert!(entry_of(content).is_restorable());
+}
+
+#[test]
+fn a_kind_text_entry_with_an_empty_bundle_is_restorable() {
+    let content = CapturedContent::new("alpha", Kind::Text, Bundle::default(), None);
+
+    assert!(content.bundle().is_empty());
+    assert!(content.is_restorable());
+    assert!(entry_of(content).is_restorable());
+}
+
+#[test]
+fn marker_names_match_case_insensitively() {
+    for label in [
+        "ExcludeClipboardContentFromMonitorProcessing",
+        "CLIPBOARD VIEWER IGNORE",
+        "canincludeinclipboardhistory",
+    ] {
+        let content = CapturedContent::new(
+            label,
+            Kind::Other,
+            Bundle::new(vec![retained(0xC0DE, label, &[1u8, 2, 3])]),
+            None,
+        );
+
+        assert!(!content.is_restorable(), "{label} is a marker");
+        assert!(!entry_of(content).is_restorable(), "{label} is a marker");
+    }
+}
+
+#[test]
+fn the_real_case_marker_names_are_view_only() {
+    for label in [
+        "ExcludeClipboardContentFromMonitorProcessing",
+        "Clipboard Viewer Ignore",
+        "CanIncludeInClipboardHistory",
+    ] {
+        let content = CapturedContent::new(
+            label,
+            Kind::Other,
+            Bundle::new(vec![retained(0xC0DE, label, &[1u8, 2, 3])]),
+            None,
+        );
+
+        assert!(!content.is_restorable(), "{label} is a marker");
+    }
+}
+
+#[test]
+fn cf_locale_matches_case_insensitively() {
+    let content = CapturedContent::new(
+        "cf_locale",
+        Kind::Other,
+        Bundle::new(vec![retained(0x0010, "cf_locale", &[1u8, 2, 3])]),
+        None,
+    );
+
+    assert!(!content.is_restorable());
+}
+
+#[test]
+fn entry_and_content_restorability_agree_for_the_same_content() {
+    let cases = [
+        (
+            "restorable real format",
+            CapturedContent::new(
+                "PNG",
+                Kind::Image,
+                Bundle::new(vec![retained(49161, "PNG", &[9u8, 8, 7])]),
+                None,
+            ),
+        ),
+        (
+            "marker only",
+            CapturedContent::new(
+                "CanIncludeInClipboardHistory",
+                Kind::Other,
+                Bundle::new(vec![retained(
+                    0xC0DE,
+                    "CanIncludeInClipboardHistory",
+                    &[0u8, 0, 0, 0],
+                )]),
+                None,
+            ),
+        ),
+        (
+            "CF_LOCALE only",
+            CapturedContent::new(
+                "CF_LOCALE",
+                Kind::Other,
+                Bundle::new(vec![retained(0x0010, "CF_LOCALE", &[0u8, 0, 0, 0])]),
+                None,
+            ),
+        ),
+        (
+            "no bytes only",
+            CapturedContent::new(
+                "CF_BITMAP",
+                Kind::Other,
+                Bundle::new(vec![unretained(2, "CF_BITMAP")]),
+                None,
+            ),
+        ),
+        (
+            "Kind Text with an empty bundle",
+            CapturedContent::new("alpha", Kind::Text, Bundle::default(), None),
+        ),
+    ];
+
+    for (case, content) in cases {
+        let expected = content.is_restorable();
+        assert_eq!(entry_of(content).is_restorable(), expected, "{case}");
+    }
 }
 
 #[test]

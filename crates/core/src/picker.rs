@@ -155,9 +155,13 @@ impl Picker {
 
     /// Selects the Highlighted entry at `now`, promoting it to newest, then
     /// clears the query so the results show the whole History with that entry
-    /// first. Without a Highlighted entry nothing changes.
+    /// first. A View-only entry cannot be promoted: the selection is refused
+    /// and nothing changes. Without a Highlighted entry nothing changes either.
     pub fn select(&mut self, now: RecencyTime) -> Option<Promotion> {
         let index = self.filter.highlighted()?.entry_index;
+        if !self.history.entries()[index].is_restorable() {
+            return None;
+        }
         let promotion =
             self.change_history(|history| history.select(Selection::new(index, now)).ok())?;
         self.set_query("");
