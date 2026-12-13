@@ -4,10 +4,6 @@
 //! module decides what each one is and what it is called. It is unit-tested on
 //! Linux and has no `windows` imports (no `windows-sys`, no `clipboard-win`).
 
-// The Win32 source adapter is this module's caller; the capture assembly is
-// pinned here before it.
-#![allow(dead_code)]
-
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -121,13 +117,32 @@ pub(crate) trait ClipboardSource: Sized {
     ///
     /// It belongs to the port because it is part of one clipboard observation,
     /// not a separate global read.
+    // The capture assembly that samples it is wired later.
+    #[allow(dead_code)]
     fn sequence(&mut self) -> Option<u32>;
+}
+
+/// Whether a format carries a live handle that must never be read or restored
+/// verbatim.
+pub(crate) fn is_denied_handle(id: u32) -> bool {
+    matches!(
+        id,
+        CF_BITMAP
+            | CF_PALETTE
+            | CF_ENHMETAFILE
+            | CF_METAFILEPICT
+            | CF_OWNERDISPLAY
+            | CF_DSPTEXT
+            | CF_DSPBITMAP
+            | CF_DSPMETAFILEPICT
+            | CF_DSPENHMETAFILE
+    ) || (CF_GDIOBJFIRST..=CF_GDIOBJLAST).contains(&id)
 }
 
 impl Descriptor {
     /// Classifies the format.
     pub(crate) fn class(&self) -> FormatClass {
-        if Self::is_denied_handle(self.id) {
+        if is_denied_handle(self.id) {
             return FormatClass::Denied;
         }
         if self.is_marker() {
@@ -200,22 +215,6 @@ impl Descriptor {
             CF_DSPENHMETAFILE => "CF_DSPENHMETAFILE",
             _ => return None,
         })
-    }
-
-    /// Formats that carry a live handle and must never be restored verbatim.
-    fn is_denied_handle(id: u32) -> bool {
-        matches!(
-            id,
-            CF_BITMAP
-                | CF_PALETTE
-                | CF_ENHMETAFILE
-                | CF_METAFILEPICT
-                | CF_OWNERDISPLAY
-                | CF_DSPTEXT
-                | CF_DSPBITMAP
-                | CF_DSPMETAFILEPICT
-                | CF_DSPENHMETAFILE
-        ) || (CF_GDIOBJFIRST..=CF_GDIOBJLAST).contains(&id)
     }
 
     /// The reported size when the policy may read this block.
@@ -386,6 +385,8 @@ fn derive_display_text(
 
 /// Assembles one clipboard observation into a capture, or `None` when it
 /// carries neither Representations nor Display text.
+// The owner thread that assembles captures is wired later.
+#[allow(dead_code)]
 pub(crate) fn capture_from(
     source: &mut impl ClipboardSource,
     size_budget: SizeBudget,

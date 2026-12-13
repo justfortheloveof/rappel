@@ -22,6 +22,9 @@ mod monitor;
 mod platform;
 
 #[cfg(target_os = "windows")]
+mod win32_source;
+
+#[cfg(target_os = "windows")]
 use rappel_core::{Keybind, KeybindChange, KeybindRegistration};
 
 /// Wakes the UI thread after a capture is queued from the clipboard thread.
