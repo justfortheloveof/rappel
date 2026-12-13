@@ -45,7 +45,7 @@ impl AsRef<str> for Haystack<'_> {
 #[derive(Clone, Copy)]
 pub(crate) struct FilterHit<'a> {
     pub entry_index: usize,
-    pub text: &'a str,
+    pub display_text: &'a str,
     pub ranges: &'a [MatchRange],
 }
 
@@ -143,7 +143,7 @@ impl Filter {
                 .map(|(entry, &id)| {
                     previous
                         .remove(&id)
-                        .unwrap_or_else(|| PreparedEntry::new(id, entry.text()))
+                        .unwrap_or_else(|| PreparedEntry::new(id, entry.display_text()))
                 }),
         );
         self.run();
@@ -238,7 +238,7 @@ impl Filter {
     fn hit(&self, entry_index: usize, ranges: Range<usize>) -> FilterHit<'_> {
         FilterHit {
             entry_index,
-            text: &self.prepared[entry_index].haystack,
+            display_text: &self.prepared[entry_index].haystack,
             ranges: &self.match_ranges[ranges],
         }
     }

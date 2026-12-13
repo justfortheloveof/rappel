@@ -30,7 +30,9 @@ fn selection_stages_one_write_and_promotes_once() {
     let write = shell
         .take_pending_write()
         .expect("selection stages a write");
-    assert_eq!(write, "beta");
+    assert_eq!(write.display_text(), "beta");
+    assert_eq!(write.kind(), rappel_core::Kind::Text);
+    assert!(write.bundle().is_empty());
     assert_eq!(result_texts(&shell), ["beta", "alpha"]);
     assert!(shell.take_pending_write().is_none());
 }
@@ -54,7 +56,7 @@ fn a_capture_while_open_keeps_the_highlight_on_its_entry() {
     ));
 
     assert_eq!(shell.picker.highlight(), Some(2));
-    assert_eq!(shell.picker.highlighted().unwrap().text(), "alpha");
+    assert_eq!(shell.picker.highlighted().unwrap().display_text(), "alpha");
 }
 
 #[test]
@@ -66,7 +68,7 @@ fn after_a_selection_every_result_shows_its_own_entry() {
 
     assert_eq!(result_texts(&shell), ["alpha", "beta"]);
     for result in shell.picker.results() {
-        assert_eq!(result.entry().text(), result.text());
+        assert_eq!(result.entry().display_text(), result.display_text());
     }
 }
 
@@ -143,11 +145,16 @@ fn press_key(shell: &mut UiShell, key: eframe::egui::Key) {
 /// Asserts that choosing `chosen` staged it, emptied the query, and left
 /// the whole History with the chosen entry first and highlighted.
 fn assert_selection_cleared_the_query(shell: &mut UiShell, chosen: &str) {
-    assert_eq!(shell.take_pending_write().as_deref(), Some(chosen));
+    let write = shell
+        .take_pending_write()
+        .expect("selection stages a write");
+    assert_eq!(write.display_text(), chosen);
+    assert_eq!(write.kind(), rappel_core::Kind::Text);
+    assert!(write.bundle().is_empty());
     assert_eq!(shell.query, "");
     assert_eq!(result_texts(shell), [chosen, "zed", "alpha"]);
     assert_eq!(shell.picker.highlight(), Some(0));
-    assert_eq!(shell.picker.highlighted().unwrap().text(), chosen);
+    assert_eq!(shell.picker.highlighted().unwrap().display_text(), chosen);
 }
 
 #[test]
@@ -584,7 +591,7 @@ fn a_tray_click_on_a_visible_window_keeps_the_field_under_both_choices() {
         assert_eq!(result_texts(&shell), ["alpha", "beta"], "{choice:?}");
         assert_eq!(shell.picker.highlight(), Some(0), "{choice:?}");
         assert_eq!(
-            shell.picker.highlighted().unwrap().text(),
+            shell.picker.highlighted().unwrap().display_text(),
             "alpha",
             "{choice:?}"
         );
@@ -604,7 +611,7 @@ fn the_first_frame_keeps_the_field_under_both_choices() {
         assert_eq!(result_texts(&shell), ["alpha", "beta"], "{choice:?}");
         assert_eq!(shell.picker.highlight(), Some(0), "{choice:?}");
         assert_eq!(
-            shell.picker.highlighted().unwrap().text(),
+            shell.picker.highlighted().unwrap().display_text(),
             "alpha",
             "{choice:?}"
         );
@@ -647,7 +654,7 @@ fn reopening_after_a_hide_under_on_selection_shows_the_kept_field() {
     assert_eq!(shell.query, "a");
     assert_eq!(result_texts(&shell), ["alpha", "beta"]);
     assert_eq!(shell.picker.highlight(), Some(0));
-    assert_eq!(shell.picker.highlighted().unwrap().text(), "alpha");
+    assert_eq!(shell.picker.highlighted().unwrap().display_text(), "alpha");
 }
 
 #[test]
@@ -742,7 +749,7 @@ fn captures_in_a_summon_frame_are_applied_before_the_summon() {
 
     assert!(!shell.is_hidden());
     assert_eq!(shell.picker.highlight(), Some(0));
-    assert_eq!(shell.picker.highlighted().unwrap().text(), "new");
+    assert_eq!(shell.picker.highlighted().unwrap().display_text(), "new");
 }
 
 /// A shell taken to hidden through a Close on a separate context, so the
@@ -1288,7 +1295,7 @@ fn assert_field_kept(shell: &UiShell, choice: ClearFilterField) {
     assert_eq!(result_texts(shell), ["alpha", "beta"], "{choice:?}");
     assert_eq!(shell.picker.highlight(), Some(1), "{choice:?}");
     assert_eq!(
-        shell.picker.highlighted().unwrap().text(),
+        shell.picker.highlighted().unwrap().display_text(),
         "beta",
         "{choice:?}"
     );
@@ -1300,7 +1307,7 @@ fn assert_field_cleared(shell: &UiShell) {
     assert_eq!(shell.query, "");
     assert_eq!(result_texts(shell), ["zed", "beta", "alpha"]);
     assert_eq!(shell.picker.highlight(), Some(0));
-    assert_eq!(shell.picker.highlighted().unwrap().text(), "zed");
+    assert_eq!(shell.picker.highlighted().unwrap().display_text(), "zed");
 }
 
 /// The results' Entry texts in display order: the History, newest first,
@@ -1309,7 +1316,7 @@ fn result_texts(shell: &UiShell) -> Vec<&str> {
     shell
         .picker
         .results()
-        .map(|result| result.entry().text())
+        .map(|result| result.entry().display_text())
         .collect()
 }
 
@@ -1709,5 +1716,5 @@ fn a_tighter_entry_limit_is_enforced_when_settings_close() {
     shell.close_settings();
 
     assert_eq!(result_texts(&shell), ["gamma", "beta"]);
-    assert_eq!(shell.picker.highlighted().unwrap().text(), "beta");
+    assert_eq!(shell.picker.highlighted().unwrap().display_text(), "beta");
 }

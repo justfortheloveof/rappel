@@ -1509,7 +1509,7 @@ fn paging_the_highlight_reveals_a_row_outside_the_initial_window() {
         .picker
         .highlighted()
         .expect("a highlighted entry")
-        .text()
+        .display_text()
         .to_owned();
 
     assert!(

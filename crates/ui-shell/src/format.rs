@@ -156,8 +156,8 @@ impl<'a> RenderedEntry<'a> {
     pub(crate) fn new(result: PickerResult<'a>, hints: WhiteSpaceHints) -> Self {
         let entry = result.entry();
         Self {
-            segments: prepared_segments(result.text(), result.ranges()),
-            marks: prepared_marks(result.text(), hints),
+            segments: prepared_segments(result.display_text(), result.ranges()),
+            marks: prepared_marks(result.display_text(), hints),
             char_count: entry.char_count(),
             line_count: entry.line_count(),
             recency: entry.recency(),

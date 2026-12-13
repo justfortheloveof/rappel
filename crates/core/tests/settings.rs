@@ -533,7 +533,10 @@ fn saved_limit_change_is_visible_on_the_next_window_open() {
     let loaded = store.load();
     picker.apply_settings(&loaded, RecencyTime::new(Duration::from_secs(3)));
 
-    let texts: Vec<&str> = picker.results().map(|result| result.text()).collect();
+    let texts: Vec<&str> = picker
+        .results()
+        .map(|result| result.display_text())
+        .collect();
     assert_eq!(texts, ["beta"]);
 }
 
@@ -556,11 +559,11 @@ fn saved_filter_mode_flips_the_active_filter_and_reruns_the_query() {
     ));
 
     picker.set_query("ab");
-    let first = picker.results().next().map(|result| result.text());
+    let first = picker.results().next().map(|result| result.display_text());
     assert_eq!(first, Some("ab"));
 
     picker.apply_settings(&loaded, RecencyTime::new(Duration::from_secs(3)));
     assert_eq!(picker.mode(), FilterMode::Substring);
-    let first = picker.results().next().map(|result| result.text());
+    let first = picker.results().next().map(|result| result.display_text());
     assert_eq!(first, Some("zzab"));
 }

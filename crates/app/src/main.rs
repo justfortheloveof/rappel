@@ -48,8 +48,8 @@ struct App {
 
 impl App {
     fn flush_writes(&mut self) {
-        while let Some(text) = self.shell.take_pending_write() {
-            if let Err(error) = self.native.write(text) {
+        while let Some(content) = self.shell.take_pending_write() {
+            if let Err(error) = self.native.write(content.display_text().to_owned()) {
                 tracing::error!("clipboard write failed: {error}");
             }
         }

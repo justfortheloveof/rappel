@@ -18,13 +18,13 @@ use crate::settings::{ClearFilterField, FilterMode, Settings};
 /// let mut picker = Picker::new(&Settings::default());
 /// let result = picker.highlighted();
 /// picker.set_query("x");
-/// let _ = result.unwrap().text();
+/// let _ = result.unwrap().display_text();
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PickerResult<'a> {
     id: EntryId,
     entry: &'a Entry,
-    text: &'a str,
+    display_text: &'a str,
     ranges: &'a [MatchRange],
 }
 
@@ -38,16 +38,16 @@ impl<'a> PickerResult<'a> {
     }
 
     /// The CRLF-normalised text these ranges index into.
-    pub const fn text(&self) -> &'a str {
-        self.text
+    pub const fn display_text(&self) -> &'a str {
+        self.display_text
     }
 
-    /// Codepoints in `text`, so a CRLF counts as one character.
+    /// Codepoints in the Display text, so a CRLF counts as one character.
     pub fn char_count(&self) -> usize {
         self.entry.char_count()
     }
 
-    /// Lines in `text`: one plus its `\n` breaks, so a trailing break adds an empty line.
+    /// Lines in the Display text: one plus its `\n` breaks, so a trailing break adds an empty line.
     pub fn line_count(&self) -> usize {
         self.entry.line_count()
     }
@@ -213,7 +213,7 @@ impl Picker {
         PickerResult {
             id: self.history.ids()[hit.entry_index],
             entry: &self.history.entries()[hit.entry_index],
-            text: hit.text,
+            display_text: hit.display_text,
             ranges: hit.ranges,
         }
     }

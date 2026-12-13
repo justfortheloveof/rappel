@@ -7,6 +7,7 @@
 //! save settings through this same interface.
 
 mod commands;
+mod content;
 mod filter;
 mod history;
 mod keybind;
@@ -19,6 +20,7 @@ mod settings_store;
 pub use commands::{
     AppAction, Focus, FocusDirection, Key, KeyCommand, KeyContext, Keyboard, Modifiers, Navigation,
 };
+pub use content::{Bundle, CapturedContent, Kind, Representation};
 pub use filter::MatchRange;
 pub use history::{Capture, Entry, EntryId, Promotion, RecencyTime};
 pub use keybind::{Keybind, KeybindKey, KeybindModifiers, KeybindParseError, KeybindRegistration};

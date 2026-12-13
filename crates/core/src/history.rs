@@ -3,6 +3,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use crate::content::{Bundle, CapturedContent, Kind};
 use crate::settings::{Settings, SizeBudget};
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
@@ -42,10 +43,11 @@ impl From<&Settings> for HistoryLimits {
     }
 }
 
-/// One stored plain-text value together with the time that determines its position and age.
+/// One stored Captured content together with the time that determines its
+/// position and age.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Entry {
-    text: String,
+    content: CapturedContent,
     recency: RecencyTime,
     char_count: usize,
     line_count: usize,
@@ -53,36 +55,59 @@ pub struct Entry {
 
 impl Entry {
     pub fn new(text: impl Into<String>, recency: RecencyTime) -> Self {
-        let text = text.into();
+        Self::from_content(
+            CapturedContent::new(text, Kind::Text, Bundle::default(), None),
+            recency,
+        )
+    }
+
+    pub(crate) fn from_content(content: CapturedContent, recency: RecencyTime) -> Self {
+        let display_text = content.display_text();
         Self {
-            char_count: char_count_of(&text),
-            line_count: line_count_of(&text),
-            text,
+            char_count: char_count_of(display_text),
+            line_count: line_count_of(display_text),
+            content,
             recency,
         }
     }
 
-    pub fn text(&self) -> &str {
-        &self.text
+    pub fn display_text(&self) -> &str {
+        self.content.display_text()
+    }
+
+    pub const fn kind(&self) -> Kind {
+        self.content.kind()
+    }
+
+    pub const fn bundle(&self) -> &Bundle {
+        self.content.bundle()
+    }
+
+    pub const fn file_count(&self) -> Option<usize> {
+        self.content.file_count()
+    }
+
+    pub fn format_count(&self) -> usize {
+        self.content.format_count()
     }
 
     pub const fn recency(&self) -> RecencyTime {
         self.recency
     }
 
-    /// UTF-8 bytes held by this entry's text; the unit of the size budget.
+    /// UTF-8 bytes held by this entry's Display text; the unit of the size budget.
     pub fn byte_len(&self) -> usize {
-        self.text.len()
+        self.content.display_text().len()
     }
 
-    /// Codepoints in this entry's text once `\r\n` is normalised to `\n`, so a
-    /// Windows line break counts as one character.
+    /// Codepoints in this entry's Display text once `\r\n` is normalised to
+    /// `\n`, so a Windows line break counts as one character.
     pub const fn char_count(&self) -> usize {
         self.char_count
     }
 
-    /// Lines in this entry's text once `\r\n` is normalised to `\n`: one plus
-    /// its `\n` breaks, so a trailing break adds an empty line.
+    /// Lines in this entry's Display text once `\r\n` is normalised to `\n`:
+    /// one plus its `\n` breaks, so a trailing break adds an empty line.
     pub const fn line_count(&self) -> usize {
         self.line_count
     }
@@ -114,19 +139,35 @@ impl EntryId {
     }
 }
 
-/// A plain-text value observed on the clipboard at a caller-supplied time.
+/// Captured content observed on the clipboard at a caller-supplied time.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Capture {
-    pub text: String,
-    pub recency: RecencyTime,
+    content: CapturedContent,
+    recency: RecencyTime,
 }
 
 impl Capture {
     pub fn new(text: impl Into<String>, recency: RecencyTime) -> Self {
-        Self {
-            text: text.into(),
+        Self::from_content(
+            CapturedContent::new(text, Kind::Text, Bundle::default(), None),
             recency,
-        }
+        )
+    }
+
+    pub fn from_content(content: CapturedContent, recency: RecencyTime) -> Self {
+        Self { content, recency }
+    }
+
+    pub const fn content(&self) -> &CapturedContent {
+        &self.content
+    }
+
+    pub fn into_content(self) -> CapturedContent {
+        self.content
+    }
+
+    pub const fn recency(&self) -> RecencyTime {
+        self.recency
     }
 }
 
@@ -143,11 +184,25 @@ impl Selection {
     }
 }
 
-/// The effect of a Selection: the promoted entry's text and refreshed recency.
+/// The effect of a Selection: the promoted entry's content and refreshed recency.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Promotion {
-    pub text: String,
-    pub recency: RecencyTime,
+    content: CapturedContent,
+    recency: RecencyTime,
+}
+
+impl Promotion {
+    pub const fn content(&self) -> &CapturedContent {
+        &self.content
+    }
+
+    pub fn into_content(self) -> CapturedContent {
+        self.content
+    }
+
+    pub const fn recency(&self) -> RecencyTime {
+        self.recency
+    }
 }
 
 /// Whether a text is byte-for-byte identical to the newest entry's text.
@@ -192,19 +247,20 @@ impl History {
     /// Adds a non-empty capture as the newest entry unless it repeats the newest
     /// or is dropped as line-ending-equivalent to it.
     pub fn capture(&mut self, capture: Capture) {
-        if capture.text.is_empty()
-            || self.duplicate_of_head(&capture.text) == Duplicate::Yes
-            || self
-                .entries
-                .first()
-                .is_some_and(|head| line_ending_equivalent(head.text(), &capture.text))
+        let recency = capture.recency;
+        let content = capture.content;
+        if content.display_text().is_empty()
+            || self.duplicate_of_head(content.display_text()) == Duplicate::Yes
+            || self.entries.first().is_some_and(|head| {
+                line_ending_equivalent(head.display_text(), content.display_text())
+            })
         {
             return;
         }
         self.entries
-            .insert(0, Entry::new(capture.text, capture.recency));
+            .insert(0, Entry::from_content(content, recency));
         self.ids.insert(0, EntryId::next());
-        self.enforce(capture.recency);
+        self.enforce(recency);
     }
 
     /// Replaces the limits applied on the next capture or window open.
@@ -258,7 +314,7 @@ impl History {
         let mut entry = self.entries.remove(selection.index);
         entry.recency = selection.recency;
         let promoted = Promotion {
-            text: entry.text.clone(),
+            content: entry.content.clone(),
             recency: entry.recency,
         };
         self.entries.insert(0, entry);
@@ -279,7 +335,7 @@ impl History {
 
     pub fn duplicate_of_head(&self, text: &str) -> Duplicate {
         match self.entries.first() {
-            Some(head) if head.text() == text => Duplicate::Yes,
+            Some(head) if head.display_text() == text => Duplicate::Yes,
             _ => Duplicate::No,
         }
     }

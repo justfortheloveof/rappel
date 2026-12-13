@@ -66,7 +66,10 @@ fn entries(picker: &Picker) -> Vec<&Entry> {
 }
 
 fn texts(picker: &Picker) -> Vec<&str> {
-    entries(picker).into_iter().map(Entry::text).collect()
+    entries(picker)
+        .into_iter()
+        .map(Entry::display_text)
+        .collect()
 }
 
 fn recencies(picker: &Picker) -> Vec<RecencyTime> {
@@ -74,7 +77,10 @@ fn recencies(picker: &Picker) -> Vec<RecencyTime> {
 }
 
 fn result_texts(picker: &Picker) -> Vec<&str> {
-    picker.results().map(|result| result.text()).collect()
+    picker
+        .results()
+        .map(|result| result.display_text())
+        .collect()
 }
 
 fn result_ranges(picker: &Picker) -> Vec<&[MatchRange]> {
@@ -87,7 +93,7 @@ fn result_snapshot(picker: &Picker) -> Vec<(EntryId, String, Vec<MatchRange>)> {
         .map(|result| {
             (
                 result.id(),
-                result.text().to_owned(),
+                result.display_text().to_owned(),
                 result.ranges().to_vec(),
             )
         })
@@ -95,7 +101,7 @@ fn result_snapshot(picker: &Picker) -> Vec<(EntryId, String, Vec<MatchRange>)> {
 }
 
 fn highlighted_text(picker: &Picker) -> Option<&str> {
-    picker.highlighted().map(|result| result.text())
+    picker.highlighted().map(|result| result.display_text())
 }
 
 fn char_counts(picker: &Picker) -> Vec<usize> {
@@ -115,11 +121,11 @@ fn capture_builds_a_history_ordered_newest_first() {
 
     let entries = entries(&picker);
     assert_eq!(entries.len(), 3);
-    assert_eq!(entries[0].text(), "alpha");
+    assert_eq!(entries[0].display_text(), "alpha");
     assert_eq!(entries[0].recency(), at(3));
-    assert_eq!(entries[1].text(), "beta");
+    assert_eq!(entries[1].display_text(), "beta");
     assert_eq!(entries[1].recency(), at(2));
-    assert_eq!(entries[2].text(), "alpha");
+    assert_eq!(entries[2].display_text(), "alpha");
     assert_eq!(entries[2].recency(), at(1));
 }
 
@@ -136,7 +142,7 @@ fn capture_stores_whitespace_only_text() {
     picker.capture(Capture::new(" \t\n", at(2)));
     let entries = entries(&picker);
     assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].text(), " \t\n");
+    assert_eq!(entries[0].display_text(), " \t\n");
     assert_eq!(entries[0].recency(), at(2));
 }
 
@@ -208,7 +214,7 @@ fn capture_ignores_a_consecutive_duplicate_without_refreshing_recency() {
 
     let entries = entries(&picker);
     assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].text(), "alpha");
+    assert_eq!(entries[0].display_text(), "alpha");
     assert_eq!(entries[0].recency(), at(1));
 }
 
@@ -292,8 +298,8 @@ fn selection_promotes_entry_and_refreshes_recency() {
 
     let texts = texts(&picker);
     assert_eq!(texts, ["alpha", "gamma", "beta"]);
-    assert_eq!(promoted.text, "alpha");
-    assert_eq!(promoted.recency, at(9));
+    assert_eq!(promoted.content().display_text(), "alpha");
+    assert_eq!(promoted.recency(), at(9));
     assert_eq!(entries(&picker)[0].recency(), at(9));
 }
 
@@ -383,7 +389,7 @@ fn budget_counts_an_emoji_as_four_bytes_not_two_utf16_units() {
     let mut picker = Picker::new(&settings_with_limits(10, 3, 1));
     picker.capture(Capture::new("😀", at(1)));
     assert_eq!(entries(&picker).len(), 1);
-    assert_eq!(entries(&picker)[0].text(), "😀");
+    assert_eq!(entries(&picker)[0].display_text(), "😀");
 
     picker.capture(Capture::new("x", at(2)));
     assert_eq!(texts(&picker), ["x"]);
@@ -395,11 +401,11 @@ fn oversized_capture_is_kept_whole_as_the_only_entry() {
     picker.capture(Capture::new("small", at(1)));
     picker.capture(Capture::new("x".repeat(40), at(2)));
     assert_eq!(entries(&picker).len(), 1);
-    assert_eq!(entries(&picker)[0].text(), "x".repeat(40));
+    assert_eq!(entries(&picker)[0].display_text(), "x".repeat(40));
 
     picker.capture(Capture::new("y".repeat(40), at(3)));
     assert_eq!(entries(&picker).len(), 1);
-    assert_eq!(entries(&picker)[0].text(), "y".repeat(40));
+    assert_eq!(entries(&picker)[0].display_text(), "y".repeat(40));
 }
 
 #[test]
@@ -544,7 +550,7 @@ fn result_count_and_rank_lookup_agree_with_the_results_iterator() {
     assert_eq!(result_texts(&picker), ["gamma", "beta", "alpha"]);
     for (rank, expected) in result_texts(&picker).into_iter().enumerate() {
         let result = picker.result_at(rank).expect("a result at a rank");
-        assert_eq!(result.text(), expected, "rank {rank}");
+        assert_eq!(result.display_text(), expected, "rank {rank}");
         assert_eq!(
             result.id(),
             picker.results().nth(rank).expect("the same result").id()
@@ -869,7 +875,7 @@ fn paging_moves_the_highlight_by_page_size_without_rerunning_the_filter() {
     let snapshot = |picker: &Picker| {
         picker
             .results()
-            .map(|result| (result.text().to_owned(), result.ranges().to_vec()))
+            .map(|result| (result.display_text().to_owned(), result.ranges().to_vec()))
             .collect::<Vec<_>>()
     };
     let results = snapshot(&picker);
@@ -1047,11 +1053,11 @@ fn after_a_selection_the_promoted_entry_is_first_and_results_agree_with_their_en
 
     let promoted = picker.select(at(9)).expect("a highlighted entry");
 
-    assert_eq!(promoted.text, "alpha");
+    assert_eq!(promoted.content().display_text(), "alpha");
     assert_eq!(result_texts(&picker), ["alpha", "gamma", "beta"]);
     assert_eq!(entries(&picker)[0].recency(), at(9));
     for result in picker.results() {
-        assert_eq!(result.entry().text(), result.text());
+        assert_eq!(result.entry().display_text(), result.display_text());
     }
 }
 
@@ -1067,7 +1073,7 @@ fn selection_clears_the_query_and_highlights_the_chosen_entry_first() {
 
     let promoted = picker.select(at(9)).expect("a highlighted entry");
 
-    assert_eq!(promoted.text, "one");
+    assert_eq!(promoted.content().display_text(), "one");
     assert_eq!(texts(&picker), ["one", "three", "two"]);
     assert_eq!(result_texts(&picker), ["one", "three", "two"]);
     assert!(picker.results().all(|result| result.ranges().is_empty()));

@@ -18,9 +18,9 @@ use std::time::Instant;
 use eframe::egui;
 use egui_extras::{Size, StripBuilder};
 use rappel_core::{
-    AppAction, Capture, CursorMonitor, EntryId, Focus, KeyContext, Keybind, KeybindChange,
-    KeybindRegistration, Keyboard, Picker, RecencyTime, SettingChange, Settings, SettingsEffects,
-    SettingsKeeper, WindowSize, placement,
+    AppAction, Capture, CapturedContent, CursorMonitor, EntryId, Focus, KeyContext, Keybind,
+    KeybindChange, KeybindRegistration, Keyboard, Picker, RecencyTime, SettingChange, Settings,
+    SettingsEffects, SettingsKeeper, WindowSize, placement,
 };
 
 use crate::format::PreparedHighlightedEntry;
@@ -209,7 +209,7 @@ pub struct UiShell {
     filter_id: egui::Id,
     gear_id: egui::Id,
     window_size_watch: WindowSizeWatch,
-    pending_write: Option<String>,
+    pending_write: Option<CapturedContent>,
     pending_visibility: Option<VisibilityCommand>,
     pane_split: PaneSplit,
     /// The left pane's rows as the last frame that drew one measured them:
@@ -283,8 +283,9 @@ impl UiShell {
         self.keeper.values()
     }
 
-    /// The write staged by Enter or a double click, for the OS adapter.
-    pub fn take_pending_write(&mut self) -> Option<String> {
+    /// The selected entry's content, staged by Enter or a double click for the
+    /// OS adapter.
+    pub fn take_pending_write(&mut self) -> Option<CapturedContent> {
         self.pending_write.take()
     }
 
@@ -604,7 +605,7 @@ impl UiShell {
         let Some(promotion) = self.picker.select(self.now()) else {
             return false;
         };
-        self.pending_write = Some(promotion.text);
+        self.pending_write = Some(promotion.into_content());
         // The next frame's sync would copy the old text back into the query.
         self.query.clear();
         true
