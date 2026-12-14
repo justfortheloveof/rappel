@@ -356,7 +356,7 @@ pub(super) fn panes_split_x(shell: &UiShell) -> f32 {
 }
 
 /// A shell with the one given entry captured and highlighted, under the
-/// default settings: white-space hints Visible, the Details pane's
+/// default settings: white-space hints shown, the Details pane's
 /// line-number gutter on, no metadata lines.
 pub(super) fn shell_with_marked_entry(text: &str) -> UiShell {
     shell_with_marked_entry_and_settings(text, Settings::default())

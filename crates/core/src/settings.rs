@@ -49,14 +49,6 @@ pub enum ClearFilterField {
     OnSelection,
 }
 
-/// Whether white-space hints are shown in a rendered Entry.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum WhiteSpaceHints {
-    #[default]
-    Visible,
-    Hidden,
-}
-
 /// A window's inner size in whole pixels.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WindowSize {
@@ -79,7 +71,7 @@ pub struct Settings {
     pub age_window_days: u32,
     pub filter_mode: FilterMode,
     pub clear_filter_field: ClearFilterField,
-    pub white_space_hints: WhiteSpaceHints,
+    pub white_space_hints: bool,
 }
 
 impl Default for Settings {
@@ -97,7 +89,7 @@ impl Default for Settings {
             age_window_days: 30,
             filter_mode: FilterMode::Fuzzy,
             clear_filter_field: ClearFilterField::Always,
-            white_space_hints: WhiteSpaceHints::Visible,
+            white_space_hints: true,
         }
     }
 }

@@ -7,9 +7,7 @@ use eframe::egui::{
     Color32, CornerRadius, Event, FontId, Id, Modifiers, MouseWheelUnit, TextStyle, TouchPhase,
     pos2, vec2,
 };
-use rappel_core::{
-    Bundle, Capture, CapturedContent, ContentFingerprint, Kind, Representation, WhiteSpaceHints,
-};
+use rappel_core::{Bundle, Capture, CapturedContent, ContentFingerprint, Kind, Representation};
 
 use crate::accent_fill;
 use crate::view::{PANE_INSET, VIEW_ONLY_EXPLANATION};
@@ -270,7 +268,12 @@ fn the_white_space_hints_row_paints_one_rounded_container_across_both_choices() 
 /// no accent fill — translucent or otherwise — covers the Hide cell.
 #[test]
 fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain() {
-    let (_, _, frame) = settled_settings_frame();
+    let (shell, _, frame) = settled_settings_frame();
+
+    assert!(
+        shell.settings().white_space_hints,
+        "the shipped white-space hints setting is not true"
+    );
 
     let container = settings_container(&frame, "White-space hints");
     let label = find_text(&frame.texts, "White-space hints");
@@ -348,10 +351,9 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
     // The frame after the click, painted from the chosen setting.
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
 
-    assert_eq!(
-        shell.settings().white_space_hints,
-        WhiteSpaceHints::Hidden,
-        "a click on Hide did not store the hidden white-space setting"
+    assert!(
+        !shell.settings().white_space_hints,
+        "a click on Hide did not store false"
     );
 
     let container = settings_container(&frame, "White-space hints");
@@ -391,10 +393,9 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
     );
     render_frame_shapes(&mut shell, &ctx, click_at(show_centre));
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    assert_eq!(
+    assert!(
         shell.settings().white_space_hints,
-        WhiteSpaceHints::Visible,
-        "a click on Show did not restore the visible white-space setting"
+        "a click on Show did not restore true"
     );
     assert_eq!(
         choice_text(&frame, "White-space hints", "Show").colour,
@@ -1266,6 +1267,43 @@ fn the_metadata_setting_hides_only_the_history_rows_metadata_line() {
             details.iter().any(|text| is_metadata_line(text)),
             "the Details pane hid its metadata line (visible {visible})"
         );
+    }
+}
+
+/// White-space hints keep the old shown/hidden rendering: the true setting
+/// marks hintable whitespace in both panes, and the false setting paints no
+/// mark glyphs.
+#[test]
+fn the_white_space_hints_setting_marks_both_panes_only_when_true() {
+    const ENTRY: &str = "  alpha\tbeta  ";
+    for enabled in [false, true] {
+        let settings = Settings {
+            white_space_hints: enabled,
+            ..Settings::default()
+        };
+        let mut shell = shell_with_marked_entry_and_settings(ENTRY, settings);
+        let texts = render_frame(&mut shell, &frame_context(), Vec::new());
+        let split_x = panes_split_x(&shell);
+        let marks_painted = |glyph: char, history: bool| {
+            texts.iter().any(|text| {
+                text.text == glyph.to_string()
+                    && if history {
+                        text.centre.x < split_x
+                    } else {
+                        text.centre.x >= split_x
+                    }
+            })
+        };
+
+        for (pane, history) in [("History", true), ("Details", false)] {
+            for glyph in [HINT_GLYPH, TAB_HINT_GLYPH] {
+                assert_eq!(
+                    marks_painted(glyph, history),
+                    enabled,
+                    "the {pane} pane's {glyph:?} mark did not follow white_space_hints {enabled}"
+                );
+            }
+        }
     }
 }
 

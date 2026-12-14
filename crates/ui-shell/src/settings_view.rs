@@ -4,9 +4,7 @@
 use eframe::egui::{
     self, Align2, Color32, FontFamily, FontId, Id, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
 };
-use rappel_core::{
-    ClearFilterField, FilterMode, Keybind, KeybindRegistration, Settings, WhiteSpaceHints,
-};
+use rappel_core::{ClearFilterField, FilterMode, Keybind, KeybindRegistration, Settings};
 
 use crate::settings_form::{NumberField, SIZE_BUDGET_DECIMALS, SettingsForm};
 use crate::view::{PANE_INSET, pill_width};
@@ -51,7 +49,7 @@ pub(crate) enum SettingsEvent {
     RightPaneInventory(bool),
     FilterMode(FilterMode),
     ClearFilterField(ClearFilterField),
-    WhiteSpaceHints(WhiteSpaceHints),
+    WhiteSpaceHints(bool),
     StartCapture,
 }
 
@@ -154,10 +152,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     if let Some(hints) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_white_space_hints"),
-                        &[
-                            (WhiteSpaceHints::Visible, "Show"),
-                            (WhiteSpaceHints::Hidden, "Hide"),
-                        ],
+                        &[(true, "Show"), (false, "Hide")],
                         view.settings.white_space_hints,
                     ) {
                         events.push(SettingsEvent::WhiteSpaceHints(hints));

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use rappel_core::{Entry, EntryId, Kind, MatchRange, PickerResult, RecencyTime, WhiteSpaceHints};
+use rappel_core::{Entry, EntryId, Kind, MatchRange, PickerResult, RecencyTime};
 
 use crate::line_window::LineIndex;
 
@@ -273,13 +273,13 @@ fn prepared_segments<'a>(text: &'a str, ranges: &[MatchRange]) -> Vec<PreparedSe
 /// The White-space hint marks over the whole text, counted in characters.
 /// Line breaks are never hinted but still take an index, so a mark's index
 /// matches the galley that lays out the same text.
-fn prepared_marks(text: &str, hints: WhiteSpaceHints) -> Vec<HintMark> {
+fn prepared_marks(text: &str, hints: bool) -> Vec<HintMark> {
+    if !hints {
+        return Vec::new();
+    }
     text.chars()
         .enumerate()
-        .filter_map(|(index, ch)| match hints {
-            WhiteSpaceHints::Visible if is_hintable(ch) => Some((index, mark_glyph(ch))),
-            _ => None,
-        })
+        .filter_map(|(index, ch)| is_hintable(ch).then(|| (index, mark_glyph(ch))))
         .map(|(index, glyph)| HintMark { index, glyph })
         .collect()
 }
@@ -363,12 +363,12 @@ fn ranges_on_line(ranges: &[MatchRange], span: std::ops::Range<usize>) -> Vec<Ma
 #[derive(Debug)]
 pub(crate) struct HighlightedEntry<'a> {
     result: PickerResult<'a>,
-    hints: WhiteSpaceHints,
+    hints: bool,
 }
 
 impl<'a> HighlightedEntry<'a> {
     /// Borrows one result for the frame in which it is painted.
-    pub(crate) fn new(result: PickerResult<'a>, hints: WhiteSpaceHints) -> Self {
+    pub(crate) fn new(result: PickerResult<'a>, hints: bool) -> Self {
         Self { result, hints }
     }
 
@@ -478,11 +478,7 @@ pub(crate) struct HistoryRow<'a> {
 impl<'a> HistoryRow<'a> {
     /// Prepares one result for the History pane, over the first `window_chars`
     /// characters of its text. The segments and marks are built once, here.
-    pub(crate) fn new(
-        result: PickerResult<'a>,
-        hints: WhiteSpaceHints,
-        window_chars: usize,
-    ) -> Self {
+    pub(crate) fn new(result: PickerResult<'a>, hints: bool, window_chars: usize) -> Self {
         let window = char_window(result.display_text(), window_chars);
         Self {
             entry: result.entry(),
@@ -523,7 +519,7 @@ mod tests {
 
     use rappel_core::{
         Bundle, Capture, CapturedContent, ContentFingerprint, Entry, FilterMode, Kind, MatchRange,
-        Picker, RecencyTime, Representation, Settings, WhiteSpaceHints,
+        Picker, RecencyTime, Representation, Settings,
     };
 
     use crate::line_window::LineIndex;
@@ -1150,11 +1146,11 @@ mod tests {
         );
     }
 
-    fn rendered_of(picker: &Picker, hints: WhiteSpaceHints) -> RenderedEntry<'_> {
+    fn rendered_of(picker: &Picker, hints: bool) -> RenderedEntry<'_> {
         highlighted_of(picker, hints).rendered()
     }
 
-    fn highlighted_of(picker: &Picker, hints: WhiteSpaceHints) -> HighlightedEntry<'_> {
+    fn highlighted_of(picker: &Picker, hints: bool) -> HighlightedEntry<'_> {
         let result = picker
             .highlighted()
             .expect("a captured entry is highlighted");
@@ -1182,7 +1178,7 @@ mod tests {
         }
     }
 
-    fn rendered_lines_of(picker: &Picker, hints: WhiteSpaceHints) -> PreparedLines<'_> {
+    fn rendered_lines_of(picker: &Picker, hints: bool) -> PreparedLines<'_> {
         let highlighted = highlighted_of(picker, hints);
         let index = LineIndex::new(highlighted.text());
         PreparedLines {
@@ -1193,11 +1189,7 @@ mod tests {
         }
     }
 
-    fn history_row_of(
-        picker: &Picker,
-        hints: WhiteSpaceHints,
-        window_chars: usize,
-    ) -> HistoryRow<'_> {
+    fn history_row_of(picker: &Picker, hints: bool, window_chars: usize) -> HistoryRow<'_> {
         let result = picker
             .highlighted()
             .expect("a captured entry is highlighted");
@@ -1248,7 +1240,7 @@ mod tests {
         let window = history_window_chars(320.0, 7.8);
         let text = "a".repeat(100_000);
         let picker = captured(&text);
-        let row = history_row_of(&picker, WhiteSpaceHints::Visible, window);
+        let row = history_row_of(&picker, true, window);
         assert!(!row.segments().is_empty(), "the row prepared no segments");
         let painted = prepared_chars(row.segments());
         assert!(
@@ -1268,7 +1260,7 @@ mod tests {
         let window = history_window_chars(320.0, 7.8);
         let text = " ".repeat(100_000);
         let picker = captured(&text);
-        let row = history_row_of(&picker, WhiteSpaceHints::Visible, window);
+        let row = history_row_of(&picker, true, window);
         assert!(!row.marks().is_empty(), "the row prepared no marks");
         assert!(
             row.marks().len() <= window,
@@ -1286,15 +1278,15 @@ mod tests {
         // A window of one character must keep the whole first character, never
         // a partial UTF-8 sequence: the emoji is four bytes on its own.
         let emoji = captured("😀ab");
-        let row = history_row_of(&emoji, WhiteSpaceHints::Visible, 1);
+        let row = history_row_of(&emoji, true, 1);
         assert_eq!(painted_text(&row), "😀");
         // The same slice for a combining sequence keeps its base character
         // whole; the mark is a character of its own, past the window.
         let combining = captured("e\u{0301}ab");
-        let row = history_row_of(&combining, WhiteSpaceHints::Visible, 1);
+        let row = history_row_of(&combining, true, 1);
         assert_eq!(painted_text(&row), "e");
         // A window past the whole text keeps all of it.
-        let row = history_row_of(&emoji, WhiteSpaceHints::Visible, 99);
+        let row = history_row_of(&emoji, true, 99);
         assert_eq!(painted_text(&row), "😀ab");
     }
 
@@ -1309,12 +1301,8 @@ mod tests {
         });
         picker.capture(Capture::new("a\r\nb cd\te", at(1)));
         picker.set_query("cd");
-        let stretched = rendered_of(&picker, WhiteSpaceHints::Visible);
-        let row = history_row_of(
-            &picker,
-            WhiteSpaceHints::Visible,
-            history_window_chars(1024.0, 7.8),
-        );
+        let stretched = rendered_of(&picker, true);
+        let row = history_row_of(&picker, true, history_window_chars(1024.0, 7.8));
         assert_eq!(row.segments(), stretched.segments());
         assert_eq!(row.marks(), stretched.marks());
     }
@@ -1325,11 +1313,11 @@ mod tests {
         // even when its Display text spans lines, as a multi-path Files copy
         // does.
         let text = captured("alpha");
-        assert!(highlighted_of(&text, WhiteSpaceHints::Hidden).numbers_lines());
+        assert!(highlighted_of(&text, false).numbers_lines());
         for kind in [Kind::RichText, Kind::Image, Kind::Other] {
             let picker = captured_content("summary", kind, Bundle::default(), None);
             assert!(
-                !highlighted_of(&picker, WhiteSpaceHints::Hidden).numbers_lines(),
+                !highlighted_of(&picker, false).numbers_lines(),
                 "{kind:?} is numbered like a text Entry"
             );
         }
@@ -1340,7 +1328,7 @@ mod tests {
             Some(2),
         );
         assert!(
-            !highlighted_of(&files, WhiteSpaceHints::Hidden).numbers_lines(),
+            !highlighted_of(&files, false).numbers_lines(),
             "a multi-line Files Entry is numbered like a text Entry"
         );
     }
@@ -1353,7 +1341,7 @@ mod tests {
         });
         picker.capture(Capture::new("abcdef", at(1)));
         picker.set_query("cd");
-        let rendered = rendered_of(&picker, WhiteSpaceHints::Hidden);
+        let rendered = rendered_of(&picker, false);
         assert_eq!(
             rendered.segments(),
             &[
@@ -1381,7 +1369,7 @@ mod tests {
         });
         picker.capture(Capture::new("a\r\nb cd", at(1)));
         picker.set_query("cd");
-        let rendered = rendered_of(&picker, WhiteSpaceHints::Visible);
+        let rendered = rendered_of(&picker, true);
         let rebuilt: String = rendered
             .segments()
             .iter()
@@ -1393,14 +1381,14 @@ mod tests {
     #[test]
     fn prepared_hidden_hints_have_no_marks() {
         let picker = captured(" a\tb\n\u{a0}");
-        let rendered = rendered_of(&picker, WhiteSpaceHints::Hidden);
+        let rendered = rendered_of(&picker, false);
         assert!(rendered.marks().is_empty());
     }
 
     #[test]
     fn prepared_visible_hints_mark_spaces_with_the_space_glyph() {
         let picker = captured(" a ");
-        let rendered = rendered_of(&picker, WhiteSpaceHints::Visible);
+        let rendered = rendered_of(&picker, true);
         assert_eq!(
             rendered.marks(),
             &[mark(0, HINT_GLYPH), mark(2, HINT_GLYPH)]
@@ -1410,7 +1398,7 @@ mod tests {
     #[test]
     fn prepared_visible_hints_mark_tabs_with_the_tab_glyph() {
         let picker = captured("\t a");
-        let rendered = rendered_of(&picker, WhiteSpaceHints::Visible);
+        let rendered = rendered_of(&picker, true);
         assert_eq!(
             rendered.marks(),
             &[mark(0, TAB_HINT_GLYPH), mark(1, HINT_GLYPH)]
@@ -1420,14 +1408,14 @@ mod tests {
     #[test]
     fn prepared_visible_hints_mark_other_whitespace_with_the_space_glyph() {
         let picker = captured("a\u{a0}b");
-        let rendered = rendered_of(&picker, WhiteSpaceHints::Visible);
+        let rendered = rendered_of(&picker, true);
         assert_eq!(rendered.marks(), &[mark(1, HINT_GLYPH)]);
     }
 
     #[test]
     fn prepared_visible_hints_mark_a_mixed_run_character_by_character() {
         let picker = captured(" a\tb\n\u{a0}");
-        let rendered = rendered_of(&picker, WhiteSpaceHints::Visible);
+        let rendered = rendered_of(&picker, true);
         assert_eq!(
             rendered.marks(),
             &[
@@ -1441,7 +1429,7 @@ mod tests {
     #[test]
     fn prepared_line_breaks_are_unmarked_but_keep_their_index() {
         let picker = captured("a \nb ");
-        let rendered = rendered_of(&picker, WhiteSpaceHints::Visible);
+        let rendered = rendered_of(&picker, true);
         assert_eq!(
             rendered.marks(),
             &[mark(1, HINT_GLYPH), mark(4, HINT_GLYPH)]
@@ -1451,7 +1439,7 @@ mod tests {
     #[test]
     fn prepared_mark_indices_count_characters_not_bytes() {
         let picker = captured("a\u{a0}\tb ");
-        let rendered = rendered_of(&picker, WhiteSpaceHints::Visible);
+        let rendered = rendered_of(&picker, true);
         assert_eq!(
             rendered.marks(),
             &[
@@ -1470,7 +1458,7 @@ mod tests {
         });
         picker.capture(Capture::new("a b", at(1)));
         picker.set_query("a ");
-        let rendered = rendered_of(&picker, WhiteSpaceHints::Visible);
+        let rendered = rendered_of(&picker, true);
         assert_eq!(rendered.marks(), &[mark(1, HINT_GLYPH)]);
     }
 
@@ -1482,7 +1470,7 @@ mod tests {
         });
         picker.capture(Capture::new("ab cd", at(1)));
         picker.set_query("cd");
-        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Hidden);
+        let lines = rendered_lines_of(&picker, false);
         assert_eq!(lines.line_count(), 1);
         assert_eq!(lines.len(), 1);
         assert_eq!(
@@ -1504,7 +1492,7 @@ mod tests {
     #[test]
     fn rendered_lines_keep_a_trailing_empty_line() {
         let picker = captured("ab\n");
-        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Hidden);
+        let lines = rendered_lines_of(&picker, false);
         assert_eq!(lines.line_count(), 2);
         assert_eq!(lines.len(), 2);
         assert_eq!(
@@ -1521,7 +1509,7 @@ mod tests {
     #[test]
     fn rendered_lines_keep_adjacent_empty_lines() {
         let picker = captured("a\n\nb");
-        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Hidden);
+        let lines = rendered_lines_of(&picker, false);
         assert_eq!(lines.line_count(), 3);
         assert_eq!(lines.len(), 3);
         assert_eq!(
@@ -1550,7 +1538,7 @@ mod tests {
         });
         picker.capture(Capture::new("ab\ncd", at(1)));
         picker.set_query("b\nc");
-        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Hidden);
+        let lines = rendered_lines_of(&picker, false);
         assert_eq!(
             lines[0].segments(),
             &[
@@ -1584,7 +1572,7 @@ mod tests {
         // Capture keeps the raw text and only `\r\n` folds to `\n`, so a lone
         // `\r` is ordinary content and never splits a line.
         let picker = captured("a\rb");
-        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Visible);
+        let lines = rendered_lines_of(&picker, true);
         assert_eq!(lines.line_count(), 1);
         assert_eq!(lines.len(), 1);
         assert_eq!(
@@ -1600,15 +1588,15 @@ mod tests {
     #[test]
     fn rendered_lines_carry_the_line_count_of_the_entry() {
         let trailing_picker = captured("a\n");
-        let trailing = rendered_lines_of(&trailing_picker, WhiteSpaceHints::Hidden);
+        let trailing = rendered_lines_of(&trailing_picker, false);
         assert_eq!(trailing.line_count(), 2);
         assert_eq!(trailing.len(), 2);
         let windows_picker = captured("a\r\nb");
-        let windows = rendered_lines_of(&windows_picker, WhiteSpaceHints::Hidden);
+        let windows = rendered_lines_of(&windows_picker, false);
         assert_eq!(windows.line_count(), 2);
         assert_eq!(windows.len(), 2);
         let single_picker = captured("ab");
-        let single = rendered_lines_of(&single_picker, WhiteSpaceHints::Hidden);
+        let single = rendered_lines_of(&single_picker, false);
         assert_eq!(single.line_count(), 1);
         assert_eq!(single.len(), 1);
     }
@@ -1621,7 +1609,7 @@ mod tests {
         });
         picker.capture(Capture::new("a\r\nb cd", at(1)));
         picker.set_query("cd");
-        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Visible);
+        let lines = rendered_lines_of(&picker, true);
         let rebuilt = lines
             .iter()
             .map(|line| {
@@ -1639,7 +1627,7 @@ mod tests {
     #[test]
     fn rendered_lines_keep_a_hinted_run_on_its_own_line() {
         let picker = captured(" a \n b");
-        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Visible);
+        let lines = rendered_lines_of(&picker, true);
         assert_eq!(
             lines[0].marks(),
             &[mark(0, HINT_GLYPH), mark(2, HINT_GLYPH)]
@@ -1650,7 +1638,7 @@ mod tests {
     #[test]
     fn rendered_lines_restart_their_mark_indices_on_each_line() {
         let picker = captured(" a\nb \nc\t");
-        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Visible);
+        let lines = rendered_lines_of(&picker, true);
         assert_eq!(lines[0].marks(), &[mark(0, HINT_GLYPH)]);
         assert_eq!(lines[1].marks(), &[mark(1, HINT_GLYPH)]);
         assert_eq!(lines[2].marks(), &[mark(1, TAB_HINT_GLYPH)]);
@@ -1659,7 +1647,7 @@ mod tests {
     #[test]
     fn rendered_lines_keep_a_whitespace_only_line_with_its_marks() {
         let picker = captured("a\n \t\nb");
-        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Visible);
+        let lines = rendered_lines_of(&picker, true);
         assert!(lines[0].marks().is_empty());
         assert_eq!(
             lines[1].marks(),
@@ -1676,7 +1664,7 @@ mod tests {
         });
         picker.capture(Capture::new("a\n b", at(1)));
         picker.set_query(" b");
-        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Visible);
+        let lines = rendered_lines_of(&picker, true);
         assert!(lines[0].marks().is_empty());
         assert_eq!(lines[1].marks(), &[mark(0, HINT_GLYPH)]);
         assert_eq!(
@@ -1691,7 +1679,7 @@ mod tests {
     #[test]
     fn rendered_lines_mark_indices_count_characters_not_bytes() {
         let picker = captured("a\u{a0}\t😀\nb ");
-        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Visible);
+        let lines = rendered_lines_of(&picker, true);
         assert_eq!(lines.line_count(), 2);
         assert_eq!(
             lines[0].marks(),
@@ -1703,7 +1691,7 @@ mod tests {
     #[test]
     fn rendered_lines_hidden_hints_have_no_marks() {
         let picker = captured(" a\tb\n\u{a0}");
-        let lines = rendered_lines_of(&picker, WhiteSpaceHints::Hidden);
+        let lines = rendered_lines_of(&picker, false);
         assert_eq!(lines.len(), 2);
         for line in lines.iter() {
             assert!(line.marks().is_empty());
@@ -1718,7 +1706,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let picker = captured(&text);
-        let highlighted = highlighted_of(&picker, WhiteSpaceHints::Hidden);
+        let highlighted = highlighted_of(&picker, false);
         let index = LineIndex::new(highlighted.text());
         let painted: String = highlighted
             .line(&index, 700)
@@ -1739,7 +1727,7 @@ mod tests {
         });
         picker.capture(Capture::new("aa\nbb\ncc", at(1)));
         picker.set_query("bb");
-        let highlighted = highlighted_of(&picker, WhiteSpaceHints::Hidden);
+        let highlighted = highlighted_of(&picker, false);
         let index = LineIndex::new(highlighted.text());
         let first = highlighted.line(&index, 0);
         assert!(
@@ -1764,7 +1752,7 @@ mod tests {
         });
         picker.capture(Capture::new("ab\ncd", at(1)));
         picker.set_query("b\nc");
-        let highlighted = highlighted_of(&picker, WhiteSpaceHints::Hidden);
+        let highlighted = highlighted_of(&picker, false);
         let index = LineIndex::new(highlighted.text());
         assert_eq!(
             highlighted.line(&index, 0).segments(),

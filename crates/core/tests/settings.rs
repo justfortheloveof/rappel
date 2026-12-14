@@ -5,7 +5,6 @@ use std::time::Duration;
 use rappel_core::{
     Capture, ClearFilterField, FilterMode, Keybind, KeybindKey, KeybindModifiers, Picker,
     RecencyTime, Settings, SettingsError, SettingsStore, SettingsStoreError, SizeBudget,
-    WhiteSpaceHints,
 };
 use tempfile::tempdir;
 
@@ -34,7 +33,7 @@ fn customized() -> Settings {
         age_window_days: 7,
         filter_mode: FilterMode::Substring,
         clear_filter_field: ClearFilterField::OnSelection,
-        white_space_hints: WhiteSpaceHints::Hidden,
+        white_space_hints: false,
     }
 }
 
@@ -229,20 +228,16 @@ fn save_then_load_round_trips_every_knob() {
     assert!(text.contains("right_pane_inventory = false"));
     assert!(text.contains("window_width = 640"));
     assert!(text.contains("window_height = 480"));
-    assert!(text.contains("white_space_hints = \"hidden\""));
+    assert!(text.contains("white_space_hints = false"));
 }
 
 #[test]
-fn both_canonical_white_space_hint_strings_survive_a_file_round_trip() {
+fn white_space_hints_round_trips_both_boolean_values() {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());
-    let cases = [
-        ("visible", WhiteSpaceHints::Visible),
-        ("hidden", WhiteSpaceHints::Hidden),
-    ];
 
-    for (text, expected) in cases {
-        fs::write(store.path(), format!("white_space_hints = \"{text}\"\n"))
+    for (text, expected) in [("true", true), ("false", false)] {
+        fs::write(store.path(), format!("white_space_hints = {text}\n"))
             .expect("write hints by hand");
         assert_eq!(store.load().white_space_hints, expected, "decode {text}");
 
@@ -253,7 +248,7 @@ fn both_canonical_white_space_hint_strings_survive_a_file_round_trip() {
         store.save(&settings).expect("save hints");
         let saved = fs::read_to_string(store.path()).expect("read saved file");
         assert!(
-            saved.contains(&format!("white_space_hints = \"{text}\"")),
+            saved.contains(&format!("white_space_hints = {text}")),
             "encode {text}"
         );
         assert_eq!(
@@ -505,35 +500,43 @@ fn stored_left_pane_percent_and_clear_filter_field_load_as_stored() {
 }
 
 #[test]
-fn unreadable_white_space_hints_fall_back_to_visible_and_are_saved_canonically() {
+fn unreadable_white_space_hints_fall_back_to_true_and_are_saved_canonically() {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());
+    let others = "max_entries = 12\nleft_pane_metadata = true\nwindow_width = 640\n";
+    let expected = Settings {
+        max_entries: 12,
+        left_pane_metadata: true,
+        window_width: 640,
+        // The shipped value, pinned independently of `Settings::default()`.
+        white_space_hints: true,
+        ..Settings::default()
+    };
 
-    for text in [
+    for line in [
         "white_space_hints = 42",
         "white_space_hints = \"\"",
+        "white_space_hints = \"true\"",
+        "white_space_hints = \"false\"",
+        "white_space_hints = \"visible\"",
+        "white_space_hints = \"hidden\"",
         "white_space_hints = \"unknown\"",
-        "white_space_hints = \"none\"",
-        "white_space_hints = \"all\"",
-        "white_space_hints = \"white_space_only\"",
-        "white_space_hints = \"leading_white_space\"",
-        "white_space_hints = \"trailing_white_space\"",
-        "white_space_hints = \"consecutive_white_space\"",
+        "white_space_hints = [true]",
+        "white_space_hints = 0",
     ] {
-        fs::write(store.path(), format!("{text}\n")).expect("write bad hints");
-        let loaded = store.load();
-        assert_eq!(loaded.white_space_hints, WhiteSpaceHints::Visible, "{text}");
+        fs::write(store.path(), format!("{line}\n{others}")).expect("write bad hints");
+        assert_eq!(store.load(), expected, "{line}");
 
-        store.save(&loaded).expect("save fallback");
+        store.save(&store.load()).expect("save fallback");
         let saved = fs::read_to_string(store.path()).expect("read saved file");
         assert!(
-            saved.contains("white_space_hints = \"visible\""),
-            "canonical save for {text}"
+            saved.contains("white_space_hints = true"),
+            "canonical save for {line}"
         );
     }
 
-    fs::write(store.path(), "max_entries = 12\n").expect("write file without hints");
-    assert_eq!(store.load().white_space_hints, WhiteSpaceHints::Visible);
+    fs::write(store.path(), others).expect("write file without hints");
+    assert_eq!(store.load(), expected, "missing key");
 }
 
 #[test]

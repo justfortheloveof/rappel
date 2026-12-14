@@ -4,7 +4,7 @@ use eframe::egui::{
     self, Align, Align2, Color32, FontFamily, FontId, FontSelection, Id, Rect, RichText, Sense,
     Stroke, StrokeKind, TextStyle, Vec2, WidgetText, text::LayoutJob,
 };
-use rappel_core::{FilterMode, Focus, Picker, RecencyTime, WhiteSpaceHints};
+use rappel_core::{FilterMode, Focus, Picker, RecencyTime};
 
 use crate::format::{
     HighlightedEntry, HintMark, HistoryRow, InventoryRow, PreparedSegment, RenderedEntry,
@@ -221,7 +221,7 @@ fn gear(ui: &mut egui::Ui, id: Id, center_y: f32, focus: Focus) -> bool {
 /// Presentation inputs that change how the left pane is drawn this frame.
 pub(crate) struct LeftPaneView {
     pub metadata_visible: bool,
-    pub white_space_hints: WhiteSpaceHints,
+    pub white_space_hints: bool,
     pub scroll_to_highlight: bool,
 }
 

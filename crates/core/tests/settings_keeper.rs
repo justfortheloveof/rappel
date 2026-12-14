@@ -4,7 +4,7 @@ use std::path::Path;
 use rappel_core::{
     ClearFilterField, FilterMode, Keybind, KeybindChange, KeybindKey, KeybindModifiers,
     KeybindRegistration, SettingChange, Settings, SettingsError, SettingsKeeper, SettingsStore,
-    SettingsStoreError, SizeBudget, WhiteSpaceHints, WindowSize,
+    SettingsStoreError, SizeBudget, WindowSize,
 };
 use tempfile::tempdir;
 
@@ -52,16 +52,25 @@ fn a_reported_registration_changes_only_the_registration_state() {
 fn a_white_space_hints_change_survives_a_store_round_trip() {
     let dir = tempdir().expect("temporary directory");
     let mut keeper = SettingsKeeper::load(Some(store_in(dir.path())));
-    let hints = WhiteSpaceHints::Hidden;
+    assert!(keeper.values().white_space_hints);
 
     let effects = keeper
-        .apply(SettingChange::WhiteSpaceHints(hints))
+        .apply(SettingChange::WhiteSpaceHints(false))
         .expect("valid change");
 
     assert!(effects.save_error.is_none());
-    assert_eq!(keeper.values().white_space_hints, hints);
+    assert!(!keeper.values().white_space_hints);
     let reloaded = SettingsKeeper::load(Some(store_in(dir.path())));
-    assert_eq!(reloaded.values().white_space_hints, hints);
+    assert!(!reloaded.values().white_space_hints);
+
+    let effects = keeper
+        .apply(SettingChange::WhiteSpaceHints(true))
+        .expect("valid change");
+
+    assert!(effects.save_error.is_none());
+    assert!(keeper.values().white_space_hints);
+    let reloaded = SettingsKeeper::load(Some(store_in(dir.path())));
+    assert!(reloaded.values().white_space_hints);
 }
 
 #[test]
@@ -381,7 +390,7 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
         filter_mode: FilterMode::Substring,
         clear_filter_field: ClearFilterField::OnSelection,
         keybind: ctrl_k(),
-        white_space_hints: WhiteSpaceHints::Hidden,
+        white_space_hints: false,
         left_pane_metadata: true,
         right_pane_line_numbers: false,
         right_pane_inventory: false,

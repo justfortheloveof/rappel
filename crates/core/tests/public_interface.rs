@@ -2,7 +2,7 @@ use rappel_core::{
     AGE_WINDOW_DAYS_RANGE, AppAction, ClearFilterField, FilterMode, FocusDirection, Key,
     KeyCommand, KeyContext, Keyboard, LEFT_PANE_PERCENT_RANGE, MAX_ENTRIES_RANGE, Modifiers,
     Navigation, SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError, SizeBudget, WINDOW_HEIGHT_RANGE,
-    WINDOW_WIDTH_RANGE, WhiteSpaceHints,
+    WINDOW_WIDTH_RANGE,
 };
 
 #[test]
@@ -20,7 +20,7 @@ fn settings_ship_the_shipped_defaults() {
     assert_eq!(settings.window_width, 800);
     assert_eq!(settings.window_height, 600);
     assert_eq!(settings.keybind.to_string(), "alt+backquote");
-    assert_eq!(settings.white_space_hints, WhiteSpaceHints::Visible);
+    assert!(settings.white_space_hints);
     assert_eq!(settings.validate(), Ok(()));
 }
 

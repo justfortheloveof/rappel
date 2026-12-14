@@ -21,7 +21,7 @@ use crate::keybind::Keybind;
 use crate::settings::{
     AGE_WINDOW_DAYS_RANGE, ClearFilterField, FilterMode, LEFT_PANE_PERCENT_RANGE,
     MAX_ENTRIES_RANGE, SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError, SizeBudget,
-    WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WhiteSpaceHints,
+    WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE,
 };
 
 /// One settings file at an explicit path.
@@ -89,8 +89,7 @@ impl SettingsStore {
             clear_filter_field: decode::<StoredClearFilterField>(&table, "clear_filter_field")
                 .map(ClearFilterField::from)
                 .unwrap_or(defaults.clear_filter_field),
-            white_space_hints: decode::<StoredWhiteSpaceHints>(&table, "white_space_hints")
-                .map(WhiteSpaceHints::from)
+            white_space_hints: decode(&table, "white_space_hints")
                 .unwrap_or(defaults.white_space_hints),
         }
     }
@@ -163,7 +162,7 @@ struct StoredSettings {
     age_window_days: u32,
     filter_mode: StoredFilterMode,
     clear_filter_field: StoredClearFilterField,
-    white_space_hints: StoredWhiteSpaceHints,
+    white_space_hints: bool,
 }
 
 impl From<&Settings> for StoredSettings {
@@ -181,7 +180,7 @@ impl From<&Settings> for StoredSettings {
             age_window_days: settings.age_window_days,
             filter_mode: settings.filter_mode.into(),
             clear_filter_field: settings.clear_filter_field.into(),
-            white_space_hints: settings.white_space_hints.into(),
+            white_space_hints: settings.white_space_hints,
         }
     }
 }
@@ -232,31 +231,6 @@ impl From<StoredClearFilterField> for ClearFilterField {
         match choice {
             StoredClearFilterField::Always => Self::Always,
             StoredClearFilterField::OnSelection => Self::OnSelection,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum StoredWhiteSpaceHints {
-    Visible,
-    Hidden,
-}
-
-impl From<WhiteSpaceHints> for StoredWhiteSpaceHints {
-    fn from(hints: WhiteSpaceHints) -> Self {
-        match hints {
-            WhiteSpaceHints::Visible => Self::Visible,
-            WhiteSpaceHints::Hidden => Self::Hidden,
-        }
-    }
-}
-
-impl From<StoredWhiteSpaceHints> for WhiteSpaceHints {
-    fn from(hints: StoredWhiteSpaceHints) -> Self {
-        match hints {
-            StoredWhiteSpaceHints::Visible => Self::Visible,
-            StoredWhiteSpaceHints::Hidden => Self::Hidden,
         }
     }
 }
