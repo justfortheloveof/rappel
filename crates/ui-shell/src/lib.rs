@@ -788,13 +788,18 @@ impl UiShell {
         let mut filter_row: Option<FilterRowReport> = None;
         let mut panes_left = 0.0;
 
-        // The Highlighted entry's shapes, prepared once per frame — the
-        // stretched representation first, then the per-line shape — for the
-        // Details pane. The History pane prepares each visible row's painted
-        // window itself. Nothing survives the frame.
-        let prepared_highlight = self.picker.highlighted().map(|result| {
-            PreparedHighlightedEntry::new(result, self.keeper.values().white_space_hints)
-        });
+        // The History pane prepares each visible row's painted window itself.
+        // The Details pane's shapes — the stretched representation first, then
+        // the per-line shape — are prepared once per frame only while that
+        // pane is shown. Nothing survives the frame.
+        let prepared_highlight = layout
+            .right_visible
+            .then(|| {
+                self.picker.highlighted().map(|result| {
+                    PreparedHighlightedEntry::new(result, self.keeper.values().white_space_hints)
+                })
+            })
+            .flatten();
 
         let panel = egui::CentralPanel::default().frame(panel_frame(ui));
         panel.show(ui, |ui| {

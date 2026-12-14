@@ -203,7 +203,9 @@ pub(crate) fn gutter_digit_count(line_count: usize) -> usize {
 /// the galley still elides the prepared text at the painted width.
 pub(crate) fn history_window_chars(available_width: f32, char_advance: f32) -> usize {
     let advance = char_advance.max(1.0);
-    (available_width.max(0.0) / advance).ceil() as usize + 1
+    // A non-finite width saturates to `usize::MAX` in the cast; the slack is
+    // added with saturation so that bound cannot overflow either.
+    ((available_width.max(0.0) / advance).ceil() as usize).saturating_add(1)
 }
 
 /// One piece of a painted Entry's displayed text: a borrowed slice of the
@@ -522,14 +524,14 @@ pub(crate) struct HistoryRow<'a> {
 }
 
 impl<'a> HistoryRow<'a> {
-    /// Prepares one result for the History pane, over the first `visible_chars`
+    /// Prepares one result for the History pane, over the first `window_chars`
     /// characters of its text. The segments and marks are built once, here.
     pub(crate) fn new(
         result: PickerResult<'a>,
         hints: WhiteSpaceHints,
-        visible_chars: usize,
+        window_chars: usize,
     ) -> Self {
-        let window = char_window(result.display_text(), visible_chars);
+        let window = char_window(result.display_text(), window_chars);
         Self {
             entry: result.entry(),
             segments: prepared_segments(window, result.ranges()),
@@ -1208,12 +1210,12 @@ mod tests {
     fn history_row_of(
         picker: &Picker,
         hints: WhiteSpaceHints,
-        visible_chars: usize,
+        window_chars: usize,
     ) -> HistoryRow<'_> {
         let result = picker
             .highlighted()
             .expect("a captured entry is highlighted");
-        HistoryRow::new(result, hints, visible_chars)
+        HistoryRow::new(result, hints, window_chars)
     }
 
     /// The characters the row's segments prepare.
@@ -1222,6 +1224,12 @@ mod tests {
             .iter()
             .map(|segment| segment.text.chars().count())
             .sum()
+    }
+
+    /// The text the row's segments prepare, concatenated: the characters its
+    /// label is built from.
+    fn painted_text(row: &HistoryRow<'_>) -> String {
+        row.segments().iter().map(|segment| segment.text).collect()
     }
 
     #[test]
@@ -1236,6 +1244,8 @@ mod tests {
         // character rather than nothing.
         assert_eq!(history_window_chars(0.0, 7.8), 1);
         assert_eq!(history_window_chars(-12.0, 7.8), 1);
+        // A non-finite width saturates instead of panicking on the slack.
+        assert_eq!(history_window_chars(f32::INFINITY, 7.8), usize::MAX);
     }
 
     #[test]
@@ -1291,18 +1301,15 @@ mod tests {
         // a partial UTF-8 sequence: the emoji is four bytes on its own.
         let emoji = captured("😀ab");
         let row = history_row_of(&emoji, WhiteSpaceHints::Visible, 1);
-        let rebuilt: String = row.segments().iter().map(|segment| segment.text).collect();
-        assert_eq!(rebuilt, "😀");
+        assert_eq!(painted_text(&row), "😀");
         // The same slice for a combining sequence keeps its base character
         // whole; the mark is a character of its own, past the window.
         let combining = captured("e\u{0301}ab");
         let row = history_row_of(&combining, WhiteSpaceHints::Visible, 1);
-        let rebuilt: String = row.segments().iter().map(|segment| segment.text).collect();
-        assert_eq!(rebuilt, "e");
+        assert_eq!(painted_text(&row), "e");
         // A window past the whole text keeps all of it.
         let row = history_row_of(&emoji, WhiteSpaceHints::Visible, 99);
-        let rebuilt: String = row.segments().iter().map(|segment| segment.text).collect();
-        assert_eq!(rebuilt, "😀ab");
+        assert_eq!(painted_text(&row), "😀ab");
     }
 
     #[test]

@@ -1570,6 +1570,74 @@ fn the_history_pane_paints_only_the_rows_its_viewport_shows() {
     );
 }
 
+/// The History pane prepares only the characters its row can paint, not the
+/// whole Display text: a 100 000-character entry's row carries a bounded
+/// prefix. The row's mono pitch is about 7.8 pt at Body 13 px, so the ≈249 pt
+/// wide row prepares ≈33 characters; the ceiling is generous so a borderline
+/// metric change does not fail the test, while a caller that prepares the
+/// whole text (or `usize::MAX`) does.
+#[test]
+fn a_huge_history_row_prepares_only_the_characters_it_paints() {
+    let mut shell = shell_with_marked_entry(&"a".repeat(100_000));
+    let texts = render_frame(&mut shell, &frame_context(), Vec::new());
+    let split_x = panes_split_x(&shell);
+    let rows: Vec<&PaintedText> = texts
+        .iter()
+        .filter(|text| {
+            text.centre.x < split_x
+                && !text.text.is_empty()
+                && text.text.chars().all(|ch| ch == 'a')
+        })
+        .collect();
+
+    assert_eq!(
+        rows.len(),
+        1,
+        "the History pane paints {} all-'a' rows, not its one entry",
+        rows.len()
+    );
+    let prepared = rows[0].text.chars().count();
+    assert!(prepared > 0, "the History row prepared no characters");
+    assert!(
+        prepared <= 64,
+        "the History row prepared {prepared} characters, past the roughly 33 its row paints"
+    );
+}
+
+/// The History pane's huge whitespace row paints only the marks over the
+/// window it prepares: the label text is the bounded prefix, and the marks
+/// stay within it, rather than one mark per character of the whole Entry.
+#[test]
+fn a_huge_whitespace_history_row_paints_only_the_marks_over_its_window() {
+    let mut shell = shell_with_marked_entry(&" ".repeat(100_000));
+    let texts = render_frame(&mut shell, &frame_context(), Vec::new());
+    let split_x = panes_split_x(&shell);
+    let row = texts
+        .iter()
+        .find(|text| {
+            text.centre.x < split_x
+                && !text.text.is_empty()
+                && text.text.chars().all(|ch| ch == ' ')
+        })
+        .expect("the History pane paints no whitespace-only row");
+    let marks = texts
+        .iter()
+        .filter(|text| text.centre.x < split_x && text.text == HINT_GLYPH.to_string())
+        .count();
+
+    assert!(marks > 0, "the History row paints no space marks");
+    assert!(
+        marks <= row.text.chars().count(),
+        "the row paints {marks} marks over a {}-character label",
+        row.text.chars().count()
+    );
+    assert!(
+        row.text.chars().count() < 1000,
+        "the row's label carries {} characters: the prepared text is the whole entry, not its window",
+        row.text.chars().count()
+    );
+}
+
 /// Paging the Highlighted entry far down the list reveals it: a later frame
 /// paints its row and no longer paints the first result, and the window it
 /// paints is the one around the highlight rather than the top of History.

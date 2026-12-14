@@ -294,7 +294,7 @@ pub(crate) fn left_pane(
                 // prepared. `ui.available_width()` here is wider than the
                 // label's own width, because the row frame insets its
                 // content, so the window is a safe over-approximation.
-                let visible_chars =
+                let window_chars =
                     history_window_chars(ui.available_width(), history_char_advance(ui));
                 for rank in rows {
                     let result = picker
@@ -305,7 +305,7 @@ pub(crate) fn left_pane(
                     // highlighted one, borrowed for this frame only; it never
                     // escapes the row. Only the painted window of each Entry's
                     // text is prepared.
-                    let rendered = HistoryRow::new(result, white_space_hints, visible_chars);
+                    let rendered = HistoryRow::new(result, white_space_hints, window_chars);
                     let (content, marks, details) =
                         left_row_parts(ui, &rendered, now, metadata_visible, highlighted);
                     let row_origin = ui.cursor().min;
@@ -418,14 +418,14 @@ fn painted_line_height(ui: &egui::Ui, size: f32) -> f32 {
     (line_height(ui, size) * pixels_per_point).round() / pixels_per_point
 }
 
-/// The History row's character pitch in points: one glyph's advance in the
-/// face its label paints with. The face is monospaced, so every glyph measures
-/// the same pitch; `M` stands in for the row's characters.
+/// The History row's character pitch in points: one glyph's advance in Body's
+/// face, which is the face the label paints with. That face's bundled font is
+/// monospaced, so one glyph measures the row's pitch; both bundled faces — the
+/// regular one and the matched text's ExtraBold — advance 600/1000 em, so the
+/// bold segments paint at the same pitch.
 fn history_char_advance(ui: &egui::Ui) -> f32 {
-    let font = FontId::new(
-        TextStyle::Body.resolve(ui.style()).size,
-        FontFamily::Proportional,
-    );
+    let body = TextStyle::Body.resolve(ui.style());
+    let font = FontId::new(body.size, body.family);
     ui.painter()
         .fonts_mut(|fonts| fonts.glyph_width(&font, 'M'))
 }
@@ -951,8 +951,9 @@ mod tests {
         );
         for section in &job.sections {
             assert_eq!(section.format.background, MATCH_CHIP);
-            // egui grows a section's background on every side of the glyph
-            // cells; any growth bleeds past the Match into rows and spaces.
+            // egui grows a section's background by this much on every side of
+            // the glyph cells; any growth bleeds past the Match into rows and
+            // spaces.
             assert_eq!(section.format.expand_bg, 0.0);
         }
     }
