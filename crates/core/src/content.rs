@@ -105,17 +105,21 @@ const DISPLAY_TEXT_TAG: u8 = 2;
 /// An opaque identity for the content of one copy.
 ///
 /// Two fingerprints compare equal when every folded component matched, in the
-/// same order. The digest stays private, so callers can compare identities but
-/// never inspect or recombine them. It is an in-memory identity, never stored or
-/// compared across runs, so it may change with the Rust version. Being a 64-bit
-/// digest, it cannot prove equality: a collision can in principle make two
-/// different copies look the same.
+/// same order. Diagnostic instrumentation prints the digest through `Debug`;
+/// otherwise it stays private, so callers compare identities but never
+/// recombine them. It is an in-memory identity: Rappel never deserializes it or
+/// compares it across runs, so it may change with the Rust version. Being a
+/// 64-bit digest, it cannot prove equality: a collision can in principle make
+/// two different copies look the same.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct ContentFingerprint(u64);
 
 impl fmt::Debug for ContentFingerprint {
+    // Diagnostic instrumentation: prints the private digest so a log can show
+    // which identities were compared. Only the digest reaches the log, never
+    // the folded content.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ContentFingerprint(..)")
+        write!(f, "ContentFingerprint({:#018x})", self.0)
     }
 }
 

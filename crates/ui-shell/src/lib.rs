@@ -708,8 +708,29 @@ impl UiShell {
         // Each capture is stamped with its own `now()`, so recencies stay
         // monotonic in the order the clipboard queued them.
         for content in std::mem::take(&mut events.captures) {
+            // Diagnostic instrumentation: the head and the incoming identity
+            // are captured before the capture moves, so one line can show the
+            // dedup comparison and its outcome.
+            #[cfg(target_os = "windows")]
+            let (head_before, incoming, kind, format_count, display_chars) = (
+                self.picker.head_fingerprint(),
+                content.fingerprint(),
+                content.kind(),
+                content.format_count(),
+                content.display_text().chars().count(),
+            );
             self.picker
                 .capture(Capture::from_content(content, self.now()));
+            #[cfg(target_os = "windows")]
+            tracing::error!(
+                head_before = ?head_before,
+                head_after = ?self.picker.head_fingerprint(),
+                incoming = ?incoming,
+                kind = ?kind,
+                format_count = format_count,
+                display_chars = display_chars,
+                "diagnostic capture: history comparison"
+            );
         }
         if self.first_frame {
             self.first_frame = false;

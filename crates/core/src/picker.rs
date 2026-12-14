@@ -2,6 +2,7 @@
 //! entry that the normal view shows over it.
 
 use crate::commands::Navigation;
+use crate::content::ContentFingerprint;
 use crate::filter::{Filter, FilterHit, MatchRange};
 use crate::history::{
     Capture, Entry, EntryId, History, HistoryLimits, Promotion, RecencyTime, Selection,
@@ -180,6 +181,13 @@ impl Picker {
 
     pub fn highlighted(&self) -> Option<PickerResult<'_>> {
         self.filter.highlighted().map(|hit| self.result_of(hit))
+    }
+
+    /// Diagnostic instrumentation: the content fingerprint of the newest
+    /// Entry, or `None` while the History is empty. It exists only so the
+    /// capture log can show the dedup comparison.
+    pub fn head_fingerprint(&self) -> Option<ContentFingerprint> {
+        self.history.entries().first().map(Entry::fingerprint)
     }
 
     /// All results in display order, newest first for an empty query.
