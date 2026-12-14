@@ -915,11 +915,11 @@ fn the_clear_filter_field_row_paints_one_rounded_container_across_both_choices()
     }
 }
 
-/// The default setting clears the field on selection, so the active choice's
-/// segment is filled with the accent inset inside the container over its cell
-/// and painted in white, while the other choice shows accent text on a
-/// transparent fill: no accent fill — translucent or otherwise — covers the
-/// Always cell.
+/// The default setting clears the field on every selection, so the active
+/// choice's segment is filled with the accent inset inside the container over
+/// its cell and painted in white, while the other choice shows accent text on
+/// a transparent fill: no accent fill — translucent or otherwise — covers the
+/// On Selection cell.
 #[test]
 fn the_clear_filter_field_row_fills_the_active_choice_and_leaves_the_other_plain() {
     let (_, _, frame) = settled_settings_frame();
@@ -928,10 +928,10 @@ fn the_clear_filter_field_row_fills_the_active_choice_and_leaves_the_other_plain
     let label = find_text(&frame.texts, "Clear Filter Field");
 
     // The active choice: white text on an accent fill inset inside the
-    // container, over the On Selection cell.
-    let on_selection = choice_text(&frame, "Clear Filter Field", "On Selection");
+    // container, over the Always cell.
+    let always = choice_text(&frame, "Clear Filter Field", "Always");
     assert_eq!(
-        on_selection.colour,
+        always.colour,
         Color32::WHITE,
         "the active choice is not painted in white"
     );
@@ -956,31 +956,31 @@ fn the_clear_filter_field_row_fills_the_active_choice_and_leaves_the_other_plain
         container.rect,
     );
     assert!(
-        fill.rect.center().x > container.rect.left() + ALWAYS_CHOICE_WIDTH
-            && fill.rect.center().x
-                < container.rect.left() + ALWAYS_CHOICE_WIDTH + ON_SELECTION_CHOICE_WIDTH,
-        "the accent fill at {:?} is not over the On Selection cell",
+        fill.rect.center().x > container.rect.left()
+            && fill.rect.center().x < container.rect.left() + ALWAYS_CHOICE_WIDTH,
+        "the accent fill at {:?} is not over the Always cell",
         fill.rect,
     );
 
     // The other choice: accent text, and no filled rect over its cell.
-    let always = choice_text(&frame, "Clear Filter Field", "Always");
+    let on_selection = choice_text(&frame, "Clear Filter Field", "On Selection");
     assert_eq!(
-        always.colour, ACCENT,
+        on_selection.colour, ACCENT,
         "the other choice is not in the accent"
     );
-    let always_cell = Rect::from_x_y_ranges(
-        container.rect.left()..=(container.rect.left() + ALWAYS_CHOICE_WIDTH),
+    let on_selection_cell = Rect::from_x_y_ranges(
+        (container.rect.left() + ALWAYS_CHOICE_WIDTH)
+            ..=(container.rect.left() + ALWAYS_CHOICE_WIDTH + ON_SELECTION_CHOICE_WIDTH),
         container.rect.top()..=container.rect.bottom(),
     );
-    let filled_over_always: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
+    let filled_over_on_selection: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
         .into_iter()
-        .filter(|rect| rect.fill != Color32::TRANSPARENT && rect.rect.intersects(always_cell))
+        .filter(|rect| rect.fill != Color32::TRANSPARENT && rect.rect.intersects(on_selection_cell))
         .collect();
     assert!(
-        filled_over_always.is_empty(),
-        "filled rects {:?} cover the Always cell",
-        filled_over_always,
+        filled_over_on_selection.is_empty(),
+        "filled rects {:?} cover the On Selection cell",
+        filled_over_on_selection,
     );
 }
 

@@ -198,7 +198,7 @@ mod tests {
     fn drafts_start_at_the_shipped_values() {
         let defaults = Settings::default();
         let form = SettingsForm::from_settings(&defaults);
-        assert_eq!(form.draft(NumberField::LeftPanePercent), 34.0);
+        assert_eq!(form.draft(NumberField::LeftPanePercent), 35.0);
         assert_eq!(form.draft(NumberField::WindowWidth), 800.0);
         assert_eq!(form.draft(NumberField::WindowHeight), 600.0);
         assert_eq!(form.draft(NumberField::MaxEntries), 1000.0);

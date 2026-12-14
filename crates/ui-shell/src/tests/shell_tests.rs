@@ -770,15 +770,15 @@ fn reopening_after_a_hide_under_on_selection_shows_the_kept_field() {
 }
 
 #[test]
-fn restore_defaults_puts_the_on_selection_choice_into_effect_at_once() {
-    let mut shell = shell_filtered_by_a_under(ClearFilterField::Always);
+fn restore_defaults_puts_the_always_choice_into_effect_at_once() {
+    let mut shell = shell_filtered_by_a_under(ClearFilterField::OnSelection);
     let ctx = eframe::egui::Context::default();
     shell.open_settings();
 
     shell.restore_defaults(&ctx);
     assert_eq!(
         shell.settings().clear_filter_field,
-        ClearFilterField::OnSelection
+        ClearFilterField::Always
     );
 
     shell.logic(
@@ -790,8 +790,7 @@ fn restore_defaults_puts_the_on_selection_choice_into_effect_at_once() {
     );
 
     assert!(shell.is_hidden());
-    assert_eq!(shell.query, "a");
-    assert_eq!(result_texts(&shell), ["alpha", "beta"]);
+    assert_field_cleared(&shell);
 }
 
 #[test]
@@ -1410,7 +1409,7 @@ fn a_pane_drag_is_saved_only_on_release() {
     let ctx = eframe::egui::Context::default();
     shell.handle_gesture(&ctx, PaneGesture::GripDragStart, PANES_LEFT, PANES_WIDTH);
     shell.handle_gesture(&ctx, PaneGesture::GripDrag(400.0), PANES_LEFT, PANES_WIDTH);
-    assert_eq!(shell.settings().left_pane_percent, 34);
+    assert_eq!(shell.settings().left_pane_percent, 35);
 
     shell.handle_gesture(&ctx, PaneGesture::GripDragEnd, PANES_LEFT, PANES_WIDTH);
     assert_eq!(shell.settings().left_pane_percent, 50);
@@ -1753,6 +1752,7 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
         max_entries: 7,
         left_pane_percent: 90,
         filter_mode: FilterMode::Substring,
+        clear_filter_field: ClearFilterField::OnSelection,
         keybind: ctrl_k(),
         left_pane_metadata: true,
         right_pane_line_numbers: false,
@@ -1769,7 +1769,7 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
     assert_eq!(shell.settings_form.draft(NumberField::MaxEntries), 1000.0);
     assert_eq!(
         shell.settings_form.draft(NumberField::LeftPanePercent),
-        34.0
+        35.0
     );
     assert_eq!(shell.take_keybind_change().unwrap().previous, ctrl_k());
 }
@@ -1873,10 +1873,10 @@ fn the_visibility_pill_stores_its_percent_and_shows_it_in_the_form() {
     );
 
     shell.handle_settings_event(&ctx, SettingsEvent::RightPane(true), PANES_WIDTH);
-    assert_eq!(shell.settings().left_pane_percent, 34);
+    assert_eq!(shell.settings().left_pane_percent, 35);
     assert_eq!(
         shell.settings_form.draft(NumberField::LeftPanePercent),
-        34.0
+        35.0
     );
 }
 

@@ -124,15 +124,20 @@ fn a_clear_filter_field_change_survives_a_store_round_trip() {
     let mut keeper = SettingsKeeper::load(Some(store_in(dir.path())));
 
     let effects = keeper
-        .apply(SettingChange::ClearFilterField(ClearFilterField::Always))
+        .apply(SettingChange::ClearFilterField(
+            ClearFilterField::OnSelection,
+        ))
         .expect("valid change");
 
     assert!(effects.save_error.is_none());
-    assert_eq!(keeper.values().clear_filter_field, ClearFilterField::Always);
+    assert_eq!(
+        keeper.values().clear_filter_field,
+        ClearFilterField::OnSelection
+    );
     let reloaded = SettingsKeeper::load(Some(store_in(dir.path())));
     assert_eq!(
         reloaded.values().clear_filter_field,
-        ClearFilterField::Always
+        ClearFilterField::OnSelection
     );
 }
 
@@ -188,9 +193,7 @@ fn an_unchanged_value_writes_no_file() {
     assert!(!store.path().exists());
 
     let effects = keeper
-        .apply(SettingChange::ClearFilterField(
-            ClearFilterField::OnSelection,
-        ))
+        .apply(SettingChange::ClearFilterField(ClearFilterField::Always))
         .expect("valid change");
 
     assert!(effects.save_error.is_none());
@@ -338,7 +341,7 @@ fn a_stored_hidden_right_pane_restores_to_the_default_percent() {
     };
     assert_eq!(
         SettingsKeeper::new(hidden, None).restore_left_pane_percent(),
-        34
+        35
     );
 
     let half = Settings {
@@ -364,7 +367,7 @@ fn restore_defaults_resets_the_remembered_percent() {
 
     keeper.restore_defaults();
 
-    assert_eq!(keeper.restore_left_pane_percent(), 34);
+    assert_eq!(keeper.restore_left_pane_percent(), 35);
 }
 
 #[test]
@@ -376,7 +379,7 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
         left_pane_percent: 90,
         window_width: 1000,
         filter_mode: FilterMode::Substring,
-        clear_filter_field: ClearFilterField::Always,
+        clear_filter_field: ClearFilterField::OnSelection,
         keybind: ctrl_k(),
         white_space_hints: WhiteSpaceHints::Hidden,
         left_pane_metadata: true,

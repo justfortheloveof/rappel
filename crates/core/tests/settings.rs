@@ -33,7 +33,7 @@ fn customized() -> Settings {
         size_budget: SizeBudget::new(12_345_678),
         age_window_days: 7,
         filter_mode: FilterMode::Substring,
-        clear_filter_field: ClearFilterField::Always,
+        clear_filter_field: ClearFilterField::OnSelection,
         white_space_hints: WhiteSpaceHints::Hidden,
     }
 }
@@ -44,6 +44,17 @@ fn missing_settings_file_loads_shipped_defaults() {
     let store = SettingsStore::at(dir.path().join("not-created-yet/settings.toml"));
 
     assert_eq!(store.load(), Settings::default());
+}
+
+#[test]
+fn a_fresh_store_loads_the_shipped_left_pane_and_clear_filter_defaults() {
+    let dir = tempdir().expect("temporary directory");
+    let store = SettingsStore::at(dir.path().join("not-created-yet/settings.toml"));
+
+    let loaded = store.load();
+    // The shipped values, pinned independently of `Settings::default()`.
+    assert_eq!(loaded.left_pane_percent, 35);
+    assert_eq!(loaded.clear_filter_field, ClearFilterField::Always);
 }
 
 #[test]
@@ -211,7 +222,7 @@ fn save_then_load_round_trips_every_knob() {
     assert!(text.contains("size_budget_bytes = 12345678"));
     assert!(text.contains("age_window_days = 7"));
     assert!(text.contains("filter_mode = \"substring\""));
-    assert!(text.contains("clear_filter_field = \"always\""));
+    assert!(text.contains("clear_filter_field = \"on_selection\""));
     assert!(text.contains("left_pane_metadata = true"));
     assert!(text.contains("left_pane_percent = 55"));
     assert!(text.contains("right_pane_line_numbers = false"));
@@ -476,7 +487,7 @@ fn clear_filter_field_round_trips_both_values() {
 }
 
 #[test]
-fn unreadable_clear_filter_field_falls_back_to_on_selection() {
+fn unreadable_clear_filter_field_falls_back_to_always() {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());
     let others = "max_entries = 12\nfilter_mode = \"substring\"\nwindow_width = 640\n";
@@ -484,6 +495,8 @@ fn unreadable_clear_filter_field_falls_back_to_on_selection() {
         max_entries: 12,
         filter_mode: FilterMode::Substring,
         window_width: 640,
+        // The shipped value, pinned independently of `Settings::default()`.
+        clear_filter_field: ClearFilterField::Always,
         ..Settings::default()
     };
 
@@ -501,6 +514,29 @@ fn unreadable_clear_filter_field_falls_back_to_on_selection() {
 
     fs::write(store.path(), others).expect("write file without clear filter field");
     assert_eq!(store.load(), expected, "missing key");
+}
+
+#[test]
+fn stored_left_pane_percent_and_clear_filter_field_are_not_rewritten() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    fs::write(
+        store.path(),
+        "left_pane_percent = 34\nclear_filter_field = \"on_selection\"\n",
+    )
+    .expect("write the previous defaults by hand");
+
+    let loaded = store.load();
+    assert_eq!(loaded.left_pane_percent, 34);
+    assert_eq!(loaded.clear_filter_field, ClearFilterField::OnSelection);
+    assert_eq!(
+        loaded,
+        Settings {
+            left_pane_percent: 34,
+            clear_filter_field: ClearFilterField::OnSelection,
+            ..Settings::default()
+        }
+    );
 }
 
 #[test]

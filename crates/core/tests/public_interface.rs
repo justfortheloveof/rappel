@@ -12,8 +12,8 @@ fn settings_ship_the_shipped_defaults() {
     assert_eq!(settings.size_budget, SizeBudget::new(268_435_456));
     assert_eq!(settings.age_window_days, 30);
     assert_eq!(settings.filter_mode, FilterMode::Fuzzy);
-    assert_eq!(settings.clear_filter_field, ClearFilterField::OnSelection);
-    assert_eq!(settings.left_pane_percent, 34);
+    assert_eq!(settings.clear_filter_field, ClearFilterField::Always);
+    assert_eq!(settings.left_pane_percent, 35);
     assert!(settings.right_pane_line_numbers);
     assert!(settings.right_pane_inventory);
     assert!(!settings.left_pane_metadata);

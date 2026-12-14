@@ -87,7 +87,7 @@ impl Default for Settings {
         Self {
             keybind: Keybind::default(),
             left_pane_metadata: false,
-            left_pane_percent: 34,
+            left_pane_percent: 35,
             right_pane_line_numbers: true,
             right_pane_inventory: true,
             window_width: 800,
@@ -96,7 +96,7 @@ impl Default for Settings {
             size_budget: SizeBudget::default(),
             age_window_days: 30,
             filter_mode: FilterMode::Fuzzy,
-            clear_filter_field: ClearFilterField::OnSelection,
+            clear_filter_field: ClearFilterField::Always,
             white_space_hints: WhiteSpaceHints::Visible,
         }
     }
