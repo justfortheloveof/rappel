@@ -411,21 +411,35 @@ fn an_entry_keeps_its_char_and_line_counts_from_the_display_text() {
 
 #[test]
 fn a_files_entry_is_found_by_a_path_and_by_its_singular_or_plural_prefix() {
-    let content = captured(
+    let single = captured(
+        "File · C:\\single.txt",
+        Kind::Files,
+        Bundle::new(vec![plain(15, "CF_HDROP")]),
+        Some(1),
+    );
+    let multiple = captured(
         "Files · C:\\a.txt\nC:\\b.txt",
         Kind::Files,
         Bundle::new(vec![plain(15, "CF_HDROP")]),
         Some(2),
     );
-    let mut picker = Picker::new(&Settings::default());
-    picker.capture(Capture::from_content(content, at(1)));
 
-    for query in ["C:\\a.txt", "File", "Files"] {
+    for (content, query) in [
+        (single.clone(), "C:\\single.txt"),
+        (single, "File"),
+        (multiple.clone(), "C:\\a.txt"),
+        (multiple.clone(), "File"),
+        (multiple, "Files"),
+    ] {
+        let display = content.display_text().to_owned();
+        let mut picker = Picker::new(&Settings::default());
+        picker.capture(Capture::from_content(content, at(1)));
         picker.set_query(query);
+
         assert_eq!(
             picker.results().count(),
             1,
-            "the Files entry is not found by {query:?}"
+            "the {display:?} entry is not found by {query:?}"
         );
     }
 }

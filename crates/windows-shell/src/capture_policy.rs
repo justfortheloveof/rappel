@@ -566,42 +566,25 @@ fn first_rich_text(descriptors: &[Descriptor]) -> Option<&Descriptor> {
 
 /// Renders a file list, one path per line beneath its File or Files prefix.
 ///
-/// The cap bounds the path text alone, so the prefix never counts against it.
-/// The first path is always shown, ellipsised when it alone overruns the cap;
-/// later paths follow in order while the next one fits, and any left out fall
-/// into a final `and N more` line that spends none of the budget.
+/// The cap bounds the joined path text including its line breaks; the File or
+/// Files prefix never counts against it. The first path is always shown,
+/// ellipsised when it alone overruns the cap; later paths follow in order while
+/// the next one fits, and any left out fall into a final `and N more` line that
+/// spends none of the budget.
 fn file_list_display_text(paths: &[String]) -> String {
     let prefix = if paths.len() == 1 {
         FILE_DISPLAY_PREFIX
     } else {
         FILES_DISPLAY_PREFIX
     };
-    let mut body = String::new();
-    let mut shown = 0;
-    for (index, path) in paths.iter().enumerate() {
-        if index == 0 {
-            if path.len() <= DISPLAY_TEXT_CAP {
-                body.push_str(path);
-            } else {
-                body.push_str(&ellipsise(path, DISPLAY_TEXT_CAP));
-            }
-        } else {
-            if body.len() + DISPLAY_LINE_BREAK.len() + path.len() > DISPLAY_TEXT_CAP {
-                break;
-            }
-            body.push_str(DISPLAY_LINE_BREAK);
-            body.push_str(path);
-        }
-        shown += 1;
-    }
+    let body = join_with_cap(
+        paths.iter().map(String::as_str),
+        DISPLAY_LINE_BREAK,
+        |omitted| format!("{DISPLAY_LINE_BREAK}and {omitted} more"),
+    );
     let mut text = String::with_capacity(prefix.len() + body.len());
     text.push_str(prefix);
     text.push_str(&body);
-    let omitted = paths.len() - shown;
-    if omitted > 0 {
-        text.push_str(DISPLAY_LINE_BREAK);
-        text.push_str(&format!("and {omitted} more"));
-    }
     text
 }
 
@@ -615,15 +598,18 @@ fn summarise_labels(descriptors: &[Descriptor]) -> String {
             labels.push(label);
         }
     }
-    join_with_cap(labels.iter().map(String::as_str), |_| {
+    join_with_cap(labels.iter().map(String::as_str), DISPLAY_SEPARATOR, |_| {
         format!("{DISPLAY_SEPARATOR}…")
     })
 }
 
-/// Joins segments under the cap, always keeping the first one, and appends the
-/// rule's own omission suffix when some were dropped.
+/// Joins segments under the cap, always keeping the first (ellipsised when it
+/// alone overruns), and inserting `separator` between kept segments while
+/// counting it against the cap. When some were dropped the rule's own omission
+/// suffix is appended, which the cap does not budget.
 fn join_with_cap<'a>(
     segments: impl IntoIterator<Item = &'a str>,
+    separator: &str,
     omitted_suffix: impl FnOnce(usize) -> String,
 ) -> String {
     let segments: Vec<&str> = segments.into_iter().collect();
@@ -639,10 +625,10 @@ fn join_with_cap<'a>(
             shown = 1;
             continue;
         }
-        if text.len() + DISPLAY_SEPARATOR.len() + segment.len() > DISPLAY_TEXT_CAP {
+        if text.len() + separator.len() + segment.len() > DISPLAY_TEXT_CAP {
             break;
         }
-        text.push_str(DISPLAY_SEPARATOR);
+        text.push_str(separator);
         text.push_str(segment);
         shown += 1;
     }
@@ -1565,6 +1551,50 @@ mod tests {
             format!("Files · {}…", "a".repeat(DISPLAY_TEXT_CAP - '…'.len_utf8()))
         );
         assert_eq!(derived.file_count, Some(2));
+    }
+
+    #[test]
+    fn a_line_break_between_paths_counts_against_the_path_cap() {
+        let first = "a".repeat(DISPLAY_TEXT_CAP - 2);
+        let fitting = derive(
+            &[descriptor(CF_HDROP)],
+            &[(CF_HDROP, ansi_dropfiles(&[first.as_str(), "b"]))],
+        );
+
+        assert_eq!(fitting.display_text, format!("Files · {first}\nb"));
+        assert_eq!(fitting.file_count, Some(2));
+
+        let over_cap = derive(
+            &[descriptor(CF_HDROP)],
+            &[(CF_HDROP, ansi_dropfiles(&[first.as_str(), "bb"]))],
+        );
+
+        assert_eq!(
+            over_cap.display_text,
+            format!("Files · {first}\nand 1 more")
+        );
+        assert_eq!(over_cap.file_count, Some(2));
+    }
+
+    #[test]
+    fn an_over_cap_file_list_keeps_every_path_that_fits_before_omitting_the_rest() {
+        let first = "a".repeat(30 * 1024);
+        let second = "b".repeat(20 * 1024);
+        let third = "c".repeat(20 * 1024);
+        let derived = derive(
+            &[descriptor(CF_HDROP)],
+            &[(
+                CF_HDROP,
+                ansi_dropfiles(&[first.as_str(), second.as_str(), third.as_str(), "last"]),
+            )],
+        );
+
+        assert_eq!(
+            derived.display_text,
+            format!("Files · {first}\n{second}\nand 2 more")
+        );
+        assert_eq!(derived.kind, rappel_core::Kind::Files);
+        assert_eq!(derived.file_count, Some(4));
     }
 
     #[test]

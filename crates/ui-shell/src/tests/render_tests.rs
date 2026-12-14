@@ -1871,6 +1871,26 @@ fn image_content(display: &str, representations: Vec<Representation>) -> Capture
     )
 }
 
+/// One Files CapturedContent for the Details pane fixtures, its fingerprint
+/// folded from the retained CF_HDROP block rather than the Display text.
+fn files_content(display: &str) -> CapturedContent {
+    let block: Arc<[u8]> = Arc::from(vec![0u8; 24]);
+    let mut fingerprint = ContentFingerprint::builder();
+    fingerprint.block(15, &block);
+    CapturedContent::new(
+        display,
+        Kind::Files,
+        Bundle::new(vec![Representation::new(
+            15,
+            "CF_HDROP",
+            Some(24),
+            Some(block),
+        )]),
+        Some(2),
+        fingerprint.finish(),
+    )
+}
+
 /// A non-text Entry's Details pane lists one line per recorded Representation,
 /// in recorded order, inside its scroll area and below its Display text. The
 /// inventory is not selectable: a drag across the Display text copies that text
@@ -2058,19 +2078,7 @@ fn the_line_number_gutter_is_absent_for_non_text_entries_and_present_for_text() 
     );
 
     const FILES: &str = "Files · C:\\a.txt\nC:\\b.txt";
-    let content = CapturedContent::new(
-        FILES,
-        Kind::Files,
-        Bundle::new(vec![Representation::new(
-            15,
-            "CF_HDROP",
-            Some(24),
-            Some(Arc::from(vec![0u8; 24])),
-        )]),
-        Some(2),
-        ContentFingerprint::of_display_text(FILES),
-    );
-    let mut files_shell = shell_with_captured_content(content, Settings::default());
+    let mut files_shell = shell_with_captured_content(files_content(FILES), Settings::default());
     let texts = render_frame(&mut files_shell, &frame_context(), Vec::new());
     let split_x = panes_split_x(&files_shell);
     assert!(
@@ -2099,19 +2107,7 @@ fn the_line_number_gutter_is_absent_for_non_text_entries_and_present_for_text() 
 fn the_history_row_paints_a_files_entrys_line_breaks_as_spaces() {
     const DISPLAY: &str = "Files · C:\\a.txt\nC:\\b.txt";
     const FLAT: &str = "Files · C:\\a.txt C:\\b.txt";
-    let content = CapturedContent::new(
-        DISPLAY,
-        Kind::Files,
-        Bundle::new(vec![Representation::new(
-            15,
-            "CF_HDROP",
-            Some(24),
-            Some(Arc::from(vec![0u8; 24])),
-        )]),
-        Some(2),
-        ContentFingerprint::of_display_text(DISPLAY),
-    );
-    let mut shell = shell_with_captured_content(content, Settings::default());
+    let mut shell = shell_with_captured_content(files_content(DISPLAY), Settings::default());
     let texts = render_frame(&mut shell, &frame_context(), Vec::new());
     let split_x = panes_split_x(&shell);
 
