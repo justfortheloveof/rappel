@@ -15,6 +15,16 @@ use crate::view::{PANE_INSET, VIEW_ONLY_EXPLANATION};
 use super::harness::*;
 use super::*;
 
+/// A shell whose one captured entry shows the format inventory, which ships
+/// hidden.
+fn shell_with_inventory_on(content: CapturedContent) -> UiShell {
+    let settings = Settings {
+        right_pane_inventory: true,
+        ..Settings::default()
+    };
+    shell_with_captured_content(content, settings)
+}
+
 #[test]
 fn the_settings_title_is_painted_in_the_accent() {
     let mut shell = settled_shell();
@@ -32,7 +42,7 @@ fn the_settings_title_is_painted_in_the_accent() {
 /// each section, and Restore defaults last. Every label in `order` is painted
 /// exactly once on the settings screen.
 #[test]
-fn the_settings_rows_run_in_the_display_filtering_history_order() {
+fn the_settings_rows_run_in_section_order_with_alphabetical_rows() {
     let mut shell = settled_shell();
     shell.open_settings();
     let ctx = frame_context();
@@ -1158,7 +1168,7 @@ fn clicks_on_the_entry_metadata_row_pick_show_and_hide() {
 
 /// The right-pane rows report their choices through their segments: Hide flips
 /// the line-number flag off and hides the right pane, while the format
-/// inventory ships on Hide so Show turns it on and Hide turns it off again.
+/// inventory ships hidden so Show turns it on and Hide turns it off again.
 #[test]
 fn clicks_on_the_right_pane_rows_pick_show_and_hide() {
     // One context for the whole workflow: egui hit-tests a frame's clicks
@@ -2231,11 +2241,7 @@ fn text_with_unicode_inventory(display: &str) -> CapturedContent {
 #[test]
 fn a_numbered_entrys_inventory_follows_its_whole_text() {
     const DISPLAY: &str = "line one\nline two\nline three";
-    let settings = Settings {
-        right_pane_inventory: true,
-        ..Settings::default()
-    };
-    let mut shell = shell_with_captured_content(text_with_unicode_inventory(DISPLAY), settings);
+    let mut shell = shell_with_inventory_on(text_with_unicode_inventory(DISPLAY));
     let texts = render_frame(&mut shell, &frame_context(), Vec::new());
 
     let first = find_details_text(&texts, &shell, "line one");
@@ -2354,11 +2360,7 @@ fn scrolling_the_numbered_details_text_paints_later_lines_with_their_numbers() {
 fn the_numbered_details_scroll_reaches_the_last_line_and_inventory() {
     const LINES: usize = 2_000;
     let text = flat_lines(LINES);
-    let settings = Settings {
-        right_pane_inventory: true,
-        ..Settings::default()
-    };
-    let mut shell = shell_with_captured_content(text_with_unicode_inventory(&text), settings);
+    let mut shell = shell_with_inventory_on(text_with_unicode_inventory(&text));
     let ctx = frame_context();
     let split_x = panes_split_x(&shell);
     render_frame(&mut shell, &ctx, Vec::new());
@@ -2503,11 +2505,7 @@ fn the_details_pane_lists_the_representations_as_aligned_columns_inside_its_scro
             Representation::new(2, "CF_BITMAP", None, None),
         ],
     );
-    let settings = Settings {
-        right_pane_inventory: true,
-        ..Settings::default()
-    };
-    let mut shell = shell_with_captured_content(content, settings);
+    let mut shell = shell_with_inventory_on(content);
     let ctx = frame_context();
     let texts = render_frame(&mut shell, &ctx, Vec::new());
     let split_x = panes_split_x(&shell);
@@ -2660,11 +2658,7 @@ fn an_unknown_size_takes_its_place_in_the_size_column() {
             Representation::new(49354, "PNG", Some(1024), Some(Arc::from(vec![0u8; 1024]))),
         ],
     );
-    let settings = Settings {
-        right_pane_inventory: true,
-        ..Settings::default()
-    };
-    let mut shell = shell_with_captured_content(content, settings);
+    let mut shell = shell_with_inventory_on(content);
     let ctx = frame_context();
     let texts = render_frame(&mut shell, &ctx, Vec::new());
     let display = find_details_text(&texts, &shell, DISPLAY);
@@ -2721,11 +2715,7 @@ fn an_over_wide_label_wraps_inside_its_column_without_moving_the_other_columns()
             Representation::new(8, "CF_DIB", Some(45_000), None),
         ],
     );
-    let settings = Settings {
-        right_pane_inventory: true,
-        ..Settings::default()
-    };
-    let mut shell = shell_with_captured_content(content, settings);
+    let mut shell = shell_with_inventory_on(content);
     let ctx = frame_context();
     let texts = render_frame(&mut shell, &ctx, Vec::new());
     let display = find_details_text(&texts, &shell, DISPLAY);
@@ -2877,11 +2867,7 @@ fn a_view_only_entry_explains_after_the_inventory_that_it_cannot_be_pasted_back(
             Representation::new(8, "CF_DIB", Some(45_000), None),
         ],
     );
-    let settings = Settings {
-        right_pane_inventory: true,
-        ..Settings::default()
-    };
-    let mut shell = shell_with_captured_content(view_only, settings);
+    let mut shell = shell_with_inventory_on(view_only);
     let ctx = frame_context();
     let texts = render_frame(&mut shell, &ctx, Vec::new());
 
@@ -2972,11 +2958,7 @@ fn an_entry_without_an_inventory_gets_no_inventory_gap() {
         None,
         ContentFingerprint::of_display_text(DISPLAY),
     );
-    let settings = Settings {
-        right_pane_inventory: true,
-        ..Settings::default()
-    };
-    let mut shell = shell_with_captured_content(no_inventory, settings);
+    let mut shell = shell_with_inventory_on(no_inventory);
     let ctx = frame_context();
     let texts = render_frame(&mut shell, &ctx, Vec::new());
     let split_x = panes_split_x(&shell);
@@ -3108,16 +3090,12 @@ fn a_view_only_entry_keeps_its_explanation_and_metadata_with_the_inventory_off()
     };
     let ctx = frame_context();
 
-    let inventory_on = Settings {
-        right_pane_inventory: true,
-        ..Settings::default()
-    };
-    let mut default_shell = shell_with_captured_content(content(), inventory_on);
-    let default_texts = render_frame(&mut default_shell, &ctx, Vec::new());
-    let default_split_x = panes_split_x(&default_shell);
-    let default_metadata = default_texts
+    let mut inventory_on_shell = shell_with_inventory_on(content());
+    let inventory_on_texts = render_frame(&mut inventory_on_shell, &ctx, Vec::new());
+    let inventory_on_split_x = panes_split_x(&inventory_on_shell);
+    let inventory_on_metadata = inventory_on_texts
         .iter()
-        .find(|text| is_metadata_line(text) && text.centre.x >= default_split_x)
+        .find(|text| is_metadata_line(text) && text.centre.x >= inventory_on_split_x)
         .expect("the Details pane paints no metadata line with the inventory on");
 
     let mut shell = shell_with_captured_content(
@@ -3137,19 +3115,19 @@ fn a_view_only_entry_keeps_its_explanation_and_metadata_with_the_inventory_off()
         .expect("the Details pane paints no metadata line with the inventory off");
 
     assert_eq!(
-        metadata.text, default_metadata.text,
+        metadata.text, inventory_on_metadata.text,
         "the Details metadata line changed text with the inventory off"
     );
     assert!(
-        (metadata.top - default_metadata.top).abs() <= 0.5,
+        (metadata.top - inventory_on_metadata.top).abs() <= 0.5,
         "the Details metadata line moved from {} to {} with the inventory off",
-        default_metadata.top,
+        inventory_on_metadata.top,
         metadata.top,
     );
     assert!(
-        (metadata.left - default_metadata.left).abs() <= 0.5,
+        (metadata.left - inventory_on_metadata.left).abs() <= 0.5,
         "the Details metadata line moved from {} to {} with the inventory off",
-        default_metadata.left,
+        inventory_on_metadata.left,
         metadata.left,
     );
 
