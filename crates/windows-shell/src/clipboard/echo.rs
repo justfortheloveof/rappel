@@ -60,14 +60,14 @@ impl EchoGuard {
         Self::default()
     }
 
-    /// Records the write that may produce the next echo.
+    /// Records the written subset that may produce the next echo.
     ///
     /// The written subset is kept as `Arc` clones of the Representation bytes,
     /// never as copies: the same buffer is shared with the Entry and the write.
-    /// An empty write arms nothing, because nothing an echo could echo exists.
+    /// An empty subset leaves the expectation unchanged; a clipboard emptied
+    /// without a successful write clears it through [`Self::disarm`].
     pub(crate) fn arm(&mut self, sequence: Sequence, written: &[(u32, Arc<[u8]>)]) {
         if written.is_empty() {
-            self.expected = None;
             return;
         }
         self.expected = Some(ExpectedEcho {
@@ -79,8 +79,9 @@ impl EchoGuard {
         });
     }
 
-    /// Drops the expectation of a write that never reached the clipboard.
-    pub(crate) fn write_failed(&mut self) {
+    /// Clears any earlier expectation because the clipboard was emptied without
+    /// leaving a written state that could echo.
+    pub(crate) fn disarm(&mut self) {
         self.expected = None;
     }
 
@@ -410,10 +411,10 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_write_arms_nothing() {
+    fn disarm_clears_an_earlier_expectation() {
         let mut guard = EchoGuard::new();
         guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
-        guard.write_failed();
+        guard.disarm();
 
         let observation = content(&[(TEXT, Some(b"alpha"))]);
 
@@ -423,12 +424,22 @@ mod tests {
     #[test]
     fn an_empty_write_arms_nothing() {
         let mut guard = EchoGuard::new();
-        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
         guard.arm(Some(7), &[]);
 
         let observation = content(&[(TEXT, Some(b"alpha"))]);
 
         assert_eq!(guard.observe(Some(7), Some(&observation)), Verdict::Accept);
+    }
+
+    #[test]
+    fn an_empty_write_leaves_an_earlier_expectation_armed() {
+        let mut guard = EchoGuard::new();
+        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+        guard.arm(Some(7), &[]);
+
+        let observation = content(&[(TEXT, Some(b"alpha"))]);
+
+        assert_eq!(guard.observe(Some(7), Some(&observation)), Verdict::Echo);
     }
 
     #[test]
@@ -519,7 +530,7 @@ mod tests {
 
         assert_eq!(guard.probe(Some(7)), Probe::Echo);
         guard.record_handled(Some(7));
-        guard.write_failed();
+        guard.disarm();
 
         assert_eq!(guard.probe(Some(7)), Probe::Handled);
     }

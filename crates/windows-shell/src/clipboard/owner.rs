@@ -882,6 +882,56 @@ mod tests {
     }
 
     #[test]
+    fn an_untouched_restore_failure_preserves_an_earlier_restore_echo() {
+        let mut harness = Harness::new();
+        harness.clipboard.set_text(b"initial", Some(1));
+        harness
+            .mailbox
+            .write(CapturedContent::text("restored"))
+            .expect("the owner is alive");
+        assert_eq!(harness.step(), Step::Handled);
+
+        harness.clipboard.write_open_fails();
+        harness
+            .mailbox
+            .write(CapturedContent::text("blocked"))
+            .expect("the owner is alive");
+        assert_eq!(harness.step(), Step::Handled);
+
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+
+        assert_eq!(harness.clipboard.descriptor_reads(), 0);
+        assert!(harness.outputs.captures().is_empty());
+    }
+
+    #[test]
+    fn an_emptied_restore_with_no_written_format_clears_an_earlier_restore_echo() {
+        let mut harness = Harness::new();
+        harness.clipboard.set_text(b"initial", Some(1));
+        harness
+            .mailbox
+            .write(CapturedContent::text("restored"))
+            .expect("the owner is alive");
+        assert_eq!(harness.step(), Step::Handled);
+
+        harness.clipboard.fail_set(CF_UNICODETEXT);
+        harness
+            .mailbox
+            .write(CapturedContent::text("failed"))
+            .expect("the owner is alive");
+        assert_eq!(harness.step(), Step::Handled);
+
+        harness.clipboard.set_text(b"external", Some(2));
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+
+        let captures = harness.outputs.captures();
+        assert_eq!(captures.len(), 1);
+        assert_eq!(captures[0].display_text(), "external");
+    }
+
+    #[test]
     fn a_duplicate_notification_for_a_handled_sequence_skips_without_reading_content() {
         let mut harness = Harness::new();
         harness.clipboard.set_text(b"external", Some(5));

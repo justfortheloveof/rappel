@@ -67,16 +67,18 @@ impl RestoreReport {
     }
 }
 
-/// Restores one capture's retained Representations and arms the echo guard.
+/// Restores one capture's retained Representations and updates the echo guard.
 ///
-/// A capture that plans nothing performs no clipboard call and clears any stale
-/// expectation. Otherwise the clipboard is opened and emptied once, then every
-/// planned write is attempted in recorded order; a failed write is recorded
-/// without stopping later ones. The outcome is accepted once at least one
-/// planned write succeeds, even when another write or close fails. The sequence
-/// is sampled before close, and the guard is armed after close with exactly the
-/// formats that were written, so a partial restore still suppresses its own
-/// echo.
+/// A capture that plans nothing performs no clipboard call and leaves any
+/// earlier expectation armed, because the clipboard was not touched. Otherwise
+/// the clipboard is opened and emptied once, then every planned write is
+/// attempted in recorded order; a failed write is recorded without stopping
+/// later ones. An open or empty failure also leaves the clipboard untouched and
+/// preserves the earlier expectation. Once emptied, zero successful writes
+/// clears the expectation and rejects the restore. At least one successful
+/// write is accepted, even when another write or close fails, samples the
+/// sequence before close, and replaces the expectation after close with exactly
+/// the written subset, so a partial restore still suppresses its own echo.
 pub(crate) fn execute(
     content: &CapturedContent,
     guard: &mut EchoGuard,
@@ -84,12 +86,10 @@ pub(crate) fn execute(
 ) -> RestoreReport {
     let plan = restore_plan(content);
     if plan.is_empty() {
-        guard.write_failed();
         return RestoreReport::new(RestoreOutcome::Rejected, Vec::new());
     }
 
     if !clipboard.open() {
-        guard.write_failed();
         return RestoreReport::new(RestoreOutcome::Rejected, vec![RestoreFailure::Open]);
     }
 
@@ -97,7 +97,6 @@ pub(crate) fn execute(
     if !clipboard.empty() {
         failures.push(RestoreFailure::Empty);
         close(clipboard, &mut failures);
-        guard.write_failed();
         return RestoreReport::new(RestoreOutcome::Rejected, failures);
     }
 
@@ -110,25 +109,17 @@ pub(crate) fn execute(
         }
     }
 
-    let outcome = if written.is_empty() {
-        RestoreOutcome::Rejected
-    } else {
-        RestoreOutcome::Accepted
-    };
-
-    // The sequence is sampled while the clipboard is still open, and only when
-    // something was written, since nothing else can echo.
-    let sequence = if written.is_empty() {
-        None
-    } else {
-        Some(clipboard.sequence())
-    };
-    close(clipboard, &mut failures);
-    match sequence {
-        Some(sequence) => guard.arm(sequence, &written),
-        None => guard.write_failed(),
+    if written.is_empty() {
+        close(clipboard, &mut failures);
+        guard.disarm();
+        return RestoreReport::new(RestoreOutcome::Rejected, failures);
     }
-    RestoreReport::new(outcome, failures)
+
+    // The sequence is sampled while the clipboard is still open.
+    let sequence = clipboard.sequence();
+    close(clipboard, &mut failures);
+    guard.arm(sequence, &written);
+    RestoreReport::new(RestoreOutcome::Accepted, failures)
 }
 
 /// Closes the clipboard, recording a failed release.
@@ -306,7 +297,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_plan_is_rejected_without_a_clipboard_call_and_arms_nothing() {
+    fn an_empty_plan_is_rejected_without_a_clipboard_call_and_preserves_an_expectation() {
         let content = marker_only();
         let mut clipboard = FakeClipboard::new(Some(7));
         let mut guard = EchoGuard::new();
@@ -317,7 +308,7 @@ mod tests {
         assert_eq!(report.outcome(), RestoreOutcome::Rejected);
         assert!(report.failures().is_empty());
         assert_eq!(clipboard.calls, Vec::new());
-        assert_eq!(guard.observe(Some(7), Some(&content)), Verdict::Accept);
+        assert_eq!(guard.observe(Some(7), Some(&content)), Verdict::Echo);
     }
 
     #[test]
@@ -345,6 +336,69 @@ mod tests {
         let mut later = FakeClipboard::new(Some(7));
         let (_, mut guard) = execute_onto(&capture, &mut later);
         assert_eq!(guard.observe(Some(8), Some(&capture)), Verdict::Accept);
+    }
+
+    #[test]
+    fn a_successful_restore_replaces_an_earlier_expectation_with_its_written_subset_and_sequence() {
+        let capture = content(&[(TEXT, Some(b"alpha")), (IMAGE, Some(b"an image"))]);
+        let mut clipboard = FakeClipboard::new(Some(9));
+        let mut guard = EchoGuard::new();
+        guard.arm(Some(7), &written(&[(IMAGE, b"old image")]));
+
+        let report = execute(&capture, &mut guard, &mut clipboard);
+
+        assert_eq!(report.outcome(), RestoreOutcome::Accepted);
+        assert!(report.failures().is_empty());
+        let observed = content(&[(TEXT, Some(b"alpha"))]);
+        assert_eq!(guard.observe(Some(9), Some(&observed)), Verdict::Echo);
+        assert_eq!(guard.observe(Some(7), Some(&observed)), Verdict::Accept);
+    }
+
+    #[test]
+    fn a_partial_write_replaces_an_expectation_with_the_written_subset_and_sequence() {
+        let capture = content(&[(TEXT, Some(b"alpha")), (IMAGE, Some(b"an image"))]);
+        let mut clipboard = FakeClipboard::failing_set(IMAGE, Some(7));
+        let mut guard = EchoGuard::new();
+        guard.arm(Some(5), &written(&[(IMAGE, b"old image")]));
+
+        let report = execute(&capture, &mut guard, &mut clipboard);
+
+        assert_eq!(report.outcome(), RestoreOutcome::Accepted);
+        assert_eq!(report.failures(), &[RestoreFailure::Set(IMAGE)]);
+        let text_only = content(&[(TEXT, Some(b"alpha"))]);
+        assert_eq!(guard.observe(Some(7), Some(&text_only)), Verdict::Echo);
+        assert_eq!(guard.observe(Some(8), Some(&text_only)), Verdict::Accept);
+    }
+
+    #[test]
+    fn a_partial_write_with_a_close_failure_is_accepted_and_arms_the_written_subset() {
+        let capture = content(&[(TEXT, Some(b"alpha")), (IMAGE, Some(b"an image"))]);
+        let mut clipboard = FakeClipboard::failing_set(IMAGE, Some(7));
+        clipboard.close_fails = true;
+        let mut guard = EchoGuard::new();
+        guard.arm(Some(5), &written(&[(IMAGE, b"old image")]));
+
+        let report = execute(&capture, &mut guard, &mut clipboard);
+
+        assert_eq!(report.outcome(), RestoreOutcome::Accepted);
+        assert_eq!(
+            report.failures(),
+            &[RestoreFailure::Set(IMAGE), RestoreFailure::Close]
+        );
+        assert_eq!(
+            clipboard.calls,
+            vec![
+                Call::Open,
+                Call::Empty,
+                set(TEXT, b"alpha"),
+                set(IMAGE, b"an image"),
+                Call::Sequence,
+                Call::Close,
+            ]
+        );
+        let text_only = content(&[(TEXT, Some(b"alpha"))]);
+        assert_eq!(guard.observe(Some(7), Some(&text_only)), Verdict::Echo);
+        assert_eq!(guard.observe(Some(8), Some(&text_only)), Verdict::Accept);
     }
 
     #[test]
@@ -403,7 +457,7 @@ mod tests {
     }
 
     #[test]
-    fn a_restore_that_wrote_no_format_is_rejected_and_arms_nothing() {
+    fn a_restore_that_wrote_no_format_is_rejected_and_clears_an_earlier_expectation() {
         let capture = content(&[(TEXT, Some(b"alpha")), (IMAGE, Some(b"an image"))]);
         let mut clipboard = FakeClipboard::new(Some(7));
         clipboard.failing_sets = vec![TEXT, IMAGE];
@@ -417,7 +471,7 @@ mod tests {
     }
 
     #[test]
-    fn an_open_failure_is_rejected_and_stops_the_restore() {
+    fn an_open_failure_is_rejected_and_preserves_an_earlier_expectation() {
         let capture = content(&[(TEXT, Some(b"alpha")), (IMAGE, Some(b"an image"))]);
         let mut clipboard = FakeClipboard::failing_open(Some(7));
         let mut guard = EchoGuard::new();
@@ -428,11 +482,11 @@ mod tests {
         assert_eq!(report.outcome(), RestoreOutcome::Rejected);
         assert_eq!(report.failures(), &[RestoreFailure::Open]);
         assert_eq!(clipboard.calls, vec![Call::Open]);
-        assert_eq!(guard.observe(Some(7), Some(&capture)), Verdict::Accept);
+        assert_eq!(guard.observe(Some(7), Some(&capture)), Verdict::Echo);
     }
 
     #[test]
-    fn an_empty_failure_is_rejected_without_writing_a_format() {
+    fn an_empty_failure_is_rejected_without_writing_a_format_and_preserves_an_expectation() {
         let capture = content(&[(TEXT, Some(b"alpha")), (IMAGE, Some(b"an image"))]);
         let mut clipboard = FakeClipboard::failing_empty(Some(7));
         let mut guard = EchoGuard::new();
@@ -443,7 +497,7 @@ mod tests {
         assert_eq!(report.outcome(), RestoreOutcome::Rejected);
         assert_eq!(report.failures(), &[RestoreFailure::Empty]);
         assert_eq!(clipboard.calls, vec![Call::Open, Call::Empty, Call::Close]);
-        assert_eq!(guard.observe(Some(7), Some(&capture)), Verdict::Accept);
+        assert_eq!(guard.observe(Some(7), Some(&capture)), Verdict::Echo);
     }
 
     #[test]
@@ -463,7 +517,7 @@ mod tests {
     }
 
     #[test]
-    fn a_close_failure_after_every_write_failed_is_rejected_and_arms_nothing() {
+    fn a_close_failure_after_every_write_failed_is_rejected_and_clears_an_expectation() {
         let capture = content(&[(TEXT, Some(b"alpha")), (IMAGE, Some(b"an image"))]);
         let mut clipboard = FakeClipboard::failing_close(Some(7));
         clipboard.failing_sets = vec![TEXT, IMAGE];
@@ -495,7 +549,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_and_close_failure_are_rejected_and_both_reported() {
+    fn an_empty_and_close_failure_are_rejected_and_preserve_an_expectation() {
         let capture = content(&[(TEXT, Some(b"alpha"))]);
         let mut clipboard = FakeClipboard::failing_empty(Some(7));
         clipboard.close_fails = true;
@@ -510,6 +564,6 @@ mod tests {
             &[RestoreFailure::Empty, RestoreFailure::Close]
         );
         assert_eq!(clipboard.calls, vec![Call::Open, Call::Empty, Call::Close]);
-        assert_eq!(guard.observe(Some(7), Some(&capture)), Verdict::Accept);
+        assert_eq!(guard.observe(Some(7), Some(&capture)), Verdict::Echo);
     }
 }
