@@ -1,5 +1,6 @@
 //! Reusable filtering of the whole History into an ordered result list.
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -28,18 +29,6 @@ pub struct MatchRange {
     pub end: usize,
 }
 
-/// One haystack paired with its position in the History, newest first.
-struct Haystack<'a> {
-    index: usize,
-    text: &'a str,
-}
-
-impl AsRef<str> for Haystack<'_> {
-    fn as_ref(&self) -> &str {
-        self.text
-    }
-}
-
 /// One result of a filter run, borrowed from that run, with the position of
 /// its Entry in the History the filter was last given.
 #[derive(Clone, Copy)]
@@ -51,37 +40,162 @@ pub(crate) struct FilterHit<'a> {
 
 /// One Entry's text prepared for matching, kept while that Entry stays in
 /// the History so a refilter only prepares the Entries it has not seen.
+///
+/// Only the text and the Entry's identity are retained; graphemes, folded
+/// text and offsets are derived per run into the Filter's `Scratch`, so a
+/// long Entry costs its text and nothing more.
 struct PreparedEntry {
     id: EntryId,
-    /// The CRLF-normalised text that results show and ranges index into.
-    haystack: String,
-    /// One representative codepoint per grapheme, used for match positions.
-    chars: Vec<char>,
-    /// Byte offset of each grapheme, with the text length as the final entry.
-    offsets: Vec<usize>,
-    folded: Vec<char>,
+    /// The CRLF-normalised Display text, kept as bytes so the ASCII match
+    /// path can mask positions in place. Valid UTF-8 between match passes.
+    haystack: Vec<u8>,
 }
 
 impl PreparedEntry {
-    /// nucleo 0.3.1 treats CRLF as one grapheme, so an unnormalised haystack
-    /// would shift every index after the line break by one. Positions are
-    /// derived from one explicit grapheme buffer per entry, so there is a
-    /// single index space: ordinals into that buffer.
+    /// nucleo treats CRLF as one grapheme, so an unnormalised haystack would
+    /// shift every index after the line break by one. Normalising once here
+    /// keeps a single index space: byte offsets into the text results show.
     fn new(id: EntryId, text: &str) -> Self {
-        let haystack = text.replace("\r\n", "\n");
-        let chars: Vec<char> = graphemes(&haystack).collect();
-        let mut offsets: Vec<usize> = haystack
-            .grapheme_indices(true)
-            .map(|(start, _)| start)
-            .collect();
-        offsets.push(haystack.len());
-        let folded = chars.iter().copied().map(to_lower_case).collect();
         Self {
             id,
-            haystack,
-            chars,
-            offsets,
-            folded,
+            haystack: text.replace("\r\n", "\n").into_bytes(),
+        }
+    }
+
+    fn display_text(&self) -> &str {
+        std::str::from_utf8(&self.haystack).expect("prepared text is valid UTF-8")
+    }
+
+    fn is_ascii(&self) -> bool {
+        self.haystack.is_ascii()
+    }
+}
+
+/// Reusable working buffers for one filter run.
+///
+/// Everything derived from an Entry's text lives here rather than on the
+/// Entry, so the buffers are reused across Entries and only ever grow to the
+/// longest text the History holds.
+#[derive(Default)]
+struct Scratch {
+    /// One representative codepoint per grapheme, for match positions.
+    chars: Vec<char>,
+    /// Byte start of each grapheme, with the text length as the final entry.
+    ///
+    /// u32 is enough: a clipboard read is capped well below `u32::MAX` bytes,
+    /// so no Display text can address past it.
+    offsets: Vec<u32>,
+    /// Lowercased graphemes of the non-ASCII Entry scanned in substring mode.
+    ///
+    /// ASCII Entries fold bytes on the fly, so they need no copy here.
+    folded: Vec<char>,
+    /// Grapheme ordinals collected for the Entry being matched.
+    ordinals: Vec<usize>,
+    /// Byte ranges derived from those ordinals, merged before appending.
+    merged: Vec<MatchRange>,
+    /// Bytes replaced by the ASCII mask sentinel, and their original values.
+    masked: Vec<(usize, u8)>,
+}
+
+impl Scratch {
+    /// Fills the grapheme representatives and their byte offsets.
+    fn fill_graphemes(&mut self, display: &str) {
+        self.chars.clear();
+        self.offsets.clear();
+        for (start, grapheme) in display.grapheme_indices(true) {
+            self.chars
+                .push(grapheme.chars().next().expect("graphemes are never empty"));
+            self.offsets.push(start as u32);
+        }
+        self.offsets.push(display.len() as u32);
+    }
+
+    /// Fills only the grapheme byte offsets, for substring positions.
+    fn fill_offsets(&mut self, display: &str) {
+        self.offsets.clear();
+        for (start, _) in display.grapheme_indices(true) {
+            self.offsets.push(start as u32);
+        }
+        self.offsets.push(display.len() as u32);
+    }
+}
+
+/// Masks matched bytes of an ASCII Entry in place, restoring them on drop.
+///
+/// Masking in place avoids a second full copy of a long Entry for every match
+/// pass. Restoring on drop keeps the stored text intact even if a pass panics,
+/// and the sentinel never matches the query, so a masked position cannot be
+/// reported twice.
+struct MaskedAscii<'a> {
+    bytes: &'a mut Vec<u8>,
+    restore: &'a mut Vec<(usize, u8)>,
+    sentinel: u8,
+}
+
+impl<'a> MaskedAscii<'a> {
+    fn new(bytes: &'a mut Vec<u8>, restore: &'a mut Vec<(usize, u8)>, sentinel: u8) -> Self {
+        restore.clear();
+        Self {
+            bytes,
+            restore,
+            sentinel,
+        }
+    }
+
+    fn haystack(&self) -> Utf32Str<'_> {
+        Utf32Str::Ascii(self.bytes)
+    }
+
+    fn mask(&mut self, ordinals: &[u32]) {
+        for &ordinal in ordinals {
+            let index = ordinal as usize;
+            if index < self.bytes.len() {
+                self.restore.push((index, self.bytes[index]));
+                self.bytes[index] = self.sentinel;
+            }
+        }
+    }
+}
+
+impl Drop for MaskedAscii<'_> {
+    fn drop(&mut self) {
+        // Reverse order, so an index masked by more than one pass ends up with
+        // the text's original byte rather than an earlier sentinel.
+        for &(index, byte) in self.restore.iter().rev() {
+            self.bytes[index] = byte;
+        }
+        self.restore.clear();
+    }
+}
+
+/// How to turn a grapheme ordinal into the byte span it covers.
+///
+/// ASCII text has one byte per grapheme, so it only needs its length; other
+/// text needs the grapheme byte offsets.
+#[derive(Clone, Copy)]
+enum OffsetTable<'a> {
+    Ascii(usize),
+    Unicode(&'a [u32]),
+}
+
+impl OffsetTable<'_> {
+    fn span(self, ordinal: usize) -> Option<MatchRange> {
+        match self {
+            Self::Ascii(len) => {
+                if ordinal < len {
+                    Some(MatchRange {
+                        start: ordinal,
+                        end: ordinal + 1,
+                    })
+                } else {
+                    None
+                }
+            }
+            Self::Unicode(offsets) => {
+                let start = *offsets.get(ordinal)? as usize;
+                let end = *offsets.get(ordinal + 1)? as usize;
+                Some(MatchRange { start, end })
+            }
         }
     }
 }
@@ -96,10 +210,13 @@ pub(crate) struct Filter {
     query: String,
     /// One per Entry, in History order.
     prepared: Vec<PreparedEntry>,
+    /// Work buffers shared by every Entry in a run.
+    scratch: Scratch,
     needle: Vec<char>,
     indices: Vec<u32>,
     match_ranges: Vec<MatchRange>,
-    ranked: Vec<usize>,
+    /// Entry index and score of each match, best first.
+    ranked: Vec<(usize, u32)>,
     results: Vec<(usize, Range<usize>)>,
     matcher: Matcher,
     highlight: Option<usize>,
@@ -116,6 +233,7 @@ impl Filter {
             mode,
             query: String::new(),
             prepared: Vec::new(),
+            scratch: Scratch::default(),
             needle: Vec::new(),
             indices: Vec::new(),
             match_ranges: Vec::new(),
@@ -238,7 +356,7 @@ impl Filter {
     fn hit(&self, entry_index: usize, ranges: Range<usize>) -> FilterHit<'_> {
         FilterHit {
             entry_index,
-            display_text: &self.prepared[entry_index].haystack,
+            display_text: self.prepared[entry_index].display_text(),
             ranges: &self.match_ranges[ranges],
         }
     }
@@ -249,17 +367,19 @@ impl Filter {
     }
 
     /// Maps grapheme ordinals to byte ranges, sorted and merged where adjacent.
-    fn append_ranges(offsets: &[usize], ordinals: &mut Vec<usize>, out: &mut Vec<MatchRange>) {
+    fn append_ranges(
+        table: OffsetTable<'_>,
+        ordinals: &mut Vec<usize>,
+        merged: &mut Vec<MatchRange>,
+        out: &mut Vec<MatchRange>,
+    ) {
         ordinals.sort_unstable();
         ordinals.dedup();
-        let mut merged: Vec<MatchRange> = Vec::with_capacity(ordinals.len());
-        for &ordinal in &*ordinals {
-            if ordinal + 1 >= offsets.len() {
+        merged.clear();
+        merged.reserve(ordinals.len());
+        for &ordinal in ordinals.iter() {
+            let Some(range) = table.span(ordinal) else {
                 continue;
-            }
-            let range = MatchRange {
-                start: offsets[ordinal],
-                end: offsets[ordinal + 1],
             };
             if let Some(last) = merged.last_mut()
                 && last.end == range.start
@@ -269,10 +389,24 @@ impl Filter {
             }
             merged.push(range);
         }
-        out.extend(merged);
+        out.extend_from_slice(merged);
     }
 
-    fn mask_char(query: &str) -> char {
+    /// A byte no query character equals under the matcher's case folding.
+    ///
+    /// Matching runs with `ignore_case`, so the sentinel must not fold to a
+    /// query character either. `None` means every ASCII value is taken, so the
+    /// caller has to use the Unicode path instead.
+    fn ascii_sentinel(query: &str) -> Option<u8> {
+        (0..=127u8).find(|&candidate| {
+            !query
+                .chars()
+                .any(|query_char| to_lower_case(query_char) == to_lower_case(char::from(candidate)))
+        })
+    }
+
+    /// A character that can stand in for a masked grapheme without matching.
+    fn unicode_sentinel(query: &str) -> char {
         for candidate in ['\0', '\u{1}', '\u{2}', '\u{3}', char::MAX] {
             if !query.contains(candidate) {
                 return candidate;
@@ -280,7 +414,11 @@ impl Filter {
         }
         (0..=char::MAX as u32)
             .filter_map(char::from_u32)
-            .find(|candidate| !query.contains(*candidate))
+            .find(|&candidate| {
+                !query
+                    .chars()
+                    .any(|query_char| to_lower_case(query_char) == to_lower_case(candidate))
+            })
             .unwrap_or('\0')
     }
 
@@ -321,55 +459,116 @@ impl Filter {
         // Ranking uses the unchanged whole-haystack score. The extra passes
         // below only produce positions; their scores are deliberately ignored.
         self.ranked.clear();
-        self.ranked.extend(
-            pattern
-                .match_list(
-                    self.prepared
-                        .iter()
-                        .enumerate()
-                        .map(|(index, prepared)| Haystack {
-                            index,
-                            text: &prepared.haystack,
-                        }),
-                    &mut self.matcher,
-                )
-                .into_iter()
-                .map(|(haystack, _)| haystack.index),
-        );
-
-        let mask_char = Self::mask_char(&self.query);
-        for rank in 0..self.ranked.len() {
-            let entry_index = self.ranked[rank];
-            let mut masked = self.prepared[entry_index].chars.clone();
-            let mut ordinals: Vec<usize> = Vec::new();
-            let ranges_start = self.match_ranges.len();
-            for _ in 0..MAX_MATCHES_PER_ENTRY {
-                self.indices.clear();
-                let Some(_) = pattern.indices(
-                    Utf32Str::Unicode(&masked),
-                    &mut self.matcher,
-                    &mut self.indices,
-                ) else {
-                    break;
-                };
-                if self.indices.is_empty() {
-                    break;
-                }
-                for &index in &self.indices {
-                    let ordinal = index as usize;
-                    if ordinal < masked.len() {
-                        masked[ordinal] = mask_char;
-                    }
-                    ordinals.push(ordinal);
-                }
+        for (index, prepared) in self.prepared.iter().enumerate() {
+            let haystack = if prepared.is_ascii() {
+                // ASCII text needs no copy: score the stored bytes directly.
+                Utf32Str::Ascii(&prepared.haystack)
+            } else {
+                Utf32Str::new(prepared.display_text(), &mut self.scratch.chars)
+            };
+            if let Some(score) = pattern.score(haystack, &mut self.matcher) {
+                self.ranked.push((index, score));
             }
-            Self::append_ranges(
-                &self.prepared[entry_index].offsets,
-                &mut ordinals,
-                &mut self.match_ranges,
-            );
+        }
+        // A stable sort, so equal scores keep History order, exactly like the
+        // Reverse(score) sort `Pattern::match_list` performed.
+        self.ranked.sort_by_key(|&(_, score)| Reverse(score));
+
+        let ascii_sentinel = Self::ascii_sentinel(&self.query);
+        let unicode_sentinel = Self::unicode_sentinel(&self.query);
+        for rank in 0..self.ranked.len() {
+            let entry_index = self.ranked[rank].0;
+            let ranges_start = self.match_ranges.len();
+            match (self.prepared[entry_index].is_ascii(), ascii_sentinel) {
+                (true, Some(sentinel)) => {
+                    self.fuzzy_positions_ascii(&pattern, entry_index, sentinel);
+                }
+                _ => self.fuzzy_positions_unicode(&pattern, entry_index, unicode_sentinel),
+            }
             self.add_result(entry_index, ranges_start);
         }
+    }
+
+    /// Collects positions in one ASCII Entry by masking them in place.
+    fn fuzzy_positions_ascii(&mut self, pattern: &Pattern, entry_index: usize, sentinel: u8) {
+        let Self {
+            prepared,
+            scratch,
+            matcher,
+            indices,
+            match_ranges,
+            ..
+        } = self;
+        scratch.ordinals.clear();
+        let mut guard = MaskedAscii::new(
+            &mut prepared[entry_index].haystack,
+            &mut scratch.masked,
+            sentinel,
+        );
+        for _ in 0..MAX_MATCHES_PER_ENTRY {
+            indices.clear();
+            let Some(_) = pattern.indices(guard.haystack(), matcher, indices) else {
+                break;
+            };
+            if indices.is_empty() {
+                break;
+            }
+            // Record the ordinals before masking: masking rewrites the text
+            // the next pass matches against.
+            scratch
+                .ordinals
+                .extend(indices.iter().map(|&index| index as usize));
+            guard.mask(indices);
+        }
+        // Restore the text before any range is mapped or handed out.
+        drop(guard);
+        let table = OffsetTable::Ascii(prepared[entry_index].haystack.len());
+        Self::append_ranges(
+            table,
+            &mut scratch.ordinals,
+            &mut scratch.merged,
+            match_ranges,
+        );
+    }
+
+    /// Collects positions in one non-ASCII Entry over its graphemes.
+    fn fuzzy_positions_unicode(&mut self, pattern: &Pattern, entry_index: usize, sentinel: char) {
+        let Self {
+            prepared,
+            scratch,
+            matcher,
+            indices,
+            match_ranges,
+            ..
+        } = self;
+        scratch.fill_graphemes(prepared[entry_index].display_text());
+        scratch.ordinals.clear();
+        for _ in 0..MAX_MATCHES_PER_ENTRY {
+            indices.clear();
+            let Some(_) = pattern.indices(Utf32Str::Unicode(&scratch.chars), matcher, indices)
+            else {
+                break;
+            };
+            if indices.is_empty() {
+                break;
+            }
+            for &index in &*indices {
+                let ordinal = index as usize;
+                if ordinal < scratch.chars.len() {
+                    scratch.chars[ordinal] = sentinel;
+                }
+            }
+            scratch
+                .ordinals
+                .extend(indices.iter().map(|&index| index as usize));
+        }
+        let table = OffsetTable::Unicode(&scratch.offsets);
+        Self::append_ranges(
+            table,
+            &mut scratch.ordinals,
+            &mut scratch.merged,
+            match_ranges,
+        );
     }
 
     fn run_substring(&mut self) {
@@ -380,30 +579,102 @@ impl Filter {
             return;
         }
         for index in 0..self.prepared.len() {
-            let folded = &self.prepared[index].folded;
-            let mut ordinals: Vec<usize> = Vec::new();
-            let mut start = 0;
-            while start + self.needle.len() <= folded.len()
-                && ordinals.len() / self.needle.len() < MAX_MATCHES_PER_ENTRY
-            {
-                if folded[start..start + self.needle.len()] == self.needle[..] {
-                    ordinals.extend(start..start + self.needle.len());
-                    // Occurrences are non-overlapping, left to right.
-                    start += self.needle.len();
-                } else {
-                    start += 1;
-                }
-            }
-            if ordinals.is_empty() {
-                continue;
-            }
             let ranges_start = self.match_ranges.len();
-            Self::append_ranges(
-                &self.prepared[index].offsets,
-                &mut ordinals,
-                &mut self.match_ranges,
-            );
-            self.add_result(index, ranges_start);
+            let matched = if self.prepared[index].is_ascii() {
+                self.scan_substring_ascii(index)
+            } else {
+                self.scan_substring_unicode(index)
+            };
+            if matched {
+                self.add_result(index, ranges_start);
+            }
         }
+    }
+
+    /// Finds the occurrences in one ASCII Entry, folding each candidate byte
+    /// on the fly so the scan allocates nothing.
+    fn scan_substring_ascii(&mut self, entry_index: usize) -> bool {
+        let Self {
+            prepared,
+            scratch,
+            needle,
+            match_ranges,
+            ..
+        } = self;
+        let display = prepared[entry_index].display_text();
+        let haystack = display.as_bytes();
+        scratch.ordinals.clear();
+        let needle_len = needle.len();
+        let mut start = 0;
+        while start + needle_len <= haystack.len()
+            && scratch.ordinals.len() / needle_len < MAX_MATCHES_PER_ENTRY
+        {
+            // Both sides are already folded ASCII, and folding only maps 'A'..'Z' to 'a'..'z'.
+            let found = haystack[start..start + needle_len]
+                .iter()
+                .zip(needle.iter())
+                .all(|(&byte, &query_char)| {
+                    query_char.is_ascii() && byte.to_ascii_lowercase() == query_char as u8
+                });
+            if found {
+                scratch.ordinals.extend(start..start + needle_len);
+                // Occurrences are non-overlapping, left to right.
+                start += needle_len;
+            } else {
+                start += 1;
+            }
+        }
+        if scratch.ordinals.is_empty() {
+            return false;
+        }
+        let table = OffsetTable::Ascii(display.len());
+        Self::append_ranges(
+            table,
+            &mut scratch.ordinals,
+            &mut scratch.merged,
+            match_ranges,
+        );
+        true
+    }
+
+    /// Finds the occurrences in one non-ASCII Entry over its graphemes.
+    fn scan_substring_unicode(&mut self, entry_index: usize) -> bool {
+        let Self {
+            prepared,
+            scratch,
+            needle,
+            match_ranges,
+            ..
+        } = self;
+        let display = prepared[entry_index].display_text();
+        scratch.folded.clear();
+        scratch.folded.extend(graphemes(display).map(to_lower_case));
+        scratch.fill_offsets(display);
+        scratch.ordinals.clear();
+        let needle_len = needle.len();
+        let folded = &scratch.folded;
+        let mut start = 0;
+        while start + needle_len <= folded.len()
+            && scratch.ordinals.len() / needle_len < MAX_MATCHES_PER_ENTRY
+        {
+            if folded[start..start + needle_len] == needle[..] {
+                scratch.ordinals.extend(start..start + needle_len);
+                // Occurrences are non-overlapping, left to right.
+                start += needle_len;
+            } else {
+                start += 1;
+            }
+        }
+        if scratch.ordinals.is_empty() {
+            return false;
+        }
+        let table = OffsetTable::Unicode(&scratch.offsets);
+        Self::append_ranges(
+            table,
+            &mut scratch.ordinals,
+            &mut scratch.merged,
+            match_ranges,
+        );
+        true
     }
 }

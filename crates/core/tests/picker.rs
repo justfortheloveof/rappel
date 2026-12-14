@@ -774,6 +774,61 @@ fn matching_does_not_apply_smart_unicode_normalisation() {
 }
 
 #[test]
+fn ascii_and_non_ascii_entries_with_equivalent_text_expose_the_same_match_ranges() {
+    // Each non-ASCII variant only adds non-ASCII text outside the match, so
+    // it takes the non-ASCII path while the matched text and every byte
+    // offset before it stay identical. Both modes must agree, because the
+    // ASCII fast path is a Fuzzy concern first and a Substring one second.
+    let ranges_for = |mode: FilterMode, text: &str, query: &str| {
+        let mut picker = Picker::new(&settings_with_mode(mode));
+        picker.capture(Capture::new(text, at(1)));
+        picker.set_query(query);
+
+        let highlighted = picker.highlighted().expect("the only entry matches");
+        assert_eq!(highlighted.display_text(), text, "{text:?}");
+        assert_eq!(result_texts(&picker), [text], "{text:?}");
+        assert_eq!(result_ranges(&picker), [highlighted.ranges()], "{text:?}");
+        highlighted.ranges().to_vec()
+    };
+
+    for (ascii, non_ascii, query, expected) in [
+        (
+            "foo bar baz",
+            "foo bar baz😀",
+            "bar",
+            &[MatchRange { start: 4, end: 7 }][..],
+        ),
+        (
+            "alpha beta gamma",
+            "alpha beta gamma café",
+            "gamma",
+            &[MatchRange { start: 11, end: 16 }][..],
+        ),
+        (
+            "x=1; y=2",
+            "x=1; y=2🎉",
+            "y",
+            &[MatchRange { start: 5, end: 6 }][..],
+        ),
+    ] {
+        for mode in [FilterMode::Fuzzy, FilterMode::Substring] {
+            let ascii_ranges = ranges_for(mode, ascii, query);
+            assert_eq!(ascii_ranges, expected, "{mode:?}: {ascii:?} for {query:?}");
+
+            let non_ascii_ranges = ranges_for(mode, non_ascii, query);
+            assert_eq!(
+                non_ascii_ranges, expected,
+                "{mode:?}: {non_ascii:?} for {query:?}"
+            );
+            assert_eq!(
+                non_ascii_ranges, ascii_ranges,
+                "{mode:?}: {non_ascii:?} against {ascii:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn match_positions_cover_whole_graphemes_in_crlf_normalised_text() {
     let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
     picker.capture(Capture::new("foo\r\nbar😀baz", at(1)));
