@@ -6,9 +6,10 @@
 //! allocator, which needs its own process and a release build to mean
 //! anything. It reports the bytes the Filter retains, the `set_query` plus
 //! one-painted-viewport cost of the measured cases, and a query that matches
-//! nothing. Pass `--check` to make a failed gate exit nonzero; without it the
-//! probe always exits 0 after printing, so a casual invocation never fails a
-//! shell script.
+//! nothing. Timings are printed against a frame target but are machine-
+//! dependent evidence, so they never change the exit code. Pass `--check` to
+//! make a failed budget or range gate exit nonzero; without it the probe always
+//! exits 0 after printing, so a casual invocation never fails a shell script.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
@@ -24,9 +25,9 @@ const ENTRY_BYTES: usize = 10 * 1024;
 const ENTRY_COUNT: usize = 1_000;
 const VIEWPORT_ROWS: usize = 40;
 
-/// The frame budget a `set_query` plus one painted viewport must fit: one
-/// 60 Hz frame. The probe is manual evidence, not a CI gate, so a machine that
-/// misses the target reports a FAIL instead of breaking a build.
+/// The frame budget a `set_query` plus one painted viewport is measured
+/// against: about one 60 Hz frame. Only the PASS/FAIL line uses it; the exit
+/// code never depends on a timing.
 const FRAME_TARGET: Duration = Duration::from_millis(16);
 
 /// Bytes allocated by the whole process and not yet freed.
@@ -274,9 +275,10 @@ fn probe_one_huge_prose_entry() {
 }
 
 /// Scenario (c): a full default History of 1000 unique ~10 KiB Entries.
-/// Returns whether `set_query` plus one painted viewport fit a frame, together
-/// with the Picker so scenario (d) can reuse the same History.
-fn probe_many_small_entries() -> (bool, Picker) {
+/// Scenario (c): a full default History of 1000 unique ~10 KiB Entries.
+///
+/// Returns the Picker so scenario (d) can reuse the same History.
+fn probe_many_small_entries() -> Picker {
     let settings = substring_settings();
     begin_scenario();
 
@@ -299,6 +301,7 @@ fn probe_many_small_entries() -> (bool, Picker) {
     let frame = query + paint;
     let within_frame = frame <= FRAME_TARGET;
     let scenario_peak = peak();
+    let after_paint_live = live();
     let results = picker.result_count();
     let text_bytes = ENTRY_COUNT * ENTRY_BYTES;
     let filter_total_bytes = after_query_live.saturating_sub(empty_live + text_bytes);
@@ -312,6 +315,7 @@ fn probe_many_small_entries() -> (bool, Picker) {
     print_bytes("live empty picker", empty_live);
     print_bytes("live after captures", after_capture_live);
     print_bytes("live after query", after_query_live);
+    print_bytes("live after paint", after_paint_live);
     print_bytes("peak", scenario_peak);
     print_bytes("text_bytes", text_bytes);
     print_bytes("filter total", filter_total_bytes);
@@ -321,48 +325,38 @@ fn probe_many_small_entries() -> (bool, Picker) {
     );
     println!("  results               {results:>10}");
     println!("  ranges found          {ranges:>10}");
-    println!(
-        "  set_query + viewport <= 16 ms: {}",
-        if within_frame { "PASS" } else { "FAIL" }
-    );
+    print_frame(within_frame);
 
-    (within_frame, picker)
+    picker
 }
 
-/// Scenario (d): a query that matches none of the same History. Returns
-/// whether `set_query` plus the (empty) painted viewport fit a frame.
-fn probe_non_matching_query(picker: &mut Picker) -> bool {
+/// Scenario (d): a query that matches none of the same History.
+///
+/// Nothing matches, so no rows are painted; only the query run is timed.
+fn probe_non_matching_query(picker: &mut Picker) {
     begin_scenario();
 
     let started = Instant::now();
     picker.set_query("none of these words");
     let query = started.elapsed();
-
-    let (paint, ranges) = paint_viewport(picker, 0, 0);
-    let frame = query + paint;
-    let within_frame = frame <= FRAME_TARGET;
     let results = picker.result_count();
 
     println!();
     println!("(d) {ENTRY_COUNT} unique {ENTRY_BYTES} B Entries, query matching nothing");
     print_time("set_query", query);
-    print_time("paint viewport", paint);
-    print_time("set_query + viewport", frame);
+    print_time("paint viewport", Duration::ZERO);
+    print_time("set_query + viewport", query);
     println!("  results               {results:>10}");
-    println!("  ranges found          {ranges:>10}");
-    println!(
-        "  set_query + viewport <= 16 ms: {}",
-        if within_frame { "PASS" } else { "FAIL" }
-    );
-
-    within_frame
+    println!("  rows painted                        0");
+    print_frame(query <= FRAME_TARGET);
 }
 
 /// Scenario (e): one 10 MiB Entry made entirely of "a" under fuzzy ranking.
 ///
-/// Report-only on time: ranking a single 10 MiB token remains the matcher's own
-/// cost, so no frame gate is applied. The range count is still checked, because
-/// it is what bounds the decoration of a row that large.
+/// The row earns one position pass, so it must still show a Match, and its
+/// passes must fit a frame instead of the whole row being decorated up front.
+/// The result and range counts are deterministic and gate `--check`; the timing
+/// only reports.
 fn probe_one_huge_fuzzy_entry() -> bool {
     let settings = Settings {
         filter_mode: FilterMode::Fuzzy,
@@ -388,14 +382,25 @@ fn probe_one_huge_fuzzy_entry() -> bool {
     print_time("capture", capture);
     print_time("set_query", query);
     print_time("paint viewport", paint);
+    print_time("set_query + viewport", query + paint);
     println!("  results               {results:>10}");
     println!("  ranges found          {ranges:>10}");
     println!(
         "  one result with one range: {}",
         if exact { "PASS" } else { "FAIL" }
     );
+    print_frame(query + paint <= FRAME_TARGET);
 
     exact
+}
+
+/// Prints whether a measured filter frame fits the frame target. This never
+/// changes the exit code: it is machine-dependent evidence.
+fn print_frame(within_frame: bool) {
+    println!(
+        "  set_query + viewport <= 16 ms: {}",
+        if within_frame { "PASS" } else { "FAIL" }
+    );
 }
 
 fn main() -> ExitCode {
@@ -411,19 +416,18 @@ fn main() -> ExitCode {
         }
     );
 
-    // Only (a) gates memory: it measures the Filter's representation budget
-    // for one Entry. (c) and (d) gate the query-plus-viewport timings, (e)
-    // gates the ranges a huge fuzzy row keeps, and (b) only reports.
+    // Only deterministic facts gate `--check`: the Filter's retained share for
+    // one Entry, and the ranges a huge fuzzy row keeps. Timings are printed
+    // against the frame target but are machine-dependent, so they never change
+    // the exit code. (b) only reports.
     let inside_memory_budget = probe_one_huge_matching_entry();
     probe_one_huge_prose_entry();
-    let (many_small_frame, mut many_small) = probe_many_small_entries();
-    let non_matching_frame = probe_non_matching_query(&mut many_small);
+    let mut many_small = probe_many_small_entries();
+    probe_non_matching_query(&mut many_small);
     let huge_fuzzy_ranges = probe_one_huge_fuzzy_entry();
 
     println!();
-    if check
-        && !(inside_memory_budget && many_small_frame && non_matching_frame && huge_fuzzy_ranges)
-    {
+    if check && !(inside_memory_budget && huge_fuzzy_ranges) {
         println!("--check: FAIL");
         ExitCode::FAILURE
     } else if check {

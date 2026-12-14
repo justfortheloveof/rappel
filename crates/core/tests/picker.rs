@@ -1150,7 +1150,7 @@ fn a_result_beyond_the_first_viewport_exposes_its_match_ranges() {
 }
 
 #[test]
-fn ranges_requested_after_the_first_viewport_match_a_full_walk() {
+fn ranges_requested_for_any_rank_match_a_full_walk() {
     let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
     for index in 0..60 {
         picker.capture(Capture::new(
@@ -1183,7 +1183,7 @@ fn ranges_requested_after_the_first_viewport_match_a_full_walk() {
 }
 
 #[test]
-fn cached_ranges_follow_a_query_change() {
+fn a_query_change_recomputes_the_match_ranges() {
     let texts = ["ab ab", "zzab", "a b", "alpha beta", "cab"];
     let rows = |picker: &Picker| {
         picker
@@ -1234,7 +1234,7 @@ fn cached_ranges_follow_a_query_change() {
 }
 
 #[test]
-fn cached_ranges_follow_a_mode_change() {
+fn a_mode_change_recomputes_the_match_ranges() {
     let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
     picker.capture(Capture::new("ab a-b", at(1)));
     picker.set_query("ab");
@@ -1256,7 +1256,7 @@ fn cached_ranges_follow_a_mode_change() {
 }
 
 #[test]
-fn cached_ranges_follow_a_history_change() {
+fn a_history_change_recomputes_the_match_ranges() {
     let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
     picker.capture(Capture::new("zzab", at(1)));
     picker.set_query("ab");
@@ -1293,6 +1293,7 @@ fn a_huge_entry_exposes_matches_bounded_by_its_byte_budget() {
         (65_538, 31),
         (1_048_576, 2),
         (1_048_578, 1),
+        (2_097_150, 1),
         (2_097_152, 1),
         (10_485_760, 1),
     ] {
@@ -1326,34 +1327,37 @@ fn result_count_order_and_highlight_ignore_which_rows_were_requested() {
 
     let requested = build();
 
-    // Requesting every row, back to front, must leave the count, the order and
-    // the Highlighted entry exactly as they were before any row was asked for.
-    let before = result_snapshot(&requested);
-    let before_highlight = requested.highlight();
+    // The count and the Highlighted entry are read before any result, so they
+    // cannot depend on a row's ranges having been computed.
+    let untouched_count = requested.result_count();
+    let untouched_highlight = requested.highlight();
+
+    // Walking every row, back to front, must leave the count, the order and the
+    // Highlighted entry exactly as they were, and yield the same rows in the
+    // same order as a forward walk.
+    let forward = result_snapshot(&requested);
     for rank in (0..requested.result_count()).rev() {
         let result = requested.result_at(rank).expect("a result");
         black_box(result.ranges().len());
     }
-    assert_eq!(requested.result_count(), before.len());
-    assert_eq!(result_snapshot(&requested), before);
-    assert_eq!(requested.highlight(), before_highlight);
+    assert_eq!(requested.result_count(), untouched_count);
+    assert_eq!(requested.highlight(), untouched_highlight);
     assert_eq!(requested.highlight(), Some(0));
+    assert_eq!(result_snapshot(&requested), forward);
 
-    // A second Picker over the same History, which only reads the count and the
-    // highlight, agrees on both.
-    let untouched = build();
-    assert_eq!(untouched.result_count(), before.len());
-    assert_eq!(untouched.highlight(), before_highlight);
-    assert_eq!(
-        requested
-            .highlighted()
-            .expect("a highlighted result")
-            .display_text(),
-        untouched
-            .highlighted()
-            .expect("a highlighted result")
-            .display_text()
-    );
+    // A second Picker over the same History produces the same rows, count and
+    // Highlighted entry. Ids are per Picker, so the rows are compared by their
+    // Display text and ranges.
+    let rows = |picker: &Picker| {
+        picker
+            .results()
+            .map(|result| (result.display_text().to_owned(), result.ranges().to_vec()))
+            .collect::<Vec<_>>()
+    };
+    let other = build();
+    assert_eq!(other.result_count(), untouched_count);
+    assert_eq!(other.highlight(), untouched_highlight);
+    assert_eq!(rows(&other), rows(&requested));
 }
 
 #[test]

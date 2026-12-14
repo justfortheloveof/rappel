@@ -32,8 +32,9 @@ const MAX_MATCHES_PER_ENTRY: usize = 32;
 const POSITION_BYTE_BUDGET: usize = 2 * 1024 * 1024;
 
 /// How many fuzzy position passes a result with `bytes` bytes of Display text
-/// gets: a whole number of passes inside the byte budget, never fewer than one
-/// and never more than [`MAX_MATCHES_PER_ENTRY`].
+/// gets: as many whole passes as the byte budget affords, never fewer than one
+/// so a matching result always shows a Match, and never more than
+/// [`MAX_MATCHES_PER_ENTRY`].
 fn position_passes(bytes: usize) -> usize {
     (POSITION_BYTE_BUDGET / bytes.max(1)).clamp(1, MAX_MATCHES_PER_ENTRY)
 }
@@ -45,7 +46,7 @@ pub struct MatchRange {
     pub end: usize,
 }
 
-/// One Entry kept by a run, owning the Match ranges it exposes.
+/// One Entry kept by a run, with a cache for the Match ranges it exposes.
 ///
 /// The ranges are computed on the first request rather than during the run, so
 /// a query only pays for the results something actually shows. A cache is only
@@ -159,7 +160,7 @@ struct Scratch {
     ///
     /// Only a result that affords more than one pass fills it, so the copy
     /// never grows past the byte budget.
-    ascii: Vec<u8>,
+    ascii_copy: Vec<u8>,
 }
 
 impl Scratch {
@@ -195,11 +196,11 @@ impl Scratch {
 
 /// Masks matched bytes of the reusable ASCII copy, restoring them on drop.
 ///
-/// A fuzzy result is scanned repeatedly to collect every Match, so the previous
-/// pass's positions have to stop matching; hiding them behind a sentinel does
-/// that without a further copy. The sentinel never matches the query, so a
-/// masked position cannot be reported twice. Restoring on drop leaves the
-/// scratch reusable even if a pass panics.
+/// A fuzzy result that affords more than one pass is scanned repeatedly to
+/// collect every Match, so the previous pass's positions have to stop matching;
+/// hiding them behind a sentinel does that without a further copy. The sentinel
+/// never matches the query, so a masked position cannot be reported twice.
+/// Restoring on drop leaves the scratch reusable even if a pass panics.
 struct MaskedAscii<'a> {
     bytes: &'a mut Vec<u8>,
     restore: &'a mut Vec<(usize, u8)>,
@@ -306,19 +307,24 @@ fn fold_query(query: &str, needle: &mut Vec<char>) {
     needle.extend(graphemes(query).map(to_lower_case));
 }
 
-/// The work arrays one range computation borrows.
+/// The state a run and its range computations share.
 ///
 /// Computing a result's ranges starts from a stored result and only takes the
-/// Filter by shared reference, so the arrays it reuses live behind a `RefCell`
-/// instead of being mutable state on the Filter.
-struct Compute {
+/// Filter by shared reference, so the matcher, the needle and the reusable
+/// buffers live behind a `RefCell` instead of being mutable state on the
+/// Filter.
+struct MatchState {
     scratch: Scratch,
     matcher: Matcher,
     indices: Vec<u32>,
     needle: Vec<char>,
+    /// The parsed fuzzy query, kept so painting several rows does not re-parse
+    /// the same query for each of them. The stored query text is compared
+    /// before reuse, so a stale parse can never be used.
+    fuzzy: Option<(String, Pattern)>,
 }
 
-impl Compute {
+impl MatchState {
     fn new() -> Self {
         let mut config = Config::DEFAULT.clone();
         // Pin case and normalisation rather than inheriting nucleo's Smart
@@ -330,47 +336,79 @@ impl Compute {
             matcher: Matcher::new(config),
             indices: Vec::new(),
             needle: Vec::new(),
+            fuzzy: None,
+        }
+    }
+
+    /// Refreshes the cached fuzzy pattern when `query` differs from the text it
+    /// was parsed from.
+    fn refresh_pattern(&mut self, query: &str) {
+        let stale = match self.fuzzy.as_ref() {
+            Some((cached, _)) => cached != query,
+            None => true,
+        };
+        if stale {
+            self.fuzzy = Some((query.to_owned(), fuzzy_pattern(query)));
         }
     }
 }
 
-/// Whether one ASCII Entry contains the folded ASCII needle, folding each
-/// candidate byte on the fly instead of copying the text.
-///
-/// Only membership is needed, so the scan stops at the first occurrence.
-fn contains_substring_ascii(needle: &[char], haystack: &[u8]) -> bool {
+/// Collects the ordinals of up to `limit` non-overlapping occurrences of the
+/// folded ASCII needle, folding each candidate byte on the fly instead of
+/// copying the text, and returns how many it found.
+fn collect_substring_ascii(
+    scratch: &mut Scratch,
+    needle: &[char],
+    haystack: &[u8],
+    limit: usize,
+) -> usize {
+    scratch.ordinals.clear();
     let needle_len = needle.len();
+    let mut found = 0;
     let mut start = 0;
-    while start + needle_len <= haystack.len() {
+    while found < limit && start + needle_len <= haystack.len() {
         // Both sides are folded ASCII, and folding only maps 'A'..'Z' to 'a'..'z'.
-        let found = haystack[start..start + needle_len]
+        let matches_here = haystack[start..start + needle_len]
             .iter()
             .zip(needle.iter())
             .all(|(&byte, &query_char)| byte.to_ascii_lowercase() == query_char as u8);
-        if found {
-            return true;
+        if matches_here {
+            scratch.ordinals.extend(start..start + needle_len);
+            found += 1;
+            // Occurrences are non-overlapping, left to right.
+            start += needle_len;
+        } else {
+            start += 1;
         }
-        start += 1;
     }
-    false
+    found
 }
 
-/// Whether one non-ASCII Entry contains the folded needle over its graphemes.
-///
-/// Only membership is needed, so the scan stops at the first occurrence.
-fn contains_substring_unicode(scratch: &mut Scratch, needle: &[char], display: &str) -> bool {
+/// Collects the ordinals of up to `limit` non-overlapping occurrences of the
+/// folded needle over one Entry's graphemes, and returns how many it found.
+fn collect_substring_unicode(
+    scratch: &mut Scratch,
+    needle: &[char],
+    display: &str,
+    limit: usize,
+) -> usize {
     scratch.folded.clear();
     scratch.folded.extend(graphemes(display).map(to_lower_case));
+    scratch.ordinals.clear();
     let needle_len = needle.len();
-    let folded = &scratch.folded;
+    let mut found = 0;
     let mut start = 0;
-    while start + needle_len <= folded.len() {
-        if folded[start..start + needle_len] == needle[..] {
-            return true;
+    while found < limit && start + needle_len <= scratch.folded.len() {
+        if scratch.folded[start..start + needle_len] == needle[..] {
+            scratch.ordinals.extend(start..start + needle_len);
+            found += 1;
+            // Occurrences are non-overlapping, left to right.
+            start += needle_len;
+        } else {
+            start += 1;
         }
-        start += 1;
     }
-    false
+    found
 }
 
 /// An owned, reusable filter over History entry texts.
@@ -390,8 +428,8 @@ pub(crate) struct Filter {
     /// Entry index and score of each match, best first.
     ranked: Vec<(usize, u32)>,
     results: Vec<ResultEntry>,
-    /// Buffers shared by every range computation.
-    compute: RefCell<Compute>,
+    /// Matcher, needle and buffers shared by a run and its range computations.
+    state: RefCell<MatchState>,
     highlight: Option<usize>,
 }
 
@@ -403,7 +441,7 @@ impl Filter {
             prepared: Vec::new(),
             ranked: Vec::new(),
             results: Vec::new(),
-            compute: RefCell::new(Compute::new()),
+            state: RefCell::new(MatchState::new()),
             highlight: None,
         }
     }
@@ -545,7 +583,7 @@ impl Filter {
                 return ranges.clone();
             }
         }
-        // The borrow above ends here, so computing may take the compute state.
+        // The borrow above ends here, so computing may take the shared state.
         let ranges = self.compute_ranges(result.entry_index);
         *result.ranges.borrow_mut() = Some(ranges.clone());
         ranges
@@ -558,47 +596,71 @@ impl Filter {
         if self.query.trim().is_empty() {
             return Vec::new();
         }
-        let mut compute = self.compute.borrow_mut();
+        let mut state = self.state.borrow_mut();
         match self.mode {
-            FilterMode::Fuzzy => self.fuzzy_ranges(&mut compute, entry_index),
-            FilterMode::Substring => self.substring_ranges(&mut compute, entry_index),
+            FilterMode::Fuzzy => self.fuzzy_ranges(&mut state, entry_index),
+            FilterMode::Substring => self.substring_ranges(&mut state, entry_index),
         }
     }
 
     /// The byte ranges one Entry's fuzzy matches cover.
-    fn fuzzy_ranges(&self, compute: &mut Compute, entry_index: usize) -> Vec<MatchRange> {
-        let pattern = fuzzy_pattern(&self.query);
+    fn fuzzy_ranges(&self, state: &mut MatchState, entry_index: usize) -> Vec<MatchRange> {
         let prepared = &self.prepared[entry_index];
         let passes = position_passes(prepared.bytes().len());
-        match (prepared.byte_spans(), Self::ascii_sentinel(&self.query)) {
-            (true, Some(sentinel)) => {
-                Self::fuzzy_positions_ascii(compute, &pattern, prepared, sentinel, passes)
-            }
+        let ascii_sentinel = Self::ascii_sentinel(&self.query);
+        let unicode_sentinel = Self::unicode_sentinel(&self.query);
+        state.refresh_pattern(&self.query);
+        let MatchState {
+            scratch,
+            matcher,
+            indices,
+            fuzzy,
+            ..
+        } = state;
+        let pattern = &fuzzy.as_ref().expect("the pattern was just refreshed").1;
+        match (prepared.byte_spans(), ascii_sentinel) {
+            (true, Some(sentinel)) => Self::fuzzy_positions_ascii(
+                scratch, matcher, indices, pattern, prepared, sentinel, passes,
+            ),
             _ => Self::fuzzy_positions_unicode(
-                compute,
-                &pattern,
+                scratch,
+                matcher,
+                indices,
+                pattern,
                 prepared,
-                Self::unicode_sentinel(&self.query),
+                unicode_sentinel,
                 passes,
             ),
         }
     }
 
     /// The byte ranges the folded needle covers in one Entry.
-    fn substring_ranges(&self, compute: &mut Compute, entry_index: usize) -> Vec<MatchRange> {
-        fold_query(&self.query, &mut compute.needle);
-        if compute.needle.is_empty() {
+    fn substring_ranges(&self, state: &mut MatchState, entry_index: usize) -> Vec<MatchRange> {
+        fold_query(&self.query, &mut state.needle);
+        let MatchState {
+            scratch, needle, ..
+        } = state;
+        if needle.is_empty() {
             return Vec::new();
         }
         let prepared = &self.prepared[entry_index];
         if !prepared.byte_spans() {
-            Self::substring_ranges_unicode(compute, prepared)
-        } else if compute
-            .needle
-            .iter()
-            .all(|&query_char| query_char.is_ascii())
-        {
-            Self::substring_ranges_ascii(compute, prepared)
+            if collect_substring_unicode(scratch, needle, prepared.text(), MAX_MATCHES_PER_ENTRY)
+                == 0
+            {
+                return Vec::new();
+            }
+            scratch.fill_offsets(prepared.text());
+            let table = OffsetTable::Unicode(&scratch.offsets);
+            Self::ranges_from_ordinals(table, &mut scratch.ordinals)
+        } else if needle.iter().all(|&query_char| query_char.is_ascii()) {
+            if collect_substring_ascii(scratch, needle, prepared.bytes(), MAX_MATCHES_PER_ENTRY)
+                == 0
+            {
+                return Vec::new();
+            }
+            let table = OffsetTable::Ascii(prepared.bytes().len());
+            Self::ranges_from_ordinals(table, &mut scratch.ordinals)
         } else {
             // A folded needle with a non-ASCII char can never match an ASCII
             // Entry.
@@ -665,6 +727,7 @@ impl Filter {
     /// for the first view of each result.
     fn run(&mut self) {
         self.results.clear();
+        self.ranked.clear();
         if self.query.trim().is_empty() {
             self.results
                 .extend((0..self.prepared.len()).map(ResultEntry::new));
@@ -680,13 +743,17 @@ impl Filter {
     /// Keeps the Entries the fuzzy pattern matches, best score first, and
     /// leaves every result's positions to be computed on demand.
     fn run_fuzzy(&mut self) {
-        let pattern = fuzzy_pattern(&self.query);
-        let Compute {
-            scratch, matcher, ..
-        } = self.compute.get_mut();
+        let state = self.state.get_mut();
+        state.refresh_pattern(&self.query);
+        let MatchState {
+            scratch,
+            matcher,
+            fuzzy,
+            ..
+        } = state;
+        let pattern = &fuzzy.as_ref().expect("the pattern was just refreshed").1;
         // Ranking uses the unchanged whole-haystack score. A later position pass
         // only produces ranges; its score is deliberately ignored.
-        self.ranked.clear();
         for (index, prepared) in self.prepared.iter().enumerate() {
             let haystack = if prepared.is_ascii() {
                 // ASCII text needs no copy: score the stored bytes directly.
@@ -716,18 +783,14 @@ impl Filter {
     /// previous ones, so they mask a reusable copy and leave the stored text
     /// untouched.
     fn fuzzy_positions_ascii(
-        compute: &mut Compute,
+        scratch: &mut Scratch,
+        matcher: &mut Matcher,
+        indices: &mut Vec<u32>,
         pattern: &Pattern,
         prepared: &PreparedEntry,
         sentinel: u8,
         passes: usize,
     ) -> Vec<MatchRange> {
-        let Compute {
-            scratch,
-            matcher,
-            indices,
-            ..
-        } = compute;
         scratch.ordinals.clear();
         // nucleo appends to `indices` without clearing it.
         indices.clear();
@@ -743,9 +806,10 @@ impl Filter {
                     .extend(indices.iter().map(|&index| index as usize));
             }
         } else {
-            scratch.ascii.clear();
-            scratch.ascii.extend_from_slice(prepared.bytes());
-            let mut guard = MaskedAscii::new(&mut scratch.ascii, &mut scratch.masked, sentinel);
+            scratch.ascii_copy.clear();
+            scratch.ascii_copy.extend_from_slice(prepared.bytes());
+            let mut guard =
+                MaskedAscii::new(&mut scratch.ascii_copy, &mut scratch.masked, sentinel);
             for _ in 0..passes {
                 indices.clear();
                 let Some(_) = pattern.indices(guard.haystack(), matcher, indices) else {
@@ -771,18 +835,14 @@ impl Filter {
     /// Collects the byte ranges covered by one non-ASCII Entry's positions,
     /// over its graphemes.
     fn fuzzy_positions_unicode(
-        compute: &mut Compute,
+        scratch: &mut Scratch,
+        matcher: &mut Matcher,
+        indices: &mut Vec<u32>,
         pattern: &Pattern,
         prepared: &PreparedEntry,
         sentinel: char,
         passes: usize,
     ) -> Vec<MatchRange> {
-        let Compute {
-            scratch,
-            matcher,
-            indices,
-            ..
-        } = compute;
         scratch.fill_graphemes(prepared.text());
         scratch.ordinals.clear();
         for _ in 0..passes {
@@ -812,9 +872,9 @@ impl Filter {
     /// History order, and leaves every result's ranges to be computed on
     /// demand.
     fn run_substring(&mut self) {
-        let Compute {
+        let MatchState {
             scratch, needle, ..
-        } = self.compute.get_mut();
+        } = self.state.get_mut();
         fold_query(&self.query, needle);
         if needle.is_empty() {
             return;
@@ -824,9 +884,9 @@ impl Filter {
         let needle_is_ascii = needle.iter().all(|&query_char| query_char.is_ascii());
         for (index, prepared) in self.prepared.iter().enumerate() {
             let contains = if !prepared.byte_spans() {
-                contains_substring_unicode(scratch, needle, prepared.text())
+                collect_substring_unicode(scratch, needle, prepared.text(), 1) > 0
             } else if needle_is_ascii {
-                contains_substring_ascii(needle, prepared.bytes())
+                collect_substring_ascii(scratch, needle, prepared.bytes(), 1) > 0
             } else {
                 false
             };
@@ -834,74 +894,5 @@ impl Filter {
                 self.results.push(ResultEntry::new(index));
             }
         }
-    }
-
-    /// Finds the occurrences in one ASCII Entry, folding each candidate byte
-    /// on the fly instead of copying the text, and returns the byte ranges
-    /// they cover.
-    fn substring_ranges_ascii(compute: &mut Compute, prepared: &PreparedEntry) -> Vec<MatchRange> {
-        let Compute {
-            scratch, needle, ..
-        } = compute;
-        let haystack = prepared.bytes();
-        scratch.ordinals.clear();
-        let needle_len = needle.len();
-        let mut start = 0;
-        while start + needle_len <= haystack.len()
-            && scratch.ordinals.len() / needle_len < MAX_MATCHES_PER_ENTRY
-        {
-            // Both sides are folded ASCII, and folding only maps 'A'..'Z' to 'a'..'z'.
-            let found = haystack[start..start + needle_len]
-                .iter()
-                .zip(needle.iter())
-                .all(|(&byte, &query_char)| byte.to_ascii_lowercase() == query_char as u8);
-            if found {
-                scratch.ordinals.extend(start..start + needle_len);
-                // Occurrences are non-overlapping, left to right.
-                start += needle_len;
-            } else {
-                start += 1;
-            }
-        }
-        if scratch.ordinals.is_empty() {
-            return Vec::new();
-        }
-        let table = OffsetTable::Ascii(haystack.len());
-        Self::ranges_from_ordinals(table, &mut scratch.ordinals)
-    }
-
-    /// Finds the occurrences in one non-ASCII Entry over its graphemes, and
-    /// returns the byte ranges they cover.
-    fn substring_ranges_unicode(
-        compute: &mut Compute,
-        prepared: &PreparedEntry,
-    ) -> Vec<MatchRange> {
-        let Compute {
-            scratch, needle, ..
-        } = compute;
-        let display = prepared.text();
-        scratch.folded.clear();
-        scratch.folded.extend(graphemes(display).map(to_lower_case));
-        scratch.fill_offsets(display);
-        scratch.ordinals.clear();
-        let needle_len = needle.len();
-        let folded = &scratch.folded;
-        let mut start = 0;
-        while start + needle_len <= folded.len()
-            && scratch.ordinals.len() / needle_len < MAX_MATCHES_PER_ENTRY
-        {
-            if folded[start..start + needle_len] == needle[..] {
-                scratch.ordinals.extend(start..start + needle_len);
-                // Occurrences are non-overlapping, left to right.
-                start += needle_len;
-            } else {
-                start += 1;
-            }
-        }
-        if scratch.ordinals.is_empty() {
-            return Vec::new();
-        }
-        let table = OffsetTable::Unicode(&scratch.offsets);
-        Self::ranges_from_ordinals(table, &mut scratch.ordinals)
     }
 }

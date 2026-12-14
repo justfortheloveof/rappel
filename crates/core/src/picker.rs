@@ -198,8 +198,8 @@ impl Picker {
 
     /// All results in display order, newest first for an empty query.
     ///
-    /// Each result's Matches are computed as it is read, so the cost follows
-    /// what the caller actually looks at.
+    /// Each item computes its Matches when the walk yields it, so a caller
+    /// that stops early leaves the rest of the list uncomputed.
     pub fn results(&self) -> impl Iterator<Item = PickerResult<'_>> {
         self.filter.results().map(|view| self.result_of(view))
     }
