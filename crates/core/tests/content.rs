@@ -58,23 +58,6 @@ fn fingerprint_of(bundle: &Bundle) -> ContentFingerprint {
     builder.finish()
 }
 
-/// A fingerprint built from the given read and unread blocks, recording a block
-/// with no bytes as unread with a reported size of 64.
-fn fingerprint_of_components(components: &[(u32, Option<&[u8]>)]) -> ContentFingerprint {
-    let mut builder = ContentFingerprint::builder();
-    for (format_id, bytes) in components {
-        match bytes {
-            Some(bytes) => {
-                builder.block(*format_id, bytes);
-            }
-            None => {
-                builder.unread(*format_id, Some(64));
-            }
-        }
-    }
-    builder.finish()
-}
-
 /// Captured content whose fingerprint folds `bundle`.
 fn captured(
     display_text: &str,
@@ -226,19 +209,16 @@ fn the_bitmap_and_dib_recorded_in_either_order_fingerprint_equally() {
 }
 
 #[test]
-fn two_blocks_recorded_in_either_order_fingerprint_equally() {
-    assert_eq!(
-        fingerprint_of_blocks(&[(1, &[2]), (13, &[3, 4])]),
-        fingerprint_of_blocks(&[(13, &[3, 4]), (1, &[2])])
-    );
-}
-
-#[test]
 fn read_and_unread_blocks_recorded_in_either_order_fingerprint_equally() {
-    assert_eq!(
-        fingerprint_of_components(&[(2, None), (13, Some(&[1, 2, 3]))]),
-        fingerprint_of_components(&[(13, Some(&[1, 2, 3])), (2, None)])
-    );
+    let mut bitmap_first = ContentFingerprint::builder();
+    bitmap_first.unread(2, Some(64));
+    bitmap_first.block(13, &[1, 2, 3]);
+
+    let mut dib_first = ContentFingerprint::builder();
+    dib_first.block(13, &[1, 2, 3]);
+    dib_first.unread(2, Some(64));
+
+    assert_eq!(bitmap_first.finish(), dib_first.finish());
 }
 
 #[test]
