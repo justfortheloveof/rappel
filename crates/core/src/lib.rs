@@ -22,7 +22,8 @@ pub use commands::{
     AppAction, Focus, FocusDirection, Key, KeyCommand, KeyContext, Keyboard, Modifiers, Navigation,
 };
 pub use content::{
-    Bundle, CapturedContent, ContentFingerprint, FingerprintBuilder, Kind, Representation,
+    Bundle, CapturedContent, ContentFingerprint, FingerprintBuilder, FormatRole, Kind,
+    Representation,
 };
 pub use filter::MatchRange;
 pub use history::{Capture, Entry, EntryId, Promotion, RecencyTime};

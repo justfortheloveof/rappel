@@ -2413,7 +2413,7 @@ fn image_content(display: &str, representations: Vec<Representation>) -> Capture
 fn files_content(display: &str) -> CapturedContent {
     let block: Arc<[u8]> = Arc::from(vec![0u8; 24]);
     let mut fingerprint = ContentFingerprint::builder();
-    fingerprint.block(15, "CF_HDROP", &block);
+    fingerprint.block(15, &block);
     CapturedContent::new(
         display,
         Kind::Files,

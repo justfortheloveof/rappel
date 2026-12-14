@@ -8,8 +8,8 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use rappel_core::{
-    Bundle, CapturedContent, ContentFingerprint, FingerprintBuilder, Kind, Representation,
-    SizeBudget,
+    Bundle, CapturedContent, ContentFingerprint, FingerprintBuilder, FormatRole, Kind,
+    Representation, SizeBudget,
 };
 
 /// The most Rappel ever reads from one Representation.
@@ -87,19 +87,6 @@ pub(crate) struct Descriptor {
     pub(crate) size: Option<u64>,
 }
 
-/// What one clipboard format means for capture.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum FormatClass {
-    /// Retained and restored byte-for-byte.
-    Content,
-    /// A sensitivity marker: stored like any other format, never restorable alone.
-    Marker,
-    /// Context such as `CF_LOCALE`: recorded for fidelity, never restorable alone.
-    Context,
-    /// A live handle that must never be restored verbatim.
-    Denied,
-}
-
 /// The image encoding a descriptor claims.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ImageFormat {
@@ -152,17 +139,24 @@ pub(crate) fn is_denied_handle(id: u32) -> bool {
 
 impl Descriptor {
     /// Classifies the format.
-    pub(crate) fn class(&self) -> FormatClass {
+    pub(crate) fn role(&self) -> FormatRole {
         if is_denied_handle(self.id) {
-            return FormatClass::Denied;
+            return FormatRole::Denied;
         }
         if self.is_marker() {
-            return FormatClass::Marker;
+            return FormatRole::Marker;
         }
         if self.id == CF_LOCALE {
-            return FormatClass::Context;
+            return FormatRole::Context;
         }
-        FormatClass::Content
+        FormatRole::Content
+    }
+
+    /// Whether the format names a process-local reference such as `DataObject`.
+    pub(crate) fn is_process_local_reference(&self) -> bool {
+        self.name
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case("DataObject"))
     }
 
     /// The image encoding this descriptor claims, when it is an image.
@@ -233,7 +227,7 @@ impl Descriptor {
     /// Only a known, non-zero size at or below the Read ceiling qualifies: the
     /// size gates the read, and a denied handle never does.
     fn readable_size(&self) -> Option<u64> {
-        if self.class() == FormatClass::Denied {
+        if self.role() == FormatRole::Denied {
             return None;
         }
         self.size.filter(|&size| size != 0 && size <= READ_CEILING)
@@ -243,8 +237,8 @@ impl Descriptor {
     ///
     /// A denied handle carries no byte length, whatever the platform reported.
     fn recorded_size(&self) -> Option<u64> {
-        match self.class() {
-            FormatClass::Denied => None,
+        match self.role() {
+            FormatRole::Denied => None,
             _ => self.size,
         }
     }
@@ -308,9 +302,25 @@ impl<R: FnMut(u32) -> Option<Arc<[u8]>>> Recorder<R> {
             return self.record_unread(descriptor);
         };
         let label = descriptor.label();
-        self.fingerprint.block(descriptor.id, &label, &block);
+        let process_local_reference = descriptor.is_process_local_reference();
+        if process_local_reference {
+            self.fingerprint.block_reference(descriptor.id, &block);
+        } else {
+            self.fingerprint.block(descriptor.id, &block);
+        }
         let retained = self.retain(block);
-        Representation::new(descriptor.id, label, descriptor.recorded_size(), retained)
+        let representation = Representation::with_role(
+            descriptor.id,
+            label,
+            descriptor.recorded_size(),
+            retained,
+            descriptor.role(),
+        );
+        if process_local_reference {
+            representation.with_process_local_reference()
+        } else {
+            representation
+        }
     }
 
     /// The fingerprint folded from every block recorded so far.
@@ -322,8 +332,19 @@ impl<R: FnMut(u32) -> Option<Arc<[u8]>>> Recorder<R> {
     fn record_unread(&mut self, descriptor: &Descriptor) -> Representation {
         let label = descriptor.label();
         let size = descriptor.recorded_size();
-        self.fingerprint.unread(descriptor.id, &label, size);
-        Representation::new(descriptor.id, label, size, None)
+        let process_local_reference = descriptor.is_process_local_reference();
+        if process_local_reference {
+            self.fingerprint.unread_reference(descriptor.id, size);
+        } else {
+            self.fingerprint.unread(descriptor.id, size);
+        }
+        let representation =
+            Representation::with_role(descriptor.id, label, size, None, descriptor.role());
+        if process_local_reference {
+            representation.with_process_local_reference()
+        } else {
+            representation
+        }
     }
 
     /// Keeps a block only when it fits the caps, charging retained bytes only.
@@ -485,9 +506,7 @@ fn first_file_list(
 ) -> Option<Vec<String>> {
     descriptors
         .iter()
-        .filter(|descriptor| {
-            descriptor.class() == FormatClass::Content && descriptor.id == CF_HDROP
-        })
+        .filter(|descriptor| descriptor.role() == FormatRole::Content && descriptor.id == CF_HDROP)
         .find_map(|descriptor| read(descriptor).and_then(|block| parse_dropfiles(&block)))
 }
 
@@ -502,7 +521,7 @@ fn first_image<'a>(
 ) -> Option<(&'a Descriptor, Option<(u32, u32)>)> {
     let mut first_readable = None;
     for descriptor in descriptors {
-        if descriptor.class() != FormatClass::Content {
+        if descriptor.role() != FormatRole::Content {
             continue;
         }
         let Some(format) = descriptor.image_format() else {
@@ -527,7 +546,7 @@ fn first_plain_text(
 ) -> Option<String> {
     for id in PLAIN_TEXT_FORMATS {
         for descriptor in descriptors {
-            if descriptor.class() != FormatClass::Content || descriptor.id != id {
+            if descriptor.role() != FormatRole::Content || descriptor.id != id {
                 continue;
             }
             let Some(block) = read(descriptor) else {
@@ -552,7 +571,7 @@ fn first_rich_text(descriptors: &[Descriptor]) -> Option<&Descriptor> {
         .into_iter()
         .find_map(|name| {
             descriptors.iter().find(|descriptor| {
-                descriptor.class() == FormatClass::Content
+                descriptor.role() == FormatRole::Content
                     && descriptor
                         .name
                         .as_deref()
@@ -885,12 +904,24 @@ mod tests {
     }
 
     fn representation(format_id: u32, label: &str, bytes: Option<&[u8]>) -> Representation {
-        Representation::new(
+        let size = bytes.map(|bytes| bytes.len() as u64);
+        let descriptor = Descriptor {
+            id: format_id,
+            name: Some(label.to_owned()),
+            size,
+        };
+        let representation = Representation::with_role(
             format_id,
             label,
-            bytes.map(|bytes| bytes.len() as u64),
+            size,
             bytes.map(Arc::from),
-        )
+            descriptor.role(),
+        );
+        if descriptor.is_process_local_reference() {
+            representation.with_process_local_reference()
+        } else {
+            representation
+        }
     }
 
     fn captured(
@@ -1677,7 +1708,7 @@ mod tests {
             CF_METAFILEPICT,
             CF_OWNERDISPLAY,
         ] {
-            assert_eq!(descriptor(id).class(), FormatClass::Denied, "id {id:#06X}");
+            assert_eq!(descriptor(id).role(), FormatRole::Denied, "id {id:#06X}");
         }
     }
 
@@ -1689,16 +1720,16 @@ mod tests {
             CF_DSPMETAFILEPICT,
             CF_DSPENHMETAFILE,
         ] {
-            assert_eq!(descriptor(id).class(), FormatClass::Denied, "id {id:#06X}");
+            assert_eq!(descriptor(id).role(), FormatRole::Denied, "id {id:#06X}");
         }
     }
 
     #[test]
     fn gdi_object_range_is_denied_at_both_ends_and_not_beyond() {
-        assert_eq!(descriptor(CF_GDIOBJFIRST).class(), FormatClass::Denied);
-        assert_eq!(descriptor(CF_GDIOBJLAST).class(), FormatClass::Denied);
-        assert_eq!(descriptor(CF_GDIOBJFIRST - 1).class(), FormatClass::Content);
-        assert_eq!(descriptor(CF_GDIOBJLAST + 1).class(), FormatClass::Content);
+        assert_eq!(descriptor(CF_GDIOBJFIRST).role(), FormatRole::Denied);
+        assert_eq!(descriptor(CF_GDIOBJLAST).role(), FormatRole::Denied);
+        assert_eq!(descriptor(CF_GDIOBJFIRST - 1).role(), FormatRole::Content);
+        assert_eq!(descriptor(CF_GDIOBJLAST + 1).role(), FormatRole::Content);
     }
 
     #[test]
@@ -1714,8 +1745,8 @@ mod tests {
             "CANINCLUDEINCLIPBOARDHISTORY",
         ] {
             assert_eq!(
-                named(0xC000, name).class(),
-                FormatClass::Marker,
+                named(0xC000, name).role(),
+                FormatRole::Marker,
                 "name {name}"
             );
         }
@@ -1723,21 +1754,92 @@ mod tests {
 
     #[test]
     fn a_non_marker_registered_name_stays_content() {
-        assert_eq!(named(0xC001, "PNG").class(), FormatClass::Content);
-        assert_eq!(named(0xC002, "image/png").class(), FormatClass::Content);
+        assert_eq!(named(0xC001, "PNG").role(), FormatRole::Content);
+        assert_eq!(named(0xC002, "image/png").role(), FormatRole::Content);
     }
 
     #[test]
     fn locale_is_context_not_marker_and_not_content() {
-        assert_eq!(descriptor(CF_LOCALE).class(), FormatClass::Context);
+        assert_eq!(descriptor(CF_LOCALE).role(), FormatRole::Context);
+    }
+
+    #[test]
+    fn a_registered_cf_locale_name_on_another_id_is_content() {
+        for name in ["CF_LOCALE", "cf_locale", "Cf_LoCaLe"] {
+            assert_eq!(
+                named(0xC000, name).role(),
+                FormatRole::Content,
+                "name {name}"
+            );
+
+            let block: Arc<[u8]> = Arc::from(&b"\x09\x04"[..]);
+            let mut source = fake_source(
+                vec![sized(0xC000, name, block.len() as u64)],
+                vec![(0xC000, Arc::clone(&block))],
+            );
+            let captured =
+                capture_from(&mut source, SizeBudget::default()).expect("a content capture");
+
+            assert!(
+                captured.is_restorable(),
+                "registered name {name} on another id is content"
+            );
+            assert_eq!(
+                recorded(captured.bundle(), 0xC000).role(),
+                FormatRole::Content,
+                "name {name}"
+            );
+            assert_eq!(restore_plan(&captured), vec![set(0xC000, &block)]);
+        }
+    }
+
+    #[test]
+    fn dataobject_names_match_in_any_ascii_case_and_are_content_references() {
+        let bytes = [1u8, 2, 3, 4, 5, 6, 7, 8];
+        for name in ["DataObject", "dataobject", "DATAOBJECT", "dAtAoBjEcT"] {
+            let descriptor = sized(0xC000, name, bytes.len() as u64);
+            assert_eq!(descriptor.role(), FormatRole::Content, "name {name}");
+            assert!(
+                descriptor.is_process_local_reference(),
+                "name {name} is a process-local reference"
+            );
+
+            let mut source = fake_source(vec![descriptor], vec![(0xC000, Arc::from(&bytes[..]))]);
+            let captured =
+                capture_from(&mut source, SizeBudget::default()).expect("a DataObject capture");
+            let representation = recorded(captured.bundle(), 0xC000);
+
+            assert_eq!(representation.role(), FormatRole::Content, "name {name}");
+            assert!(representation.is_process_local_reference(), "name {name}");
+            assert!(representation.is_retained(), "name {name}");
+            assert!(captured.is_restorable(), "name {name}");
+            assert_eq!(
+                restore_plan(&captured),
+                vec![set(0xC000, &bytes)],
+                "name {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn ordinary_formats_are_not_process_local_references() {
+        for descriptor in [
+            descriptor(CF_TEXT),
+            named(0xC000, "PNG"),
+            named(0xC001, "DataObject Extra"),
+            named(0xC002, "HTML Format"),
+        ] {
+            assert!(
+                !descriptor.is_process_local_reference(),
+                "format {:#06X} is not a process-local reference",
+                descriptor.id
+            );
+        }
     }
 
     #[test]
     fn an_id_next_to_a_denied_handle_stays_content() {
-        assert_eq!(
-            descriptor(CF_OWNERDISPLAY - 1).class(),
-            FormatClass::Content
-        );
+        assert_eq!(descriptor(CF_OWNERDISPLAY - 1).role(), FormatRole::Content);
     }
 
     #[test]
@@ -2485,11 +2587,36 @@ mod tests {
         let second = screenshot_copy([0xbd, 0x60, 0xac, 0xb6, 0x58, 0xc7, 0x9e, 0x45]);
 
         assert_eq!(first.display_text(), second.display_text());
+        let data_object = recorded(first.bundle(), 0xC000);
+        assert_eq!(data_object.role(), FormatRole::Content);
+        assert!(data_object.is_process_local_reference());
+        assert!(data_object.is_retained());
         assert_eq!(
             first.fingerprint(),
             second.fingerprint(),
             "the process-local DataObject reference does not identify the screenshot"
         );
+    }
+
+    #[test]
+    fn content_fingerprints_ignore_a_side_dataobject_reference() {
+        let capture = |reference: [u8; 8]| {
+            let text = utf16("same text");
+            let mut source = fake_source(
+                vec![
+                    sized(CF_UNICODETEXT, "CF_UNICODETEXT", text.len() as u64),
+                    sized(0xC000, "DataObject", reference.len() as u64),
+                ],
+                vec![(CF_UNICODETEXT, text), (0xC000, Arc::from(&reference[..]))],
+            );
+            capture_from(&mut source, SizeBudget::default()).expect("a text capture")
+        };
+        let first = capture([1, 2, 3, 4, 5, 6, 7, 8]);
+        let second = capture([8, 7, 6, 5, 4, 3, 2, 1]);
+
+        assert_eq!(first.fingerprint(), second.fingerprint());
+        assert!(recorded(first.bundle(), 0xC000).is_process_local_reference());
+        assert!(recorded(first.bundle(), CF_UNICODETEXT).is_retained());
     }
 
     #[test]
@@ -2528,6 +2655,9 @@ mod tests {
         assert_eq!(recorded_ids, [0xC000, 0xC001]);
         assert_eq!(recorded(bundle, 0xC001).label(), "DataObject");
         assert_eq!(recorded(bundle, 0xC001).size(), Some(8));
+        assert_eq!(recorded(bundle, 0xC001).role(), FormatRole::Content);
+        assert!(recorded(bundle, 0xC001).is_process_local_reference());
+        assert!(recorded(bundle, 0xC001).is_retained());
         assert_eq!(
             restore_plan(&content),
             vec![set(0xC000, b"png"), set(0xC001, &data_object)]
@@ -2615,6 +2745,74 @@ mod tests {
             !captured.is_restorable(),
             "context never makes an entry restorable on its own"
         );
+    }
+
+    #[test]
+    fn a_denied_only_capture_is_a_view_only_kind_other() {
+        let mut source = fake_source(vec![descriptor(CF_BITMAP)], vec![]);
+        let captured = capture_from(&mut source, SizeBudget::default()).expect("a denied capture");
+
+        assert_eq!(captured.kind(), rappel_core::Kind::Other);
+        assert_eq!(captured.display_text(), "CF_BITMAP");
+        assert_eq!(
+            recorded(captured.bundle(), CF_BITMAP).role(),
+            FormatRole::Denied
+        );
+        assert!(
+            !captured.is_restorable(),
+            "denied handles never make an entry restorable on their own"
+        );
+    }
+
+    #[test]
+    fn marker_named_formats_never_supply_image_text_or_file_branches() {
+        let marker_name = "Clipboard Viewer Ignore";
+
+        let image_block = png(16, 9);
+        let mut image_source = fake_source(
+            vec![sized(0xC000, marker_name, image_block.len() as u64)],
+            vec![(0xC000, image_block)],
+        );
+        let image_capture =
+            capture_from(&mut image_source, SizeBudget::default()).expect("a marker capture");
+        assert_eq!(image_capture.kind(), rappel_core::Kind::Other);
+        assert_eq!(image_capture.display_text(), marker_name);
+        assert_eq!(
+            recorded(image_capture.bundle(), 0xC000).role(),
+            FormatRole::Marker
+        );
+        assert!(!image_capture.is_restorable());
+
+        let text_block = utf16("hidden text");
+        let mut text_source = fake_source(
+            vec![sized(CF_UNICODETEXT, marker_name, text_block.len() as u64)],
+            vec![(CF_UNICODETEXT, text_block)],
+        );
+        let text_capture =
+            capture_from(&mut text_source, SizeBudget::default()).expect("a marker capture");
+        assert_eq!(text_capture.kind(), rappel_core::Kind::Other);
+        assert_eq!(text_capture.display_text(), marker_name);
+        assert_eq!(
+            recorded(text_capture.bundle(), CF_UNICODETEXT).role(),
+            FormatRole::Marker
+        );
+        assert!(!text_capture.is_restorable());
+
+        let file_block = ansi_dropfiles(&["C:\\hidden.txt"]);
+        let mut file_source = fake_source(
+            vec![sized(CF_HDROP, marker_name, file_block.len() as u64)],
+            vec![(CF_HDROP, file_block)],
+        );
+        let file_capture =
+            capture_from(&mut file_source, SizeBudget::default()).expect("a marker capture");
+        assert_eq!(file_capture.kind(), rappel_core::Kind::Other);
+        assert_eq!(file_capture.display_text(), marker_name);
+        assert_eq!(file_capture.file_count(), None);
+        assert_eq!(
+            recorded(file_capture.bundle(), CF_HDROP).role(),
+            FormatRole::Marker
+        );
+        assert!(!file_capture.is_restorable());
     }
 
     #[test]

@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use rappel_core::{
     Bundle, Capture, CapturedContent, ClearFilterField, ContentFingerprint, Entry, EntryId,
-    FilterMode, Kind, MatchRange, Navigation, Picker, Promotion, RecencyTime, Representation,
-    RestoreOutcome, Settings, SizeBudget,
+    FilterMode, FormatRole, Kind, MatchRange, Navigation, Picker, Promotion, RecencyTime,
+    Representation, RestoreOutcome, Settings, SizeBudget,
 };
 
 /// The Display text of the marker-only fixture below.
@@ -16,27 +16,31 @@ const VIEW_ONLY_TEXT: &str = "CanIncludeInClipboardHistory";
 fn fingerprint_of(bundle: &Bundle) -> ContentFingerprint {
     let mut builder = ContentFingerprint::builder();
     for representation in bundle.iter() {
-        match representation.bytes() {
-            Some(bytes) => {
-                builder.block(representation.format_id(), representation.label(), bytes);
+        match (
+            representation.bytes(),
+            representation.is_process_local_reference(),
+        ) {
+            (Some(bytes), true) => {
+                builder.block_reference(representation.format_id(), bytes);
             }
-            None => {
-                builder.unread(
-                    representation.format_id(),
-                    representation.label(),
-                    representation.size(),
-                );
+            (Some(bytes), false) => {
+                builder.block(representation.format_id(), bytes);
+            }
+            (None, true) => {
+                builder.unread_reference(representation.format_id(), representation.size());
+            }
+            (None, false) => {
+                builder.unread(representation.format_id(), representation.size());
             }
         }
     }
     builder.finish()
 }
 
-/// The fingerprint folding one read block with no label, so it is never a
-/// process-local reference.
+/// The fingerprint folding one ordinary read block.
 fn read_block_fingerprint(format_id: u32, bytes: &[u8]) -> ContentFingerprint {
     let mut builder = ContentFingerprint::builder();
-    builder.block(format_id, "", bytes);
+    builder.block(format_id, bytes);
     builder.finish()
 }
 
@@ -63,14 +67,15 @@ fn other_content(display_text: &str, bytes: &[u8]) -> CapturedContent {
     CapturedContent::new(display_text, Kind::Other, bundle, None, fingerprint)
 }
 
-/// A capture whose only Representation is a clipboard marker, so it can be
+/// A capture whose only Representation has the Marker role, so it can be
 /// inspected but never selected.
 fn view_only_content() -> CapturedContent {
-    let bundle = Bundle::new(vec![Representation::new(
+    let bundle = Bundle::new(vec![Representation::with_role(
         0xC0DE,
         VIEW_ONLY_TEXT,
         Some(4),
         Some(Arc::from(&[0u8, 0, 0, 0][..])),
+        FormatRole::Marker,
     )]);
     let fingerprint = fingerprint_of(&bundle);
     CapturedContent::new(VIEW_ONLY_TEXT, Kind::Other, bundle, None, fingerprint)

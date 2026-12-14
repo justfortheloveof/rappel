@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rappel_core::{
-    Bundle, Capture, CapturedContent, ContentFingerprint, Entry, Kind, Picker, RecencyTime,
-    Representation, RestoreOutcome, Settings,
+    Bundle, Capture, CapturedContent, ContentFingerprint, Entry, FormatRole, Kind, Picker,
+    RecencyTime, Representation, RestoreOutcome, Settings,
 };
 
 fn plain(format_id: u32, label: &str) -> Representation {
@@ -25,12 +25,23 @@ fn unretained(format_id: u32, label: &str) -> Representation {
     Representation::new(format_id, label, Some(64), None)
 }
 
+/// A retained block carrying `bytes`, named by `label`, with an explicit role.
+fn retained_as(format_id: u32, label: &str, bytes: &[u8], role: FormatRole) -> Representation {
+    Representation::with_role(
+        format_id,
+        label,
+        Some(bytes.len() as u64),
+        Some(Arc::from(bytes)),
+        role,
+    )
+}
+
 /// A fingerprint built from the given read blocks, none of them a process-local
 /// reference.
 fn fingerprint_of_blocks(blocks: &[(u32, &[u8])]) -> ContentFingerprint {
     let mut builder = ContentFingerprint::builder();
     for (format_id, bytes) in blocks {
-        builder.block(*format_id, "", bytes);
+        builder.block(*format_id, bytes);
     }
     builder.finish()
 }
@@ -38,15 +49,15 @@ fn fingerprint_of_blocks(blocks: &[(u32, &[u8])]) -> ContentFingerprint {
 /// A fingerprint folding one unread block's format id and reported size.
 fn fingerprint_of_unread(format_id: u32, size: Option<u64>) -> ContentFingerprint {
     let mut builder = ContentFingerprint::builder();
-    builder.unread(format_id, "", size);
+    builder.unread(format_id, size);
     builder.finish()
 }
 
-/// A fingerprint folding one `DataObject` component beside one `PNG` block.
-fn fingerprint_with_data_object(data_object: &[u8], png: &[u8]) -> ContentFingerprint {
+/// A fingerprint folding one process-local reference beside one `PNG` block.
+fn fingerprint_with_reference(reference: &[u8], png: &[u8]) -> ContentFingerprint {
     let mut builder = ContentFingerprint::builder();
-    builder.block(0xC000, "DataObject", data_object);
-    builder.block(49161, "PNG", png);
+    builder.block_reference(0xC000, reference);
+    builder.block(49161, png);
     builder.finish()
 }
 
@@ -55,16 +66,21 @@ fn fingerprint_with_data_object(data_object: &[u8], png: &[u8]) -> ContentFinger
 fn fingerprint_of(bundle: &Bundle) -> ContentFingerprint {
     let mut builder = ContentFingerprint::builder();
     for representation in bundle.iter() {
-        match representation.bytes() {
-            Some(bytes) => {
-                builder.block(representation.format_id(), representation.label(), bytes);
+        match (
+            representation.bytes(),
+            representation.is_process_local_reference(),
+        ) {
+            (Some(bytes), true) => {
+                builder.block_reference(representation.format_id(), bytes);
             }
-            None => {
-                builder.unread(
-                    representation.format_id(),
-                    representation.label(),
-                    representation.size(),
-                );
+            (Some(bytes), false) => {
+                builder.block(representation.format_id(), bytes);
+            }
+            (None, true) => {
+                builder.unread_reference(representation.format_id(), representation.size());
+            }
+            (None, false) => {
+                builder.unread(representation.format_id(), representation.size());
             }
         }
     }
@@ -104,6 +120,54 @@ fn representation_exposes_its_recorded_format() {
     assert_eq!(representation.format_id(), 13);
     assert_eq!(representation.label(), "CF_UNICODETEXT");
     assert_eq!(representation.size(), Some(3));
+}
+
+#[test]
+fn a_representation_exposes_its_role_and_process_local_property() {
+    let defaulted = retained(13, "CF_UNICODETEXT", &[1u8, 2, 3]);
+    assert_eq!(defaulted.role(), FormatRole::Content);
+    assert!(!defaulted.is_process_local_reference());
+
+    for role in [
+        FormatRole::Content,
+        FormatRole::Marker,
+        FormatRole::Context,
+        FormatRole::Denied,
+    ] {
+        let representation = retained_as(13, "CF_UNICODETEXT", &[1u8, 2, 3], role);
+        assert_eq!(representation.role(), role);
+        assert!(!representation.is_process_local_reference());
+    }
+}
+
+#[test]
+fn marking_a_process_local_reference_leaves_the_role_unchanged() {
+    for role in [
+        FormatRole::Content,
+        FormatRole::Marker,
+        FormatRole::Context,
+        FormatRole::Denied,
+    ] {
+        let representation =
+            retained_as(0xC000, "DataObject", &[1u8, 2, 3], role).with_process_local_reference();
+        assert_eq!(representation.role(), role);
+        assert!(representation.is_process_local_reference());
+    }
+}
+
+#[test]
+fn with_role_still_drops_an_empty_byte_block() {
+    let representation = Representation::with_role(
+        1,
+        "Empty",
+        Some(0),
+        Some(Arc::from(&[][..])),
+        FormatRole::Marker,
+    );
+
+    assert_eq!(representation.role(), FormatRole::Marker);
+    assert!(!representation.is_retained());
+    assert!(representation.bytes().is_none());
 }
 
 #[test]
@@ -224,12 +288,12 @@ fn the_bitmap_and_dib_recorded_in_either_order_fingerprint_equally() {
 #[test]
 fn read_and_unread_blocks_recorded_in_either_order_fingerprint_equally() {
     let mut bitmap_first = ContentFingerprint::builder();
-    bitmap_first.unread(2, "CF_BITMAP", Some(64));
-    bitmap_first.block(13, "CF_UNICODETEXT", &[1, 2, 3]);
+    bitmap_first.unread(2, Some(64));
+    bitmap_first.block(13, &[1, 2, 3]);
 
     let mut dib_first = ContentFingerprint::builder();
-    dib_first.block(13, "CF_UNICODETEXT", &[1, 2, 3]);
-    dib_first.unread(2, "CF_BITMAP", Some(64));
+    dib_first.block(13, &[1, 2, 3]);
+    dib_first.unread(2, Some(64));
 
     assert_eq!(bitmap_first.finish(), dib_first.finish());
 }
@@ -315,92 +379,163 @@ fn a_display_text_fingerprint_differs_from_a_block_or_unread_fold() {
 }
 
 #[test]
-fn a_dataobject_block_beside_content_does_not_change_the_fingerprint() {
+fn a_process_local_reference_beside_content_does_not_change_the_fingerprint() {
     let png = [0x89u8, 0x50, 0x4E, 0x47];
 
     assert_eq!(
-        fingerprint_with_data_object(&[1, 2, 3, 4, 5, 6, 7, 8], &png),
-        fingerprint_with_data_object(&[8, 7, 6, 5, 4, 3, 2, 1], &png)
+        fingerprint_with_reference(&[1, 2, 3, 4, 5, 6, 7, 8], &png),
+        fingerprint_with_reference(&[8, 7, 6, 5, 4, 3, 2, 1], &png)
     );
     assert_ne!(
-        fingerprint_with_data_object(&[1, 2, 3, 4, 5, 6, 7, 8], &png),
-        fingerprint_with_data_object(&[1, 2, 3, 4, 5, 6, 7, 8], &[0x89, 0x50, 0x4E, 0x48])
+        fingerprint_with_reference(&[1, 2, 3, 4, 5, 6, 7, 8], &png),
+        fingerprint_with_reference(&[1, 2, 3, 4, 5, 6, 7, 8], &[0x89, 0x50, 0x4E, 0x48])
     );
 }
 
 #[test]
-fn a_dataobject_only_fingerprint_keeps_its_bytes() {
+fn a_reference_only_fingerprint_keeps_its_bytes() {
     let mut first = ContentFingerprint::builder();
-    first.block(0xC000, "DataObject", &[1, 2, 3, 4, 5, 6, 7, 8]);
+    first.block_reference(0xC000, &[1, 2, 3, 4, 5, 6, 7, 8]);
 
     let mut second = ContentFingerprint::builder();
-    second.block(0xC000, "DataObject", &[8, 7, 6, 5, 4, 3, 2, 1]);
+    second.block_reference(0xC000, &[8, 7, 6, 5, 4, 3, 2, 1]);
 
     assert_ne!(first.finish(), second.finish());
 }
 
 #[test]
-fn the_dataobject_label_matches_case_insensitively() {
-    let png = [0x89u8, 0x50, 0x4E, 0x47];
+fn multiple_reference_only_components_all_stay_in_the_fingerprint() {
+    let mut first = ContentFingerprint::builder();
+    first.block_reference(0xC000, &[1, 2, 3, 4]);
+    first.block_reference(0xC001, &[5, 6, 7, 8]);
 
-    for label in ["dataobject", "DATAOBJECT", "dAtAoBjEcT"] {
-        let mut builder = ContentFingerprint::builder();
-        builder.block(0xC000, label, &[1, 2, 3, 4, 5, 6, 7, 8]);
-        builder.block(49161, "PNG", &png);
+    let mut second = ContentFingerprint::builder();
+    second.block_reference(0xC000, &[1, 2, 3, 4]);
+    second.block_reference(0xC001, &[5, 6, 7, 9]);
 
-        assert_eq!(
-            builder.finish(),
-            fingerprint_with_data_object(&[1, 2, 3, 4, 5, 6, 7, 8], &png),
-            "label {label:?}"
-        );
-    }
+    let mut missing = ContentFingerprint::builder();
+    missing.block_reference(0xC000, &[1, 2, 3, 4]);
+
+    let first = first.finish();
+    assert_ne!(first, second.finish());
+    assert_ne!(first, missing.finish());
 }
 
 #[test]
-fn the_dataobject_reference_is_matched_by_label_not_format_id() {
+fn a_process_local_reference_is_declared_explicitly_not_by_format_id() {
     let png = [0x89u8, 0x50, 0x4E, 0x47];
 
-    // The same DataObject label is ignored under whatever registered id the
-    // source session assigned it.
+    // A declared reference is ignored under whatever registered id the source
+    // session assigned it.
     let mut unusual_id = ContentFingerprint::builder();
-    unusual_id.block(0x1234, "DataObject", &[1, 2, 3, 4, 5, 6, 7, 8]);
-    unusual_id.block(49161, "PNG", &png);
+    unusual_id.block_reference(0x1234, &[1, 2, 3, 4, 5, 6, 7, 8]);
+    unusual_id.block(49161, &png);
     assert_eq!(
         unusual_id.finish(),
-        fingerprint_with_data_object(&[1, 2, 3, 4, 5, 6, 7, 8], &png)
+        fingerprint_with_reference(&[1, 2, 3, 4, 5, 6, 7, 8], &png)
     );
 
-    // A non-reference label under the id the other fixtures use is content, so
+    // An ordinary block under the id the reference fixtures use is content, so
     // its bytes still count.
     let mut at_the_fixture_id = ContentFingerprint::builder();
-    at_the_fixture_id.block(0xC000, "PNG", &[1, 2, 3, 4]);
-    at_the_fixture_id.block(49161, "PNG", &png);
+    at_the_fixture_id.block(0xC000, &[1, 2, 3, 4]);
+    at_the_fixture_id.block(49161, &png);
     let mut changed = ContentFingerprint::builder();
-    changed.block(0xC000, "PNG", &[8, 7, 6, 5]);
-    changed.block(49161, "PNG", &png);
+    changed.block(0xC000, &[8, 7, 6, 5]);
+    changed.block(49161, &png);
 
     assert_ne!(at_the_fixture_id.finish(), changed.finish());
 }
 
 #[test]
-fn an_unread_dataobject_beside_content_does_not_change_the_fingerprint() {
+fn an_unread_reference_beside_content_does_not_change_the_fingerprint() {
     let png = [0x89u8, 0x50, 0x4E, 0x47];
 
     let mut sized = ContentFingerprint::builder();
-    sized.unread(0xC000, "DataObject", Some(8));
-    sized.block(49161, "PNG", &png);
+    sized.unread_reference(0xC000, Some(8));
+    sized.block(49161, &png);
     let sized = sized.finish();
 
     let mut other_size = ContentFingerprint::builder();
-    other_size.unread(0xC000, "dataobject", Some(16));
-    other_size.block(49161, "PNG", &png);
+    other_size.unread_reference(0xC000, Some(16));
+    other_size.block(49161, &png);
 
     let mut unknown_size = ContentFingerprint::builder();
-    unknown_size.unread(0xC000, "DATAOBJECT", None);
-    unknown_size.block(49161, "PNG", &png);
+    unknown_size.unread_reference(0xC000, None);
+    unknown_size.block(49161, &png);
 
     assert_eq!(sized, other_size.finish());
     assert_eq!(sized, unknown_size.finish());
+}
+
+#[test]
+fn an_unread_reference_alone_keeps_its_identity() {
+    let mut first = ContentFingerprint::builder();
+    first.unread_reference(0xC000, Some(8));
+
+    let mut second = ContentFingerprint::builder();
+    second.unread_reference(0xC000, Some(16));
+
+    assert_ne!(first.finish(), second.finish());
+}
+
+#[test]
+fn a_label_does_not_change_the_content_fingerprint() {
+    let bundle = Bundle::new(vec![
+        retained_as(49161, "PNG", &[9u8, 8, 7], FormatRole::Content),
+        retained_as(13, "CF_UNICODETEXT", &[1u8, 2, 3], FormatRole::Content),
+    ]);
+    let identical = Bundle::new(vec![
+        retained_as(13, "Different Label", &[1u8, 2, 3], FormatRole::Content),
+        retained_as(49161, "Another Label", &[9u8, 8, 7], FormatRole::Content),
+    ]);
+
+    assert_eq!(fingerprint_of(&bundle), fingerprint_of(&identical));
+}
+
+#[test]
+fn a_dataobject_labelled_representation_folds_like_ordinary_content_without_the_property() {
+    let png_bundle = Bundle::new(vec![retained(49161, "PNG", &[0x89, 0x50, 0x4E, 0x47])]);
+    let with_content = Bundle::new(vec![
+        retained(0xC000, "DataObject", &[1, 2, 3, 4]),
+        retained(49161, "PNG", &[0x89, 0x50, 0x4E, 0x47]),
+    ]);
+    let changed = Bundle::new(vec![
+        retained(0xC000, "DataObject", &[8, 7, 6, 5]),
+        retained(49161, "PNG", &[0x89, 0x50, 0x4E, 0x47]),
+    ]);
+
+    assert_ne!(fingerprint_of(&with_content), fingerprint_of(&png_bundle));
+    assert_ne!(fingerprint_of(&with_content), fingerprint_of(&changed));
+}
+
+#[test]
+fn a_process_local_reference_labelled_dataobject_is_excluded_beside_content_and_kept_alone() {
+    let png = [0x89u8, 0x50, 0x4E, 0x47];
+    let reference = || retained(0xC000, "DataObject", &[1, 2, 3, 4]).with_process_local_reference();
+    let beside_content = Bundle::new(vec![reference(), retained(49161, "PNG", &png)]);
+    let content_only = Bundle::new(vec![retained(49161, "PNG", &png)]);
+    let changed_reference_beside_content = Bundle::new(vec![
+        retained(0xC000, "DataObject", &[5, 6, 7, 8]).with_process_local_reference(),
+        retained(49161, "PNG", &png),
+    ]);
+    assert_eq!(
+        fingerprint_of(&beside_content),
+        fingerprint_of(&content_only)
+    );
+    assert_eq!(
+        fingerprint_of(&beside_content),
+        fingerprint_of(&changed_reference_beside_content)
+    );
+
+    let reference_only = Bundle::new(vec![reference()]);
+    let other_reference_only = Bundle::new(vec![
+        retained(0xC000, "DataObject", &[5, 6, 7, 8]).with_process_local_reference(),
+    ]);
+    assert_ne!(
+        fingerprint_of(&reference_only),
+        fingerprint_of(&other_reference_only)
+    );
 }
 
 #[test]
@@ -687,14 +822,89 @@ fn a_head_duplicate_whose_representations_arrive_reordered_collapses() {
 }
 
 #[test]
-fn a_marker_only_entry_is_view_only() {
+fn a_content_role_representation_with_bytes_is_restorable() {
     let content = captured(
-        "CanIncludeInClipboardHistory",
+        "PNG",
+        Kind::Image,
+        Bundle::new(vec![retained_as(
+            49161,
+            "PNG",
+            &[9u8, 8, 7],
+            FormatRole::Content,
+        )]),
+        None,
+    );
+
+    assert!(content.is_restorable());
+    assert!(entry_of(content).is_restorable());
+}
+
+#[test]
+fn a_content_role_representation_with_bytes_is_restorable_even_when_process_local() {
+    let content = captured(
+        "PNG",
+        Kind::Image,
+        Bundle::new(vec![
+            retained_as(49161, "PNG", &[9u8, 8, 7], FormatRole::Content)
+                .with_process_local_reference(),
+        ]),
+        None,
+    );
+
+    assert!(content.is_restorable());
+    assert!(entry_of(content).is_restorable());
+}
+
+#[test]
+fn each_non_content_role_alone_is_view_only() {
+    for role in [FormatRole::Marker, FormatRole::Context, FormatRole::Denied] {
+        let content = captured(
+            "Non-content",
+            Kind::Other,
+            Bundle::new(vec![retained_as(0xC0DE, "Non-content", &[1u8, 2, 3], role)]),
+            None,
+        );
+
+        assert!(!content.is_restorable(), "{role:?} alone is view-only");
+        assert!(
+            !entry_of(content).is_restorable(),
+            "{role:?} alone is view-only"
+        );
+    }
+}
+
+#[test]
+fn content_mixed_with_each_non_content_role_is_restorable() {
+    for role in [FormatRole::Marker, FormatRole::Context, FormatRole::Denied] {
+        let content = captured(
+            "PNG · Non-content",
+            Kind::Image,
+            Bundle::new(vec![
+                retained_as(49161, "PNG", &[9u8, 8, 7], FormatRole::Content),
+                retained_as(0xC0DE, "Non-content", &[0u8, 0, 0, 0], role),
+            ]),
+            None,
+        );
+
+        assert!(content.is_restorable(), "Content + {role:?} is restorable");
+        assert!(
+            entry_of(content).is_restorable(),
+            "Content + {role:?} is restorable"
+        );
+    }
+}
+
+#[test]
+fn an_entry_whose_only_content_format_has_no_bytes_is_view_only() {
+    let content = captured(
+        "CF_BITMAP",
         Kind::Other,
-        Bundle::new(vec![retained(
-            0xC0DE,
-            "CanIncludeInClipboardHistory",
-            &[0u8, 0, 0, 0],
+        Bundle::new(vec![Representation::with_role(
+            2,
+            "CF_BITMAP",
+            Some(64),
+            None,
+            FormatRole::Content,
         )]),
         None,
     );
@@ -704,61 +914,16 @@ fn a_marker_only_entry_is_view_only() {
 }
 
 #[test]
-fn a_cf_locale_only_entry_is_view_only() {
+fn a_retained_content_role_with_an_empty_byte_block_is_view_only() {
     let content = captured(
-        "CF_LOCALE",
+        "Empty",
         Kind::Other,
-        Bundle::new(vec![retained(0x0010, "CF_LOCALE", &[0u8, 0, 0, 0])]),
+        Bundle::new(vec![retained_as(1, "Empty", &[], FormatRole::Content)]),
         None,
     );
 
     assert!(!content.is_restorable());
     assert!(!entry_of(content).is_restorable());
-}
-
-#[test]
-fn an_entry_whose_only_non_marker_format_has_no_bytes_is_view_only() {
-    let content = captured(
-        "CF_BITMAP",
-        Kind::Other,
-        Bundle::new(vec![unretained(2, "CF_BITMAP")]),
-        None,
-    );
-
-    assert!(!content.is_restorable());
-    assert!(!entry_of(content).is_restorable());
-}
-
-#[test]
-fn a_real_representation_mixed_with_a_marker_is_restorable() {
-    let content = captured(
-        "PNG · CanIncludeInClipboardHistory",
-        Kind::Image,
-        Bundle::new(vec![
-            retained(49161, "PNG", &[9u8, 8, 7]),
-            retained(0xC0DE, "CanIncludeInClipboardHistory", &[0u8, 0, 0, 0]),
-        ]),
-        None,
-    );
-
-    assert!(content.is_restorable());
-    assert!(entry_of(content).is_restorable());
-}
-
-#[test]
-fn a_real_representation_mixed_with_cf_locale_is_restorable() {
-    let content = captured(
-        "CF_UNICODETEXT · CF_LOCALE",
-        Kind::RichText,
-        Bundle::new(vec![
-            retained(13, "CF_UNICODETEXT", &[1u8, 2, 3]),
-            retained(0x0010, "CF_LOCALE", &[0u8, 0, 0, 0]),
-        ]),
-        None,
-    );
-
-    assert!(content.is_restorable());
-    assert!(entry_of(content).is_restorable());
 }
 
 #[test]
@@ -771,94 +936,130 @@ fn a_kind_text_entry_with_an_empty_bundle_is_restorable() {
 }
 
 #[test]
-fn marker_names_match_case_insensitively() {
-    for label in [
-        "ExcludeClipboardContentFromMonitorProcessing",
-        "CLIPBOARD VIEWER IGNORE",
-        "canincludeinclipboardhistory",
-    ] {
-        let content = captured(
-            label,
-            Kind::Other,
-            Bundle::new(vec![retained(0xC0DE, label, &[1u8, 2, 3])]),
-            None,
-        );
-
-        assert!(!content.is_restorable(), "{label} is a marker");
-        assert!(!entry_of(content).is_restorable(), "{label} is a marker");
-    }
-}
-
-#[test]
-fn the_real_case_marker_names_are_view_only() {
-    for label in [
-        "ExcludeClipboardContentFromMonitorProcessing",
-        "Clipboard Viewer Ignore",
-        "CanIncludeInClipboardHistory",
-    ] {
-        let content = captured(
-            label,
-            Kind::Other,
-            Bundle::new(vec![retained(0xC0DE, label, &[1u8, 2, 3])]),
-            None,
-        );
-
-        assert!(!content.is_restorable(), "{label} is a marker");
-    }
-}
-
-#[test]
-fn cf_locale_matches_case_insensitively() {
+fn a_cf_locale_labelled_content_role_with_bytes_is_restorable() {
     let content = captured(
-        "cf_locale",
+        "CF_LOCALE",
         Kind::Other,
-        Bundle::new(vec![retained(0x0010, "cf_locale", &[1u8, 2, 3])]),
+        Bundle::new(vec![retained_as(
+            0x0010,
+            "CF_LOCALE",
+            &[0u8, 0, 0, 0],
+            FormatRole::Content,
+        )]),
+        None,
+    );
+
+    assert!(content.is_restorable());
+    assert!(entry_of(content).is_restorable());
+}
+
+#[test]
+fn a_context_role_alone_with_bytes_is_view_only() {
+    let content = captured(
+        "CF_LOCALE",
+        Kind::Other,
+        Bundle::new(vec![retained_as(
+            0x0010,
+            "CF_LOCALE",
+            &[0u8, 0, 0, 0],
+            FormatRole::Context,
+        )]),
         None,
     );
 
     assert!(!content.is_restorable());
+    assert!(!entry_of(content).is_restorable());
+}
+
+#[test]
+fn a_marker_labelled_content_role_with_bytes_is_restorable() {
+    let content = captured(
+        "CanIncludeInClipboardHistory",
+        Kind::Other,
+        Bundle::new(vec![retained_as(
+            0xC0DE,
+            "CanIncludeInClipboardHistory",
+            &[0u8, 0, 0, 0],
+            FormatRole::Content,
+        )]),
+        None,
+    );
+
+    assert!(content.is_restorable());
+    assert!(entry_of(content).is_restorable());
 }
 
 #[test]
 fn entry_and_content_restorability_agree_for_the_same_content() {
     let cases = [
         (
-            "restorable real format",
+            "restorable content role",
             captured(
                 "PNG",
                 Kind::Image,
-                Bundle::new(vec![retained(49161, "PNG", &[9u8, 8, 7])]),
+                Bundle::new(vec![retained_as(
+                    49161,
+                    "PNG",
+                    &[9u8, 8, 7],
+                    FormatRole::Content,
+                )]),
                 None,
             ),
         ),
         (
             "marker only",
             captured(
-                "CanIncludeInClipboardHistory",
+                "Marker",
                 Kind::Other,
-                Bundle::new(vec![retained(
+                Bundle::new(vec![retained_as(
                     0xC0DE,
-                    "CanIncludeInClipboardHistory",
+                    "Marker",
                     &[0u8, 0, 0, 0],
+                    FormatRole::Marker,
                 )]),
                 None,
             ),
         ),
         (
-            "CF_LOCALE only",
+            "context only",
             captured(
                 "CF_LOCALE",
                 Kind::Other,
-                Bundle::new(vec![retained(0x0010, "CF_LOCALE", &[0u8, 0, 0, 0])]),
+                Bundle::new(vec![retained_as(
+                    0x0010,
+                    "CF_LOCALE",
+                    &[0u8, 0, 0, 0],
+                    FormatRole::Context,
+                )]),
                 None,
             ),
         ),
         (
-            "no bytes only",
+            "denied only",
             captured(
                 "CF_BITMAP",
                 Kind::Other,
-                Bundle::new(vec![unretained(2, "CF_BITMAP")]),
+                Bundle::new(vec![retained_as(
+                    2,
+                    "CF_BITMAP",
+                    &[0u8, 0, 0, 0],
+                    FormatRole::Denied,
+                )]),
+                None,
+            ),
+        ),
+        (
+            "content role without bytes",
+            captured(
+                "CF_BITMAP",
+                Kind::Other,
+                Bundle::new(vec![Representation::with_role(
+                    2,
+                    "CF_BITMAP",
+                    Some(64),
+                    None,
+                    FormatRole::Content,
+                )]),
                 None,
             ),
         ),

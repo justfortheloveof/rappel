@@ -128,7 +128,9 @@ fn close(clipboard: &mut impl ClipboardWrite, failures: &mut Vec<RestoreFailure>
 
 #[cfg(test)]
 mod tests {
-    use rappel_core::{Bundle, ContentFingerprint, Kind, Representation, RestoreOutcome};
+    use rappel_core::{
+        Bundle, ContentFingerprint, FormatRole, Kind, Representation, RestoreOutcome,
+    };
 
     use super::super::echo::Verdict;
     use super::*;
@@ -266,11 +268,12 @@ mod tests {
         CapturedContent::new(
             "display",
             Kind::Other,
-            Bundle::new(vec![Representation::new(
+            Bundle::new(vec![Representation::with_role(
                 PNG,
                 "Clipboard Viewer Ignore",
                 Some(6),
                 Some(Arc::from(&b"marker"[..])),
+                FormatRole::Marker,
             )]),
             None,
             ContentFingerprint::of_display_text("display"),

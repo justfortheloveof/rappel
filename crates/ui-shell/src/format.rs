@@ -521,8 +521,8 @@ mod tests {
     use std::time::Duration;
 
     use rappel_core::{
-        Bundle, Capture, CapturedContent, ContentFingerprint, Entry, FilterMode, Kind, MatchRange,
-        Picker, RecencyTime, Representation, Settings,
+        Bundle, Capture, CapturedContent, ContentFingerprint, Entry, FilterMode, FormatRole, Kind,
+        MatchRange, Picker, RecencyTime, Representation, Settings,
     };
 
     use crate::line_window::LineIndex;
@@ -785,11 +785,12 @@ mod tests {
         let picker = captured_content(
             marker,
             Kind::Other,
-            Bundle::new(vec![Representation::new(
+            Bundle::new(vec![Representation::with_role(
                 1,
                 marker,
                 Some(4),
                 Some(Arc::from(vec![0u8, 0, 0, 0])),
+                FormatRole::Marker,
             )]),
             None,
         );
@@ -1130,12 +1131,14 @@ mod tests {
             Kind::Other,
             Bundle::new(vec![
                 Representation::new(0xC000, "PNG", Some(1024), Some(Arc::from(vec![0u8; 1024]))),
-                Representation::new(
+                Representation::with_role(
                     0xC001,
                     "DataObject",
                     Some(8),
                     Some(Arc::from([1u8, 2, 3, 4, 5, 6, 7, 8])),
-                ),
+                    FormatRole::Content,
+                )
+                .with_process_local_reference(),
             ]),
             None,
         );

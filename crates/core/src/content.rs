@@ -8,6 +8,16 @@ use std::fmt;
 use std::hash::Hasher;
 use std::sync::Arc;
 
+/// The classification a platform adapter assigns to a Representation: content,
+/// sensitivity marker, context, or denied handle.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FormatRole {
+    Content,
+    Marker,
+    Context,
+    Denied,
+}
+
 /// One recorded clipboard format together with the bytes Rappel retains.
 ///
 /// Bytes are immutable and shared, so selecting an Entry never copies them. A
@@ -19,6 +29,8 @@ pub struct Representation {
     label: String,
     size: Option<u64>,
     bytes: Option<Arc<[u8]>>,
+    role: FormatRole,
+    process_local_reference: bool,
 }
 
 impl Representation {
@@ -28,13 +40,30 @@ impl Representation {
         size: Option<u64>,
         bytes: Option<Arc<[u8]>>,
     ) -> Self {
+        Self::with_role(format_id, label, size, bytes, FormatRole::Content)
+    }
+
+    pub fn with_role(
+        format_id: u32,
+        label: impl Into<String>,
+        size: Option<u64>,
+        bytes: Option<Arc<[u8]>>,
+        role: FormatRole,
+    ) -> Self {
         let bytes = bytes.filter(|bytes| !bytes.is_empty());
         Self {
             format_id,
             label: label.into(),
             size,
             bytes,
+            role,
+            process_local_reference: false,
         }
+    }
+
+    pub fn with_process_local_reference(mut self) -> Self {
+        self.process_local_reference = true;
+        self
     }
 
     pub const fn format_id(&self) -> u32 {
@@ -51,6 +80,14 @@ impl Representation {
 
     pub fn bytes(&self) -> Option<&Arc<[u8]>> {
         self.bytes.as_ref()
+    }
+
+    pub const fn role(&self) -> FormatRole {
+        self.role
+    }
+
+    pub const fn is_process_local_reference(&self) -> bool {
+        self.process_local_reference
     }
 
     pub fn is_retained(&self) -> bool {
@@ -106,15 +143,15 @@ const DISPLAY_TEXT_TAG: u8 = 2;
 ///
 /// Two fingerprints compare equal when they fold the same components in
 /// canonical order: ascending format id, with components sharing an id keeping
-/// their recorded order. A process-local reference is classified by its label,
-/// never by format id, because a registered id is assigned per session: it is
-/// ignored unless it is the copy's only component, so a reference does not
-/// distinguish two captures of the same content while a reference-only copy
-/// keeps an identity of its own. The digest stays private, so callers compare
-/// identities but never inspect or recombine them. It is an in-memory identity:
-/// Rappel never deserializes it or compares it across runs, so it may change
-/// with the Rust version. Being a 64-bit digest, it cannot prove equality: a
-/// collision can in principle make two different copies look the same.
+/// their recorded order. A process-local reference is declared explicitly by
+/// the capture, never classified by label or format id: it is ignored unless it
+/// is the copy's only component, so a reference does not distinguish two
+/// captures of the same content while a reference-only copy keeps an identity
+/// of its own. The digest stays private, so callers compare identities but
+/// never inspect or recombine them. It is an in-memory identity: Rappel never
+/// deserializes it or compares it across runs, so it may change with the Rust
+/// version. Being a 64-bit digest, it cannot prove equality: a collision can in
+/// principle make two different copies look the same.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct ContentFingerprint(u64);
 
@@ -151,17 +188,6 @@ fn fold(hasher: &mut DefaultHasher, tag: u8, parts: &[&[u8]]) {
     }
 }
 
-/// The `DataObject` label names the OLE clipboard reference: an eight-byte
-/// process-local handle, not content. Its name is matched case-insensitively.
-const DATA_OBJECT: &str = "DataObject";
-
-/// The process-local reference format, matched by label in ASCII-only case. A
-/// registered format id is assigned per session, so only the name identifies
-/// it.
-fn is_process_local_reference(label: &str) -> bool {
-    label.eq_ignore_ascii_case(DATA_OBJECT)
-}
-
 /// One folded component: its format id, whether it is a process-local
 /// reference, and the 64-bit value of its own fold.
 struct FoldedComponent {
@@ -178,25 +204,48 @@ struct FoldedComponent {
 /// stable sort by format id would leave the same sequence of components, and it
 /// costs one fold per component rather than any payload bytes.
 ///
-/// Each call also takes the Representation's label so core can recognise a
-/// process-local reference. The label only classifies the component; it is not
-/// folded, so identity still follows the format id and the block itself.
+/// Whether a component is a process-local reference is declared explicitly by
+/// the call: `block` and `unread` record ordinary components, while
+/// `block_reference` and `unread_reference` record references. The label and
+/// format id never classify a component and the label is not folded, so
+/// identity follows the format id and the block itself.
 pub struct FingerprintBuilder {
     components: Vec<FoldedComponent>,
 }
 
 impl FingerprintBuilder {
-    /// Folds one block the capture read, identified by its native format id and
-    /// its label.
-    pub fn block(&mut self, format_id: u32, label: &str, bytes: &[u8]) -> &mut Self {
+    /// Folds one ordinary block the capture read, identified by its native
+    /// format id.
+    pub fn block(&mut self, format_id: u32, bytes: &[u8]) -> &mut Self {
         let format_id_bytes = format_id.to_le_bytes();
-        self.fold_component(format_id, label, READ_BLOCK_TAG, &[&format_id_bytes, bytes]);
+        self.fold_component(format_id, false, READ_BLOCK_TAG, &[&format_id_bytes, bytes]);
         self
     }
 
-    /// Folds one block the capture did not read, represented by its native
-    /// format id, its label and the size it reported, when known.
-    pub fn unread(&mut self, format_id: u32, label: &str, size: Option<u64>) -> &mut Self {
+    /// Folds one process-local reference block the capture read, identified by
+    /// its native format id.
+    pub fn block_reference(&mut self, format_id: u32, bytes: &[u8]) -> &mut Self {
+        let format_id_bytes = format_id.to_le_bytes();
+        self.fold_component(format_id, true, READ_BLOCK_TAG, &[&format_id_bytes, bytes]);
+        self
+    }
+
+    /// Folds one ordinary block the capture did not read, represented by its
+    /// native format id and the size it reported, when known.
+    pub fn unread(&mut self, format_id: u32, size: Option<u64>) -> &mut Self {
+        self.fold_unread(format_id, false, size);
+        self
+    }
+
+    /// Folds one process-local reference block the capture did not read,
+    /// represented by its native format id and the size it reported, when
+    /// known.
+    pub fn unread_reference(&mut self, format_id: u32, size: Option<u64>) -> &mut Self {
+        self.fold_unread(format_id, true, size);
+        self
+    }
+
+    fn fold_unread(&mut self, format_id: u32, process_local: bool, size: Option<u64>) {
         let format_id_bytes = format_id.to_le_bytes();
         let present = [u8::from(size.is_some())];
         match size {
@@ -204,7 +253,7 @@ impl FingerprintBuilder {
                 let size_bytes = size.to_le_bytes();
                 self.fold_component(
                     format_id,
-                    label,
+                    process_local,
                     UNREAD_BLOCK_TAG,
                     &[&format_id_bytes, &present, &size_bytes],
                 );
@@ -212,13 +261,12 @@ impl FingerprintBuilder {
             None => {
                 self.fold_component(
                     format_id,
-                    label,
+                    process_local,
                     UNREAD_BLOCK_TAG,
                     &[&format_id_bytes, &present],
                 );
             }
         }
-        self
     }
 
     /// The identity folded from every component added so far.
@@ -240,12 +288,12 @@ impl FingerprintBuilder {
 
     /// Folds one component on its own and keeps the value under its format id,
     /// so a later component cannot change it and no bytes are retained.
-    fn fold_component(&mut self, format_id: u32, label: &str, tag: u8, parts: &[&[u8]]) {
+    fn fold_component(&mut self, format_id: u32, process_local: bool, tag: u8, parts: &[&[u8]]) {
         let mut hasher = DefaultHasher::new();
         fold(&mut hasher, tag, parts);
         self.components.push(FoldedComponent {
             format_id,
-            process_local: is_process_local_reference(label),
+            process_local,
             fold: hasher.finish(),
         });
     }
@@ -259,28 +307,6 @@ pub enum Kind {
     Image,
     Files,
     Other,
-}
-
-/// Clipboard marker formats: recorded and restored like any other format, but
-/// never content on their own. Their names are matched case-insensitively.
-const MARKERS: [&str; 3] = [
-    "ExcludeClipboardContentFromMonitorProcessing",
-    "Clipboard Viewer Ignore",
-    "CanIncludeInClipboardHistory",
-];
-
-/// The context format: restored for fidelity, but never content on its own.
-/// Its name is matched case-insensitively like the markers.
-const CF_LOCALE: &str = "CF_LOCALE";
-
-fn is_marker(label: &str) -> bool {
-    MARKERS
-        .iter()
-        .any(|marker| label.eq_ignore_ascii_case(marker))
-}
-
-fn is_context(label: &str) -> bool {
-    label.eq_ignore_ascii_case(CF_LOCALE)
 }
 
 /// One copy's Captured content: the Display text, its Kind, the Bundle behind
@@ -352,17 +378,15 @@ impl CapturedContent {
     /// Whether this content can be written back to the clipboard.
     ///
     /// A Kind Text capture always can, because its Display text is the copied
-    /// text. Otherwise at least one Representation must carry bytes and be
-    /// neither a clipboard marker nor the `CF_LOCALE` context format: markers
-    /// and context paste nothing on their own.
+    /// text. Otherwise at least one Representation must carry bytes and have
+    /// the Content role; marker, context and denied formats paste nothing on
+    /// their own.
     pub fn is_restorable(&self) -> bool {
         if self.kind == Kind::Text {
             return true;
         }
         self.bundle.iter().any(|representation| {
-            representation.is_retained()
-                && !is_marker(representation.label())
-                && !is_context(representation.label())
+            representation.is_retained() && representation.role() == FormatRole::Content
         })
     }
 }

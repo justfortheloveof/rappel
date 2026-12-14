@@ -5,8 +5,8 @@ use super::*;
 use std::sync::Arc;
 
 use rappel_core::{
-    Bundle, CapturedContent, ContentFingerprint, EntryId, Kind, Representation, RestoreOutcome,
-    SizeBudget,
+    Bundle, CapturedContent, ContentFingerprint, EntryId, FormatRole, Kind, Representation,
+    RestoreOutcome, SizeBudget,
 };
 
 const PANES_LEFT: f32 = 16.0;
@@ -1413,7 +1413,7 @@ fn a_queued_capture_hands_over_its_content_rather_than_its_text() {
     let mut shell = settled_shell();
     let ctx = eframe::egui::Context::default();
     let mut fingerprint = ContentFingerprint::builder();
-    fingerprint.block(49161, "PNG", b"png bytes");
+    fingerprint.block(49161, b"png bytes");
     let content = CapturedContent::new(
         "Image · 4×3 · PNG",
         Kind::Image,
@@ -2054,15 +2054,16 @@ fn with_clear_filter_choice(mut shell: UiShell, choice: ClearFilterField) -> UiS
 /// Representation is a clipboard marker, so nothing can be written back.
 fn view_only_content(text: &str) -> CapturedContent {
     let mut fingerprint = ContentFingerprint::builder();
-    fingerprint.block(16, "CanIncludeInClipboardHistory", &[0, 0, 0, 0]);
+    fingerprint.block(16, &[0, 0, 0, 0]);
     CapturedContent::new(
         text,
         Kind::Other,
-        Bundle::new(vec![Representation::new(
+        Bundle::new(vec![Representation::with_role(
             16,
             "CanIncludeInClipboardHistory",
             Some(4),
             Some(Arc::from(&[0u8, 0, 0, 0][..])),
+            FormatRole::Marker,
         )]),
         None,
         fingerprint.finish(),
