@@ -107,8 +107,7 @@ const DISPLAY_TEXT_TAG: u8 = 2;
 /// Two fingerprints compare equal when they fold the same components in
 /// canonical order: ascending format id, with components sharing an id keeping
 /// their recorded order. Diagnostic instrumentation prints the digest through
-/// `Debug`;
-/// otherwise it stays private, so callers compare identities but never
+/// `Debug`; otherwise it stays private, so callers compare identities but never
 /// recombine them. It is an in-memory identity: Rappel never deserializes it or
 /// compares it across runs, so it may change with the Rust version. Being a
 /// 64-bit digest, it cannot prove equality: a collision can in principle make
@@ -152,22 +151,28 @@ fn fold(hasher: &mut DefaultHasher, tag: u8, parts: &[&[u8]]) {
     }
 }
 
+/// One folded component: its format id and the 64-bit value of its own fold.
+struct FoldedComponent {
+    format_id: u32,
+    fold: u64,
+}
+
 /// Builds a [`ContentFingerprint`] by folding one component per call.
 ///
-/// Components may arrive in any order: each call digests its own component as
-/// it is recorded, so no payload is held, and `finish` combines those digests in
-/// ascending format id. That is equivalent to sorting the components by format
-/// id and then folding them, and it costs one digest per component rather than
-/// any payload bytes.
+/// Components may arrive in any order: each call folds its own component as it
+/// is recorded, so no payload is held, and `finish` combines those 64-bit
+/// values in ascending format id. Two copies compare equal exactly when a
+/// stable sort by format id would leave the same sequence of components, and it
+/// costs one fold per component rather than any payload bytes.
 pub struct FingerprintBuilder {
-    components: Vec<(u32, u64)>,
+    components: Vec<FoldedComponent>,
 }
 
 impl FingerprintBuilder {
     /// Folds one block the capture read, identified by its native format id.
     pub fn block(&mut self, format_id: u32, bytes: &[u8]) -> &mut Self {
         let format_id_bytes = format_id.to_le_bytes();
-        self.record(format_id, READ_BLOCK_TAG, &[&format_id_bytes, bytes]);
+        self.fold_component(format_id, READ_BLOCK_TAG, &[&format_id_bytes, bytes]);
         self
     }
 
@@ -179,14 +184,14 @@ impl FingerprintBuilder {
         match size {
             Some(size) => {
                 let size_bytes = size.to_le_bytes();
-                self.record(
+                self.fold_component(
                     format_id,
                     UNREAD_BLOCK_TAG,
                     &[&format_id_bytes, &present, &size_bytes],
                 );
             }
             None => {
-                self.record(format_id, UNREAD_BLOCK_TAG, &[&format_id_bytes, &present]);
+                self.fold_component(format_id, UNREAD_BLOCK_TAG, &[&format_id_bytes, &present]);
             }
         }
         self
@@ -196,20 +201,23 @@ impl FingerprintBuilder {
     pub fn finish(self) -> ContentFingerprint {
         let mut components = self.components;
         // Stable, so components sharing a format id keep their recorded order.
-        components.sort_by_key(|(format_id, _)| *format_id);
+        components.sort_by_key(|component| component.format_id);
         let mut hasher = DefaultHasher::new();
-        for (_, digest) in components {
-            hasher.write(&digest.to_le_bytes());
+        for component in components {
+            hasher.write(&component.fold.to_le_bytes());
         }
         ContentFingerprint(hasher.finish())
     }
 
-    /// Digests one component on its own and keeps it under its format id, so a
-    /// later component cannot change its digest and no bytes are retained.
-    fn record(&mut self, format_id: u32, tag: u8, parts: &[&[u8]]) {
+    /// Folds one component on its own and keeps the value under its format id,
+    /// so a later component cannot change it and no bytes are retained.
+    fn fold_component(&mut self, format_id: u32, tag: u8, parts: &[&[u8]]) {
         let mut hasher = DefaultHasher::new();
         fold(&mut hasher, tag, parts);
-        self.components.push((format_id, hasher.finish()));
+        self.components.push(FoldedComponent {
+            format_id,
+            fold: hasher.finish(),
+        });
     }
 }
 
