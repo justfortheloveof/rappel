@@ -30,6 +30,9 @@ mod restore;
 mod win32_decoder;
 
 #[cfg(target_os = "windows")]
+mod win32_open;
+
+#[cfg(target_os = "windows")]
 mod win32_source;
 
 #[cfg(target_os = "windows")]

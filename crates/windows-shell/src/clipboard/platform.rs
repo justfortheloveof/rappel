@@ -15,14 +15,9 @@ use super::mailbox::Mailbox;
 use super::owner::{ClipboardObserver, Owner, OwnerOutputs};
 use super::restore::{ClipboardWrite, RestoreFailure};
 use super::win32_decoder::Win32TextDecoder;
+use super::win32_open::open_with_retry;
 use super::win32_source::Win32Source;
 use crate::{ClipboardError, WakeSignal};
-
-/// How often the clipboard is reopened while another process holds it.
-const OPEN_ATTEMPTS: usize = 3;
-
-/// The pause between two clipboard open attempts.
-const OPEN_BACKOFF: Duration = Duration::from_millis(10);
 
 /// How long a thread may take to report its startup.
 const START_TIMEOUT: Duration = Duration::from_secs(5);
@@ -245,15 +240,7 @@ struct RawClipboard;
 impl ClipboardWrite for RawClipboard {
     /// Opens the clipboard, backing off while another process holds it.
     fn open(&mut self) -> bool {
-        for attempt in 0..OPEN_ATTEMPTS {
-            if raw::open().is_ok() {
-                return true;
-            }
-            if attempt + 1 < OPEN_ATTEMPTS {
-                thread::sleep(OPEN_BACKOFF);
-            }
-        }
-        false
+        open_with_retry()
     }
 
     fn empty(&mut self) -> bool {

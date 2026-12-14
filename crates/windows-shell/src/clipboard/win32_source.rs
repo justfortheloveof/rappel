@@ -5,8 +5,6 @@
 //! reports all describe the same clipboard state. It only ever reads.
 
 use std::sync::Arc;
-use std::thread;
-use std::time::Duration;
 
 use clipboard_win::raw;
 use windows_sys::Win32::Foundation::{HANDLE, HGLOBAL};
@@ -14,12 +12,7 @@ use windows_sys::Win32::System::DataExchange::GetClipboardData;
 use windows_sys::Win32::System::Memory::{GlobalFlags, GlobalLock, GlobalSize, GlobalUnlock};
 
 use super::capture_policy::{self, ClipboardSource, Descriptor, MAX_REPRESENTATIONS, SizeState};
-
-/// How often the clipboard is reopened while another process holds it.
-const OPEN_ATTEMPTS: usize = 8;
-
-/// The pause between two clipboard open attempts.
-const OPEN_BACKOFF: Duration = Duration::from_millis(20);
+use super::win32_open::open_with_retry;
 
 /// The first clipboard id the platform assigns to a registered format.
 const FIRST_REGISTERED_FORMAT: u32 = 0xC000;
@@ -48,17 +41,9 @@ impl Win32Source {
     ///
     /// Returns `None` when every attempt fails, and no clipboard is left open.
     pub(crate) fn open() -> Option<Self> {
-        for attempt in 0..OPEN_ATTEMPTS {
-            if raw::open().is_ok() {
-                return Some(Self {
-                    _clipboard: ClipboardGuard,
-                });
-            }
-            if attempt + 1 < OPEN_ATTEMPTS {
-                thread::sleep(OPEN_BACKOFF);
-            }
-        }
-        None
+        open_with_retry().then_some(Self {
+            _clipboard: ClipboardGuard,
+        })
     }
 }
 
@@ -71,14 +56,61 @@ impl ClipboardSource for Win32Source {
     }
 
     fn read(&mut self, descriptor: &Descriptor) -> Option<Arc<[u8]>> {
-        let length = descriptor.readable_size()?;
-        let mut block = Vec::with_capacity(length as usize);
-        raw::get_vec(descriptor.id, &mut block).ok()?;
-        Some(Arc::from(block))
+        let expected = descriptor.readable_size()?;
+        let length = usize::try_from(expected).ok()?;
+        let global = clipboard_global(descriptor.id)?;
+        let lock = GlobalLockGuard::lock(global)?;
+        if unsafe { GlobalSize(global) } as u64 != expected {
+            return None;
+        }
+        let source = unsafe { lock.bytes(length) };
+        let mut buffer = Arc::<[u8]>::new_uninit_slice(length);
+        let destination = Arc::get_mut(&mut buffer)?;
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                source.as_ptr(),
+                destination.as_mut_ptr().cast::<u8>(),
+                length,
+            );
+            Some(buffer.assume_init())
+        }
     }
 
     fn sequence(&mut self) -> Option<u32> {
         raw::seq_num().map(|sequence| sequence.get())
+    }
+}
+
+/// Locks a global memory handle and unlocks it on every exit path.
+struct GlobalLockGuard {
+    global: HGLOBAL,
+    pointer: *mut u8,
+}
+
+impl GlobalLockGuard {
+    /// Locks the handle, returning `None` when the lock fails.
+    fn lock(global: HGLOBAL) -> Option<Self> {
+        let pointer = unsafe { GlobalLock(global) } as *mut u8;
+        if pointer.is_null() {
+            return None;
+        }
+        Some(Self { global, pointer })
+    }
+
+    /// Borrows `length` bytes of the locked block.
+    ///
+    /// # Safety
+    ///
+    /// `length` must not exceed the locked block, and the borrow must not
+    /// outlive the guard.
+    unsafe fn bytes(&self, length: usize) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.pointer, length) }
+    }
+}
+
+impl Drop for GlobalLockGuard {
+    fn drop(&mut self) {
+        let _ = unsafe { GlobalUnlock(self.global) };
     }
 }
 
@@ -109,27 +141,33 @@ fn registered_name(id: u32) -> Option<String> {
 /// a non-global handle, and a present zero-length block is classified before
 /// locking because `GlobalLock` refuses an empty block.
 fn probe_size(id: u32) -> SizeState {
-    if capture_policy::is_denied_handle(id) {
+    let Some(global) = clipboard_global(id) else {
         return SizeState::Unknown;
-    }
-    let handle: HANDLE = unsafe { GetClipboardData(id) };
-    if handle == 0 {
-        return SizeState::Unknown;
-    }
-    let global = handle as HGLOBAL;
-    let flags = unsafe { GlobalFlags(global) };
-    if flags == GMEM_INVALID_HANDLE {
-        return SizeState::Unknown;
-    }
+    };
     let size = unsafe { GlobalSize(global) } as u64;
     if size == 0 {
         return SizeState::Zero;
     }
-    if unsafe { GlobalLock(global) }.is_null() {
+    if GlobalLockGuard::lock(global).is_none() {
         return SizeState::Unknown;
     }
-    unsafe {
-        GlobalUnlock(global);
-    }
     SizeState::Known(size)
+}
+
+/// The clipboard's global memory handle for a format, when present and valid.
+///
+/// A denied handle is never queried, so its handle is never dereferenced.
+fn clipboard_global(id: u32) -> Option<HGLOBAL> {
+    if capture_policy::is_denied_handle(id) {
+        return None;
+    }
+    let handle: HANDLE = unsafe { GetClipboardData(id) };
+    if handle == 0 {
+        return None;
+    }
+    let global = handle as HGLOBAL;
+    if unsafe { GlobalFlags(global) } == GMEM_INVALID_HANDLE {
+        return None;
+    }
+    Some(global)
 }
