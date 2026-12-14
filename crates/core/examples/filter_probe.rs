@@ -179,14 +179,18 @@ fn probe_one_huge_matching_entry() -> bool {
     let scenario_peak = peak();
     let results = picker.result_count();
 
-    // `filter_bytes` is everything the Picker keeps alive beyond the Entry
-    // texts the scenario handed it: live bytes after the query minus the live
-    // bytes of a freshly built empty Picker minus the Display text held in the
-    // History. The scenario knows its own text total exactly, because querying
-    // hides entries from `picker.results()`.
-    let filter_bytes = after_walk_live.saturating_sub(empty_live + text_bytes);
-    let ratio = filter_bytes as f64 / text_bytes as f64;
-    let inside_budget = filter_bytes <= 2 * text_bytes;
+    // The Empty Picker baseline excludes both shares below. `entry_share` is
+    // the prepared text the Filter retains per Entry while that Entry stays in
+    // the History. `query_growth` is the scratch and range buffers the run
+    // grew, which are Filter-wide: they grow to the largest text and are
+    // reused across Entries and runs, so they are not charged to one Entry.
+    // For an ASCII Entry the run adds almost nothing, because matching reads
+    // the prepared text in place.
+    let entry_share_bytes = after_capture_live.saturating_sub(empty_live + text_bytes);
+    let query_growth_bytes = after_walk_live.saturating_sub(after_capture_live);
+    let filter_total_bytes = entry_share_bytes + query_growth_bytes;
+    let entry_ratio = entry_share_bytes as f64 / text_bytes as f64;
+    let inside_budget = entry_share_bytes <= 2 * text_bytes;
 
     println!();
     println!("(a) one 10 MiB fully matching Entry, query \"a\"");
@@ -199,11 +203,13 @@ fn probe_one_huge_matching_entry() -> bool {
     print_bytes("live after walk", after_walk_live);
     print_bytes("peak", scenario_peak);
     print_bytes("text_bytes", text_bytes);
-    print_bytes("filter_bytes", filter_bytes);
-    println!("  ratio                  {ratio:>10.2}x");
+    print_bytes("entry share", entry_share_bytes);
+    print_bytes("query growth", query_growth_bytes);
+    print_bytes("filter total", filter_total_bytes);
+    println!("  entry ratio            {entry_ratio:>10.2}x");
     println!("  results               {results:>10}");
     println!(
-        "  filter_bytes <= 2 * text_bytes: {}",
+        "  entry share <= 2 * text_bytes: {}",
         if inside_budget { "PASS" } else { "FAIL" }
     );
 
@@ -266,7 +272,7 @@ fn probe_many_small_entries() {
     let scenario_peak = peak();
     let results = picker.result_count();
     let text_bytes = ENTRY_COUNT * ENTRY_BYTES;
-    let filter_bytes = after_query_live.saturating_sub(empty_live + text_bytes);
+    let filter_total_bytes = after_query_live.saturating_sub(empty_live + text_bytes);
 
     println!();
     println!("(c) {ENTRY_COUNT} unique {ENTRY_BYTES} B Entries, query \"alpha gamma\"");
@@ -277,10 +283,10 @@ fn probe_many_small_entries() {
     print_bytes("live after query", after_query_live);
     print_bytes("peak", scenario_peak);
     print_bytes("text_bytes", text_bytes);
-    print_bytes("filter_bytes", filter_bytes);
+    print_bytes("filter total", filter_total_bytes);
     println!(
         "  filter bytes per entry {:>10} B",
-        filter_bytes / ENTRY_COUNT
+        filter_total_bytes / ENTRY_COUNT
     );
     println!("  results               {results:>10}");
 }
@@ -298,6 +304,8 @@ fn main() -> ExitCode {
         }
     );
 
+    // Only (a) is gated: it measures the ticket's per-Entry representation
+    // budget. (b) and (c) add timing and memory evidence, so they only report.
     let inside_budget = probe_one_huge_matching_entry();
     probe_one_huge_prose_entry();
     probe_many_small_entries();

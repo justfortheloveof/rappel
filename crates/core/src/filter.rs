@@ -47,8 +47,14 @@ pub(crate) struct FilterHit<'a> {
 struct PreparedEntry {
     id: EntryId,
     /// The CRLF-normalised Display text, kept as bytes so the ASCII match
-    /// path can mask positions in place. Valid UTF-8 between match passes.
+    /// path can mask positions in place. Always valid UTF-8.
     haystack: Vec<u8>,
+    /// Whether every byte is ASCII, computed once so checks stay O(1).
+    ascii: bool,
+    /// Whether every grapheme is exactly one byte, so byte spans are grapheme
+    /// spans. True for ASCII text without a residual CRLF pair: a CR run such
+    /// as `\r\r\n` normalises to `\r\n`, which is still one two-byte grapheme.
+    byte_spans: bool,
 }
 
 impl PreparedEntry {
@@ -56,18 +62,33 @@ impl PreparedEntry {
     /// shift every index after the line break by one. Normalising once here
     /// keeps a single index space: byte offsets into the text results show.
     fn new(id: EntryId, text: &str) -> Self {
+        let haystack = text.replace("\r\n", "\n").into_bytes();
+        let ascii = haystack.is_ascii();
+        let byte_spans = ascii && !haystack.windows(2).any(|pair| pair == b"\r\n");
         Self {
             id,
-            haystack: text.replace("\r\n", "\n").into_bytes(),
+            haystack,
+            ascii,
+            byte_spans,
         }
     }
 
     fn display_text(&self) -> &str {
-        std::str::from_utf8(&self.haystack).expect("prepared text is valid UTF-8")
+        // SAFETY: the bytes came from a String's into_bytes, so they are valid
+        // UTF-8. The only mutation, MaskedAscii, replaces a single ASCII byte
+        // with an ASCII sentinel and restores it; multi-byte sequences are never
+        // touched because masking is only used when `byte_spans` is true, which
+        // implies `ascii`. MaskedAscii also debug-asserts that its sentinel is
+        // ASCII.
+        unsafe { std::str::from_utf8_unchecked(&self.haystack) }
     }
 
     fn is_ascii(&self) -> bool {
-        self.haystack.is_ascii()
+        self.ascii
+    }
+
+    fn byte_spans(&self) -> bool {
+        self.byte_spans
     }
 }
 
@@ -100,6 +121,10 @@ struct Scratch {
 impl Scratch {
     /// Fills the grapheme representatives and their byte offsets.
     fn fill_graphemes(&mut self, display: &str) {
+        debug_assert!(
+            display.len() <= u32::MAX as usize,
+            "grapheme offsets must fit u32"
+        );
         self.chars.clear();
         self.offsets.clear();
         for (start, grapheme) in display.grapheme_indices(true) {
@@ -112,6 +137,10 @@ impl Scratch {
 
     /// Fills only the grapheme byte offsets, for substring positions.
     fn fill_offsets(&mut self, display: &str) {
+        debug_assert!(
+            display.len() <= u32::MAX as usize,
+            "grapheme offsets must fit u32"
+        );
         self.offsets.clear();
         for (start, _) in display.grapheme_indices(true) {
             self.offsets.push(start as u32);
@@ -134,6 +163,7 @@ struct MaskedAscii<'a> {
 
 impl<'a> MaskedAscii<'a> {
     fn new(bytes: &'a mut Vec<u8>, restore: &'a mut Vec<(usize, u8)>, sentinel: u8) -> Self {
+        debug_assert!(sentinel.is_ascii(), "the ASCII mask must stay ASCII");
         restore.clear();
         Self {
             bytes,
@@ -395,14 +425,18 @@ impl Filter {
     /// A byte no query character equals under the matcher's case folding.
     ///
     /// Matching runs with `ignore_case`, so the sentinel must not fold to a
-    /// query character either. `None` means every ASCII value is taken, so the
-    /// caller has to use the Unicode path instead.
+    /// query character either. The candidates are the ASCII control NonWord
+    /// class only, keeping the old `'\0'` class so later passes see the same
+    /// boundary bonuses. `None` means all of them are taken, so the caller has
+    /// to use the Unicode path instead.
     fn ascii_sentinel(query: &str) -> Option<u8> {
-        (0..=127u8).find(|&candidate| {
-            !query
-                .chars()
-                .any(|query_char| to_lower_case(query_char) == to_lower_case(char::from(candidate)))
-        })
+        [0x00, 0x01, 0x02, 0x03, 0x1f, 0x7f]
+            .into_iter()
+            .find(|&candidate| {
+                !query.chars().any(|query_char| {
+                    to_lower_case(query_char) == to_lower_case(char::from(candidate))
+                })
+            })
     }
 
     /// A character that can stand in for a masked grapheme without matching.
@@ -479,7 +513,7 @@ impl Filter {
         for rank in 0..self.ranked.len() {
             let entry_index = self.ranked[rank].0;
             let ranges_start = self.match_ranges.len();
-            match (self.prepared[entry_index].is_ascii(), ascii_sentinel) {
+            match (self.prepared[entry_index].byte_spans(), ascii_sentinel) {
                 (true, Some(sentinel)) => {
                     self.fuzzy_positions_ascii(&pattern, entry_index, sentinel);
                 }
@@ -580,7 +614,7 @@ impl Filter {
         }
         for index in 0..self.prepared.len() {
             let ranges_start = self.match_ranges.len();
-            let matched = if self.prepared[index].is_ascii() {
+            let matched = if self.prepared[index].byte_spans() {
                 self.scan_substring_ascii(index)
             } else {
                 self.scan_substring_unicode(index)
@@ -601,6 +635,10 @@ impl Filter {
             match_ranges,
             ..
         } = self;
+        // An ASCII haystack cannot hold a non-ASCII needle char, so stop early.
+        if needle.iter().any(|query_char| !query_char.is_ascii()) {
+            return false;
+        }
         let display = prepared[entry_index].display_text();
         let haystack = display.as_bytes();
         scratch.ordinals.clear();
@@ -609,13 +647,11 @@ impl Filter {
         while start + needle_len <= haystack.len()
             && scratch.ordinals.len() / needle_len < MAX_MATCHES_PER_ENTRY
         {
-            // Both sides are already folded ASCII, and folding only maps 'A'..'Z' to 'a'..'z'.
+            // Both sides are folded ASCII, and folding only maps 'A'..'Z' to 'a'..'z'.
             let found = haystack[start..start + needle_len]
                 .iter()
                 .zip(needle.iter())
-                .all(|(&byte, &query_char)| {
-                    query_char.is_ascii() && byte.to_ascii_lowercase() == query_char as u8
-                });
+                .all(|(&byte, &query_char)| byte.to_ascii_lowercase() == query_char as u8);
             if found {
                 scratch.ordinals.extend(start..start + needle_len);
                 // Occurrences are non-overlapping, left to right.

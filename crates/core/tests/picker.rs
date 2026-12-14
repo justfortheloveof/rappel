@@ -779,6 +779,10 @@ fn ascii_and_non_ascii_entries_with_equivalent_text_expose_the_same_match_ranges
     // it takes the non-ASCII path while the matched text and every byte
     // offset before it stay identical. Both modes must agree, because the
     // ASCII fast path is a Fuzzy concern first and a Substring one second.
+    // The paths agree while an Entry has no more matches than the 32-Match
+    // cap; past the cap each keeps the same number but may keep a different
+    // subset, because the ASCII and Unicode single-character passes rank
+    // boundary bonuses differently.
     let ranges_for = |mode: FilterMode, text: &str, query: &str| {
         let mut picker = Picker::new(&settings_with_mode(mode));
         picker.capture(Capture::new(text, at(1)));
@@ -796,6 +800,12 @@ fn ascii_and_non_ascii_entries_with_equivalent_text_expose_the_same_match_ranges
             "foo bar baz",
             "foo bar baz😀",
             "bar",
+            &[MatchRange { start: 4, end: 7 }][..],
+        ),
+        (
+            "foo BAR baz",
+            "foo BAR baz😀",
+            "BAR",
             &[MatchRange { start: 4, end: 7 }][..],
         ),
         (
@@ -829,6 +839,41 @@ fn ascii_and_non_ascii_entries_with_equivalent_text_expose_the_same_match_ranges
 }
 
 #[test]
+fn non_ascii_entries_map_matches_to_byte_offsets() {
+    // Every expectation is the UTF-8 byte span of the matched text, so a
+    // non-ASCII prefix shifts it by the prefix's byte length. Both modes use
+    // the same grapheme index space, so both must report the same bytes.
+    for (text, query, expected) in [
+        // "café" is 5 bytes, plus a space, so "au" starts at byte 6.
+        ("café au lait", "au", MatchRange { start: 6, end: 8 }),
+        // Three 3-byte CJK characters, a space, so "test" starts at byte 10.
+        ("日本語 test", "test", MatchRange { start: 10, end: 14 }),
+        // "e" plus U+0301 is one 3-byte grapheme, so "clair" starts at byte 3.
+        ("e\u{301}clair", "clair", MatchRange { start: 3, end: 8 }),
+        // "foo" is 3 bytes and U+1F600 is 4, so "bar" starts at byte 7.
+        ("foo😀bar", "bar", MatchRange { start: 7, end: 10 }),
+    ] {
+        for mode in [FilterMode::Fuzzy, FilterMode::Substring] {
+            let mut picker = Picker::new(&settings_with_mode(mode));
+            picker.capture(Capture::new(text, at(1)));
+            picker.set_query(query);
+
+            let highlighted = picker.highlighted().expect("the only entry matches");
+            assert_eq!(
+                highlighted.ranges(),
+                &[expected],
+                "{mode:?}: {text:?} for {query:?}"
+            );
+            assert_eq!(
+                result_ranges(&picker),
+                [highlighted.ranges()],
+                "{mode:?}: {text:?} for {query:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn match_positions_cover_whole_graphemes_in_crlf_normalised_text() {
     let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
     picker.capture(Capture::new("foo\r\nbar😀baz", at(1)));
@@ -845,6 +890,24 @@ fn match_positions_cover_whole_graphemes_in_crlf_normalised_text() {
         result_ranges(&picker)[0],
         &[MatchRange { start: 7, end: 11 }]
     );
+}
+
+#[test]
+fn a_residual_crlf_grapheme_is_never_split() {
+    // "a\r\r\nb" normalises to "a\r\nb", where "\r\n" is still one grapheme.
+    for mode in [FilterMode::Fuzzy, FilterMode::Substring] {
+        let mut picker = Picker::new(&settings_with_mode(mode));
+        picker.capture(Capture::new("a\r\r\nb", at(1)));
+        picker.set_query("a\r");
+
+        let highlighted = picker.highlighted().expect("the only entry matches");
+        assert_eq!(highlighted.display_text(), "a\r\nb", "{mode:?}");
+        assert_eq!(
+            highlighted.ranges(),
+            &[MatchRange { start: 0, end: 3 }],
+            "{mode:?}"
+        );
+    }
 }
 
 #[test]
