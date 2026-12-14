@@ -1070,6 +1070,45 @@ mod tests {
         assert!(inventory(entry_of(&picker)).is_empty());
     }
 
+    #[test]
+    fn inventory_lists_a_dataobject_reference_like_any_other_representation() {
+        // DataObject is the OLE clipboard reference: an eight-byte handle into
+        // the copying process, so the copy's identity ignores it. Only the
+        // identity does: the Representation is still recorded in the Bundle
+        // and still listed here, with its recorded label, size and state, in
+        // the order the platform reported it.
+        let picker = captured_content(
+            "PNG · DataObject",
+            Kind::Other,
+            Bundle::new(vec![
+                Representation::new(0xC000, "PNG", Some(1024), Some(Arc::from(vec![0u8; 1024]))),
+                Representation::new(
+                    0xC001,
+                    "DataObject",
+                    Some(8),
+                    Some(Arc::from([1u8, 2, 3, 4, 5, 6, 7, 8])),
+                ),
+            ]),
+            None,
+        );
+        let entry = entry_of(&picker);
+        assert_eq!(
+            inventory(entry),
+            vec![
+                row("PNG", "1 KiB", "retained"),
+                row("DataObject", "8 B", "retained"),
+            ]
+        );
+        assert_eq!(entry.format_count(), 2);
+        assert!(
+            entry
+                .bundle()
+                .iter()
+                .any(|representation| representation.label() == "DataObject"),
+            "a change of identity must never remove the DataObject Representation"
+        );
+    }
+
     fn rendered_of(picker: &Picker, hints: WhiteSpaceHints) -> RenderedEntry<'_> {
         let result = picker
             .highlighted()
