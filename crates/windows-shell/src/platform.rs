@@ -10,6 +10,7 @@ use rappel_core::{CapturedContent, ContentFingerprint, Kind};
 
 use crate::budget::SharedSizeBudget;
 use crate::capture_policy::{ClipboardSource, capture_from};
+use crate::diagnostics::digest_of;
 use crate::echo::{EchoGuard, Sequence, Verdict};
 use crate::restore::{ClipboardWrite, RestoreFailure, execute};
 use crate::win32_source::Win32Source;
@@ -267,6 +268,7 @@ fn observe(
                 label = %representation.label,
                 size = ?representation.size,
                 retained = representation.retained,
+                digest = representation.digest.as_deref().unwrap_or("none"),
                 "diagnostic capture: representation"
             );
         }
@@ -274,7 +276,8 @@ fn observe(
 }
 
 /// One capture's content-free measurements, taken before the capture is handed
-/// to the UI: scalars and format labels only, never Display text or block bytes.
+/// to the UI: scalars, format labels and format digests only, never Display text
+/// or block bytes.
 struct CaptureSnapshot {
     kind: Kind,
     display_chars: usize,
@@ -303,18 +306,23 @@ impl CaptureSnapshot {
                     label: representation.label().to_owned(),
                     size: representation.size(),
                     retained: representation.is_retained(),
+                    digest: representation.bytes().map(|bytes| digest_of(bytes)),
                 })
                 .collect(),
         }
     }
 }
 
-/// One recorded Representation's content-free measurements.
+/// One recorded Representation's content-free measurements: its identity, its
+/// label, its size, whether its block was held, and a digest of that block when
+/// it was.
 struct RepresentationSnapshot {
     format_id: u32,
     label: String,
     size: Option<u64>,
     retained: bool,
+    /// The digest of the retained block; `None` when no block was retained.
+    digest: Option<String>,
 }
 
 /// The held size an Entry built from this capture is charged for, mirroring
