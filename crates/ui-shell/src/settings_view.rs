@@ -100,7 +100,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     if let Some(visible) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_metadata"),
-                        &[(true, "Visible"), (false, "Hidden")],
+                        &[(true, "Show"), (false, "Hide")],
                         view.settings.left_pane_metadata,
                     ) {
                         events.push(SettingsEvent::Metadata(visible));
@@ -120,7 +120,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     if let Some(visible) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_right_pane"),
-                        &[(true, "Visible"), (false, "Hidden")],
+                        &[(true, "Show"), (false, "Hide")],
                         view.right_visible,
                     ) {
                         events.push(SettingsEvent::RightPane(visible));
@@ -131,7 +131,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     if let Some(visible) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_right_pane_line_numbers"),
-                        &[(true, "Visible"), (false, "Hidden")],
+                        &[(true, "Show"), (false, "Hide")],
                         view.settings.right_pane_line_numbers,
                     ) {
                         events.push(SettingsEvent::RightPaneLineNumbers(visible));
@@ -143,8 +143,8 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                         ui,
                         Id::unique("rappel_settings_white_space_hints"),
                         &[
-                            (WhiteSpaceHints::Visible, "Visible"),
-                            (WhiteSpaceHints::Hidden, "Hidden"),
+                            (WhiteSpaceHints::Visible, "Show"),
+                            (WhiteSpaceHints::Hidden, "Hide"),
                         ],
                         view.settings.white_space_hints,
                     ) {

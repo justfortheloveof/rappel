@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{Color32, CornerRadius, FontId, Id, TextStyle};
-use rappel_core::{Bundle, Capture, CapturedContent, ContentFingerprint, Kind, Representation};
+use rappel_core::{
+    Bundle, Capture, CapturedContent, ContentFingerprint, Kind, Representation, WhiteSpaceHints,
+};
 
 use crate::accent_fill;
 use crate::view::{PANE_INSET, VIEW_ONLY_EXPLANATION};
@@ -115,12 +117,12 @@ fn the_done_label_shares_the_gears_vertical_centre() {
 }
 
 // The segmented rows' choice widths, the pill formula's own outputs for the
-// two choices: pill_width("Visible") = 7 × 6.5 + 14 = 59.5 and
-// pill_width("Hidden") = 6 × 6.5 + 14 = 53.
-const VISIBLE_CHOICE_WIDTH: f32 = 59.5;
-const HIDDEN_CHOICE_WIDTH: f32 = 53.0;
-// The container spans both choices with no gap between them: 59.5 + 53.
-const SEGMENTED_CONTAINER_WIDTH: f32 = 112.5;
+// two choices: pill_width("Show") = 4 × 6.5 + 14 = 40 and
+// pill_width("Hide") = 4 × 6.5 + 14 = 40.
+const SHOW_CHOICE_WIDTH: f32 = 40.0;
+const HIDE_CHOICE_WIDTH: f32 = 40.0;
+// The container spans both choices with no gap between them: 40 + 40.
+const SEGMENTED_CONTAINER_WIDTH: f32 = 80.0;
 // Fully rounded ends: half the 20 px settings row height.
 const PILL_CORNER_RADIUS: CornerRadius = CornerRadius::same(10);
 
@@ -189,6 +191,44 @@ fn choice_text<'a>(
         .unwrap_or_else(|| panic!("the {row_label:?} row paints no {choice_label:?} text"))
 }
 
+/// Every on/off toggle offers the actions Show and Hide, never the adjectives
+/// Visible and Hidden: each row paints both labels once and the screen paints
+/// neither old label anywhere.
+#[test]
+fn every_on_off_row_paints_show_and_hide_and_no_visible_or_hidden() {
+    let (_, _, frame) = settled_settings_frame();
+
+    for row_label in [
+        "Left-Pane Metadata",
+        "Right-Pane Visibility",
+        "Right-Pane Line Numbers",
+        "White-space hints",
+    ] {
+        let row = find_text(&frame.texts, row_label);
+        let row_texts = texts_in_band(&frame.texts, row_band(row));
+        for choice in ["Show", "Hide"] {
+            let painted = row_texts.iter().filter(|text| text.text == choice).count();
+            assert_eq!(
+                painted, 1,
+                "the {row_label:?} row paints {painted} {choice:?} labels, not one"
+            );
+        }
+        for old in ["Visible", "Hidden"] {
+            assert!(
+                !row_texts.iter().any(|text| text.text == old),
+                "the {row_label:?} row still paints {old:?}"
+            );
+        }
+    }
+
+    for old in ["Visible", "Hidden"] {
+        assert!(
+            !frame.texts.iter().any(|text| text.text == old),
+            "the settings screen still paints {old:?}"
+        );
+    }
+}
+
 /// The white-space hints row paints one rounded container across both
 /// choices: a single 1 px accent outline with fully rounded ends, exactly as
 /// wide as the two choices' widths added together, spanning both choice
@@ -222,7 +262,7 @@ fn the_white_space_hints_row_paints_one_rounded_container_across_both_choices() 
     // The container spans both choices: each choice's text centre falls
     // inside it, so no gap separates the choices.
     let row_texts = texts_in_band(&frame.texts, row_band(label));
-    for choice in ["Visible", "Hidden"] {
+    for choice in ["Show", "Hide"] {
         let text = row_texts
             .iter()
             .find(|text| text.text == choice)
@@ -236,10 +276,10 @@ fn the_white_space_hints_row_paints_one_rounded_container_across_both_choices() 
     }
 }
 
-/// With the default setting Visible, the active choice's segment is filled
-/// with the accent inset inside the container over its cell and painted in
-/// white, while the other choice shows accent text on a transparent fill:
-/// no accent fill — translucent or otherwise — covers the Hidden cell.
+/// With the default white-space setting, the active Show choice's segment is
+/// filled with the accent inset inside the container over its cell and painted
+/// in white, while the other choice shows accent text on a transparent fill:
+/// no accent fill — translucent or otherwise — covers the Hide cell.
 #[test]
 fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain() {
     let (_, _, frame) = settled_settings_frame();
@@ -248,10 +288,10 @@ fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain(
     let label = find_text(&frame.texts, "White-space hints");
 
     // The active choice: white text on an accent fill inset inside the
-    // container, over the Visible cell.
-    let visible = choice_text(&frame, "White-space hints", "Visible");
+    // container, over the Show cell.
+    let show = choice_text(&frame, "White-space hints", "Show");
     assert_eq!(
-        visible.colour,
+        show.colour,
         Color32::WHITE,
         "the active choice is not painted in white"
     );
@@ -276,36 +316,33 @@ fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain(
         container.rect,
     );
     assert!(
-        fill.rect.center().x < container.rect.left() + VISIBLE_CHOICE_WIDTH,
-        "the accent fill at {:?} is not over the Visible cell",
+        fill.rect.center().x < container.rect.left() + SHOW_CHOICE_WIDTH,
+        "the accent fill at {:?} is not over the Show cell",
         fill.rect,
     );
 
     // The other choice: accent text, and no filled rect over its cell.
-    let hidden = choice_text(&frame, "White-space hints", "Hidden");
-    assert_eq!(
-        hidden.colour, ACCENT,
-        "the other choice is not in the accent"
-    );
-    let hidden_cell = Rect::from_x_y_ranges(
-        (container.rect.left() + VISIBLE_CHOICE_WIDTH)..=container.rect.right(),
+    let hide = choice_text(&frame, "White-space hints", "Hide");
+    assert_eq!(hide.colour, ACCENT, "the other choice is not in the accent");
+    let hide_cell = Rect::from_x_y_ranges(
+        (container.rect.left() + SHOW_CHOICE_WIDTH)..=container.rect.right(),
         container.rect.top()..=container.rect.bottom(),
     );
-    let filled_over_hidden: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
+    let filled_over_hide: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
         .into_iter()
-        .filter(|rect| rect.fill != Color32::TRANSPARENT && rect.rect.intersects(hidden_cell))
+        .filter(|rect| rect.fill != Color32::TRANSPARENT && rect.rect.intersects(hide_cell))
         .collect();
     assert!(
-        filled_over_hidden.is_empty(),
-        "filled rects {:?} cover the Hidden cell",
-        filled_over_hidden,
+        filled_over_hide.is_empty(),
+        "filled rects {:?} cover the Hide cell",
+        filled_over_hide,
     );
 }
 
-/// Clicking a segment still chooses it: after a click on the Hidden
-/// segment, the next frame paints the accent fill over the Hidden cell with
-/// white text on "Hidden" and accent text on the now-plain "Visible",
-/// inside the same container.
+/// Clicking a segment still chooses it: after a click on the Hide
+/// segment, the next frame paints the accent fill over the Hide cell with
+/// white text on "Hide" and accent text on the now-plain "Show",
+/// inside the same container, and the stored setting keeps the choice.
 #[test]
 fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_choice() {
     // One context for the whole workflow: egui hit-tests a frame's clicks
@@ -313,26 +350,32 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
     let (mut shell, ctx, frame) = settled_settings_frame();
     let container = settings_container(&frame, "White-space hints");
 
-    // The Hidden segment's centre: the cell right of the Visible choice's.
-    let hidden_centre = pos2(
-        container.rect.right() - HIDDEN_CHOICE_WIDTH / 2.0,
+    // The Hide segment's centre: the cell right of the Show choice's.
+    let hide_centre = pos2(
+        container.rect.right() - HIDE_CHOICE_WIDTH / 2.0,
         container.rect.center().y,
     );
-    render_frame_shapes(&mut shell, &ctx, click_at(hidden_centre));
+    render_frame_shapes(&mut shell, &ctx, click_at(hide_centre));
     // The frame after the click, painted from the chosen setting.
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
 
+    assert_eq!(
+        shell.settings().white_space_hints,
+        WhiteSpaceHints::Hidden,
+        "a click on Hide did not store the hidden white-space setting"
+    );
+
     let container = settings_container(&frame, "White-space hints");
     let label = find_text(&frame.texts, "White-space hints");
-    let visible = choice_text(&frame, "White-space hints", "Visible");
-    let hidden = choice_text(&frame, "White-space hints", "Hidden");
+    let show = choice_text(&frame, "White-space hints", "Show");
+    let hide = choice_text(&frame, "White-space hints", "Hide");
     assert_eq!(
-        hidden.colour,
+        hide.colour,
         Color32::WHITE,
         "the chosen choice is not painted in white"
     );
     assert_eq!(
-        visible.colour, ACCENT,
+        show.colour, ACCENT,
         "the unchosen choice is not in the accent"
     );
     let fills: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
@@ -346,10 +389,28 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
         fills.len()
     );
     assert!(
-        fills[0].rect.center().x > container.rect.left() + VISIBLE_CHOICE_WIDTH
+        fills[0].rect.center().x > container.rect.left() + SHOW_CHOICE_WIDTH
             && fills[0].rect.center().x < container.rect.right(),
-        "the accent fill at {:?} is not over the Hidden cell",
+        "the accent fill at {:?} is not over the Hide cell",
         fills[0].rect,
+    );
+
+    // A click back on Show restores the shipped setting and its chip.
+    let show_centre = pos2(
+        container.rect.left() + SHOW_CHOICE_WIDTH / 2.0,
+        container.rect.center().y,
+    );
+    render_frame_shapes(&mut shell, &ctx, click_at(show_centre));
+    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    assert_eq!(
+        shell.settings().white_space_hints,
+        WhiteSpaceHints::Visible,
+        "a click on Show did not restore the visible white-space setting"
+    );
+    assert_eq!(
+        choice_text(&frame, "White-space hints", "Show").colour,
+        Color32::WHITE,
+        "the re-chosen Show choice is not painted in white"
     );
 }
 
@@ -365,20 +426,20 @@ fn hovering_a_white_space_choice_fills_its_segment_and_leaving_clears_the_fill()
     let (mut shell, ctx, settled) = settled_settings_frame();
     let container = settings_container(&settled, "White-space hints");
 
-    // The Hidden segment's cell: right of the Visible choice's width.
-    let hidden_centre = pos2(
-        container.rect.right() - HIDDEN_CHOICE_WIDTH / 2.0,
+    // The Hide segment's cell: right of the Show choice's width.
+    let hide_centre = pos2(
+        container.rect.right() - HIDE_CHOICE_WIDTH / 2.0,
         container.rect.center().y,
     );
-    let hidden_cell = Rect::from_x_y_ranges(
-        (container.rect.left() + VISIBLE_CHOICE_WIDTH)..=container.rect.right(),
+    let hide_cell = Rect::from_x_y_ranges(
+        (container.rect.left() + SHOW_CHOICE_WIDTH)..=container.rect.right(),
         container.rect.top()..=container.rect.bottom(),
     );
 
-    // Hover the unselected Hidden segment: its cell fills with the
-    // translucent accent, and no translucent fill reaches over the Visible
+    // Hover the unselected Hide segment: its cell fills with the
+    // translucent accent, and no translucent fill reaches over the Show
     // cell (whose solid chip is a different colour).
-    let frame = render_frame_shapes(&mut shell, &ctx, move_to(hidden_centre));
+    let frame = render_frame_shapes(&mut shell, &ctx, move_to(hide_centre));
     let fills = accent_fill_rects(&frame, "White-space hints");
     assert_eq!(
         fills.len(),
@@ -387,8 +448,8 @@ fn hovering_a_white_space_choice_fills_its_segment_and_leaving_clears_the_fill()
         fills.len()
     );
     assert_eq!(
-        fills[0].rect, hidden_cell,
-        "the hover fill at {:?} does not fill the whole Hidden cell",
+        fills[0].rect, hide_cell,
+        "the hover fill at {:?} does not fill the whole Hide cell",
         fills[0].rect,
     );
 
@@ -409,22 +470,22 @@ fn hovering_a_white_space_choice_fills_its_segment_and_leaving_clears_the_fill()
 /// not the whole container, and it does not replace the container's outline.
 ///
 /// egui does not focus a clicked `interact` widget, and keyboard automation
-/// remains a known gap, so the test grants the Hidden segment the focus Tab
+/// remains a known gap, so the test grants the Hide segment the focus Tab
 /// would leave behind and pins only the painted contract.
 #[test]
 fn the_focused_white_space_choice_shows_a_thicker_outline_while_the_container_stays_thin() {
     let (mut shell, ctx, settled) = settled_settings_frame();
     let container = settings_container(&settled, "White-space hints");
 
-    // Give the Hidden segment keyboard focus — the state Tab leaves behind.
-    let hidden_id = Id::unique("rappel_settings_white_space_hints").with("Hidden");
-    ctx.memory_mut(|m| m.request_focus(hidden_id));
+    // Give the Hide segment keyboard focus — the state Tab leaves behind.
+    let hide_id = Id::unique("rappel_settings_white_space_hints").with("Hide");
+    ctx.memory_mut(|m| m.request_focus(hide_id));
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
 
     let label = find_text(&frame.texts, "White-space hints");
     let row_rects = rects_in_band(&frame.rects, row_band(label));
 
-    // Exactly one 2 px accent outline: the focused Hidden segment's ring.
+    // Exactly one 2 px accent outline: the focused Hide segment's ring.
     let thick: Vec<&PaintedRect> = row_rects
         .into_iter()
         .filter(|rect| rect.stroke_width == 2.0 && rect.stroke_color == ACCENT)
@@ -435,11 +496,11 @@ fn the_focused_white_space_choice_shows_a_thicker_outline_while_the_container_st
         "the row paints {} 2 px accent outlines, not one",
         thick.len()
     );
-    // The ring sits over the Hidden segment's cell, not the Visible one.
+    // The ring sits over the Hide segment's cell, not the Show one.
     assert!(
-        thick[0].rect.center().x > container.rect.left() + VISIBLE_CHOICE_WIDTH
+        thick[0].rect.center().x > container.rect.left() + SHOW_CHOICE_WIDTH
             && thick[0].rect.center().x < container.rect.right(),
-        "the 2 px outline at {:?} is not over the Hidden cell",
+        "the 2 px outline at {:?} is not over the Hide cell",
         thick[0].rect,
     );
 
@@ -485,7 +546,7 @@ fn the_right_pane_visibility_row_paints_one_rounded_container_across_both_choice
     // The container spans both choices: each choice's text centre falls
     // inside it, so no gap separates the choices.
     let row_texts = texts_in_band(&frame.texts, row_band(label));
-    for choice in ["Visible", "Hidden"] {
+    for choice in ["Show", "Hide"] {
         let text = row_texts
             .iter()
             .find(|text| text.text == choice)
@@ -499,11 +560,11 @@ fn the_right_pane_visibility_row_paints_one_rounded_container_across_both_choice
     }
 }
 
-/// The right pane's visibility is derived, and the default derives Visible:
+/// The right pane's visibility is derived, and the default derives Show:
 /// the active choice's segment is filled with the accent inset inside the
 /// container over its cell and painted in white, while the other choice shows
 /// accent text on a transparent fill: no accent fill — translucent or
-/// otherwise — covers the Hidden cell.
+/// otherwise — covers the Hide cell.
 #[test]
 fn the_right_pane_visibility_row_fills_the_active_choice_and_leaves_the_other_plain() {
     let (_, _, frame) = settled_settings_frame();
@@ -512,10 +573,10 @@ fn the_right_pane_visibility_row_fills_the_active_choice_and_leaves_the_other_pl
     let label = find_text(&frame.texts, "Right-Pane Visibility");
 
     // The active choice: white text on an accent fill inset inside the
-    // container, over the Visible cell.
-    let visible = choice_text(&frame, "Right-Pane Visibility", "Visible");
+    // container, over the Show cell.
+    let show = choice_text(&frame, "Right-Pane Visibility", "Show");
     assert_eq!(
-        visible.colour,
+        show.colour,
         Color32::WHITE,
         "the active choice is not painted in white"
     );
@@ -540,29 +601,26 @@ fn the_right_pane_visibility_row_fills_the_active_choice_and_leaves_the_other_pl
         container.rect,
     );
     assert!(
-        fill.rect.center().x < container.rect.left() + VISIBLE_CHOICE_WIDTH,
-        "the accent fill at {:?} is not over the Visible cell",
+        fill.rect.center().x < container.rect.left() + SHOW_CHOICE_WIDTH,
+        "the accent fill at {:?} is not over the Show cell",
         fill.rect,
     );
 
     // The other choice: accent text, and no filled rect over its cell.
-    let hidden = choice_text(&frame, "Right-Pane Visibility", "Hidden");
-    assert_eq!(
-        hidden.colour, ACCENT,
-        "the other choice is not in the accent"
-    );
-    let hidden_cell = Rect::from_x_y_ranges(
-        (container.rect.left() + VISIBLE_CHOICE_WIDTH)..=container.rect.right(),
+    let hide = choice_text(&frame, "Right-Pane Visibility", "Hide");
+    assert_eq!(hide.colour, ACCENT, "the other choice is not in the accent");
+    let hide_cell = Rect::from_x_y_ranges(
+        (container.rect.left() + SHOW_CHOICE_WIDTH)..=container.rect.right(),
         container.rect.top()..=container.rect.bottom(),
     );
-    let filled_over_hidden: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
+    let filled_over_hide: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
         .into_iter()
-        .filter(|rect| rect.fill != Color32::TRANSPARENT && rect.rect.intersects(hidden_cell))
+        .filter(|rect| rect.fill != Color32::TRANSPARENT && rect.rect.intersects(hide_cell))
         .collect();
     assert!(
-        filled_over_hidden.is_empty(),
-        "filled rects {:?} cover the Hidden cell",
-        filled_over_hidden,
+        filled_over_hide.is_empty(),
+        "filled rects {:?} cover the Hide cell",
+        filled_over_hide,
     );
 }
 
@@ -599,7 +657,7 @@ fn the_right_pane_line_numbers_row_paints_one_rounded_container_across_both_choi
     // The container spans both choices: each choice's text centre falls
     // inside it, so no gap separates the choices.
     let row_texts = texts_in_band(&frame.texts, row_band(label));
-    for choice in ["Visible", "Hidden"] {
+    for choice in ["Show", "Hide"] {
         let text = row_texts
             .iter()
             .find(|text| text.text == choice)
@@ -613,11 +671,11 @@ fn the_right_pane_line_numbers_row_paints_one_rounded_container_across_both_choi
     }
 }
 
-/// The default setting shows line numbers, so Visible is active: its segment
+/// The default setting shows line numbers, so Show is active: its segment
 /// is filled with the accent inset inside the container over its cell and
 /// painted in white, while the other choice shows accent text on a
 /// transparent fill: no accent fill — translucent or otherwise — covers the
-/// Hidden cell.
+/// Hide cell.
 #[test]
 fn the_right_pane_line_numbers_row_fills_the_active_choice_and_leaves_the_other_plain() {
     let (_, _, frame) = settled_settings_frame();
@@ -626,10 +684,10 @@ fn the_right_pane_line_numbers_row_fills_the_active_choice_and_leaves_the_other_
     let label = find_text(&frame.texts, "Right-Pane Line Numbers");
 
     // The active choice: white text on an accent fill inset inside the
-    // container, over the Visible cell.
-    let visible = choice_text(&frame, "Right-Pane Line Numbers", "Visible");
+    // container, over the Show cell.
+    let show = choice_text(&frame, "Right-Pane Line Numbers", "Show");
     assert_eq!(
-        visible.colour,
+        show.colour,
         Color32::WHITE,
         "the active choice is not painted in white"
     );
@@ -654,29 +712,26 @@ fn the_right_pane_line_numbers_row_fills_the_active_choice_and_leaves_the_other_
         container.rect,
     );
     assert!(
-        fill.rect.center().x < container.rect.left() + VISIBLE_CHOICE_WIDTH,
-        "the accent fill at {:?} is not over the Visible cell",
+        fill.rect.center().x < container.rect.left() + SHOW_CHOICE_WIDTH,
+        "the accent fill at {:?} is not over the Show cell",
         fill.rect,
     );
 
     // The other choice: accent text, and no filled rect over its cell.
-    let hidden = choice_text(&frame, "Right-Pane Line Numbers", "Hidden");
-    assert_eq!(
-        hidden.colour, ACCENT,
-        "the other choice is not in the accent"
-    );
-    let hidden_cell = Rect::from_x_y_ranges(
-        (container.rect.left() + VISIBLE_CHOICE_WIDTH)..=container.rect.right(),
+    let hide = choice_text(&frame, "Right-Pane Line Numbers", "Hide");
+    assert_eq!(hide.colour, ACCENT, "the other choice is not in the accent");
+    let hide_cell = Rect::from_x_y_ranges(
+        (container.rect.left() + SHOW_CHOICE_WIDTH)..=container.rect.right(),
         container.rect.top()..=container.rect.bottom(),
     );
-    let filled_over_hidden: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
+    let filled_over_hide: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
         .into_iter()
-        .filter(|rect| rect.fill != Color32::TRANSPARENT && rect.rect.intersects(hidden_cell))
+        .filter(|rect| rect.fill != Color32::TRANSPARENT && rect.rect.intersects(hide_cell))
         .collect();
     assert!(
-        filled_over_hidden.is_empty(),
-        "filled rects {:?} cover the Hidden cell",
-        filled_over_hidden,
+        filled_over_hide.is_empty(),
+        "filled rects {:?} cover the Hide cell",
+        filled_over_hide,
     );
 }
 
@@ -928,32 +983,32 @@ fn the_clear_filter_field_row_fills_the_active_choice_and_leaves_the_other_plain
     );
 }
 
-/// The two metadata cells, left to right: the Visible choice then the Hidden
-/// one, sharing the container's height.
-fn metadata_cells(container: &PaintedRect) -> (Rect, Rect) {
+/// The two choice cells, left to right: the Show choice then the Hide one,
+/// sharing the container's height.
+fn choice_cells(container: &PaintedRect) -> (Rect, Rect) {
     (
         Rect::from_x_y_ranges(
-            container.rect.left()..=(container.rect.left() + VISIBLE_CHOICE_WIDTH),
+            container.rect.left()..=(container.rect.left() + SHOW_CHOICE_WIDTH),
             container.rect.top()..=container.rect.bottom(),
         ),
         Rect::from_x_y_ranges(
-            (container.rect.left() + VISIBLE_CHOICE_WIDTH)..=container.rect.right(),
+            (container.rect.left() + SHOW_CHOICE_WIDTH)..=container.rect.right(),
             container.rect.top()..=container.rect.bottom(),
         ),
     )
 }
 
-/// Asserts the metadata row lights Visible when `visible`, and only that
+/// Asserts the metadata row lights Show when the setting is on, and only that
 /// choice: one accent fill, inset inside the container, over that choice's cell
 /// with white text on it, while the other choice keeps accent text and no fill.
-fn assert_metadata_answer(frame: &PaintedFrame, visible: bool) {
+fn assert_metadata_answer(frame: &PaintedFrame, shown: bool) {
     let container = settings_container(frame, "Left-Pane Metadata");
     let label = find_text(&frame.texts, "Left-Pane Metadata");
-    let (visible_cell, hidden_cell) = metadata_cells(container);
-    let (choice, other, lit_cell, plain_cell) = if visible {
-        ("Visible", "Hidden", visible_cell, hidden_cell)
+    let (show_cell, hide_cell) = choice_cells(container);
+    let (choice, other, lit_cell, plain_cell) = if shown {
+        ("Show", "Hide", show_cell, hide_cell)
     } else {
-        ("Hidden", "Visible", hidden_cell, visible_cell)
+        ("Hide", "Show", hide_cell, show_cell)
     };
 
     assert_eq!(
@@ -1036,7 +1091,7 @@ fn the_entry_metadata_row_paints_one_rounded_container_across_both_choices() {
     // The container spans both choices: each choice's text centre falls
     // inside it, so no gap separates the choices.
     let row_texts = texts_in_band(&frame.texts, row_band(label));
-    for choice in ["Visible", "Hidden"] {
+    for choice in ["Show", "Hide"] {
         let text = row_texts
             .iter()
             .find(|text| text.text == choice)
@@ -1050,23 +1105,23 @@ fn the_entry_metadata_row_paints_one_rounded_container_across_both_choices() {
     }
 }
 
-/// The shipped default is Hidden: only the Hidden segment lights, and the
+/// The shipped default is Hide: only the Hide segment lights, and the
 /// stored setting is false.
 #[test]
-fn the_entry_metadata_row_lights_hidden_by_default() {
+fn the_entry_metadata_row_lights_hide_by_default() {
     let (shell, _, frame) = settled_settings_frame();
 
     assert_metadata_answer(&frame, false);
     assert!(
         !shell.settings().left_pane_metadata,
-        "the shipped default is not Hidden"
+        "the shipped default is not Hide"
     );
 }
 
-/// With the setting Visible, only the Visible segment lights: the Hidden
+/// With the setting on, only the Show segment lights: the Hide
 /// choice stays accent text on the container's transparent fill.
 #[test]
-fn the_entry_metadata_row_lights_visible_on_its_own() {
+fn the_entry_metadata_row_lights_show_on_its_own() {
     let (shell, _, frame) = settled_settings_frame_with(Settings {
         left_pane_metadata: true,
         ..Settings::default()
@@ -1075,39 +1130,90 @@ fn the_entry_metadata_row_lights_visible_on_its_own() {
     assert_metadata_answer(&frame, true);
     assert!(
         shell.settings().left_pane_metadata,
-        "the Visible setting was not read back"
+        "the stored true setting was not read back"
     );
 }
 
-/// The two segments pick Visible and Hidden and nothing else: a click on
-/// Visible from the default stores true and lights Visible on the next frame,
-/// then a click on Hidden stores false and lights Hidden again.
+/// The two segments pick Show and Hide and nothing else: a click on
+/// Show from the default stores true and lights Show on the next frame,
+/// then a click on Hide stores false and lights Hide again.
 #[test]
-fn clicks_on_the_entry_metadata_row_pick_visible_and_hidden() {
+fn clicks_on_the_entry_metadata_row_pick_show_and_hide() {
     // One context for the whole workflow: egui hit-tests a frame's clicks
     // against the widgets the previous frame painted.
     let (mut shell, ctx, frame) = settled_settings_frame();
     let container = settings_container(&frame, "Left-Pane Metadata");
-    let (visible_cell, _) = metadata_cells(container);
+    let (show_cell, _) = choice_cells(container);
 
-    render_frame_shapes(&mut shell, &ctx, click_at(visible_cell.center()));
+    render_frame_shapes(&mut shell, &ctx, click_at(show_cell.center()));
     // The frame after the click, painted from the chosen setting.
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
     assert!(
         shell.settings().left_pane_metadata,
-        "a click on Visible did not store true"
+        "a click on Show did not store true"
     );
     assert_metadata_answer(&frame, true);
 
     let container = settings_container(&frame, "Left-Pane Metadata");
-    let (_, hidden_cell) = metadata_cells(container);
-    render_frame_shapes(&mut shell, &ctx, click_at(hidden_cell.center()));
+    let (_, hide_cell) = choice_cells(container);
+    render_frame_shapes(&mut shell, &ctx, click_at(hide_cell.center()));
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
     assert!(
         !shell.settings().left_pane_metadata,
-        "a click on Hidden did not store false"
+        "a click on Hide did not store false"
     );
     assert_metadata_answer(&frame, false);
+}
+
+/// The right-pane rows still report the same choice through their segments: a
+/// click on Hide flips the line-number flag off and hides the right pane, and a
+/// click on Show restores both settings.
+#[test]
+fn clicks_on_the_right_pane_rows_pick_show_and_hide() {
+    // One context for the whole workflow: egui hit-tests a frame's clicks
+    // against the widgets the previous frame painted.
+    let (mut shell, ctx, frame) = settled_settings_frame();
+    let shown_percent = shell.settings().left_pane_percent;
+
+    // Right-Pane Line Numbers: Show is the shipped choice, so Hide turns it off.
+    let container = settings_container(&frame, "Right-Pane Line Numbers");
+    let (_, hide_cell) = choice_cells(container);
+    render_frame_shapes(&mut shell, &ctx, click_at(hide_cell.center()));
+    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    assert!(
+        !shell.settings().right_pane_line_numbers,
+        "a click on Hide did not store false"
+    );
+
+    let container = settings_container(&frame, "Right-Pane Line Numbers");
+    let (show_cell, _) = choice_cells(container);
+    render_frame_shapes(&mut shell, &ctx, click_at(show_cell.center()));
+    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    assert!(
+        shell.settings().right_pane_line_numbers,
+        "a click on Show did not store true"
+    );
+
+    // Right-Pane Visibility: Show is the shipped choice; the hidden choice
+    // stores the 100 percent that leaves the right pane no width.
+    let container = settings_container(&frame, "Right-Pane Visibility");
+    let (_, hide_cell) = choice_cells(container);
+    render_frame_shapes(&mut shell, &ctx, click_at(hide_cell.center()));
+    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    assert_eq!(
+        shell.settings().left_pane_percent,
+        100,
+        "a click on Hide did not hide the right pane"
+    );
+
+    let container = settings_container(&frame, "Right-Pane Visibility");
+    let (show_cell, _) = choice_cells(container);
+    render_frame_shapes(&mut shell, &ctx, click_at(show_cell.center()));
+    assert_eq!(
+        shell.settings().left_pane_percent,
+        shown_percent,
+        "a click on Show did not restore the right pane"
+    );
 }
 
 /// Whether a painted text is an Entry metadata line. Every composed line opens
@@ -1116,7 +1222,7 @@ fn is_metadata_line(text: &PaintedText) -> bool {
     text.text.contains(" ago · ")
 }
 
-/// The setting hides only the History pane's metadata line: under Hidden the
+/// The setting hides only the History pane's metadata line: under Hide the
 /// row paints its entry text alone, while the Details pane keeps its line.
 #[test]
 fn the_metadata_setting_hides_only_the_history_rows_metadata_line() {
