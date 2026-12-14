@@ -1,4 +1,5 @@
-//! Windows clipboard threads: one listener for changes, one owner for reads and writes.
+//! Windows clipboard threads: one monitor for OS notifications, one owner for
+//! reads and writes.
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
@@ -9,9 +10,10 @@ use clipboard_win::raw;
 use rappel_core::{CapturedContent, RestoreOutcome};
 
 use super::budget::SharedSizeBudget;
-use super::capture_policy::{ClipboardSource, capture_from};
-use super::echo::{EchoGuard, Sequence, Verdict};
-use super::restore::{ClipboardWrite, RestoreFailure, execute};
+use super::echo::Sequence;
+use super::mailbox::Mailbox;
+use super::owner::{ClipboardObserver, Owner, OwnerOutputs};
+use super::restore::{ClipboardWrite, RestoreFailure};
 use super::win32_source::Win32Source;
 use crate::{ClipboardError, WakeSignal};
 
@@ -24,16 +26,9 @@ const OPEN_BACKOFF: Duration = Duration::from_millis(10);
 /// How long a thread may take to report its startup.
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Commands from the UI and the listener, all handled by the clipboard owner.
-enum ClipboardCommand {
-    Write(CapturedContent),
-    Changed,
-    Stop,
-}
-
 /// The OS handles and threads behind the front-end in [`crate::WindowsShell`].
 pub(crate) struct ClipboardAdapter {
-    commands: Sender<ClipboardCommand>,
+    mailbox: Mailbox,
     captures: Receiver<CapturedContent>,
     outcomes: Receiver<RestoreOutcome>,
     shutdown: Option<Shutdown>,
@@ -43,7 +38,7 @@ pub(crate) struct ClipboardAdapter {
 
 impl Drop for ClipboardAdapter {
     fn drop(&mut self) {
-        let _ = self.commands.send(ClipboardCommand::Stop);
+        self.mailbox.stop();
         self.shutdown.take();
         if let Some(owner) = self.owner.take() {
             let _ = owner.join();
@@ -59,15 +54,15 @@ impl ClipboardAdapter {
         wake: WakeSignal,
         budget: SharedSizeBudget,
     ) -> Result<Self, ClipboardError> {
-        let (commands, command_rx) = mpsc::channel();
+        let mailbox = Mailbox::new();
         let (capture_tx, captures) = mpsc::channel();
         let (outcome_tx, outcomes) = mpsc::channel();
 
         let (monitor_ready_tx, monitor_ready_rx) = mpsc::sync_channel(1);
-        let monitor_commands = commands.clone();
+        let monitor_mailbox = mailbox.clone();
         let monitor = thread::Builder::new()
             .name("rappel-clipboard-monitor".to_owned())
-            .spawn(move || run_monitor(monitor_commands, monitor_ready_tx))
+            .spawn(move || run_monitor(monitor_mailbox, monitor_ready_tx))
             .map_err(|err| ClipboardError::Monitor(err.to_string()))?;
 
         let shutdown = match await_ready(&monitor_ready_rx, ClipboardError::Monitor)? {
@@ -76,11 +71,12 @@ impl ClipboardAdapter {
         };
 
         let (owner_ready_tx, owner_ready_rx) = mpsc::sync_channel(1);
+        let owner_mailbox = mailbox.clone();
         let owner = thread::Builder::new()
             .name("rappel-clipboard-owner".to_owned())
             .spawn(move || {
                 run_owner(
-                    command_rx,
+                    owner_mailbox,
                     capture_tx,
                     outcome_tx,
                     budget,
@@ -96,7 +92,7 @@ impl ClipboardAdapter {
         }
 
         Ok(Self {
-            commands,
+            mailbox,
             captures,
             outcomes,
             shutdown: Some(shutdown),
@@ -106,9 +102,7 @@ impl ClipboardAdapter {
     }
 
     pub(crate) fn write(&self, content: CapturedContent) -> Result<(), ClipboardError> {
-        self.commands
-            .send(ClipboardCommand::Write(content))
-            .map_err(|_| ClipboardError::Stopped)
+        self.mailbox.write(content)
     }
 
     pub(crate) fn try_take_capture(&mut self) -> Option<CapturedContent> {
@@ -133,7 +127,7 @@ fn await_ready<T>(
 }
 
 /// `Monitor` is created here and never moved: its window belongs to this thread.
-fn run_monitor(commands: Sender<ClipboardCommand>, ready: SyncSender<Result<Shutdown, String>>) {
+fn run_monitor(mailbox: Mailbox, ready: SyncSender<Result<Shutdown, String>>) {
     let mut monitor = match Monitor::new() {
         Ok(monitor) => monitor,
         Err(err) => {
@@ -149,11 +143,7 @@ fn run_monitor(commands: Sender<ClipboardCommand>, ready: SyncSender<Result<Shut
 
     loop {
         match monitor.recv() {
-            Ok(true) => {
-                if commands.send(ClipboardCommand::Changed).is_err() {
-                    break;
-                }
-            }
+            Ok(true) => mailbox.request_change(),
             Ok(false) => break,
             Err(_) => break,
         }
@@ -161,42 +151,50 @@ fn run_monitor(commands: Sender<ClipboardCommand>, ready: SyncSender<Result<Shut
 }
 
 /// Only this thread calls into the clipboard, reads or writes it and samples its
-/// sequence number; the monitor only posts changes.
+/// sequence number; the monitor only raises the mailbox change flag.
 fn run_owner(
-    commands: Receiver<ClipboardCommand>,
+    mailbox: Mailbox,
     captures: Sender<CapturedContent>,
     outcomes: Sender<RestoreOutcome>,
     budget: SharedSizeBudget,
     wake: WakeSignal,
     ready: SyncSender<Result<(), String>>,
 ) {
+    let _lease = mailbox.acquire_owner();
     if ready.send(Ok(())).is_err() {
         return;
     }
 
-    let mut guard = EchoGuard::new();
-    while let Ok(command) = commands.recv() {
-        match command {
-            ClipboardCommand::Write(content) => restore(&mut guard, content, &outcomes, &wake),
-            ClipboardCommand::Changed => observe(&wake, &captures, &budget, &mut guard),
-            ClipboardCommand::Stop => break,
-        }
+    let outputs = ChannelOutputs {
+        captures,
+        outcomes,
+        wake,
+    };
+    let owner = Owner::new(mailbox, budget, Win32Observer, RawClipboard, outputs);
+    owner.run();
+}
+
+/// Opens read observations through the Win32 clipboard port.
+struct Win32Observer;
+
+impl ClipboardObserver for Win32Observer {
+    type Source = Win32Source;
+
+    fn open(&mut self) -> Option<Win32Source> {
+        Win32Source::open()
     }
 }
 
-/// Replaces the clipboard with one capture's retained Representations.
-///
-/// Every failed clipboard call becomes one content-free ERROR here. After the
-/// logging, the outcome is queued for the UI and only then is the UI woken, so
-/// a poll triggered by the wake already finds the outcome available.
-fn restore(
-    guard: &mut EchoGuard,
-    content: CapturedContent,
-    outcomes: &Sender<RestoreOutcome>,
-    wake: &WakeSignal,
-) {
-    let report = execute(&content, guard, &mut RawClipboard);
-    for &failure in report.failures() {
+/// Sends captures and outcomes to polling receivers, logs failures content-free
+/// and wakes the UI only after the corresponding queue accepted the item.
+struct ChannelOutputs {
+    captures: Sender<CapturedContent>,
+    outcomes: Sender<RestoreOutcome>,
+    wake: WakeSignal,
+}
+
+impl OwnerOutputs for ChannelOutputs {
+    fn log_restore_failure(&mut self, failure: RestoreFailure) {
         match failure {
             RestoreFailure::Open => {
                 tracing::error!("clipboard restore could not open the clipboard");
@@ -216,37 +214,17 @@ fn restore(
             }
         }
     }
-    if outcomes.send(report.outcome()).is_ok() {
-        wake();
+
+    fn queue_capture(&mut self, content: CapturedContent) -> bool {
+        self.captures.send(content).is_ok()
     }
-}
 
-/// Reads the clipboard once for one change and queues the capture the guard
-/// does not attribute to our own write.
-///
-/// The sequence number is sampled while the source still holds the clipboard
-/// open, so it describes the same state as the blocks. The guard only
-/// classifies: the queued capture is that one observation, never anything taken
-/// from the guard's verdict.
-fn observe(
-    wake: &WakeSignal,
-    captures: &Sender<CapturedContent>,
-    budget: &SharedSizeBudget,
-    guard: &mut EchoGuard,
-) {
-    let Some(mut source) = Win32Source::open() else {
-        return;
-    };
-    let captured = capture_from(&mut source, budget.load());
-    let sequence = source.sequence();
-    drop(source);
+    fn queue_outcome(&mut self, outcome: RestoreOutcome) -> bool {
+        self.outcomes.send(outcome).is_ok()
+    }
 
-    let verdict = guard.observe(sequence, captured.as_ref());
-    let Some(content) = captured else {
-        return;
-    };
-    if matches!(verdict, Verdict::Accept) && captures.send(content).is_ok() {
-        wake();
+    fn wake(&mut self) {
+        (self.wake)();
     }
 }
 

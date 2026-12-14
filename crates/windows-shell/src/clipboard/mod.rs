@@ -14,6 +14,12 @@ mod capture_policy;
 #[cfg(any(target_os = "windows", test))]
 mod echo;
 
+#[cfg(any(target_os = "windows", test))]
+mod mailbox;
+
+#[cfg(any(target_os = "windows", test))]
+mod owner;
+
 #[cfg(target_os = "windows")]
 mod platform;
 
