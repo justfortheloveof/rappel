@@ -10,7 +10,8 @@ use rappel_core::{
 /// The Display text of the marker-only fixture below.
 const VIEW_ONLY_TEXT: &str = "CanIncludeInClipboardHistory";
 
-/// The fingerprint a capture of `bundle` carries, folded in recorded order.
+/// The fingerprint a capture of `bundle` carries, folded from its components in
+/// any order.
 fn fingerprint_of(bundle: &Bundle) -> ContentFingerprint {
     let mut builder = ContentFingerprint::builder();
     for representation in bundle.iter() {

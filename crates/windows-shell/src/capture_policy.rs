@@ -809,6 +809,10 @@ fn parse_ansi_paths(bytes: &[u8]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use rappel_core::{Capture, Picker, RecencyTime, Settings};
+
     use super::*;
 
     fn descriptor(id: u32) -> Descriptor {
@@ -2399,6 +2403,88 @@ mod tests {
             kept_block(captured.bundle(), 0xC000),
             Some(&block[..]),
             "the image block is retained in the bundle"
+        );
+    }
+
+    /// An image copy whose `CF_BITMAP` and `CF_DIB` arrive in the requested
+    /// order.
+    ///
+    /// `CF_BITMAP` is a denied live handle, so it is recorded unread with no
+    /// size, while `CF_DIB` is read and parses its dimensions.
+    fn image_copy(bitmap_first: bool, block: Arc<[u8]>) -> CapturedContent {
+        let bitmap = named(CF_BITMAP, "CF_BITMAP");
+        let dib_descriptor = sized(CF_DIB, "CF_DIB", block.len() as u64);
+        let descriptors = if bitmap_first {
+            vec![bitmap, dib_descriptor]
+        } else {
+            vec![dib_descriptor, bitmap]
+        };
+        let mut source = fake_source(descriptors, vec![(CF_DIB, block)]);
+        capture_from(&mut source, SizeBudget::default()).expect("an image capture")
+    }
+
+    #[test]
+    fn swapping_cf_bitmap_and_cf_dib_order_keeps_the_fingerprint_equal() {
+        let block = dib(800, 600);
+        let bitmap_first = image_copy(true, Arc::clone(&block));
+        let dib_first = image_copy(false, block);
+
+        assert_eq!(bitmap_first.display_text(), dib_first.display_text());
+        assert!(
+            bitmap_first.fingerprint() == dib_first.fingerprint(),
+            "the same formats and bytes are one identity whatever their order"
+        );
+    }
+
+    #[test]
+    fn different_bytes_under_one_format_still_change_the_fingerprint() {
+        let unchanged = image_copy(true, dib(800, 600));
+        let changed = image_copy(true, dib(800, 601));
+
+        assert!(
+            unchanged.fingerprint() != changed.fingerprint(),
+            "a differing block under the same format is a different identity"
+        );
+    }
+
+    #[test]
+    fn swapping_the_formats_keeps_each_bundle_in_its_recorded_order() {
+        for (bitmap_first, expected_ids) in
+            [(true, [CF_BITMAP, CF_DIB]), (false, [CF_DIB, CF_BITMAP])]
+        {
+            let captured = image_copy(bitmap_first, dib(800, 600));
+            let recorded_ids: Vec<u32> = captured
+                .bundle()
+                .iter()
+                .map(Representation::format_id)
+                .collect();
+
+            assert_eq!(
+                recorded_ids, expected_ids,
+                "bitmap_first {bitmap_first}: the bundle keeps the recorded order"
+            );
+        }
+    }
+
+    #[test]
+    fn an_image_echo_with_swapped_formats_is_dropped_as_a_head_duplicate() {
+        let first = image_copy(true, dib(800, 600));
+        let second = image_copy(false, dib(800, 600));
+
+        let mut picker = Picker::new(&Settings::default());
+        picker.capture(Capture::from_content(
+            first,
+            RecencyTime::new(Duration::from_secs(1)),
+        ));
+        picker.capture(Capture::from_content(
+            second,
+            RecencyTime::new(Duration::from_secs(2)),
+        ));
+
+        assert_eq!(
+            picker.results().count(),
+            1,
+            "the reordered echo repeats the head rather than adding an entry"
         );
     }
 

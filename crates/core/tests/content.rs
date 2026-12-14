@@ -25,7 +25,7 @@ fn unretained(format_id: u32, label: &str) -> Representation {
     Representation::new(format_id, label, Some(64), None)
 }
 
-/// A fingerprint folded from read blocks, in the order given.
+/// A fingerprint built from the given read blocks.
 fn fingerprint_of_blocks(blocks: &[(u32, &[u8])]) -> ContentFingerprint {
     let mut builder = ContentFingerprint::builder();
     for (format_id, bytes) in blocks {
@@ -52,6 +52,23 @@ fn fingerprint_of(bundle: &Bundle) -> ContentFingerprint {
             }
             None => {
                 builder.unread(representation.format_id(), representation.size());
+            }
+        }
+    }
+    builder.finish()
+}
+
+/// A fingerprint built from the given read and unread blocks, recording a block
+/// with no bytes as unread with a reported size of 64.
+fn fingerprint_of_components(components: &[(u32, Option<&[u8]>)]) -> ContentFingerprint {
+    let mut builder = ContentFingerprint::builder();
+    for (format_id, bytes) in components {
+        match bytes {
+            Some(bytes) => {
+                builder.block(*format_id, bytes);
+            }
+            None => {
+                builder.unread(*format_id, Some(64));
             }
         }
     }
@@ -198,10 +215,37 @@ fn read_blocks_with_a_different_id_or_bytes_differ() {
 }
 
 #[test]
-fn the_fingerprint_fold_is_order_sensitive() {
+fn the_bitmap_and_dib_recorded_in_either_order_fingerprint_equally() {
+    let bitmap = [0x42u8; 4];
+    let dib = [0x44u8; 8];
+
+    assert_eq!(
+        fingerprint_of_blocks(&[(2, &bitmap), (8, &dib)]),
+        fingerprint_of_blocks(&[(8, &dib), (2, &bitmap)])
+    );
+}
+
+#[test]
+fn two_blocks_recorded_in_either_order_fingerprint_equally() {
+    assert_eq!(
+        fingerprint_of_blocks(&[(1, &[2]), (13, &[3, 4])]),
+        fingerprint_of_blocks(&[(13, &[3, 4]), (1, &[2])])
+    );
+}
+
+#[test]
+fn read_and_unread_blocks_recorded_in_either_order_fingerprint_equally() {
+    assert_eq!(
+        fingerprint_of_components(&[(2, None), (13, Some(&[1, 2, 3]))]),
+        fingerprint_of_components(&[(13, Some(&[1, 2, 3])), (2, None)])
+    );
+}
+
+#[test]
+fn blocks_with_the_same_format_id_keep_their_recorded_order() {
     assert_ne!(
-        fingerprint_of_blocks(&[(1, &[2]), (3, &[])]),
-        fingerprint_of_blocks(&[(3, &[]), (1, &[2])])
+        fingerprint_of_blocks(&[(7, &[1]), (7, &[2])]),
+        fingerprint_of_blocks(&[(7, &[2]), (7, &[1])])
     );
 }
 
@@ -529,6 +573,35 @@ fn the_same_display_text_with_a_different_bundle_does_not_collapse() {
         .map(|result| result.display_text())
         .collect();
     assert_eq!(texts, ["Image · 4×3 · PNG", "Image · 4×3 · PNG"]);
+}
+
+#[test]
+fn a_head_duplicate_whose_representations_arrive_reordered_collapses() {
+    let bitmap = retained(2, "CF_BITMAP", &[0x42u8; 4]);
+    let dib = retained(8, "CF_DIB", &[0x44u8; 8]);
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::from_content(
+        captured(
+            "Image · CF_DIB · CF_BITMAP",
+            Kind::Image,
+            Bundle::new(vec![bitmap.clone(), dib.clone()]),
+            None,
+        ),
+        at(1),
+    ));
+    picker.capture(Capture::from_content(
+        captured(
+            "Image · CF_DIB · CF_BITMAP",
+            Kind::Image,
+            Bundle::new(vec![dib, bitmap]),
+            None,
+        ),
+        at(2),
+    ));
+
+    assert_eq!(picker.results().count(), 1);
+    let entry = picker.results().next().expect("the captured entry").entry();
+    assert_eq!(entry.recency(), at(1));
 }
 
 #[test]
