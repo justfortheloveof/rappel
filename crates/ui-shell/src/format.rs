@@ -279,8 +279,11 @@ fn prepared_marks(text: &str, hints: bool) -> Vec<HintMark> {
     }
     text.chars()
         .enumerate()
-        .filter_map(|(index, ch)| is_hintable(ch).then(|| (index, mark_glyph(ch))))
-        .map(|(index, glyph)| HintMark { index, glyph })
+        .filter(|(_, ch)| is_hintable(*ch))
+        .map(|(index, ch)| HintMark {
+            index,
+            glyph: mark_glyph(ch),
+        })
         .collect()
 }
 
