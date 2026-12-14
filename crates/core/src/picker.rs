@@ -11,7 +11,8 @@ use crate::settings::{ClearFilterField, FilterMode, Settings};
 /// One result in display order, borrowed from the Picker that produced it.
 ///
 /// A result cannot outlive the state it was read from, so no later query,
-/// Capture or Selection can leave it pointing at another Entry.
+/// Capture or Selection can leave it pointing at another Entry. It owns the
+/// Matches it exposes, so cloning it keeps them; it is not Copy.
 ///
 /// ```compile_fail
 /// use rappel_core::{Picker, Settings};
@@ -20,12 +21,21 @@ use crate::settings::{ClearFilterField, FilterMode, Settings};
 /// picker.set_query("x");
 /// let _ = result.unwrap().display_text();
 /// ```
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+///
+/// ```compile_fail
+/// use rappel_core::{Picker, Settings};
+/// let picker = Picker::new(&Settings::default());
+/// let result = picker.highlighted();
+/// let moved = result;
+/// let _ = moved.is_some();
+/// let _ = result.is_some();
+/// ```
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PickerResult<'a> {
     id: EntryId,
     entry: &'a Entry,
     display_text: &'a str,
-    ranges: &'a [MatchRange],
+    ranges: Vec<MatchRange>,
 }
 
 impl<'a> PickerResult<'a> {
@@ -52,9 +62,10 @@ impl<'a> PickerResult<'a> {
         self.entry.line_count()
     }
 
-    /// The Matches to render in bold; empty when nothing was matched.
-    pub const fn ranges(&self) -> &'a [MatchRange] {
-        self.ranges
+    /// The Matches to render in bold, owned by this result; empty when
+    /// nothing was matched.
+    pub fn ranges(&self) -> &[MatchRange] {
+        &self.ranges
     }
 }
 
@@ -158,7 +169,7 @@ impl Picker {
     /// first. A View-only entry cannot be promoted: the selection is refused
     /// and nothing changes. Without a Highlighted entry nothing changes either.
     pub fn select(&mut self, now: RecencyTime) -> Option<Promotion> {
-        let index = self.filter.highlighted()?.entry_index;
+        let index = self.filter.highlighted_entry_index()?;
         if !self.history.entries()[index].is_restorable() {
             return None;
         }
@@ -200,7 +211,10 @@ impl Picker {
     /// Applies a History change and refilters, keeping the Highlighted entry
     /// on its Entry when that Entry is still a result.
     fn change_history<T>(&mut self, change: impl FnOnce(&mut History) -> T) -> T {
-        let followed = self.highlighted().map(|result| result.id());
+        let followed = self
+            .filter
+            .highlighted_entry_index()
+            .map(|index| self.history.ids()[index]);
         let outcome = change(&mut self.history);
         self.filter.set_history(&self.history);
         if let Some(rank) = followed.and_then(|id| self.rank_of(id)) {
@@ -210,7 +224,9 @@ impl Picker {
     }
 
     fn rank_of(&self, id: EntryId) -> Option<usize> {
-        self.results().position(|result| result.id() == id)
+        self.filter
+            .entry_indices()
+            .position(|index| self.history.ids()[index] == id)
     }
 
     fn result_of<'a>(&'a self, hit: FilterHit<'a>) -> PickerResult<'a> {

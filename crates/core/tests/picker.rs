@@ -153,8 +153,11 @@ fn result_texts(picker: &Picker) -> Vec<&str> {
         .collect()
 }
 
-fn result_ranges(picker: &Picker) -> Vec<&[MatchRange]> {
-    picker.results().map(|result| result.ranges()).collect()
+fn result_ranges(picker: &Picker) -> Vec<Vec<MatchRange>> {
+    picker
+        .results()
+        .map(|result| result.ranges().to_vec())
+        .collect()
 }
 
 fn result_snapshot(picker: &Picker) -> Vec<(EntryId, String, Vec<MatchRange>)> {
@@ -686,6 +689,50 @@ fn a_rank_past_the_last_result_has_no_result() {
 }
 
 #[test]
+fn two_results_held_at_once_each_expose_their_own_match_ranges() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
+    picker.capture(Capture::new("foo bar", at(1)));
+    picker.capture(Capture::new("bazfoo", at(2)));
+    picker.set_query("foo");
+
+    let newest = picker.result_at(0).expect("a result at rank 0");
+    let oldest = picker.result_at(1).expect("a result at rank 1");
+
+    assert_eq!(newest.display_text(), "bazfoo");
+    assert_eq!(oldest.display_text(), "foo bar");
+    assert_eq!(newest.ranges(), &[MatchRange { start: 3, end: 6 }]);
+    assert_eq!(oldest.ranges(), &[MatchRange { start: 0, end: 3 }]);
+
+    for (rank, walked) in picker.results().enumerate() {
+        let held = picker.result_at(rank).expect("a result at the rank");
+        assert_eq!(held.id(), walked.id(), "rank {rank}");
+        assert_eq!(held.ranges(), walked.ranges(), "rank {rank}");
+    }
+}
+
+#[test]
+fn a_result_clone_keeps_its_id_text_and_ranges() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
+    picker.capture(Capture::new("foo bar", at(1)));
+    picker.set_query("bar");
+
+    let original = picker.highlighted().expect("the only entry matches");
+    let (id, text, ranges) = (
+        original.id(),
+        original.display_text().to_owned(),
+        original.ranges().to_vec(),
+    );
+
+    let clone = original.clone();
+    drop(original);
+
+    assert_eq!(clone.id(), id);
+    assert_eq!(clone.display_text(), text);
+    assert_eq!(clone.ranges(), ranges.as_slice());
+    assert_eq!(clone.ranges(), &[MatchRange { start: 4, end: 7 }]);
+}
+
+#[test]
 fn an_unmatched_query_has_no_count_and_no_result_at_any_rank() {
     let mut picker = picker_with(&["alpha", "beta"]);
 
@@ -704,7 +751,7 @@ fn substring_positions_mark_the_contiguous_match() {
     picker.set_query("ab");
 
     let ranges = result_ranges(&picker);
-    assert_eq!(ranges[0], &[MatchRange { start: 4, end: 6 }]);
+    assert_eq!(ranges[0], [MatchRange { start: 4, end: 6 }]);
 }
 
 #[test]
@@ -791,7 +838,11 @@ fn ascii_and_non_ascii_entries_with_equivalent_text_expose_the_same_match_ranges
         let highlighted = picker.highlighted().expect("the only entry matches");
         assert_eq!(highlighted.display_text(), text, "{text:?}");
         assert_eq!(result_texts(&picker), [text], "{text:?}");
-        assert_eq!(result_ranges(&picker), [highlighted.ranges()], "{text:?}");
+        assert_eq!(
+            result_ranges(&picker),
+            [highlighted.ranges().to_vec()],
+            "{text:?}"
+        );
         highlighted.ranges().to_vec()
     };
 
@@ -866,7 +917,7 @@ fn non_ascii_entries_map_matches_to_byte_offsets() {
             );
             assert_eq!(
                 result_ranges(&picker),
-                [highlighted.ranges()],
+                [highlighted.ranges().to_vec()],
                 "{mode:?}: {text:?} for {query:?}"
             );
         }
@@ -880,15 +931,12 @@ fn match_positions_cover_whole_graphemes_in_crlf_normalised_text() {
 
     picker.set_query("bar");
     assert_eq!(result_texts(&picker)[0], "foo\nbar😀baz");
-    assert_eq!(
-        result_ranges(&picker)[0],
-        &[MatchRange { start: 4, end: 7 }]
-    );
+    assert_eq!(result_ranges(&picker)[0], [MatchRange { start: 4, end: 7 }]);
 
     picker.set_query("😀");
     assert_eq!(
         result_ranges(&picker)[0],
-        &[MatchRange { start: 7, end: 11 }]
+        [MatchRange { start: 7, end: 11 }]
     );
 }
 
@@ -917,10 +965,7 @@ fn a_match_on_a_decomposed_character_bolds_the_whole_grapheme() {
 
     picker.set_query("e");
 
-    assert_eq!(
-        result_ranges(&picker)[0],
-        &[MatchRange { start: 0, end: 3 }]
-    );
+    assert_eq!(result_ranges(&picker)[0], [MatchRange { start: 0, end: 3 }]);
 }
 
 #[test]
@@ -933,10 +978,7 @@ fn fuzzy_positions_map_a_matched_grapheme_to_its_byte_span() {
 
     picker.set_query("a");
 
-    assert_eq!(
-        result_ranges(&picker)[0],
-        &[MatchRange { start: 5, end: 6 }]
-    );
+    assert_eq!(result_ranges(&picker)[0], [MatchRange { start: 5, end: 6 }]);
 }
 
 #[test]
@@ -948,17 +990,14 @@ fn substring_bolds_every_occurrence_and_treats_overlaps_as_one_match() {
     picker.set_query("ab");
     assert_eq!(
         result_ranges(&picker)[0],
-        &[
+        [
             MatchRange { start: 4, end: 6 },
             MatchRange { start: 11, end: 13 },
         ]
     );
 
     picker.set_query("aa");
-    assert_eq!(
-        result_ranges(&picker)[0],
-        &[MatchRange { start: 0, end: 2 }]
-    );
+    assert_eq!(result_ranges(&picker)[0], [MatchRange { start: 0, end: 2 }]);
 }
 
 #[test]
@@ -970,7 +1009,7 @@ fn fuzzy_bolds_every_occurrence_of_the_query() {
 
     assert_eq!(
         result_ranges(&picker)[0],
-        &[
+        [
             MatchRange { start: 0, end: 3 },
             MatchRange { start: 4, end: 7 },
             MatchRange { start: 10, end: 13 },

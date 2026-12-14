@@ -181,11 +181,10 @@ fn probe_one_huge_matching_entry() -> bool {
 
     // The Empty Picker baseline excludes both shares below. `entry_share` is
     // the prepared text the Filter retains per Entry while that Entry stays in
-    // the History. `query_growth` is the scratch and range buffers the run
-    // grew, which are Filter-wide: they grow to the largest text and are
-    // reused across Entries and runs, so they are not charged to one Entry.
-    // For an ASCII Entry the run adds almost nothing, because matching reads
-    // the prepared text in place.
+    // the History. `query_growth` is the scratch the run grew, which is
+    // Filter-wide, plus the owned range list each result keeps, so it is not
+    // charged to one Entry. For an ASCII Entry the scratch adds almost
+    // nothing, because matching reads the prepared text in place.
     let entry_share_bytes = after_capture_live.saturating_sub(empty_live + text_bytes);
     let query_growth_bytes = after_walk_live.saturating_sub(after_capture_live);
     let filter_total_bytes = entry_share_bytes + query_growth_bytes;

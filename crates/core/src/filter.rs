@@ -2,7 +2,6 @@
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
-use std::ops::Range;
 
 use nucleo_matcher::{
     Config, Matcher, Utf32Str,
@@ -29,13 +28,21 @@ pub struct MatchRange {
     pub end: usize,
 }
 
-/// One result of a filter run, borrowed from that run, with the position of
-/// its Entry in the History the filter was last given.
-#[derive(Clone, Copy)]
+/// One Entry kept by a run, owning the Match ranges it exposes.
+struct ResultEntry {
+    entry_index: usize,
+    ranges: Vec<MatchRange>,
+}
+
+/// One result of a filter run, borrowed from the Filter state it was read
+/// from, with the position of its Entry in the History that state holds.
+///
+/// It borrows the Display text but owns the Match ranges it carries, so a
+/// later run cannot change them.
 pub(crate) struct FilterHit<'a> {
     pub entry_index: usize,
     pub display_text: &'a str,
-    pub ranges: &'a [MatchRange],
+    pub ranges: Vec<MatchRange>,
 }
 
 /// One Entry's text prepared for matching, kept while that Entry stays in
@@ -114,8 +121,6 @@ struct Scratch {
     folded: Vec<char>,
     /// Grapheme ordinals collected for the Entry being matched.
     ordinals: Vec<usize>,
-    /// Byte ranges derived from those ordinals, merged before appending.
-    merged: Vec<MatchRange>,
     /// Bytes replaced by the ASCII mask sentinel, and their original values.
     masked: Vec<(usize, u8)>,
 }
@@ -248,10 +253,9 @@ pub(crate) struct Filter {
     scratch: Scratch,
     needle: Vec<char>,
     indices: Vec<u32>,
-    match_ranges: Vec<MatchRange>,
     /// Entry index and score of each match, best first.
     ranked: Vec<(usize, u32)>,
-    results: Vec<(usize, Range<usize>)>,
+    results: Vec<ResultEntry>,
     matcher: Matcher,
     highlight: Option<usize>,
 }
@@ -270,7 +274,6 @@ impl Filter {
             scratch: Scratch::default(),
             needle: Vec::new(),
             indices: Vec::new(),
-            match_ranges: Vec::new(),
             ranked: Vec::new(),
             results: Vec::new(),
             matcher: Matcher::new(config),
@@ -337,8 +340,13 @@ impl Filter {
 
     /// The highlighted result, if any.
     pub fn highlighted(&self) -> Option<FilterHit<'_>> {
-        let (entry_index, ranges) = self.results.get(self.highlight?)?;
-        Some(self.hit(*entry_index, ranges.clone()))
+        let result = self.results.get(self.highlight?)?;
+        Some(self.hit(result))
+    }
+
+    /// The Entry index of the highlighted result, without its ranges.
+    pub fn highlighted_entry_index(&self) -> Option<usize> {
+        Some(self.results.get(self.highlight?)?.entry_index)
     }
 
     /// Clamps to the last result; an empty result list leaves no highlight.
@@ -371,9 +379,12 @@ impl Filter {
 
     /// All results in display order, newest-first for an empty query.
     pub fn results(&self) -> impl Iterator<Item = FilterHit<'_>> {
-        self.results
-            .iter()
-            .map(|(entry_index, ranges)| self.hit(*entry_index, ranges.clone()))
+        self.results.iter().map(|result| self.hit(result))
+    }
+
+    /// The Entry index of each result, in display order, without its ranges.
+    pub fn entry_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.results.iter().map(|result| result.entry_index)
     }
 
     /// How many results the last run kept, in display order.
@@ -383,47 +394,38 @@ impl Filter {
 
     /// The result at `rank` in display order, or `None` past the last result.
     pub fn result_at(&self, rank: usize) -> Option<FilterHit<'_>> {
-        let (entry_index, ranges) = self.results.get(rank)?;
-        Some(self.hit(*entry_index, ranges.clone()))
+        let result = self.results.get(rank)?;
+        Some(self.hit(result))
     }
 
-    fn hit(&self, entry_index: usize, ranges: Range<usize>) -> FilterHit<'_> {
+    /// Builds a hit from one stored result, cloning its ranges so the hit
+    /// owns the Matches it exposes.
+    fn hit(&self, result: &ResultEntry) -> FilterHit<'_> {
         FilterHit {
-            entry_index,
-            display_text: self.prepared[entry_index].display_text(),
-            ranges: &self.match_ranges[ranges],
+            entry_index: result.entry_index,
+            display_text: self.prepared[result.entry_index].display_text(),
+            ranges: result.ranges.clone(),
         }
     }
 
-    fn add_result(&mut self, entry_index: usize, ranges_start: usize) {
-        self.results
-            .push((entry_index, ranges_start..self.match_ranges.len()));
-    }
-
     /// Maps grapheme ordinals to byte ranges, sorted and merged where adjacent.
-    fn append_ranges(
-        table: OffsetTable<'_>,
-        ordinals: &mut Vec<usize>,
-        merged: &mut Vec<MatchRange>,
-        out: &mut Vec<MatchRange>,
-    ) {
+    fn ranges_from_ordinals(table: OffsetTable<'_>, ordinals: &mut Vec<usize>) -> Vec<MatchRange> {
         ordinals.sort_unstable();
         ordinals.dedup();
-        merged.clear();
-        merged.reserve(ordinals.len());
+        let mut ranges: Vec<MatchRange> = Vec::with_capacity(ordinals.len());
         for &ordinal in ordinals.iter() {
             let Some(range) = table.span(ordinal) else {
                 continue;
             };
-            if let Some(last) = merged.last_mut()
+            if let Some(last) = ranges.last_mut()
                 && last.end == range.start
             {
                 last.end = range.end;
                 continue;
             }
-            merged.push(range);
+            ranges.push(range);
         }
-        out.extend_from_slice(merged);
+        ranges
     }
 
     /// A byte no query character equals under the matcher's case folding.
@@ -462,11 +464,12 @@ impl Filter {
 
     fn run(&mut self) {
         self.results.clear();
-        self.match_ranges.clear();
         if self.query.trim().is_empty() {
-            for index in 0..self.prepared.len() {
-                self.add_result(index, self.match_ranges.len());
-            }
+            self.results
+                .extend((0..self.prepared.len()).map(|entry_index| ResultEntry {
+                    entry_index,
+                    ranges: Vec::new(),
+                }));
         } else {
             match self.mode {
                 FilterMode::Fuzzy => self.run_fuzzy(),
@@ -516,25 +519,32 @@ impl Filter {
         let unicode_sentinel = Self::unicode_sentinel(&self.query);
         for rank in 0..self.ranked.len() {
             let entry_index = self.ranked[rank].0;
-            let ranges_start = self.match_ranges.len();
-            match (self.prepared[entry_index].byte_spans(), ascii_sentinel) {
+            let ranges = match (self.prepared[entry_index].byte_spans(), ascii_sentinel) {
                 (true, Some(sentinel)) => {
-                    self.fuzzy_positions_ascii(&pattern, entry_index, sentinel);
+                    self.fuzzy_positions_ascii(&pattern, entry_index, sentinel)
                 }
                 _ => self.fuzzy_positions_unicode(&pattern, entry_index, unicode_sentinel),
-            }
-            self.add_result(entry_index, ranges_start);
+            };
+            self.results.push(ResultEntry {
+                entry_index,
+                ranges,
+            });
         }
     }
 
-    /// Collects positions in one ASCII Entry by masking them in place.
-    fn fuzzy_positions_ascii(&mut self, pattern: &Pattern, entry_index: usize, sentinel: u8) {
+    /// Collects the byte ranges covered by one ASCII Entry's positions,
+    /// masking them in place.
+    fn fuzzy_positions_ascii(
+        &mut self,
+        pattern: &Pattern,
+        entry_index: usize,
+        sentinel: u8,
+    ) -> Vec<MatchRange> {
         let Self {
             prepared,
             scratch,
             matcher,
             indices,
-            match_ranges,
             ..
         } = self;
         scratch.ordinals.clear();
@@ -561,22 +571,22 @@ impl Filter {
         // Restore the text before any range is mapped or handed out.
         drop(guard);
         let table = OffsetTable::Ascii(prepared[entry_index].haystack.len());
-        Self::append_ranges(
-            table,
-            &mut scratch.ordinals,
-            &mut scratch.merged,
-            match_ranges,
-        );
+        Self::ranges_from_ordinals(table, &mut scratch.ordinals)
     }
 
-    /// Collects positions in one non-ASCII Entry over its graphemes.
-    fn fuzzy_positions_unicode(&mut self, pattern: &Pattern, entry_index: usize, sentinel: char) {
+    /// Collects the byte ranges covered by one non-ASCII Entry's positions,
+    /// over its graphemes.
+    fn fuzzy_positions_unicode(
+        &mut self,
+        pattern: &Pattern,
+        entry_index: usize,
+        sentinel: char,
+    ) -> Vec<MatchRange> {
         let Self {
             prepared,
             scratch,
             matcher,
             indices,
-            match_ranges,
             ..
         } = self;
         scratch.fill_graphemes(prepared[entry_index].display_text());
@@ -601,12 +611,7 @@ impl Filter {
                 .extend(indices.iter().map(|&index| index as usize));
         }
         let table = OffsetTable::Unicode(&scratch.offsets);
-        Self::append_ranges(
-            table,
-            &mut scratch.ordinals,
-            &mut scratch.merged,
-            match_ranges,
-        );
+        Self::ranges_from_ordinals(table, &mut scratch.ordinals)
     }
 
     fn run_substring(&mut self) {
@@ -620,28 +625,30 @@ impl Filter {
         // Entry, so those Entries need no scan at all.
         let needle_is_ascii = self.needle.iter().all(|&query_char| query_char.is_ascii());
         for index in 0..self.prepared.len() {
-            let ranges_start = self.match_ranges.len();
-            let matched = if !self.prepared[index].byte_spans() {
+            let ranges = if !self.prepared[index].byte_spans() {
                 self.scan_substring_unicode(index)
             } else if needle_is_ascii {
                 self.scan_substring_ascii(index)
             } else {
-                false
+                None
             };
-            if matched {
-                self.add_result(index, ranges_start);
+            if let Some(ranges) = ranges {
+                self.results.push(ResultEntry {
+                    entry_index: index,
+                    ranges,
+                });
             }
         }
     }
 
     /// Finds the occurrences in one ASCII Entry, folding each candidate byte
-    /// on the fly so the scan allocates nothing.
-    fn scan_substring_ascii(&mut self, entry_index: usize) -> bool {
+    /// on the fly so the scan allocates nothing, and returns the byte ranges
+    /// they cover.
+    fn scan_substring_ascii(&mut self, entry_index: usize) -> Option<Vec<MatchRange>> {
         let Self {
             prepared,
             scratch,
             needle,
-            match_ranges,
             ..
         } = self;
         let display = prepared[entry_index].display_text();
@@ -666,25 +673,19 @@ impl Filter {
             }
         }
         if scratch.ordinals.is_empty() {
-            return false;
+            return None;
         }
         let table = OffsetTable::Ascii(display.len());
-        Self::append_ranges(
-            table,
-            &mut scratch.ordinals,
-            &mut scratch.merged,
-            match_ranges,
-        );
-        true
+        Some(Self::ranges_from_ordinals(table, &mut scratch.ordinals))
     }
 
-    /// Finds the occurrences in one non-ASCII Entry over its graphemes.
-    fn scan_substring_unicode(&mut self, entry_index: usize) -> bool {
+    /// Finds the occurrences in one non-ASCII Entry over its graphemes, and
+    /// returns the byte ranges they cover.
+    fn scan_substring_unicode(&mut self, entry_index: usize) -> Option<Vec<MatchRange>> {
         let Self {
             prepared,
             scratch,
             needle,
-            match_ranges,
             ..
         } = self;
         let display = prepared[entry_index].display_text();
@@ -707,15 +708,9 @@ impl Filter {
             }
         }
         if scratch.ordinals.is_empty() {
-            return false;
+            return None;
         }
         let table = OffsetTable::Unicode(&scratch.offsets);
-        Self::append_ranges(
-            table,
-            &mut scratch.ordinals,
-            &mut scratch.merged,
-            match_ranges,
-        );
-        true
+        Some(Self::ranges_from_ordinals(table, &mut scratch.ordinals))
     }
 }

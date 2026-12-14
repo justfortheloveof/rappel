@@ -192,11 +192,11 @@ pub(crate) struct PreparedSegment<'a> {
 /// Splits `text` into borrowed plain/bold segments, one per run of equal
 /// boldness, by walking the characters with one cursor into `ranges`.
 ///
-/// `ranges` are the Filter's Match ranges over `text`, which it emits sorted
-/// by start, deduplicated, disjoint and merged where adjacent. The builder
-/// relies on sortedness and disjointness for the forward cursor, and keeps a
-/// run bold across an adjacent pair, so it is correct for the Filter's exact
-/// output and for adjacency it merges away. A character is bold when the
+/// `ranges` are the result's Match ranges over `text`, which the Filter emits
+/// sorted by start, deduplicated, disjoint and merged where adjacent. The
+/// builder relies on sortedness and disjointness for the forward cursor, and
+/// keeps a run bold across an adjacent pair, so it is correct for the Filter's
+/// exact output and for adjacency it merges away. A character is bold when the
 /// current range satisfies `start <= offset < end`. Empty text keeps one
 /// empty plain segment, the same sentinel the displayed segments use.
 /// Byte-offset slicing is safe because the Filter builds its ranges from
