@@ -110,21 +110,17 @@ const DISPLAY_TEXT_TAG: u8 = 2;
 /// never by format id, because a registered id is assigned per session: it is
 /// ignored unless it is the copy's only component, so a reference does not
 /// distinguish two captures of the same content while a reference-only copy
-/// keeps an identity of its own. Diagnostic instrumentation prints the digest
-/// through `Debug`; otherwise it stays private, so callers compare identities
-/// but never recombine them. It is an in-memory identity: Rappel never
-/// deserializes it or compares it across runs, so it may change with the Rust
-/// version. Being a 64-bit digest, it cannot prove equality: a collision can in
-/// principle make two different copies look the same.
+/// keeps an identity of its own. The digest stays private, so callers compare
+/// identities but never inspect or recombine them. It is an in-memory identity:
+/// Rappel never deserializes it or compares it across runs, so it may change
+/// with the Rust version. Being a 64-bit digest, it cannot prove equality: a
+/// collision can in principle make two different copies look the same.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct ContentFingerprint(u64);
 
 impl fmt::Debug for ContentFingerprint {
-    // Diagnostic instrumentation: prints the private digest so a log can show
-    // which identities were compared. Only the digest reaches the log, never
-    // the folded content.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ContentFingerprint({:#018x})", self.0)
+        f.write_str("ContentFingerprint(..)")
     }
 }
 

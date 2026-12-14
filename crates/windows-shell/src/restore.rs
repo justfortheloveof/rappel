@@ -59,31 +59,12 @@ pub(crate) fn execute(
 ) -> Vec<RestoreFailure> {
     let plan = restore_plan(content);
     if plan.is_empty() {
-        #[cfg(target_os = "windows")]
-        tracing::error!(
-            restorable = content.is_restorable(),
-            formats = content.format_count(),
-            "diagnostic restore: nothing was planned"
-        );
         guard.write_failed();
         return Vec::new();
     }
 
-    #[cfg(target_os = "windows")]
-    for WriteOp::Set { format_id, bytes } in &plan {
-        tracing::error!(
-            format_id = *format_id,
-            bytes = bytes.len(),
-            "diagnostic restore: planned write"
-        );
-    }
-
     if !clipboard.open() {
         guard.write_failed();
-        #[cfg(target_os = "windows")]
-        tracing::error!(
-            "diagnostic restore: the clipboard could not be opened, so the guard stays unarmed"
-        );
         return vec![RestoreFailure::Open];
     }
 
@@ -92,24 +73,12 @@ pub(crate) fn execute(
         failures.push(RestoreFailure::Empty);
         close(clipboard, &mut failures);
         guard.write_failed();
-        #[cfg(target_os = "windows")]
-        tracing::error!(
-            "diagnostic restore: the clipboard could not be emptied, so the guard stays unarmed"
-        );
         return failures;
     }
 
     let mut written: Vec<(u32, Arc<[u8]>)> = Vec::new();
-    #[cfg(target_os = "windows")]
-    // Diagnostic instrumentation: attempts are collected while the clipboard is
-    // open and written to the log only after it is closed, so logging never
-    // lengthens the time another process cannot open the clipboard.
-    let mut attempts: Vec<(u32, usize, bool)> = Vec::new();
     for WriteOp::Set { format_id, bytes } in plan {
-        let succeeded = clipboard.set(format_id, &bytes);
-        #[cfg(target_os = "windows")]
-        attempts.push((format_id, bytes.len(), succeeded));
-        if succeeded {
+        if clipboard.set(format_id, &bytes) {
             written.push((format_id, Arc::clone(&bytes)));
         } else {
             failures.push(RestoreFailure::Set(format_id));
@@ -124,32 +93,9 @@ pub(crate) fn execute(
         Some(clipboard.sequence())
     };
     close(clipboard, &mut failures);
-    #[cfg(target_os = "windows")]
-    for (format_id, bytes, succeeded) in attempts {
-        tracing::error!(
-            format_id = format_id,
-            bytes = bytes,
-            written = succeeded,
-            "diagnostic restore: set attempt"
-        );
-    }
     match sequence {
-        Some(sequence) => {
-            #[cfg(target_os = "windows")]
-            tracing::error!(
-                sequence = ?sequence,
-                armed = written.len(),
-                "diagnostic restore: guard armed"
-            );
-            guard.arm(sequence, &written)
-        }
-        None => {
-            #[cfg(target_os = "windows")]
-            tracing::error!(
-                "diagnostic restore: no format was written, so the guard stays unarmed"
-            );
-            guard.write_failed()
-        }
+        Some(sequence) => guard.arm(sequence, &written),
+        None => guard.write_failed(),
     }
     failures
 }

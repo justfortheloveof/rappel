@@ -13,9 +13,6 @@ mod budget;
 mod capture_policy;
 
 #[cfg(any(target_os = "windows", test))]
-mod diagnostics;
-
-#[cfg(any(target_os = "windows", test))]
 mod echo;
 
 #[cfg(target_os = "windows")]

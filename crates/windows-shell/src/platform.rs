@@ -6,11 +6,10 @@ use std::time::Duration;
 
 use clipboard_win::monitor::{Monitor, Shutdown};
 use clipboard_win::raw;
-use rappel_core::{CapturedContent, ContentFingerprint, Kind};
+use rappel_core::CapturedContent;
 
 use crate::budget::SharedSizeBudget;
 use crate::capture_policy::{ClipboardSource, capture_from};
-use crate::diagnostics::digest_of;
 use crate::echo::{EchoGuard, Sequence, Verdict};
 use crate::restore::{ClipboardWrite, RestoreFailure, execute};
 use crate::win32_source::Win32Source;
@@ -210,10 +209,6 @@ fn observe(
     guard: &mut EchoGuard,
 ) {
     let Some(mut source) = Win32Source::open() else {
-        tracing::error!(
-            captured = false,
-            "diagnostic capture: the clipboard could not be opened"
-        );
         return;
     };
     let captured = capture_from(&mut source, budget.load());
@@ -221,124 +216,12 @@ fn observe(
     drop(source);
 
     let verdict = guard.observe(sequence, captured.as_ref());
-    // Diagnostic instrumentation: the snapshot is taken before the capture is
-    // moved to the UI, and only when an ERROR event would actually be written.
-    let diagnostics = tracing::enabled!(tracing::Level::ERROR);
-    let snapshot = if diagnostics {
-        captured.as_ref().map(CaptureSnapshot::of)
-    } else {
-        None
+    let Some(content) = captured else {
+        return;
     };
-    let queued = match captured {
-        Some(content) => matches!(verdict, Verdict::Accept) && captures.send(content).is_ok(),
-        None => false,
-    };
-    if queued {
+    if matches!(verdict, Verdict::Accept) && captures.send(content).is_ok() {
         wake();
     }
-    if !diagnostics {
-        return;
-    }
-    match &snapshot {
-        Some(snapshot) => tracing::error!(
-            sequence = ?sequence,
-            captured = true,
-            verdict = ?verdict,
-            queued = queued,
-            kind = ?snapshot.kind,
-            display_chars = snapshot.display_chars,
-            file_count = ?snapshot.file_count,
-            format_count = snapshot.format_count,
-            held_bytes = snapshot.held_bytes,
-            fingerprint = ?snapshot.fingerprint,
-            "diagnostic capture: change observed"
-        ),
-        None => tracing::error!(
-            sequence = ?sequence,
-            captured = false,
-            verdict = ?verdict,
-            queued = queued,
-            "diagnostic capture: change observed"
-        ),
-    }
-    if let Some(snapshot) = &snapshot {
-        for representation in &snapshot.representations {
-            tracing::error!(
-                format_id = representation.format_id,
-                label = %representation.label,
-                size = ?representation.size,
-                retained = representation.retained,
-                digest = representation.digest.as_deref().unwrap_or("none"),
-                "diagnostic capture: representation"
-            );
-        }
-    }
-}
-
-/// One capture's content-free measurements, taken before the capture is handed
-/// to the UI: scalars, format labels and format digests only, never Display text
-/// or block bytes.
-struct CaptureSnapshot {
-    kind: Kind,
-    display_chars: usize,
-    file_count: Option<usize>,
-    format_count: usize,
-    held_bytes: usize,
-    fingerprint: ContentFingerprint,
-    representations: Vec<RepresentationSnapshot>,
-}
-
-impl CaptureSnapshot {
-    /// Measures one capture without borrowing or copying its block bytes.
-    fn of(content: &CapturedContent) -> Self {
-        Self {
-            kind: content.kind(),
-            display_chars: content.display_text().chars().count(),
-            file_count: content.file_count(),
-            format_count: content.format_count(),
-            held_bytes: held_bytes_of(content),
-            fingerprint: content.fingerprint(),
-            representations: content
-                .bundle()
-                .iter()
-                .map(|representation| RepresentationSnapshot {
-                    format_id: representation.format_id(),
-                    label: representation.label().to_owned(),
-                    size: representation.size(),
-                    retained: representation.is_retained(),
-                    digest: representation.bytes().map(|bytes| digest_of(bytes)),
-                })
-                .collect(),
-        }
-    }
-}
-
-/// One recorded Representation's content-free measurements: its identity, its
-/// label, its size, whether its block was held, and a digest of that block when
-/// it was.
-struct RepresentationSnapshot {
-    format_id: u32,
-    label: String,
-    size: Option<u64>,
-    retained: bool,
-    /// The digest of the retained block, present exactly when `retained` is
-    /// true; `None` when no block was retained.
-    digest: Option<String>,
-}
-
-/// The held size an Entry built from this capture is charged for, mirroring
-/// `Entry::byte_len`: its Display text, every recorded Representation's label
-/// and every retained block.
-fn held_bytes_of(content: &CapturedContent) -> usize {
-    let text_bytes = content.display_text().len();
-    let bundle_bytes = content
-        .bundle()
-        .iter()
-        .map(|representation| {
-            representation.label().len() + representation.bytes().map_or(0, |bytes| bytes.len())
-        })
-        .sum::<usize>();
-    text_bytes + bundle_bytes
 }
 
 /// The clipboard as the restore executor writes through, on the owner thread.
