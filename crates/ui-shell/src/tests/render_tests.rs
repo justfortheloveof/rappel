@@ -1995,20 +1995,32 @@ fn a_view_only_entry_explains_after_the_inventory_that_it_cannot_be_pasted_back(
     const DISPLAY: &str = "Image · CF_BITMAP";
     let view_only = image_content(
         DISPLAY,
-        vec![Representation::new(2, "CF_BITMAP", None, None)],
+        vec![
+            Representation::new(2, "CF_BITMAP", None, None),
+            Representation::new(8, "CF_DIB", Some(45_000), None),
+        ],
     );
     let mut shell = shell_with_captured_content(view_only, Settings::default());
     let ctx = frame_context();
     let texts = render_frame(&mut shell, &ctx, Vec::new());
 
     let display = find_details_text(&texts, &shell, DISPLAY);
-    let inventory = find_details_text(&texts, &shell, "CF_BITMAP · size unknown · not retained");
+    let first = find_details_text(&texts, &shell, "CF_BITMAP · size unknown · not retained");
+    let last = find_details_text(&texts, &shell, "CF_DIB · 43.9 KiB · not retained");
     let explanation = find_details_text(&texts, &shell, VIEW_ONLY_EXPLANATION);
+    // The whole chain reads content, one gap, the inventory, one gap, the
+    // explanation, with each block's gap in the pane inset and none doubled.
+    let content_bottom = display.top + galley_height(display);
     assert!(
-        explanation.top >= inventory.top + galley_height(inventory) - 0.5,
-        "the explanation at {} does not sit below the inventory ending at {}",
-        explanation.top,
-        inventory.top + galley_height(inventory),
+        (first.top - content_bottom - PANE_INSET).abs() <= 0.5,
+        "the first inventory line at {} is not one pane inset below the content ending at {content_bottom}",
+        first.top,
+    );
+    assert!(
+        last.top >= first.top + galley_height(first) - 0.5,
+        "the last inventory line at {} does not sit below the first ending at {}",
+        last.top,
+        first.top + galley_height(first),
     );
     // The explanation shares the Display text's clip rect, so it is painted
     // inside the same scroll area.
@@ -2017,8 +2029,8 @@ fn a_view_only_entry_explains_after_the_inventory_that_it_cannot_be_pasted_back(
         "the explanation is not painted inside the Display text's scroll area"
     );
     // The explanation starts one pane inset below the inventory's last line,
-    // so the two blocks do not run together.
-    let inventory_bottom = inventory.top + galley_height(inventory);
+    // so the two blocks do not run together and the gap is not doubled.
+    let inventory_bottom = last.top + galley_height(last);
     assert!(
         (explanation.top - inventory_bottom - PANE_INSET).abs() <= 0.5,
         "the explanation at {} is not one pane inset below the inventory ending at {inventory_bottom}",
@@ -2065,15 +2077,16 @@ fn a_view_only_entry_explains_after_the_inventory_that_it_cannot_be_pasted_back(
     );
 }
 
-/// An Entry recording no Representation paints no inventory line, and its
-/// content sits exactly where the content of an Entry with an inventory does:
-/// the inventory's gap never shifts the content above it.
+/// An Entry recording no Representation paints no inventory line and gets no
+/// inventory gap: its content keeps the scroll area's top, and the View-only
+/// explanation that follows keeps its single pane inset rather than a doubled
+/// one.
 #[test]
-fn an_entry_without_an_inventory_keeps_its_content_where_one_with_an_inventory_puts_it() {
-    const DISPLAY: &str = "text";
+fn an_entry_without_an_inventory_gets_no_inventory_gap() {
+    const DISPLAY: &str = "Other · Format 0x1234";
     let no_inventory = CapturedContent::new(
         DISPLAY,
-        Kind::Text,
+        Kind::Other,
         Bundle::new(vec![]),
         None,
         ContentFingerprint::of_display_text(DISPLAY),
@@ -2083,38 +2096,38 @@ fn an_entry_without_an_inventory_keeps_its_content_where_one_with_an_inventory_p
     let texts = render_frame(&mut shell, &ctx, Vec::new());
     let split_x = panes_split_x(&shell);
     let display = find_details_text(&texts, &shell, DISPLAY);
+    let explanation = find_details_text(&texts, &shell, VIEW_ONLY_EXPLANATION);
+
+    // The scroll area keeps no top margin, so today's content begins at its
+    // clip top.
     let offset = display.top - display.clip_rect.top();
-
-    // The Image fixture records one Representation, so its content sits below
-    // the same scroll-area origin. Both offsets measure the same slot, which
-    // the inventory's gap sits after.
-    const IMAGE: &str = "Image · 32×32 · PNG";
-    let with_inventory = image_content(
-        IMAGE,
-        vec![Representation::new(
-            49354,
-            "PNG",
-            Some(1024),
-            Some(Arc::from(vec![0u8; 1024])),
-        )],
-    );
-    let mut other = shell_with_captured_content(with_inventory, Settings::default());
-    let other_texts = render_frame(&mut other, &frame_context(), Vec::new());
-    let other_display = find_details_text(&other_texts, &other, IMAGE);
-    let other_offset = other_display.top - other_display.clip_rect.top();
     assert!(
-        (offset - other_offset).abs() <= 0.5,
-        "the content without an inventory sits {offset} below its scroll area's clip top, not the {other_offset} one with an inventory keeps"
+        offset.abs() <= 0.5,
+        "the content without an inventory sits {offset} below its scroll area's clip top, not at its top"
     );
 
-    // Nothing follows the content inside its scroll area: there is no empty
-    // inventory line standing in for the Bundle that is not there.
+    // Nothing stands between the content and the explanation except the
+    // explanation's own gap: an inventory gap for the absent inventory would
+    // double it.
     let content_bottom = display.top + galley_height(display);
+    assert!(
+        (explanation.top - content_bottom - PANE_INSET).abs() <= 0.5,
+        "the explanation at {} is not one pane inset below the inventory-less content ending at {content_bottom}",
+        explanation.top,
+    );
+    assert_eq!(
+        explanation.clip_rect, display.clip_rect,
+        "the explanation is not painted inside the Display text's scroll area"
+    );
+
+    // No inventory line is painted: nothing but the explanation begins at or
+    // below the content's bottom.
     assert!(
         !texts.iter().any(|text| text.centre.x > split_x
             && text.clip_rect == display.clip_rect
+            && text.text != VIEW_ONLY_EXPLANATION
             && text.top >= content_bottom - 0.5),
-        "an Entry with no recorded Representation paints a line below its content"
+        "an Entry with no recorded Representation paints an inventory line"
     );
 }
 
