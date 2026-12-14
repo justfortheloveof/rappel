@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use rappel_core::{
     Bundle, CapturedContent, ContentFingerprint, EntryId, Kind, Representation, RestoreOutcome,
+    SizeBudget,
 };
 
 const PANES_LEFT: f32 = 16.0;
@@ -548,37 +549,7 @@ fn a_same_frame_capture_after_an_accepted_outcome_stays_newest() {
 fn manual_hide_while_pending_then_accepted_promotes_in_background_without_another_hide() {
     for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
         for by_escape in [true, false] {
-            let mut shell = shell_filtered_by_a_under(choice);
-            shell.picker.highlight_rank(1);
-            let selected = shell.picker.highlighted().unwrap().id();
-            press_enter(&mut shell);
-            let write = shell
-                .take_pending_write()
-                .expect("selection stages a write");
-            assert_staged_text(&write, "beta");
-
-            let hide_ctx = eframe::egui::Context::default();
-            if by_escape {
-                press_key_in(&hide_ctx, eframe::egui::Key::Escape);
-                shell.logic(&hide_ctx, FrameEvents::default());
-            } else {
-                shell.apply_action(&hide_ctx, AppAction::Close);
-            }
-            assert_hidden_once(&mut shell, &hide_ctx);
-            match choice {
-                ClearFilterField::Always => {
-                    assert_eq!(shell.query, "", "{choice:?} {by_escape}");
-                    assert_eq!(result_texts(&shell), ["zed", "beta", "alpha"]);
-                    assert_eq!(shell.picker.highlight(), Some(0));
-                    assert_eq!(shell.picker.highlighted().unwrap().display_text(), "zed");
-                }
-                ClearFilterField::OnSelection => {
-                    assert_eq!(shell.query, "a", "{choice:?} {by_escape}");
-                    assert_eq!(result_texts(&shell), ["alpha", "beta"]);
-                    assert_eq!(shell.picker.highlight(), Some(1));
-                    assert_eq!(shell.picker.highlighted().unwrap().id(), selected);
-                }
-            }
+            let (mut shell, selected) = manually_hide_a_pending_selection(choice, by_escape);
 
             let accept_ctx = eframe::egui::Context::default();
             shell.logic(
@@ -609,23 +580,7 @@ fn manual_hide_while_pending_then_accepted_promotes_in_background_without_anothe
 fn manual_hide_while_pending_then_rejected_leaves_history_hidden_and_unchanged() {
     for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
         for by_escape in [true, false] {
-            let mut shell = shell_filtered_by_a_under(choice);
-            shell.picker.highlight_rank(1);
-            let selected = shell.picker.highlighted().unwrap().id();
-            press_enter(&mut shell);
-            let write = shell
-                .take_pending_write()
-                .expect("selection stages a write");
-            assert_staged_text(&write, "beta");
-
-            let hide_ctx = eframe::egui::Context::default();
-            if by_escape {
-                press_key_in(&hide_ctx, eframe::egui::Key::Escape);
-                shell.logic(&hide_ctx, FrameEvents::default());
-            } else {
-                shell.apply_action(&hide_ctx, AppAction::Close);
-            }
-            assert_hidden_once(&mut shell, &hide_ctx);
+            let (mut shell, selected) = manually_hide_a_pending_selection(choice, by_escape);
 
             let reject_ctx = eframe::egui::Context::default();
             shell.logic(
@@ -658,6 +613,30 @@ fn manual_hide_while_pending_then_rejected_leaves_history_hidden_and_unchanged()
                     assert_eq!(shell.picker.highlighted().unwrap().id(), selected);
                 }
             }
+            assert!(shell.take_pending_write().is_none());
+
+            let highlighted = shell
+                .picker
+                .highlighted()
+                .expect("a highlighted entry")
+                .display_text()
+                .to_owned();
+            let ctx = eframe::egui::Context::default();
+            press_key_in(&ctx, eframe::egui::Key::Enter);
+            shell.logic(&ctx, FrameEvents::default());
+
+            assert!(shell.is_hidden());
+            assert_eq!(hidden_commands(&ctx), 0);
+            assert_eq!(shell.take_pending_visibility(), None);
+            assert!(
+                viewport_commands(&ctx)
+                    .iter()
+                    .all(|command| !matches!(command, ViewportCommand::Visible(true)))
+            );
+            let write = shell
+                .take_pending_write()
+                .expect("a fresh selection stages a write while hidden");
+            assert_staged_text(&write, &highlighted);
             assert!(shell.take_pending_write().is_none());
         }
     }
@@ -745,19 +724,62 @@ fn accepted_outcome_reinserts_a_pending_entry_evicted_by_a_capture_and_hides_onc
     assert_eq!(shell.picker.highlight(), Some(0));
     assert_eq!(shell.picker.highlighted().unwrap().display_text(), "beta");
     assert!(shell.take_pending_write().is_none());
-    let capture_recency = shell.picker.result_at(0).unwrap().entry().recency();
 
-    std::thread::sleep(Duration::from_millis(2));
     let ctx = deliver_restore_outcome(&mut shell, RestoreOutcome::Accepted);
 
     assert_eq!(shell.query, "");
     assert_eq!(result_texts(&shell), ["alpha", "beta"]);
     assert_eq!(shell.picker.highlight(), Some(0));
     assert_eq!(shell.picker.highlighted().unwrap().id(), selected);
-    assert!(
-        shell.picker.highlighted().unwrap().entry().recency() > capture_recency,
-        "reinserted entry did not use the acceptance time as its recency"
+    assert_hidden_once(&mut shell, &ctx);
+    assert!(shell.take_pending_write().is_none());
+}
+
+#[test]
+fn accepted_outcome_reinserts_a_pending_entry_evicted_by_the_byte_limit_and_hides_once() {
+    let mut shell = shell_with_settings(Settings {
+        size_budget: SizeBudget::new(10),
+        filter_mode: FilterMode::Substring,
+        ..Settings::default()
+    });
+    shell.logic(
+        &eframe::egui::Context::default(),
+        FrameEvents {
+            captures: vec![
+                CapturedContent::text("alpha"),
+                CapturedContent::text("gamma"),
+            ],
+            ..Default::default()
+        },
     );
+    shell.query = "a".to_owned();
+    shell.picker.set_query("a");
+    shell.picker.highlight_rank(1);
+    let selected = shell.picker.highlighted().unwrap().id();
+    press_enter(&mut shell);
+    assert_selection_staged_once(&mut shell, "alpha");
+    assert_eq!(shell.query, "a");
+    assert_eq!(result_texts(&shell), ["gamma", "alpha"]);
+
+    shell.logic(
+        &eframe::egui::Context::default(),
+        FrameEvents {
+            captures: vec![CapturedContent::text("beta")],
+            ..Default::default()
+        },
+    );
+    assert_eq!(shell.query, "a");
+    assert_eq!(result_texts(&shell), ["beta", "gamma"]);
+    assert_eq!(shell.picker.highlight(), Some(0));
+    assert_eq!(shell.picker.highlighted().unwrap().display_text(), "beta");
+    assert!(shell.take_pending_write().is_none());
+
+    let ctx = deliver_restore_outcome(&mut shell, RestoreOutcome::Accepted);
+
+    assert_eq!(shell.query, "");
+    assert_eq!(result_texts(&shell), ["alpha", "beta"]);
+    assert_eq!(shell.picker.highlight(), Some(0));
+    assert_eq!(shell.picker.highlighted().unwrap().id(), selected);
     assert_hidden_once(&mut shell, &ctx);
     assert!(shell.take_pending_write().is_none());
 }
@@ -1973,6 +1995,46 @@ fn shell_filtered_by_a() -> UiShell {
 /// `choice` on the settings screen, which is then left.
 fn shell_filtered_by_a_under(choice: ClearFilterField) -> UiShell {
     with_clear_filter_choice(shell_filtered_by_a(), choice)
+}
+
+/// Selects "beta", hides the window either by Escape or Close while that
+/// Restore is pending, and asserts the hide and its resulting view.
+fn manually_hide_a_pending_selection(
+    choice: ClearFilterField,
+    by_escape: bool,
+) -> (UiShell, EntryId) {
+    let mut shell = shell_filtered_by_a_under(choice);
+    shell.picker.highlight_rank(1);
+    let selected = shell.picker.highlighted().unwrap().id();
+    press_enter(&mut shell);
+    let write = shell
+        .take_pending_write()
+        .expect("selection stages a write");
+    assert_staged_text(&write, "beta");
+
+    let hide_ctx = eframe::egui::Context::default();
+    if by_escape {
+        press_key_in(&hide_ctx, eframe::egui::Key::Escape);
+        shell.logic(&hide_ctx, FrameEvents::default());
+    } else {
+        shell.apply_action(&hide_ctx, AppAction::Close);
+    }
+    assert_hidden_once(&mut shell, &hide_ctx);
+    match choice {
+        ClearFilterField::Always => {
+            assert_eq!(shell.query, "", "{choice:?} {by_escape}");
+            assert_eq!(result_texts(&shell), ["zed", "beta", "alpha"]);
+            assert_eq!(shell.picker.highlight(), Some(0));
+            assert_eq!(shell.picker.highlighted().unwrap().display_text(), "zed");
+        }
+        ClearFilterField::OnSelection => {
+            assert_eq!(shell.query, "a", "{choice:?} {by_escape}");
+            assert_eq!(result_texts(&shell), ["alpha", "beta"]);
+            assert_eq!(shell.picker.highlight(), Some(1));
+            assert_eq!(shell.picker.highlighted().unwrap().id(), selected);
+        }
+    }
+    (shell, selected)
 }
 
 /// `shell` with the Clear Filter Field choice saved as `choice` on the

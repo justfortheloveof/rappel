@@ -608,6 +608,58 @@ fn reinsertion_of_an_evicted_entry_enforces_the_byte_limit() {
 }
 
 #[test]
+fn reinsertion_of_an_evicted_entry_preserves_its_full_captured_content() {
+    let content = other_content("Report", &[7u8, 8, 9]);
+    let mut picker = Picker::new(&settings_with_limits(1, 1_000, 1));
+    picker.capture(Capture::from_content(content.clone(), at(1)));
+    let request = picker
+        .request_selection()
+        .expect("a restorable highlighted entry");
+    picker.capture(Capture::new("evictor", at(2)));
+    assert_eq!(texts(&picker), ["evictor"]);
+
+    let promoted = picker
+        .complete_selection(&request, RestoreOutcome::Accepted, at(9))
+        .expect("an accepted completion promotes the evicted entry");
+
+    assert_eq!(promoted.content(), &content);
+    assert_eq!(promoted.content().kind(), Kind::Other);
+    assert_eq!(promoted.content().bundle(), content.bundle());
+    assert_eq!(promoted.content().fingerprint(), content.fingerprint());
+    assert!(promoted.content().is_restorable());
+    let entry = entries(&picker)[0];
+    assert_eq!(entry.display_text(), "Report");
+    assert_eq!(entry.kind(), Kind::Other);
+    assert_eq!(entry.bundle(), content.bundle());
+    assert_eq!(entry.fingerprint(), content.fingerprint());
+    assert!(entry.is_restorable());
+}
+
+#[test]
+fn reinsertion_enforces_limits_changed_while_a_restore_is_pending() {
+    let mut picker = Picker::new(&settings_with_limits(2, 1_000, 1));
+    picker.capture(Capture::new("alpha", at(1)));
+    let request = picker
+        .request_selection()
+        .expect("a restorable highlighted entry");
+    picker.capture(Capture::new("beta", at(2)));
+    picker.capture(Capture::new("gamma", at(3)));
+    assert_eq!(texts(&picker), ["gamma", "beta"]);
+
+    picker.apply_settings(&settings_with_limits(1, 1_000, 1), at(4));
+    assert_eq!(texts(&picker), ["gamma"]);
+
+    let promoted = picker
+        .complete_selection(&request, RestoreOutcome::Accepted, at(9))
+        .expect("an accepted completion promotes the evicted entry");
+
+    assert_eq!(promoted.content().display_text(), "alpha");
+    assert_eq!(promoted.recency(), at(9));
+    assert_eq!(texts(&picker), ["alpha"]);
+    assert_eq!(recencies(&picker), [at(9)]);
+}
+
+#[test]
 fn reinsertion_of_an_evicted_entry_enforces_the_age_limit_at_acceptance() {
     let mut picker = Picker::new(&settings_with_limits(10, 1_000, 1));
     picker.capture(Capture::new("alpha", at(0)));

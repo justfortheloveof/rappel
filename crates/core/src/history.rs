@@ -323,37 +323,38 @@ impl History {
     }
 
     /// Promotes the Entry with `id` to newest with `recency`, keeping its
-    /// identity. When that Entry is no longer in History, reinserts `content`
-    /// as newest with `recency` under the same identity and enforces the
-    /// current limits.
-    pub fn promote(
+    /// identity and Captured content. When that Entry is no longer in History,
+    /// reinserts its Captured content as newest with `recency` under the same
+    /// identity and enforces the current limits.
+    pub(crate) fn promote_or_reinsert(
         &mut self,
         id: EntryId,
         content: CapturedContent,
         recency: RecencyTime,
     ) -> Promotion {
-        if let Some(index) = self.ids.iter().position(|&candidate| candidate == id) {
-            let mut entry = self.entries.remove(index);
-            entry.recency = recency;
-            let promoted = Promotion {
-                content: entry.content.clone(),
-                recency: entry.recency,
-            };
-            self.entries.insert(0, entry);
-            let promoted_id = self.ids.remove(index);
-            self.ids.insert(0, promoted_id);
-            return promoted;
-        }
-
-        let entry = Entry::from_content(content, recency);
-        let promoted = Promotion {
+        let existing = self.ids.iter().position(|&candidate| candidate == id);
+        let entry = match existing {
+            Some(index) => {
+                let mut entry = self.entries.remove(index);
+                entry.recency = recency;
+                let promoted_id = self.ids.remove(index);
+                self.ids.insert(0, promoted_id);
+                entry
+            }
+            None => {
+                self.ids.insert(0, id);
+                Entry::from_content(content, recency)
+            }
+        };
+        let promotion = Promotion {
             content: entry.content.clone(),
-            recency,
+            recency: entry.recency,
         };
         self.entries.insert(0, entry);
-        self.ids.insert(0, id);
-        self.enforce(recency);
-        promoted
+        if existing.is_none() {
+            self.enforce(recency);
+        }
+        promotion
     }
 
     /// Entries in recency order, newest first.

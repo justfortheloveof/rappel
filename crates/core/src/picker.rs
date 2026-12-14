@@ -206,7 +206,7 @@ impl Picker {
     /// A rejected Restore changes nothing. An accepted Restore promotes the
     /// requested Entry to newest with `now` as its recency, clears the query
     /// and refilters so that Entry is highlighted first. If the Entry was
-    /// evicted while the Restore was pending, its preserved content is
+    /// evicted while the Restore was pending, its Captured content is
     /// reinserted as newest under the same identity and the current limits are
     /// enforced.
     pub fn complete_selection(
@@ -219,7 +219,7 @@ impl Picker {
             RestoreOutcome::Rejected => return None,
             RestoreOutcome::Accepted => {
                 self.history
-                    .promote(request.id(), request.content().clone(), now)
+                    .promote_or_reinsert(request.id(), request.content().clone(), now)
             }
         };
         self.filter.set_history(&self.history);
