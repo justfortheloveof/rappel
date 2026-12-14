@@ -113,6 +113,16 @@ impl LinuxShell {
     }
 }
 
+/// The stub shell carries no state and `new` reads nothing from the
+/// environment, so `Default` just delegates to it; the Linux shell keeps its
+/// single environment-reading constructor without a `Default`.
+#[cfg(not(target_os = "linux"))]
+impl Default for LinuxShell {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(target_os = "linux")]
 impl LinuxShell {
     /// Constructs the shell with the Hyprland gate read from the environment.

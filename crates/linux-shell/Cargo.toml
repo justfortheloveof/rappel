@@ -18,3 +18,9 @@ wl-clipboard-rs = "0.9.5"
 wayland-client = "0.31"
 wayland-scanner = "0.31"
 xkeysym = "0.2.1"
+
+# The `cfg(test)` compilation of the IPC module needs the reply parser on every
+# host, while the runtime dependency above stays Linux-only: only the test
+# build resolves it on a non-Linux host.
+[dev-dependencies]
+serde_json = "1.0"

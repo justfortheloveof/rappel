@@ -36,9 +36,13 @@ run = "cargo build -p rappel --target x86_64-pc-windows-gnu --features dev-conso
 description = "Lint all Rust code with clippy"
 run = "cargo clippy --workspace --all-targets"
 
+[tasks.lint-windows]
+description = "Lint the workspace for the Windows GNU target (needs the rustup target)"
+run = "cargo clippy --workspace --target x86_64-pc-windows-gnu --all-targets"
+
 [tasks.pre-commit]
 description = "Verify formatting, lint, Linux build, Windows build and tests before committing"
-depends = ["fmt-check", "lint", "check", "check-windows", "test"]
+depends = ["fmt-check", "lint", "lint-windows", "check", "check-windows", "test"]
 
 [tasks.hooks-install]
 description = "Install the version-controlled pre-commit hook for this clone"
