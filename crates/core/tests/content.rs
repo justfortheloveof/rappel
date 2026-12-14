@@ -765,6 +765,40 @@ fn byte_len_counts_display_text_retained_bytes_and_every_label() {
 }
 
 #[test]
+fn held_size_of_a_restorable_entry_counts_retained_content_and_marker_bytes() {
+    // "PNG · Marker" is 13 bytes. "PNG" takes its 3-byte label plus 3 retained
+    // bytes, and "Marker" takes its 6-byte label plus its 4 retained bytes.
+    // The Entry is restorable because PNG is Content with bytes, so Held size
+    // matches eviction bytes: 13 + (3 + 3) + (6 + 4) = 29.
+    let bundle = Bundle::new(vec![
+        retained_as(49161, "PNG", &[9u8, 8, 7], FormatRole::Content),
+        retained_as(0xC0DE, "Marker", &[0u8, 0, 0, 0], FormatRole::Marker),
+    ]);
+    let entry = entry_of(captured("PNG · Marker", Kind::Image, bundle, None));
+
+    assert!(entry.is_restorable());
+    assert_eq!(entry.held_size(), 29);
+    assert_eq!(entry.byte_len(), 29);
+}
+
+#[test]
+fn held_size_of_a_view_only_entry_counts_text_and_labels_but_not_retained_bytes() {
+    // "Marker · PNG" is 13 bytes. Every recorded label is charged: "Marker"
+    // 6 and "PNG" 3. The Content format has no bytes, so the Entry stays
+    // View-only and its retained 4-byte marker block is excluded: 13 + 6 + 3
+    // = 22 held, while eviction charges 22 + 4 = 26.
+    let bundle = Bundle::new(vec![
+        retained_as(0xC0DE, "Marker", &[0u8, 0, 0, 0], FormatRole::Marker),
+        unretained(49161, "PNG"),
+    ]);
+    let entry = entry_of(captured("Marker · PNG", Kind::Other, bundle, None));
+
+    assert!(!entry.is_restorable());
+    assert_eq!(entry.held_size(), 22);
+    assert_eq!(entry.byte_len(), 26);
+}
+
+#[test]
 fn byte_len_charges_a_files_prefix_and_line_break_to_the_display_text() {
     const DISPLAY: &str = "Files · /tmp/a.txt\n/tmp/b.txt";
     // The literal is 30 bytes: "Files · " 9 ("Files" 5, space 1, "·" 2,

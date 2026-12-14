@@ -106,19 +106,31 @@ impl Entry {
         self.recency
     }
 
-    /// Bytes this entry is charged for: its Display text, the bytes of every
-    /// Representation it retains and the label of every recorded
-    /// Representation, retained or not. Native format ids and struct overhead
-    /// are excluded.
+    /// Bytes this entry is charged for eviction and the Size budget: its
+    /// Display text, the label of every recorded Representation, retained or
+    /// not, and every retained block, including a retained marker block.
+    /// Native format ids and struct overhead are excluded. Unlike a View-only
+    /// entry's [`Self::held_size`], eviction always charges retained blocks.
     pub fn byte_len(&self) -> usize {
-        let text_bytes = self.content.display_text().len();
         let bundle_bytes = self
             .content
             .bundle()
             .iter()
             .map(Representation::stored_bytes)
             .sum::<usize>();
-        text_bytes + bundle_bytes
+        self.display_text_bytes() + bundle_bytes
+    }
+
+    /// The Held size this entry's Metadata line reports: a Restorable entry
+    /// holds the same bytes as [`Self::byte_len`], while a View-only entry
+    /// holds its Display text and every recorded Format label only,
+    /// deliberately excluding any retained block, including a retained marker
+    /// block that eviction still charges.
+    pub fn held_size(&self) -> usize {
+        if self.is_restorable() {
+            return self.byte_len();
+        }
+        self.display_text_bytes() + self.label_bytes()
     }
 
     /// Codepoints in this entry's Display text once `\r\n` is normalised to
@@ -131,6 +143,18 @@ impl Entry {
     /// one plus its `\n` breaks, so a trailing break adds an empty line.
     pub const fn line_count(&self) -> usize {
         self.line_count
+    }
+
+    fn display_text_bytes(&self) -> usize {
+        self.content.display_text().len()
+    }
+
+    fn label_bytes(&self) -> usize {
+        self.content
+            .bundle()
+            .iter()
+            .map(|representation| representation.label().len())
+            .sum()
     }
 }
 

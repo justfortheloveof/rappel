@@ -69,27 +69,9 @@ fn counted(count: usize, noun: &str) -> String {
     }
 }
 
-/// The bytes the metadata line reports for an Entry. A Restorable entry holds
-/// its Display text, its retained Representation blocks and the recorded
-/// labels, which `Entry::byte_len` already sums. A View-only entry can be
-/// pasted back nowhere, so its line reports only the Display text and the
-/// recorded labels: a retained block it still carries, such as a marker's
-/// DWORD, is left out.
-fn held_size(entry: &Entry) -> usize {
-    if entry.is_restorable() {
-        return entry.byte_len();
-    }
-    let labels: usize = entry
-        .bundle()
-        .iter()
-        .map(|representation| representation.label().len())
-        .sum();
-    entry.display_text().len() + labels
-}
-
 /// The Entry metadata line at the frame's time `now`: the age, then the facts
-/// this Entry's content supports, joined with " · ". The age is not cached, so
-/// the caller supplies the frame's time.
+/// this Entry's content supports, joined with " · ", using the core Held size.
+/// The age is not cached, so the caller supplies the frame's time.
 pub(crate) fn metadata(entry: &Entry, now: RecencyTime) -> String {
     let mut parts = vec![age(now.get().saturating_sub(entry.recency().get()))];
     if entry.kind() == Kind::Text {
@@ -104,7 +86,7 @@ pub(crate) fn metadata(entry: &Entry, now: RecencyTime) -> String {
     if entry.format_count() > 0 {
         parts.push(counted(entry.format_count(), "format"));
     }
-    parts.push(format_size(held_size(entry) as u64));
+    parts.push(format_size(entry.held_size() as u64));
     if !entry.is_restorable() {
         parts.push("view only".to_owned());
     }
@@ -771,8 +753,10 @@ mod tests {
             )]),
             None,
         );
+        let entry = entry_of(&picker);
+        assert_eq!(entry.held_size(), 19);
         assert_eq!(
-            metadata(entry_of(&picker), at(121)),
+            metadata(entry, at(121)),
             "2m ago · 2 lines · 5 chars · 1 format · 19 B"
         );
     }
@@ -796,7 +780,12 @@ mod tests {
             None,
         );
         let entry = entry_of(&picker);
-        assert_eq!(entry.byte_len(), 60, "the retained DWORD is still held");
+        assert_eq!(
+            entry.held_size(),
+            56,
+            "the retained marker block is excluded"
+        );
+        assert_eq!(entry.byte_len(), 60, "the retained DWORD is still charged");
         assert_eq!(
             metadata(entry, at(121)),
             "2m ago · 1 format · 56 B · view only"

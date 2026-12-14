@@ -896,6 +896,24 @@ fn budget_counts_an_emoji_as_four_bytes_not_two_utf16_units() {
 }
 
 #[test]
+fn eviction_charges_a_view_only_entries_retained_marker_block() {
+    // The View-only marker Entry holds 56 bytes by the Held-size rule but is
+    // charged 60 bytes by eviction because it retains a 4-byte marker block.
+    // A budget of 60 fits its Held size plus a 1-byte text Entry (56 + 1 = 57)
+    // but not its eviction charge plus that Entry (60 + 1 = 61), so eviction
+    // must still drop it.
+    let mut picker = Picker::new(&settings_with_limits(10, 60, 1));
+    picker.capture(Capture::from_content(view_only_content(), at(1)));
+    let marker_entry = entries(&picker)[0];
+    assert_eq!(marker_entry.held_size(), 56);
+    assert_eq!(marker_entry.byte_len(), 60);
+
+    picker.capture(Capture::new("x", at(2)));
+
+    assert_eq!(texts(&picker), ["x"]);
+}
+
+#[test]
 fn oversized_capture_is_kept_whole_as_the_only_entry() {
     let mut picker = Picker::new(&settings_with_limits(10, 10, 1));
     picker.capture(Capture::new("small", at(1)));
