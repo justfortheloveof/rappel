@@ -14,6 +14,7 @@ use super::echo::Sequence;
 use super::mailbox::Mailbox;
 use super::owner::{ClipboardObserver, Owner, OwnerOutputs};
 use super::restore::{ClipboardWrite, RestoreFailure};
+use super::win32_decoder::Win32TextDecoder;
 use super::win32_source::Win32Source;
 use crate::{ClipboardError, WakeSignal};
 
@@ -170,7 +171,14 @@ fn run_owner(
         outcomes,
         wake,
     };
-    let owner = Owner::new(mailbox, budget, Win32Observer, RawClipboard, outputs);
+    let owner = Owner::new(
+        mailbox,
+        budget,
+        Win32Observer,
+        Win32TextDecoder,
+        RawClipboard,
+        outputs,
+    );
     owner.run();
 }
 

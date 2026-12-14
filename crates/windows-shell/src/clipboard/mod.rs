@@ -27,6 +27,9 @@ mod platform;
 mod restore;
 
 #[cfg(target_os = "windows")]
+mod win32_decoder;
+
+#[cfg(target_os = "windows")]
 mod win32_source;
 
 #[cfg(target_os = "windows")]

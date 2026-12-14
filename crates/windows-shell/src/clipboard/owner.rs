@@ -7,7 +7,7 @@
 use rappel_core::{CapturedContent, RestoreOutcome};
 
 use super::budget::SharedSizeBudget;
-use super::capture_policy::{ClipboardSource, capture_from};
+use super::capture_policy::{ClipboardSource, TextDecoder, capture_from};
 use super::echo::{EchoGuard, Probe, Verdict};
 use super::mailbox::{Mailbox, Work};
 use super::restore::{ClipboardWrite, RestoreFailure, execute};
@@ -37,18 +37,20 @@ pub(crate) enum Step {
 }
 
 /// The clipboard owner's decision loop and echo state.
-pub(crate) struct Owner<O, W, Out> {
+pub(crate) struct Owner<O, D, W, Out> {
     mailbox: Mailbox,
     budget: SharedSizeBudget,
     guard: EchoGuard,
     observer: O,
+    decoder: D,
     writer: W,
     outputs: Out,
 }
 
-impl<O, W, Out> Owner<O, W, Out>
+impl<O, D, W, Out> Owner<O, D, W, Out>
 where
     O: ClipboardObserver,
+    D: TextDecoder,
     W: ClipboardWrite,
     Out: OwnerOutputs,
 {
@@ -56,6 +58,7 @@ where
         mailbox: Mailbox,
         budget: SharedSizeBudget,
         observer: O,
+        decoder: D,
         writer: W,
         outputs: Out,
     ) -> Self {
@@ -64,6 +67,7 @@ where
             budget,
             guard: EchoGuard::new(),
             observer,
+            decoder,
             writer,
             outputs,
         }
@@ -124,7 +128,7 @@ where
             }
             Probe::Read => {}
         }
-        let captured = capture_from(&mut source, self.budget.load());
+        let captured = capture_from(&mut source, &self.decoder, self.budget.load());
         drop(source);
 
         let verdict = self.guard.observe(sequence, captured.as_ref());
@@ -157,7 +161,9 @@ mod tests {
     use rappel_core::{CapturedContent, RestoreOutcome, SizeBudget};
 
     use super::super::budget::SharedSizeBudget;
-    use super::super::capture_policy::{CF_TEXT, CF_UNICODETEXT, Descriptor, SizeState};
+    use super::super::capture_policy::{
+        CF_TEXT, CF_UNICODETEXT, CodePage, Descriptor, SizeState, TextDecoder,
+    };
     use super::super::mailbox::Mailbox;
     use super::super::restore::RestoreFailure;
     use super::*;
@@ -341,6 +347,20 @@ mod tests {
         }
     }
 
+    /// Deterministic test decoder that preserves ASCII and Latin-1 bytes.
+    #[derive(Clone, Copy)]
+    struct FakeDecoder;
+
+    impl TextDecoder for FakeDecoder {
+        fn decode(&self, bytes: &[u8], _code_page: CodePage) -> String {
+            bytes.iter().map(|&byte| char::from(byte)).collect()
+        }
+
+        fn decoded_len(&self, bytes: &[u8], _code_page: CodePage) -> usize {
+            bytes.iter().map(|&byte| char::from(byte).len_utf8()).sum()
+        }
+    }
+
     struct FakeWriter {
         state: Rc<RefCell<FakeState>>,
     }
@@ -469,7 +489,7 @@ mod tests {
         clipboard: FakeClipboard,
         budget: SharedSizeBudget,
         outputs: FakeOutputs,
-        owner: Owner<FakeObserver, FakeWriter, FakeOutputs>,
+        owner: Owner<FakeObserver, FakeDecoder, FakeWriter, FakeOutputs>,
     }
 
     impl Harness {
@@ -489,6 +509,7 @@ mod tests {
                 mailbox.clone(),
                 budget.clone(),
                 observer,
+                FakeDecoder,
                 writer,
                 outputs.clone(),
             );
@@ -505,6 +526,19 @@ mod tests {
         fn step(&mut self) -> Step {
             self.owner.step()
         }
+    }
+
+    #[test]
+    fn an_observation_decodes_legacy_text_through_the_decoder() {
+        let mut harness = Harness::new();
+        harness.clipboard.set_text(b"caf\xE9", Some(1));
+        harness.mailbox.request_change();
+
+        assert_eq!(harness.step(), Step::Handled);
+
+        let captures = harness.outputs.captures();
+        assert_eq!(captures.len(), 1);
+        assert_eq!(captures[0].display_text(), "café");
     }
 
     #[test]

@@ -147,6 +147,28 @@ pub(crate) trait ClipboardSource: Sized {
     fn sequence(&mut self) -> Option<u32>;
 }
 
+/// A system code page used to decode legacy clipboard text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CodePage {
+    /// The system ANSI code page.
+    Ansi,
+    /// The system OEM code page.
+    Oem,
+}
+
+/// Decodes clipboard bytes in a selected system code page.
+///
+/// The capture policy is platform-neutral and never implements a code-page
+/// conversion itself; the platform adapter supplies the implementation.
+pub(crate) trait TextDecoder {
+    /// Decodes clipboard bytes in the selected system code page into text.
+    fn decode(&self, bytes: &[u8], code_page: CodePage) -> String;
+
+    /// The UTF-8 byte length `decode` will produce, without requiring a
+    /// decoded path string allocation.
+    fn decoded_len(&self, bytes: &[u8], code_page: CodePage) -> usize;
+}
+
 /// Whether a format carries a live handle that must never be read or restored
 /// verbatim.
 pub(crate) fn is_denied_handle(id: u32) -> bool {
@@ -377,10 +399,17 @@ impl<R: FnMut(&Descriptor) -> Option<Arc<[u8]>>> Recorder<R> {
     }
 }
 
+/// A pre-rendered file-list Display text and the total number of valid paths.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct FileList {
+    display_text: String,
+    path_count: usize,
+}
+
 /// A display fact derived while reading a block that retention will not keep.
 enum DroppedFact {
-    /// The parsed paths of a file list that held at least one path.
-    FileList(Vec<String>),
+    /// A file list that held at least one path.
+    FileList(FileList),
     /// A readable image; `None` means its header did not parse.
     Image(Option<(u32, u32)>),
     /// The decoded text of a plain-text block that decoded non-empty.
@@ -410,11 +439,17 @@ impl DroppedFacts {
     }
 
     /// Derives the display fact this dropped block can supply, if any.
-    fn record(&mut self, index: usize, descriptor: &Descriptor, block: &[u8]) {
+    fn record(
+        &mut self,
+        index: usize,
+        descriptor: &Descriptor,
+        block: &[u8],
+        decoder: &impl TextDecoder,
+    ) {
         if self.file_list_found {
             return;
         }
-        let Some(fact) = dropped_fact(descriptor, block, self.readable_image_found) else {
+        let Some(fact) = dropped_fact(descriptor, block, self.readable_image_found, decoder) else {
             return;
         };
         match fact {
@@ -477,14 +512,16 @@ impl DroppedFacts {
         }
     }
 
-    /// Takes a dropped file list's paths when one is stored for this index.
-    fn take_file_list(&mut self, index: usize) -> Option<Vec<String>> {
-        if let Some(DroppedFact::FileList(paths)) =
-            self.facts.get_mut(index).and_then(Option::as_mut)
-        {
-            return Some(std::mem::take(paths));
+    /// Takes a dropped file list when one is stored for this index.
+    fn take_file_list(&mut self, index: usize) -> Option<FileList> {
+        let taken = self.facts.get_mut(index)?.take()?;
+        match taken {
+            DroppedFact::FileList(file_list) => Some(file_list),
+            other => {
+                self.facts[index] = Some(other);
+                None
+            }
         }
-        None
     }
 
     /// Takes a dropped image's dimensions when one is stored for this index.
@@ -510,12 +547,17 @@ impl DroppedFacts {
 }
 
 /// The display fact a dropped content block can still supply, if any.
-fn dropped_fact(descriptor: &Descriptor, block: &[u8], skip_text: bool) -> Option<DroppedFact> {
+fn dropped_fact(
+    descriptor: &Descriptor,
+    block: &[u8],
+    skip_text: bool,
+    decoder: &impl TextDecoder,
+) -> Option<DroppedFact> {
     if descriptor.role() != FormatRole::Content {
         return None;
     }
     if descriptor.id == CF_HDROP
-        && let Some(paths) = parse_dropfiles(block)
+        && let Some(paths) = parse_dropfiles(block, decoder)
     {
         return Some(DroppedFact::FileList(paths));
     }
@@ -524,7 +566,7 @@ fn dropped_fact(descriptor: &Descriptor, block: &[u8], skip_text: bool) -> Optio
     }
     if !skip_text && is_plain_text_format(descriptor.id) {
         let format_id = descriptor.id;
-        return decode_plain_text(format_id, block)
+        return decode_plain_text(format_id, block, decoder)
             .map(|text| DroppedFact::Text { format_id, text });
     }
     None
@@ -548,12 +590,13 @@ fn derive_display_text(
     descriptors: &[Descriptor],
     bundle: &Bundle,
     mut dropped: DroppedFacts,
+    decoder: &impl TextDecoder,
 ) -> DerivedDisplayText {
-    if let Some(paths) = first_file_list(descriptors, bundle, &mut dropped) {
+    if let Some(file_list) = first_file_list(descriptors, bundle, &mut dropped, decoder) {
         return DerivedDisplayText {
-            display_text: file_list_display_text(&paths),
+            display_text: file_list.display_text,
             kind: rappel_core::Kind::Files,
-            file_count: Some(paths.len()),
+            file_count: Some(file_list.path_count),
         };
     }
 
@@ -565,7 +608,7 @@ fn derive_display_text(
         };
     }
 
-    if let Some(text) = first_plain_text(descriptors, bundle, &mut dropped) {
+    if let Some(text) = first_plain_text(descriptors, bundle, &mut dropped, decoder) {
         return DerivedDisplayText {
             display_text: text,
             kind: rappel_core::Kind::Text,
@@ -592,6 +635,7 @@ fn derive_display_text(
 /// carries neither Representations nor Display text.
 pub(crate) fn capture_from(
     source: &mut impl ClipboardSource,
+    decoder: &impl TextDecoder,
     size_budget: SizeBudget,
 ) -> Option<CapturedContent> {
     let descriptors = source.descriptors();
@@ -604,13 +648,13 @@ pub(crate) fn capture_from(
             .enumerate()
             .map(|(index, descriptor)| {
                 recorder.record_with_dropped(descriptor, |descriptor, block| {
-                    dropped.record(index, descriptor, block);
+                    dropped.record(index, descriptor, block, decoder);
                 })
             })
             .collect();
         (Bundle::new(recorded), recorder.finish())
     };
-    let derived = derive_display_text(recorded_descriptors, &bundle, dropped);
+    let derived = derive_display_text(recorded_descriptors, &bundle, dropped, decoder);
     if bundle.is_empty() && derived.display_text.is_empty() {
         return None;
     }
@@ -694,18 +738,19 @@ fn first_file_list(
     descriptors: &[Descriptor],
     bundle: &Bundle,
     dropped: &mut DroppedFacts,
-) -> Option<Vec<String>> {
+    decoder: &impl TextDecoder,
+) -> Option<FileList> {
     for (index, descriptor) in descriptors.iter().enumerate() {
         if descriptor.role() != FormatRole::Content || descriptor.id != CF_HDROP {
             continue;
         }
-        if let Some(paths) = dropped.take_file_list(index) {
-            return Some(paths);
+        if let Some(file_list) = dropped.take_file_list(index) {
+            return Some(file_list);
         }
         if let Some(block) = bundle.get(index).and_then(Representation::bytes)
-            && let Some(paths) = parse_dropfiles(block)
+            && let Some(file_list) = parse_dropfiles(block, decoder)
         {
-            return Some(paths);
+            return Some(file_list);
         }
     }
     None
@@ -750,6 +795,7 @@ fn first_plain_text(
     descriptors: &[Descriptor],
     bundle: &Bundle,
     dropped: &mut DroppedFacts,
+    decoder: &impl TextDecoder,
 ) -> Option<String> {
     for id in PLAIN_TEXT_FORMATS {
         for (index, descriptor) in descriptors.iter().enumerate() {
@@ -760,7 +806,7 @@ fn first_plain_text(
                 return Some(text);
             }
             if let Some(block) = bundle.get(index).and_then(Representation::bytes)
-                && let Some(text) = decode_plain_text(id, block)
+                && let Some(text) = decode_plain_text(id, block, decoder)
             {
                 return Some(text);
             }
@@ -782,30 +828,6 @@ fn first_rich_text(descriptors: &[Descriptor]) -> Option<&Descriptor> {
                         .is_some_and(|recorded| recorded.eq_ignore_ascii_case(name))
             })
         })
-}
-
-/// Renders a file list, one path per line beneath its File or Files prefix.
-///
-/// The cap bounds the joined path text including its line breaks; the File or
-/// Files prefix never counts against it. The first path is always shown,
-/// ellipsised when it alone overruns the cap; later paths follow in order while
-/// the next one fits, and any left out fall into a final `and N more` line that
-/// spends none of the budget.
-fn file_list_display_text(paths: &[String]) -> String {
-    let prefix = if paths.len() == 1 {
-        FILE_DISPLAY_PREFIX
-    } else {
-        FILES_DISPLAY_PREFIX
-    };
-    let body = join_with_cap(
-        paths.iter().map(String::as_str),
-        DISPLAY_LINE_BREAK,
-        |omitted| format!("{DISPLAY_LINE_BREAK}and {omitted} more"),
-    );
-    let mut text = String::with_capacity(prefix.len() + body.len());
-    text.push_str(prefix);
-    text.push_str(&body);
-    text
 }
 
 /// Joins every distinct label in recorded order for the fallback rule,
@@ -882,39 +904,68 @@ fn ellipsise(text: &str, cap: usize) -> String {
 }
 
 /// Decodes a plain-text block by its format's encoding.
-fn decode_plain_text(format_id: u32, bytes: &[u8]) -> Option<String> {
+fn decode_plain_text(format_id: u32, bytes: &[u8], decoder: &impl TextDecoder) -> Option<String> {
     if format_id == CF_UNICODETEXT {
-        decode_unicode_text(bytes)
-    } else {
-        decode_ansi_text(bytes)
+        return decode_unicode_text(bytes);
     }
+    let code_page = match format_id {
+        CF_TEXT => CodePage::Ansi,
+        CF_OEMTEXT => CodePage::Oem,
+        _ => return None,
+    };
+    decode_code_page_text(bytes, code_page, decoder)
 }
 
 /// Decodes UTF-16LE text up to the first NUL unit, ignoring an odd trailing
 /// byte and any padding after the terminator.
 fn decode_unicode_text(bytes: &[u8]) -> Option<String> {
-    let units: Vec<u16> = bytes
-        .as_chunks::<2>()
-        .0
+    let pairs = bytes.as_chunks::<2>().0;
+    let end = pairs
         .iter()
-        .map(|pair| u16::from_le_bytes(*pair))
-        .take_while(|&unit| unit != 0)
-        .collect();
-    let text = String::from_utf16_lossy(&units);
+        .position(|pair| u16::from_le_bytes(*pair) == 0)
+        .unwrap_or(pairs.len());
+    let visible = &pairs[..end];
+    if visible.is_empty() {
+        return None;
+    }
+    let units = || visible.iter().map(|pair| u16::from_le_bytes(*pair));
+    let capacity = decoded_utf16_len(units());
+    let text = decode_utf16_units(units(), capacity);
     (!text.is_empty()).then_some(text)
 }
 
-/// Decodes ANSI text up to the first NUL byte, lossily as UTF-8.
-///
-/// This pure policy has no code-page table, so ASCII is exact and other
-/// bytes become U+FFFD; it never claims a real ANSI code-page conversion.
-fn decode_ansi_text(bytes: &[u8]) -> Option<String> {
+/// The UTF-8 byte length of UTF-16 units decoded with replacement characters
+/// for unpaired surrogates.
+fn decoded_utf16_len(units: impl Iterator<Item = u16>) -> usize {
+    char::decode_utf16(units)
+        .map(|decoded| decoded.unwrap_or(char::REPLACEMENT_CHARACTER).len_utf8())
+        .sum()
+}
+
+/// Decodes UTF-16 units into a string pre-sized to their exact UTF-8 length.
+fn decode_utf16_units(units: impl Iterator<Item = u16>, capacity: usize) -> String {
+    let mut text = String::with_capacity(capacity);
+    for decoded in char::decode_utf16(units) {
+        text.push(decoded.unwrap_or(char::REPLACEMENT_CHARACTER));
+    }
+    text
+}
+
+/// Decodes legacy text up to the first NUL byte through the system code page.
+fn decode_code_page_text(
+    bytes: &[u8],
+    code_page: CodePage,
+    decoder: &impl TextDecoder,
+) -> Option<String> {
     let end = bytes
         .iter()
         .position(|&byte| byte == 0)
         .unwrap_or(bytes.len());
-    let text = String::from_utf8_lossy(&bytes[..end]);
-    (!text.is_empty()).then(|| text.into_owned())
+    if end == 0 {
+        return None;
+    }
+    let text = decoder.decode(&bytes[..end], code_page);
+    (!text.is_empty()).then_some(text)
 }
 
 /// The PNG file signature.
@@ -980,70 +1031,248 @@ fn parse_png_dimensions(block: &[u8]) -> Option<(u32, u32)> {
     (width != 0 && height != 0).then_some((width, height))
 }
 
-/// Parses a `DROPFILES` block into its path list.
+/// Parses a `DROPFILES` block into a pre-rendered file list.
 ///
 /// Returns `None` when the block is too short for the header, the recorded
 /// list offset points inside that header or past the block, or no path
 /// parses; a truncated final string is dropped rather than guessed at.
-fn parse_dropfiles(block: &[u8]) -> Option<Vec<String>> {
+fn parse_dropfiles(block: &[u8], decoder: &impl TextDecoder) -> Option<FileList> {
+    if block.len() < DROPFILES_HEADER_SIZE {
+        return None;
+    }
     let offset = usize::try_from(u32::from_le_bytes(block.get(0..4)?.try_into().ok()?)).ok()?;
-    if offset < DROPFILES_HEADER_SIZE {
+    if offset < DROPFILES_HEADER_SIZE || offset > block.len() {
         return None;
     }
     let wide = u32::from_le_bytes(block.get(16..20)?.try_into().ok()?) != 0;
     let list = block.get(offset..)?;
-    let paths = if wide {
+    if wide {
         parse_wide_paths(list)
     } else {
-        parse_ansi_paths(list)
-    };
-    (!paths.is_empty()).then_some(paths)
+        parse_ansi_paths(list, decoder)
+    }
 }
 
-/// Splits UTF-16LE, double-NUL-terminated path strings out of a file list.
-fn parse_wide_paths(bytes: &[u8]) -> Vec<String> {
-    let mut paths = Vec::new();
-    let mut units = Vec::new();
-    for pair in bytes.as_chunks::<2>().0 {
-        let unit = u16::from_le_bytes(*pair);
-        if unit != 0 {
-            units.push(unit);
+/// Streams UTF-16LE, double-NUL-terminated path strings out of a file list.
+fn parse_wide_paths(bytes: &[u8]) -> Option<FileList> {
+    let pairs = bytes.as_chunks::<2>().0;
+    let mut list = FileListBuilder::new();
+    let mut start = 0;
+    for (index, pair) in pairs.iter().enumerate() {
+        if u16::from_le_bytes(*pair) != 0 {
             continue;
         }
-        if units.is_empty() {
-            return paths;
+        if index == start {
+            break;
         }
-        paths.push(String::from_utf16_lossy(&units));
-        units.clear();
+        list.add_wide(&pairs[start..index]);
+        start = index + 1;
     }
-    paths
+    list.finish()
 }
 
-/// Splits ANSI, double-NUL-terminated path strings out of a file list.
-fn parse_ansi_paths(bytes: &[u8]) -> Vec<String> {
-    let mut paths = Vec::new();
+/// Streams ANSI, double-NUL-terminated path strings out of a file list.
+fn parse_ansi_paths(bytes: &[u8], decoder: &impl TextDecoder) -> Option<FileList> {
+    let mut list = FileListBuilder::new();
     let mut start = 0;
     for (index, &byte) in bytes.iter().enumerate() {
         if byte != 0 {
             continue;
         }
         if index == start {
-            return paths;
+            break;
         }
-        paths.push(String::from_utf8_lossy(&bytes[start..index]).into_owned());
+        list.add_ansi(&bytes[start..index], decoder);
         start = index + 1;
     }
-    paths
+    list.finish()
+}
+
+/// Builds a capped file-list Display text while scanning paths once.
+///
+/// The cap bounds the joined path text including its line breaks; the File or
+/// Files prefix never counts against it. The first path is always kept,
+/// ellipsised when it alone overruns the cap; later paths are kept only while
+/// they fit, after which paths are counted but never decoded or allocated.
+struct FileListBuilder {
+    body: String,
+    path_count: usize,
+    shown: usize,
+    keep_more: bool,
+}
+
+impl FileListBuilder {
+    fn new() -> Self {
+        Self {
+            body: String::new(),
+            path_count: 0,
+            shown: 0,
+            keep_more: true,
+        }
+    }
+
+    fn add_ansi(&mut self, path: &[u8], decoder: &impl TextDecoder) {
+        self.add_path(
+            || decoder.decoded_len(path, CodePage::Ansi),
+            |_| decoder.decode(path, CodePage::Ansi),
+        );
+    }
+
+    fn add_wide(&mut self, units: &[[u8; 2]]) {
+        self.add_path(
+            || wide_utf8_len(units),
+            |length| decode_wide_units(units, length),
+        );
+    }
+
+    fn add_path(
+        &mut self,
+        decoded_len: impl FnOnce() -> usize,
+        decode: impl FnOnce(usize) -> String,
+    ) {
+        let is_first = self.path_count == 0;
+        self.path_count += 1;
+        if is_first {
+            let length = decoded_len();
+            let path = decode(length);
+            if length <= DISPLAY_TEXT_CAP {
+                self.body.push_str(&path);
+            } else {
+                self.body.push_str(&ellipsise(&path, DISPLAY_TEXT_CAP));
+            }
+            self.shown = 1;
+            return;
+        }
+        if !self.keep_more {
+            return;
+        }
+        let line_break_len = DISPLAY_LINE_BREAK.len();
+        if self.body.len() + line_break_len > DISPLAY_TEXT_CAP {
+            self.keep_more = false;
+            return;
+        }
+        let length = decoded_len();
+        if self.body.len() + line_break_len + length > DISPLAY_TEXT_CAP {
+            self.keep_more = false;
+            return;
+        }
+        let path = decode(length);
+        self.body.push_str(DISPLAY_LINE_BREAK);
+        self.body.push_str(&path);
+        self.shown += 1;
+    }
+
+    fn finish(self) -> Option<FileList> {
+        if self.path_count == 0 {
+            return None;
+        }
+        let prefix = if self.path_count == 1 {
+            FILE_DISPLAY_PREFIX
+        } else {
+            FILES_DISPLAY_PREFIX
+        };
+        let omitted = self.path_count - self.shown;
+        let mut display_text = String::with_capacity(prefix.len() + self.body.len());
+        display_text.push_str(prefix);
+        display_text.push_str(&self.body);
+        if omitted > 0 {
+            display_text.push_str(DISPLAY_LINE_BREAK);
+            display_text.push_str(&format!("and {omitted} more"));
+        }
+        Some(FileList {
+            display_text,
+            path_count: self.path_count,
+        })
+    }
+}
+
+fn wide_utf8_len(units: &[[u8; 2]]) -> usize {
+    decoded_utf16_len(units.iter().map(|pair| u16::from_le_bytes(*pair)))
+}
+
+fn decode_wide_units(units: &[[u8; 2]], capacity: usize) -> String {
+    decode_utf16_units(units.iter().map(|pair| u16::from_le_bytes(*pair)), capacity)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::time::Duration;
 
     use rappel_core::{Capture, Picker, RecencyTime, Settings};
 
     use super::*;
+
+    /// Deterministic test decoder: ASCII is unchanged and the two code pages
+    /// map non-ASCII bytes to distinct characters.
+    #[derive(Clone, Copy)]
+    struct FakeDecoder;
+
+    impl FakeDecoder {
+        fn decoded_char(byte: u8, code_page: CodePage) -> char {
+            match byte {
+                0x80 => match code_page {
+                    CodePage::Ansi => '€',
+                    CodePage::Oem => 'Ç',
+                },
+                0xE9 => match code_page {
+                    CodePage::Ansi => 'é',
+                    CodePage::Oem => 'Θ',
+                },
+                byte if byte < 0x80 => char::from(byte),
+                byte => match code_page {
+                    CodePage::Ansi => char::from_u32(0x100 + u32::from(byte)).expect("valid char"),
+                    CodePage::Oem => char::from_u32(0x200 + u32::from(byte)).expect("valid char"),
+                },
+            }
+        }
+    }
+
+    impl TextDecoder for FakeDecoder {
+        fn decode(&self, bytes: &[u8], code_page: CodePage) -> String {
+            bytes
+                .iter()
+                .map(|&byte| Self::decoded_char(byte, code_page))
+                .collect()
+        }
+
+        fn decoded_len(&self, bytes: &[u8], code_page: CodePage) -> usize {
+            bytes
+                .iter()
+                .map(|&byte| Self::decoded_char(byte, code_page).len_utf8())
+                .sum()
+        }
+    }
+
+    /// Records every decoder call while two code pages stay distinct.
+    #[derive(Default)]
+    struct RecordingDecoder {
+        decoded: RefCell<Vec<(Vec<u8>, CodePage)>>,
+        measured: RefCell<Vec<(Vec<u8>, CodePage)>>,
+    }
+
+    impl RecordingDecoder {
+        fn decoded_calls(&self) -> Vec<(Vec<u8>, CodePage)> {
+            self.decoded.borrow().clone()
+        }
+
+        fn measured_calls(&self) -> Vec<(Vec<u8>, CodePage)> {
+            self.measured.borrow().clone()
+        }
+    }
+
+    impl TextDecoder for RecordingDecoder {
+        fn decode(&self, bytes: &[u8], code_page: CodePage) -> String {
+            self.decoded.borrow_mut().push((bytes.to_vec(), code_page));
+            FakeDecoder.decode(bytes, code_page)
+        }
+
+        fn decoded_len(&self, bytes: &[u8], code_page: CodePage) -> usize {
+            self.measured.borrow_mut().push((bytes.to_vec(), code_page));
+            FakeDecoder.decoded_len(bytes, code_page)
+        }
+    }
 
     fn descriptor(id: u32) -> Descriptor {
         Descriptor {
@@ -1077,6 +1306,14 @@ mod tests {
     /// descriptors whose test blocks have no explicit size, and returns only the
     /// derived display result.
     fn derive(recorded: &[Descriptor], blocks: &[(u32, Arc<[u8]>)]) -> DerivedDisplayText {
+        derive_with(recorded, blocks, &FakeDecoder)
+    }
+
+    fn derive_with(
+        recorded: &[Descriptor],
+        blocks: &[(u32, Arc<[u8]>)],
+        decoder: &impl TextDecoder,
+    ) -> DerivedDisplayText {
         let descriptors: Vec<Descriptor> = recorded
             .iter()
             .map(|descriptor| {
@@ -1098,7 +1335,7 @@ mod tests {
             })
             .collect();
         let mut source = fake_source(descriptors, blocks.to_vec());
-        match capture_from(&mut source, SizeBudget::default()) {
+        match capture_from(&mut source, decoder, SizeBudget::default()) {
             Some(captured) => DerivedDisplayText {
                 display_text: captured.display_text().to_owned(),
                 kind: captured.kind(),
@@ -1120,14 +1357,19 @@ mod tests {
         Arc::from(block)
     }
 
-    fn ansi_dropfiles(paths: &[&str]) -> Arc<[u8]> {
+    fn ansi_dropfiles_bytes(paths: &[&[u8]]) -> Arc<[u8]> {
         let mut list = Vec::new();
         for path in paths {
-            list.extend_from_slice(path.as_bytes());
+            list.extend_from_slice(path);
             list.push(0);
         }
         list.push(0);
         dropfiles(&list, false)
+    }
+
+    fn ansi_dropfiles(paths: &[&str]) -> Arc<[u8]> {
+        let paths: Vec<&[u8]> = paths.iter().map(|path| path.as_bytes()).collect();
+        ansi_dropfiles_bytes(&paths)
     }
 
     fn wide_dropfiles(paths: &[&str]) -> Arc<[u8]> {
@@ -1436,6 +1678,38 @@ mod tests {
     }
 
     #[test]
+    fn ansi_file_paths_decode_with_the_ansi_code_page() {
+        let decoder = RecordingDecoder::default();
+        let derived = derive_with(
+            &[descriptor(CF_HDROP)],
+            &[(CF_HDROP, ansi_dropfiles_bytes(&[b"C:\\caf\xE9"]))],
+            &decoder,
+        );
+
+        assert_eq!(derived.display_text, "File · C:\\café");
+        assert_eq!(derived.file_count, Some(1));
+        assert_eq!(
+            decoder.decoded_calls(),
+            vec![(b"C:\\caf\xE9".to_vec(), CodePage::Ansi)]
+        );
+    }
+
+    #[test]
+    fn wide_file_paths_do_not_use_the_text_decoder() {
+        let decoder = RecordingDecoder::default();
+        let derived = derive_with(
+            &[descriptor(CF_HDROP)],
+            &[(CF_HDROP, wide_dropfiles(&["C:\\one.txt"]))],
+            &decoder,
+        );
+
+        assert_eq!(derived.display_text, "File · C:\\one.txt");
+        assert_eq!(derived.file_count, Some(1));
+        assert!(decoder.decoded_calls().is_empty());
+        assert!(decoder.measured_calls().is_empty());
+    }
+
+    #[test]
     fn two_wide_file_paths_each_take_their_own_line() {
         let derived = derive(
             &[descriptor(CF_HDROP)],
@@ -1539,6 +1813,30 @@ mod tests {
     }
 
     #[test]
+    fn an_unpaired_high_surrogate_becomes_a_replacement_character() {
+        let block: Arc<[u8]> = Arc::from(&[0x00, 0xD8][..]);
+        let derived = derive(&[descriptor(CF_UNICODETEXT)], &[(CF_UNICODETEXT, block)]);
+
+        assert_eq!(derived.display_text, "\u{FFFD}");
+    }
+
+    #[test]
+    fn an_unpaired_low_surrogate_becomes_a_replacement_character() {
+        let block: Arc<[u8]> = Arc::from(&[0x00, 0xDC][..]);
+        let derived = derive(&[descriptor(CF_UNICODETEXT)], &[(CF_UNICODETEXT, block)]);
+
+        assert_eq!(derived.display_text, "\u{FFFD}");
+    }
+
+    #[test]
+    fn a_high_surrogate_followed_by_a_non_low_unit_keeps_both() {
+        let block: Arc<[u8]> = Arc::from(&[0x00, 0xD8, b'A', 0x00][..]);
+        let derived = derive(&[descriptor(CF_UNICODETEXT)], &[(CF_UNICODETEXT, block)]);
+
+        assert_eq!(derived.display_text, "\u{FFFD}A");
+    }
+
+    #[test]
     fn ansi_and_oem_text_are_decoded_and_trailing_nuls_are_stripped() {
         for id in [CF_TEXT, CF_OEMTEXT] {
             let derived = derive(
@@ -1550,6 +1848,62 @@ mod tests {
             assert_eq!(derived.kind, rappel_core::Kind::Text, "id {id:#06X}");
             assert_eq!(derived.file_count, None, "id {id:#06X}");
         }
+    }
+
+    #[test]
+    fn ansi_and_oem_text_use_their_own_code_page() {
+        let ansi = derive(
+            &[descriptor(CF_TEXT)],
+            &[(CF_TEXT, Arc::from(&b"caf\xE9"[..]))],
+        );
+        assert_eq!(ansi.display_text, "café");
+
+        let oem = derive(
+            &[descriptor(CF_OEMTEXT)],
+            &[(CF_OEMTEXT, Arc::from(&b"caf\xE9"[..]))],
+        );
+        assert_eq!(oem.display_text, "cafΘ");
+    }
+
+    #[test]
+    fn plain_text_is_sliced_before_the_decoder_and_names_its_code_page() {
+        let decoder = RecordingDecoder::default();
+        let ansi = derive_with(
+            &[descriptor(CF_TEXT)],
+            &[(CF_TEXT, Arc::from(&b"visible\0hidden"[..]))],
+            &decoder,
+        );
+        assert_eq!(ansi.display_text, "visible");
+        assert_eq!(
+            decoder.decoded_calls(),
+            vec![(b"visible".to_vec(), CodePage::Ansi)]
+        );
+
+        let decoder = RecordingDecoder::default();
+        let oem = derive_with(
+            &[descriptor(CF_OEMTEXT)],
+            &[(CF_OEMTEXT, Arc::from(&b"oem\0hidden"[..]))],
+            &decoder,
+        );
+        assert_eq!(oem.display_text, "oem");
+        assert_eq!(
+            decoder.decoded_calls(),
+            vec![(b"oem".to_vec(), CodePage::Oem)]
+        );
+    }
+
+    #[test]
+    fn unicode_text_does_not_use_the_text_decoder() {
+        let decoder = RecordingDecoder::default();
+        let derived = derive_with(
+            &[descriptor(CF_UNICODETEXT)],
+            &[(CF_UNICODETEXT, utf16("wide only"))],
+            &decoder,
+        );
+
+        assert_eq!(derived.display_text, "wide only");
+        assert!(decoder.decoded_calls().is_empty());
+        assert!(decoder.measured_calls().is_empty());
     }
 
     #[test]
@@ -1882,6 +2236,241 @@ mod tests {
     }
 
     #[test]
+    fn a_large_file_list_keeps_a_capped_prefix_and_skips_decoder_work_past_it() {
+        const TOTAL: usize = 500;
+        const PATH_LEN: usize = 1023;
+        let paths: Vec<String> = (0..TOTAL)
+            .map(|index| format!("{index:04}{}", "x".repeat(PATH_LEN - 4)))
+            .collect();
+        let path_bytes: Vec<&[u8]> = paths.iter().map(String::as_bytes).collect();
+        let block = ansi_dropfiles_bytes(&path_bytes);
+        let decoder = RecordingDecoder::default();
+        let derived = derive_with(&[descriptor(CF_HDROP)], &[(CF_HDROP, block)], &decoder);
+
+        let expected_body = paths[..64].join("\n");
+        assert_eq!(
+            derived.display_text,
+            format!("Files · {expected_body}\nand 436 more")
+        );
+        assert_eq!(derived.kind, rappel_core::Kind::Files);
+        assert_eq!(derived.file_count, Some(TOTAL));
+
+        let decoded = decoder.decoded_calls();
+        assert_eq!(decoded.len(), 64);
+        for (call, path) in decoded.iter().zip(&paths[..64]) {
+            assert_eq!(call.0, path.as_bytes());
+            assert_eq!(call.1, CodePage::Ansi);
+        }
+        let measured = decoder.measured_calls();
+        assert_eq!(measured.len(), 65);
+        for (call, path) in measured.iter().zip(&paths[..65]) {
+            assert_eq!(call.0, path.as_bytes());
+            assert_eq!(call.1, CodePage::Ansi);
+        }
+    }
+
+    #[test]
+    fn a_large_wide_file_list_keeps_a_capped_prefix_and_counts_every_path() {
+        const TOTAL: usize = 500;
+        const PATH_LEN: usize = 1023;
+        let paths: Vec<String> = (0..TOTAL)
+            .map(|index| format!("{index:04}{}", "x".repeat(PATH_LEN - 4)))
+            .collect();
+        let path_refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let block = wide_dropfiles(&path_refs);
+        let derived = derive(&[descriptor(CF_HDROP)], &[(CF_HDROP, block)]);
+
+        let expected_body = paths[..64].join("\n");
+        assert_eq!(
+            derived.display_text,
+            format!("Files · {expected_body}\nand 436 more")
+        );
+        assert_eq!(derived.kind, rappel_core::Kind::Files);
+        assert_eq!(derived.file_count, Some(TOTAL));
+    }
+
+    #[test]
+    fn a_file_list_stops_keeping_after_a_later_path_does_not_fit() {
+        let first = "a".repeat(DISPLAY_TEXT_CAP - 2);
+        let decoder = RecordingDecoder::default();
+        let derived = derive_with(
+            &[descriptor(CF_HDROP)],
+            &[(CF_HDROP, ansi_dropfiles(&[first.as_str(), "bb", "c"]))],
+            &decoder,
+        );
+
+        assert_eq!(derived.display_text, format!("Files · {first}\nand 2 more"));
+        assert_eq!(derived.file_count, Some(3));
+
+        let decoded = decoder.decoded_calls();
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].0, first.as_bytes());
+        assert_eq!(decoded[0].1, CodePage::Ansi);
+        let measured = decoder.measured_calls();
+        assert_eq!(measured.len(), 2);
+        assert_eq!(measured[0].0, first.as_bytes());
+        assert_eq!(measured[1].0, b"bb");
+        assert!(
+            measured.iter().all(|(_, page)| *page == CodePage::Ansi),
+            "every fit check names the ANSI code page"
+        );
+    }
+
+    #[test]
+    fn ansi_decoded_expansion_counts_against_the_path_budget() {
+        let first = "a".repeat(DISPLAY_TEXT_CAP - 4);
+        let fitting = derive(
+            &[descriptor(CF_HDROP)],
+            &[(
+                CF_HDROP,
+                ansi_dropfiles_bytes(&[first.as_bytes(), &[0x80][..]]),
+            )],
+        );
+        assert_eq!(fitting.display_text, format!("Files · {first}\n€"));
+        assert_eq!(fitting.file_count, Some(2));
+
+        let first = "a".repeat(DISPLAY_TEXT_CAP - 2);
+        let over_cap = derive(
+            &[descriptor(CF_HDROP)],
+            &[(
+                CF_HDROP,
+                ansi_dropfiles_bytes(&[first.as_bytes(), &[0x80][..], b"z"]),
+            )],
+        );
+        assert_eq!(
+            over_cap.display_text,
+            format!("Files · {first}\nand 2 more")
+        );
+        assert_eq!(over_cap.file_count, Some(3));
+    }
+
+    #[test]
+    fn truncated_final_file_paths_are_dropped_and_not_counted() {
+        let ansi = derive(
+            &[descriptor(CF_HDROP)],
+            &[(CF_HDROP, dropfiles(b"good\0cut", false))],
+        );
+        assert_eq!(ansi.display_text, "File · good");
+        assert_eq!(ansi.file_count, Some(1));
+
+        let only_ansi = derive(
+            &[descriptor(CF_HDROP)],
+            &[(CF_HDROP, dropfiles(b"cut", false))],
+        );
+        assert_eq!(only_ansi.display_text, "CF_HDROP");
+        assert_eq!(only_ansi.file_count, None);
+
+        let mut wide_list = Vec::new();
+        wide_list.extend("good".encode_utf16().flat_map(u16::to_le_bytes));
+        wide_list.extend([0, 0]);
+        wide_list.extend("cut".encode_utf16().flat_map(u16::to_le_bytes));
+        let wide = derive(
+            &[descriptor(CF_HDROP)],
+            &[(CF_HDROP, dropfiles(&wide_list, true))],
+        );
+        assert_eq!(wide.display_text, "File · good");
+        assert_eq!(wide.file_count, Some(1));
+
+        let only_wide_list: Vec<u8> = "cut".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let only_wide = derive(
+            &[descriptor(CF_HDROP)],
+            &[(CF_HDROP, dropfiles(&only_wide_list, true))],
+        );
+        assert_eq!(only_wide.display_text, "CF_HDROP");
+        assert_eq!(only_wide.file_count, None);
+    }
+
+    #[test]
+    fn a_wide_file_list_ignores_an_odd_trailing_byte() {
+        let mut list: Vec<u8> = "C:\\one.txt"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        list.extend([0, 0]);
+        list.push(0xAA);
+        let derived = derive(
+            &[descriptor(CF_HDROP)],
+            &[(CF_HDROP, dropfiles(&list, true))],
+        );
+
+        assert_eq!(derived.display_text, "File · C:\\one.txt");
+        assert_eq!(derived.file_count, Some(1));
+    }
+
+    #[test]
+    fn short_malformed_and_offset_at_end_file_lists_fall_through() {
+        let short: Arc<[u8]> = Arc::from(vec![0u8; DROPFILES_HEADER_SIZE - 1]);
+        let short = derive(&[descriptor(CF_HDROP)], &[(CF_HDROP, short)]);
+        assert_eq!(short.display_text, "CF_HDROP");
+        assert_eq!(short.file_count, None);
+
+        let mut header = vec![0u8; DROPFILES_HEADER_SIZE];
+        header[0..4].copy_from_slice(&(DROPFILES_HEADER_SIZE as u32).to_le_bytes());
+        let offset_at_end = derive(&[descriptor(CF_HDROP)], &[(CF_HDROP, Arc::from(header))]);
+        assert_eq!(offset_at_end.display_text, "CF_HDROP");
+        assert_eq!(offset_at_end.file_count, None);
+    }
+
+    #[test]
+    fn empty_lone_nul_and_leading_nul_file_lists_fall_through() {
+        for block in [
+            dropfiles(&[0], false),
+            dropfiles(&[0, 0], false),
+            dropfiles(b"\0C:\\a\0\0", false),
+            dropfiles(&[0, 0], true),
+            dropfiles(&[0, 0, 0, 0], true),
+        ] {
+            let derived = derive(&[descriptor(CF_HDROP)], &[(CF_HDROP, block)]);
+            assert_eq!(derived.display_text, "CF_HDROP");
+            assert_eq!(derived.kind, rappel_core::Kind::Other);
+            assert_eq!(derived.file_count, None);
+        }
+    }
+
+    #[test]
+    fn a_file_list_ignores_bytes_after_an_empty_segment() {
+        let ansi = derive(
+            &[descriptor(CF_HDROP)],
+            &[(CF_HDROP, dropfiles(b"first\0\0second\0", false))],
+        );
+        assert_eq!(ansi.display_text, "File · first");
+        assert_eq!(ansi.file_count, Some(1));
+
+        let mut wide_list = Vec::new();
+        wide_list.extend("first".encode_utf16().flat_map(u16::to_le_bytes));
+        wide_list.extend([0, 0, 0, 0]);
+        wide_list.extend("second".encode_utf16().flat_map(u16::to_le_bytes));
+        wide_list.extend([0, 0, 0, 0]);
+        let wide = derive(
+            &[descriptor(CF_HDROP)],
+            &[(CF_HDROP, dropfiles(&wide_list, true))],
+        );
+        assert_eq!(wide.display_text, "File · first");
+        assert_eq!(wide.file_count, Some(1));
+    }
+
+    #[test]
+    fn a_file_list_capture_skips_decoding_retained_text_formats() {
+        let file_block = wide_dropfiles(&["C:\\one.txt"]);
+        let text_block: Arc<[u8]> = Arc::from(&b"not shown"[..]);
+        let decoder = RecordingDecoder::default();
+        let mut source = fake_source(
+            vec![
+                sized(CF_HDROP, "CF_HDROP", file_block.len() as u64),
+                sized(CF_TEXT, "CF_TEXT", text_block.len() as u64),
+            ],
+            vec![(CF_HDROP, file_block), (CF_TEXT, text_block)],
+        );
+        let captured =
+            capture_from(&mut source, &decoder, SizeBudget::default()).expect("a file capture");
+
+        assert_eq!(captured.display_text(), "File · C:\\one.txt");
+        assert_eq!(captured.file_count(), Some(1));
+        assert!(decoder.decoded_calls().is_empty());
+        assert!(decoder.measured_calls().is_empty());
+    }
+
+    #[test]
     fn an_over_cap_label_summary_ends_with_an_ellipsis() {
         let first = "a".repeat(40 * 1024);
         let second = "b".repeat(40 * 1024);
@@ -2029,8 +2618,8 @@ mod tests {
                 vec![sized(0xC000, name, block.len() as u64)],
                 vec![(0xC000, Arc::clone(&block))],
             );
-            let captured =
-                capture_from(&mut source, SizeBudget::default()).expect("a content capture");
+            let captured = capture_from(&mut source, &FakeDecoder, SizeBudget::default())
+                .expect("a content capture");
 
             assert!(
                 captured.is_restorable(),
@@ -2057,8 +2646,8 @@ mod tests {
             );
 
             let mut source = fake_source(vec![descriptor], vec![(0xC000, Arc::from(&bytes[..]))]);
-            let captured =
-                capture_from(&mut source, SizeBudget::default()).expect("a DataObject capture");
+            let captured = capture_from(&mut source, &FakeDecoder, SizeBudget::default())
+                .expect("a DataObject capture");
             let representation = recorded(captured.bundle(), 0xC000);
 
             assert_eq!(representation.role(), FormatRole::Content, "name {name}");
@@ -2242,7 +2831,8 @@ mod tests {
         source: &mut FakeSource,
         budget_bytes: u64,
     ) -> (Bundle, ContentFingerprint, Vec<u32>) {
-        let captured = capture_from(source, SizeBudget::new(budget_bytes)).expect("a capture");
+        let captured =
+            capture_from(source, &FakeDecoder, SizeBudget::new(budget_bytes)).expect("a capture");
         let read_ids = std::mem::take(&mut source.read_ids);
         (captured.bundle().clone(), captured.fingerprint(), read_ids)
     }
@@ -2549,7 +3139,8 @@ mod tests {
             vec![probed.clone()],
             vec![(0xC000, Arc::from(&b"\x89PNG"[..]))],
         );
-        let captured = capture_from(&mut source, SizeBudget::default()).expect("a capture");
+        let captured =
+            capture_from(&mut source, &FakeDecoder, SizeBudget::default()).expect("a capture");
 
         assert_eq!(
             source.read_descriptors,
@@ -2791,7 +3382,8 @@ mod tests {
         ];
         let mut source = fake_source(descriptors, blocks);
 
-        let captured = capture_from(&mut source, SizeBudget::default()).expect("a file capture");
+        let captured =
+            capture_from(&mut source, &FakeDecoder, SizeBudget::default()).expect("a file capture");
 
         assert_eq!(
             source.read_ids,
@@ -2829,7 +3421,8 @@ mod tests {
         ];
         let mut source = fake_source(descriptors, blocks);
 
-        let captured = capture_from(&mut source, SizeBudget::new(30)).expect("a file capture");
+        let captured =
+            capture_from(&mut source, &FakeDecoder, SizeBudget::new(30)).expect("a file capture");
 
         let recorded_ids: Vec<u32> = captured
             .bundle()
@@ -2884,7 +3477,8 @@ mod tests {
             read_ids: Vec::new(),
         };
 
-        let captured = capture_from(&mut source, SizeBudget::new(8)).expect("a text capture");
+        let captured =
+            capture_from(&mut source, &FakeDecoder, SizeBudget::new(8)).expect("a text capture");
 
         assert_eq!(
             source.read_ids,
@@ -2922,7 +3516,8 @@ mod tests {
             vec![sized(CF_UNICODETEXT, "CF_UNICODETEXT", block_len)],
             vec![(CF_UNICODETEXT, Arc::clone(&block))],
         );
-        let captured = capture_from(&mut source, SizeBudget::default()).expect("a text capture");
+        let captured =
+            capture_from(&mut source, &FakeDecoder, SizeBudget::default()).expect("a text capture");
 
         assert_eq!(captured.display_text(), text);
         assert_eq!(captured.kind(), rappel_core::Kind::Text);
@@ -2936,7 +3531,8 @@ mod tests {
             vec![sized(CF_UNICODETEXT, "CF_UNICODETEXT", block_len)],
             vec![(CF_UNICODETEXT, Arc::clone(&block))],
         );
-        let same = capture_from(&mut same_source, SizeBudget::default()).expect("a text capture");
+        let same = capture_from(&mut same_source, &FakeDecoder, SizeBudget::default())
+            .expect("a text capture");
         assert!(
             captured.fingerprint() == same.fingerprint(),
             "the same bytes derive the same fingerprint"
@@ -2946,7 +3542,8 @@ mod tests {
             vec![sized(CF_UNICODETEXT, "CF_UNICODETEXT", block_len)],
             vec![(CF_UNICODETEXT, utf16("a different clipboard"))],
         );
-        let other = capture_from(&mut other_source, SizeBudget::default()).expect("a text capture");
+        let other = capture_from(&mut other_source, &FakeDecoder, SizeBudget::default())
+            .expect("a text capture");
         assert!(
             captured.fingerprint() != other.fingerprint(),
             "different bytes derive a different fingerprint"
@@ -2961,7 +3558,8 @@ mod tests {
             vec![sized(CF_HDROP, "CF_HDROP", block_len)],
             vec![(CF_HDROP, Arc::clone(&block))],
         );
-        let captured = capture_from(&mut source, SizeBudget::default()).expect("a file capture");
+        let captured =
+            capture_from(&mut source, &FakeDecoder, SizeBudget::default()).expect("a file capture");
 
         assert_eq!(captured.display_text(), "Files · C:\\one.txt\nD:\\two.txt");
         assert_eq!(captured.kind(), rappel_core::Kind::Files);
@@ -2981,7 +3579,8 @@ mod tests {
             vec![sized(0xC000, "PNG", block_len)],
             vec![(0xC000, Arc::clone(&block))],
         );
-        let captured = capture_from(&mut source, SizeBudget::default()).expect("an image capture");
+        let captured = capture_from(&mut source, &FakeDecoder, SizeBudget::default())
+            .expect("an image capture");
 
         assert_eq!(captured.display_text(), "Image · 1280×720 · PNG");
         assert_eq!(captured.kind(), rappel_core::Kind::Image);
@@ -3006,7 +3605,7 @@ mod tests {
     /// An image copy whose `CF_BITMAP` and `CF_DIB` arrive in the given order.
     fn image_copy(descriptors: [Descriptor; 2], block: Arc<[u8]>) -> CapturedContent {
         let mut source = fake_source(descriptors.to_vec(), vec![(CF_DIB, block)]);
-        capture_from(&mut source, SizeBudget::default()).expect("an image capture")
+        capture_from(&mut source, &FakeDecoder, SizeBudget::default()).expect("an image capture")
     }
 
     #[test]
@@ -3065,7 +3664,8 @@ mod tests {
             (CF_DIBV5, Arc::from(vec![0x31u8; 20_464])),
         ];
         let mut source = fake_source(screenshot_descriptors(), blocks);
-        capture_from(&mut source, SizeBudget::default()).expect("a screenshot capture")
+        capture_from(&mut source, &FakeDecoder, SizeBudget::default())
+            .expect("a screenshot capture")
     }
 
     #[test]
@@ -3096,7 +3696,7 @@ mod tests {
                 ],
                 vec![(CF_UNICODETEXT, text), (0xC000, Arc::from(&reference[..]))],
             );
-            capture_from(&mut source, SizeBudget::default()).expect("a text capture")
+            capture_from(&mut source, &FakeDecoder, SizeBudget::default()).expect("a text capture")
         };
         let first = capture([1, 2, 3, 4, 5, 6, 7, 8]);
         let second = capture([8, 7, 6, 5, 4, 3, 2, 1]);
@@ -3113,7 +3713,8 @@ mod tests {
                 vec![sized(0xC000, "DataObject", 8)],
                 vec![(0xC000, Arc::from(&bytes[..]))],
             );
-            capture_from(&mut source, SizeBudget::default()).expect("a DataObject capture")
+            capture_from(&mut source, &FakeDecoder, SizeBudget::default())
+                .expect("a DataObject capture")
         };
         let first = capture([1, 2, 3, 4, 5, 6, 7, 8]);
         let second = capture([8, 7, 6, 5, 4, 3, 2, 1]);
@@ -3196,8 +3797,8 @@ mod tests {
     #[test]
     fn an_html_only_capture_is_assembled_as_kind_rich_text() {
         let mut source = fake_source(vec![named(0xC000, "HTML Format")], vec![]);
-        let captured =
-            capture_from(&mut source, SizeBudget::default()).expect("a rich text capture");
+        let captured = capture_from(&mut source, &FakeDecoder, SizeBudget::default())
+            .expect("a rich text capture");
 
         assert_eq!(captured.display_text(), "HTML Format");
         assert_eq!(captured.kind(), rappel_core::Kind::RichText);
@@ -3207,7 +3808,8 @@ mod tests {
     #[test]
     fn a_marker_only_capture_is_a_view_only_kind_other() {
         let mut source = fake_source(vec![named(0xC000, "Clipboard Viewer Ignore")], vec![]);
-        let captured = capture_from(&mut source, SizeBudget::default()).expect("a marker capture");
+        let captured = capture_from(&mut source, &FakeDecoder, SizeBudget::default())
+            .expect("a marker capture");
 
         assert_eq!(captured.kind(), rappel_core::Kind::Other);
         assert_eq!(captured.display_text(), "Clipboard Viewer Ignore");
@@ -3224,7 +3826,8 @@ mod tests {
     #[test]
     fn a_context_only_capture_is_a_view_only_kind_other() {
         let mut source = fake_source(vec![descriptor(CF_LOCALE)], vec![]);
-        let captured = capture_from(&mut source, SizeBudget::default()).expect("a context capture");
+        let captured = capture_from(&mut source, &FakeDecoder, SizeBudget::default())
+            .expect("a context capture");
 
         assert_eq!(captured.kind(), rappel_core::Kind::Other);
         assert_eq!(captured.display_text(), "CF_LOCALE");
@@ -3237,7 +3840,8 @@ mod tests {
     #[test]
     fn a_denied_only_capture_is_a_view_only_kind_other() {
         let mut source = fake_source(vec![descriptor(CF_BITMAP)], vec![]);
-        let captured = capture_from(&mut source, SizeBudget::default()).expect("a denied capture");
+        let captured = capture_from(&mut source, &FakeDecoder, SizeBudget::default())
+            .expect("a denied capture");
 
         assert_eq!(captured.kind(), rappel_core::Kind::Other);
         assert_eq!(captured.display_text(), "CF_BITMAP");
@@ -3260,8 +3864,8 @@ mod tests {
             vec![sized(0xC000, marker_name, image_block.len() as u64)],
             vec![(0xC000, image_block)],
         );
-        let image_capture =
-            capture_from(&mut image_source, SizeBudget::default()).expect("a marker capture");
+        let image_capture = capture_from(&mut image_source, &FakeDecoder, SizeBudget::default())
+            .expect("a marker capture");
         assert_eq!(image_capture.kind(), rappel_core::Kind::Other);
         assert_eq!(image_capture.display_text(), marker_name);
         assert_eq!(
@@ -3275,8 +3879,8 @@ mod tests {
             vec![sized(CF_UNICODETEXT, marker_name, text_block.len() as u64)],
             vec![(CF_UNICODETEXT, text_block)],
         );
-        let text_capture =
-            capture_from(&mut text_source, SizeBudget::default()).expect("a marker capture");
+        let text_capture = capture_from(&mut text_source, &FakeDecoder, SizeBudget::default())
+            .expect("a marker capture");
         assert_eq!(text_capture.kind(), rappel_core::Kind::Other);
         assert_eq!(text_capture.display_text(), marker_name);
         assert_eq!(
@@ -3290,8 +3894,8 @@ mod tests {
             vec![sized(CF_HDROP, marker_name, file_block.len() as u64)],
             vec![(CF_HDROP, file_block)],
         );
-        let file_capture =
-            capture_from(&mut file_source, SizeBudget::default()).expect("a marker capture");
+        let file_capture = capture_from(&mut file_source, &FakeDecoder, SizeBudget::default())
+            .expect("a marker capture");
         assert_eq!(file_capture.kind(), rappel_core::Kind::Other);
         assert_eq!(file_capture.display_text(), marker_name);
         assert_eq!(file_capture.file_count(), None);
@@ -3307,7 +3911,7 @@ mod tests {
         let mut source = fake_source(vec![], vec![]);
 
         assert!(
-            capture_from(&mut source, SizeBudget::default()).is_none(),
+            capture_from(&mut source, &FakeDecoder, SizeBudget::default()).is_none(),
             "no representations and no display text is not a capture"
         );
     }
@@ -3321,8 +3925,8 @@ mod tests {
             vec![sized(CF_UNICODETEXT, "CF_UNICODETEXT", block_len)],
             vec![(CF_UNICODETEXT, Arc::clone(&block))],
         );
-        let captured =
-            capture_from(&mut source, SizeBudget::default()).expect("a whitespace text capture");
+        let captured = capture_from(&mut source, &FakeDecoder, SizeBudget::default())
+            .expect("a whitespace text capture");
 
         assert_eq!(captured.display_text(), text);
         assert_eq!(captured.kind(), rappel_core::Kind::Text);
@@ -3350,7 +3954,7 @@ mod tests {
             vec![sized(CF_HDROP, "CF_HDROP", block_len)],
             vec![(CF_HDROP, block)],
         );
-        let captured = capture_from(&mut source, SizeBudget::new(one_mib as u64))
+        let captured = capture_from(&mut source, &FakeDecoder, SizeBudget::new(one_mib as u64))
             .expect("an over-cap file capture");
 
         assert!(
@@ -3378,7 +3982,7 @@ mod tests {
             vec![sized(CF_UNICODETEXT, "CF_UNICODETEXT", block_len)],
             vec![(CF_UNICODETEXT, block)],
         );
-        let captured = capture_from(&mut source, SizeBudget::new(one_mib as u64))
+        let captured = capture_from(&mut source, &FakeDecoder, SizeBudget::new(one_mib as u64))
             .expect("an over-cap text capture");
 
         assert_eq!(captured.display_text(), text);
@@ -3401,7 +4005,7 @@ mod tests {
             vec![sized(CF_UNICODETEXT, "CF_UNICODETEXT", reported)],
             vec![(CF_UNICODETEXT, block)],
         );
-        let captured = capture_from(&mut source, SizeBudget::default())
+        let captured = capture_from(&mut source, &FakeDecoder, SizeBudget::default())
             .expect("an unread format is a capture");
 
         assert!(
@@ -3440,8 +4044,8 @@ mod tests {
             })
             .collect();
         let mut source = fake_source(descriptors, blocks);
-        let captured =
-            capture_from(&mut source, SizeBudget::default()).expect("a many-format capture");
+        let captured = capture_from(&mut source, &FakeDecoder, SizeBudget::default())
+            .expect("a many-format capture");
 
         assert_eq!(captured.format_count(), MAX_REPRESENTATIONS);
         assert_eq!(
