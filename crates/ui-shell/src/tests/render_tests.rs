@@ -116,13 +116,11 @@ fn the_done_label_shares_the_gears_vertical_centre() {
     );
 }
 
-// The segmented rows' choice widths, the pill formula's own outputs for the
-// two choices: pill_width("Show") = 4 × 6.5 + 14 = 40 and
-// pill_width("Hide") = 4 × 6.5 + 14 = 40.
-const SHOW_CHOICE_WIDTH: f32 = 40.0;
-const HIDE_CHOICE_WIDTH: f32 = 40.0;
+// Show and Hide have the same width, the pill formula's output for either:
+// pill_width("Show") = pill_width("Hide") = 4 × 6.5 + 14 = 40.
+const CHOICE_WIDTH: f32 = 40.0;
 // The container spans both choices with no gap between them: 40 + 40.
-const SEGMENTED_CONTAINER_WIDTH: f32 = 80.0;
+const SEGMENTED_CONTAINER_WIDTH: f32 = CHOICE_WIDTH * 2.0;
 // Fully rounded ends: half the 20 px settings row height.
 const PILL_CORNER_RADIUS: CornerRadius = CornerRadius::same(10);
 
@@ -316,7 +314,7 @@ fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain(
         container.rect,
     );
     assert!(
-        fill.rect.center().x < container.rect.left() + SHOW_CHOICE_WIDTH,
+        fill.rect.center().x < container.rect.left() + CHOICE_WIDTH,
         "the accent fill at {:?} is not over the Show cell",
         fill.rect,
     );
@@ -325,7 +323,7 @@ fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain(
     let hide = choice_text(&frame, "White-space hints", "Hide");
     assert_eq!(hide.colour, ACCENT, "the other choice is not in the accent");
     let hide_cell = Rect::from_x_y_ranges(
-        (container.rect.left() + SHOW_CHOICE_WIDTH)..=container.rect.right(),
+        (container.rect.left() + CHOICE_WIDTH)..=container.rect.right(),
         container.rect.top()..=container.rect.bottom(),
     );
     let filled_over_hide: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
@@ -352,7 +350,7 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
 
     // The Hide segment's centre: the cell right of the Show choice's.
     let hide_centre = pos2(
-        container.rect.right() - HIDE_CHOICE_WIDTH / 2.0,
+        container.rect.right() - CHOICE_WIDTH / 2.0,
         container.rect.center().y,
     );
     render_frame_shapes(&mut shell, &ctx, click_at(hide_centre));
@@ -389,7 +387,7 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
         fills.len()
     );
     assert!(
-        fills[0].rect.center().x > container.rect.left() + SHOW_CHOICE_WIDTH
+        fills[0].rect.center().x > container.rect.left() + CHOICE_WIDTH
             && fills[0].rect.center().x < container.rect.right(),
         "the accent fill at {:?} is not over the Hide cell",
         fills[0].rect,
@@ -397,7 +395,7 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
 
     // A click back on Show restores the shipped setting and its chip.
     let show_centre = pos2(
-        container.rect.left() + SHOW_CHOICE_WIDTH / 2.0,
+        container.rect.left() + CHOICE_WIDTH / 2.0,
         container.rect.center().y,
     );
     render_frame_shapes(&mut shell, &ctx, click_at(show_centre));
@@ -428,11 +426,11 @@ fn hovering_a_white_space_choice_fills_its_segment_and_leaving_clears_the_fill()
 
     // The Hide segment's cell: right of the Show choice's width.
     let hide_centre = pos2(
-        container.rect.right() - HIDE_CHOICE_WIDTH / 2.0,
+        container.rect.right() - CHOICE_WIDTH / 2.0,
         container.rect.center().y,
     );
     let hide_cell = Rect::from_x_y_ranges(
-        (container.rect.left() + SHOW_CHOICE_WIDTH)..=container.rect.right(),
+        (container.rect.left() + CHOICE_WIDTH)..=container.rect.right(),
         container.rect.top()..=container.rect.bottom(),
     );
 
@@ -498,7 +496,7 @@ fn the_focused_white_space_choice_shows_a_thicker_outline_while_the_container_st
     );
     // The ring sits over the Hide segment's cell, not the Show one.
     assert!(
-        thick[0].rect.center().x > container.rect.left() + SHOW_CHOICE_WIDTH
+        thick[0].rect.center().x > container.rect.left() + CHOICE_WIDTH
             && thick[0].rect.center().x < container.rect.right(),
         "the 2 px outline at {:?} is not over the Hide cell",
         thick[0].rect,
@@ -601,7 +599,7 @@ fn the_right_pane_visibility_row_fills_the_active_choice_and_leaves_the_other_pl
         container.rect,
     );
     assert!(
-        fill.rect.center().x < container.rect.left() + SHOW_CHOICE_WIDTH,
+        fill.rect.center().x < container.rect.left() + CHOICE_WIDTH,
         "the accent fill at {:?} is not over the Show cell",
         fill.rect,
     );
@@ -610,7 +608,7 @@ fn the_right_pane_visibility_row_fills_the_active_choice_and_leaves_the_other_pl
     let hide = choice_text(&frame, "Right-Pane Visibility", "Hide");
     assert_eq!(hide.colour, ACCENT, "the other choice is not in the accent");
     let hide_cell = Rect::from_x_y_ranges(
-        (container.rect.left() + SHOW_CHOICE_WIDTH)..=container.rect.right(),
+        (container.rect.left() + CHOICE_WIDTH)..=container.rect.right(),
         container.rect.top()..=container.rect.bottom(),
     );
     let filled_over_hide: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
@@ -712,7 +710,7 @@ fn the_right_pane_line_numbers_row_fills_the_active_choice_and_leaves_the_other_
         container.rect,
     );
     assert!(
-        fill.rect.center().x < container.rect.left() + SHOW_CHOICE_WIDTH,
+        fill.rect.center().x < container.rect.left() + CHOICE_WIDTH,
         "the accent fill at {:?} is not over the Show cell",
         fill.rect,
     );
@@ -721,7 +719,7 @@ fn the_right_pane_line_numbers_row_fills_the_active_choice_and_leaves_the_other_
     let hide = choice_text(&frame, "Right-Pane Line Numbers", "Hide");
     assert_eq!(hide.colour, ACCENT, "the other choice is not in the accent");
     let hide_cell = Rect::from_x_y_ranges(
-        (container.rect.left() + SHOW_CHOICE_WIDTH)..=container.rect.right(),
+        (container.rect.left() + CHOICE_WIDTH)..=container.rect.right(),
         container.rect.top()..=container.rect.bottom(),
     );
     let filled_over_hide: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
@@ -988,11 +986,11 @@ fn the_clear_filter_field_row_fills_the_active_choice_and_leaves_the_other_plain
 fn choice_cells(container: &PaintedRect) -> (Rect, Rect) {
     (
         Rect::from_x_y_ranges(
-            container.rect.left()..=(container.rect.left() + SHOW_CHOICE_WIDTH),
+            container.rect.left()..=(container.rect.left() + CHOICE_WIDTH),
             container.rect.top()..=container.rect.bottom(),
         ),
         Rect::from_x_y_ranges(
-            (container.rect.left() + SHOW_CHOICE_WIDTH)..=container.rect.right(),
+            (container.rect.left() + CHOICE_WIDTH)..=container.rect.right(),
             container.rect.top()..=container.rect.bottom(),
         ),
     )
