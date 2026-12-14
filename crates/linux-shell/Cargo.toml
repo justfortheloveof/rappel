@@ -20,7 +20,8 @@ wayland-scanner = "0.31"
 xkeysym = "0.2.1"
 
 # The `cfg(test)` compilation of the IPC module needs the reply parser on every
-# host, while the runtime dependency above stays Linux-only: only the test
-# build resolves it on a non-Linux host.
+# host, while the runtime dependency above stays Linux-only: on a non-Linux
+# host only the test build resolves it, and on Linux the two declarations
+# unify on the same crate and version.
 [dev-dependencies]
 serde_json = "1.0"

@@ -41,7 +41,7 @@ description = "Lint the workspace for the Windows GNU target (needs the rustup t
 run = "cargo clippy --workspace --target x86_64-pc-windows-gnu --all-targets"
 
 [tasks.pre-commit]
-description = "Verify formatting, lint, Linux build, Windows build and tests before committing"
+description = "Verify formatting, host and Windows lint, Linux build, Windows build and tests before committing"
 depends = ["fmt-check", "lint", "lint-windows", "check", "check-windows", "test"]
 
 [tasks.hooks-install]
