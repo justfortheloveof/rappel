@@ -190,7 +190,8 @@ fn probe_one_huge_matching_entry() -> bool {
     let query_growth_bytes = after_walk_live.saturating_sub(after_capture_live);
     let filter_total_bytes = entry_share_bytes + query_growth_bytes;
     let entry_ratio = entry_share_bytes as f64 / text_bytes as f64;
-    let inside_budget = entry_share_bytes <= 2 * text_bytes;
+    let total_ratio = filter_total_bytes as f64 / text_bytes as f64;
+    let inside_budget = filter_total_bytes <= 2 * text_bytes;
 
     println!();
     println!("(a) one 10 MiB fully matching Entry, query \"a\"");
@@ -207,9 +208,10 @@ fn probe_one_huge_matching_entry() -> bool {
     print_bytes("query growth", query_growth_bytes);
     print_bytes("filter total", filter_total_bytes);
     println!("  entry ratio            {entry_ratio:>10.2}x");
+    println!("  total ratio            {total_ratio:>10.2}x");
     println!("  results               {results:>10}");
     println!(
-        "  entry share <= 2 * text_bytes: {}",
+        "  filter total <= 2 * text_bytes: {}",
         if inside_budget { "PASS" } else { "FAIL" }
     );
 
@@ -304,8 +306,9 @@ fn main() -> ExitCode {
         }
     );
 
-    // Only (a) is gated: it measures the ticket's per-Entry representation
-    // budget. (b) and (c) add timing and memory evidence, so they only report.
+    // Only (a) is gated: it measures the Filter's representation budget for
+    // one Entry. (b) and (c) add timing and memory evidence, so they only
+    // report.
     let inside_budget = probe_one_huge_matching_entry();
     probe_one_huge_prose_entry();
     probe_many_small_entries();

@@ -425,9 +425,9 @@ impl Filter {
     /// A byte no query character equals under the matcher's case folding.
     ///
     /// Matching runs with `ignore_case`, so the sentinel must not fold to a
-    /// query character either. The candidates are the ASCII control NonWord
-    /// class only, keeping the old `'\0'` class so later passes see the same
-    /// boundary bonuses. `None` means all of them are taken, so the caller has
+    /// query character. The candidates are ASCII control characters, so the
+    /// sentinel stays outside word characters and cannot act as a boundary
+    /// between them. `None` means every candidate is taken, so the caller has
     /// to use the Unicode path instead.
     fn ascii_sentinel(query: &str) -> Option<u8> {
         [0x00, 0x01, 0x02, 0x03, 0x1f, 0x7f]
@@ -612,12 +612,17 @@ impl Filter {
         if self.needle.is_empty() {
             return;
         }
+        // A folded needle with a non-ASCII char can never match an ASCII
+        // Entry, so those Entries need no scan at all.
+        let needle_is_ascii = self.needle.iter().all(|&query_char| query_char.is_ascii());
         for index in 0..self.prepared.len() {
             let ranges_start = self.match_ranges.len();
-            let matched = if self.prepared[index].byte_spans() {
+            let matched = if !self.prepared[index].byte_spans() {
+                self.scan_substring_unicode(index)
+            } else if needle_is_ascii {
                 self.scan_substring_ascii(index)
             } else {
-                self.scan_substring_unicode(index)
+                false
             };
             if matched {
                 self.add_result(index, ranges_start);
@@ -635,10 +640,6 @@ impl Filter {
             match_ranges,
             ..
         } = self;
-        // An ASCII haystack cannot hold a non-ASCII needle char, so stop early.
-        if needle.iter().any(|query_char| !query_char.is_ascii()) {
-            return false;
-        }
         let display = prepared[entry_index].display_text();
         let haystack = display.as_bytes();
         scratch.ordinals.clear();
