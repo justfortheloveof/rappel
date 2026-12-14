@@ -280,10 +280,6 @@ mod tests {
         )
     }
 
-    fn written<'a>(formats: &[(u32, &'a [u8])]) -> Vec<(u32, &'a [u8])> {
-        formats.iter().map(|&(id, bytes)| (id, bytes)).collect()
-    }
-
     fn execute_onto(
         content: &CapturedContent,
         clipboard: &mut FakeClipboard,
@@ -305,7 +301,7 @@ mod tests {
         let content = marker_only();
         let mut clipboard = FakeClipboard::new(Some(7));
         let mut guard = EchoGuard::new();
-        guard.arm(Some(7), &written(&[(PNG, b"marker")]));
+        guard.arm(Some(7), &[(PNG, b"marker")]);
 
         let report = execute(&content, &mut guard, &mut clipboard);
 
@@ -347,7 +343,7 @@ mod tests {
         let capture = content(&[(TEXT, Some(b"alpha")), (IMAGE, Some(b"an image"))]);
         let mut clipboard = FakeClipboard::new(Some(9));
         let mut guard = EchoGuard::new();
-        guard.arm(Some(7), &written(&[(IMAGE, b"old image")]));
+        guard.arm(Some(7), &[(IMAGE, b"old image")]);
 
         let report = execute(&capture, &mut guard, &mut clipboard);
 
@@ -363,7 +359,7 @@ mod tests {
         let capture = content(&[(TEXT, Some(b"alpha")), (IMAGE, Some(b"an image"))]);
         let mut clipboard = FakeClipboard::new(None);
         let mut guard = EchoGuard::new();
-        guard.arm(None, &written(&[(IMAGE, b"old image")]));
+        guard.arm(None, &[(IMAGE, b"old image")]);
 
         let report = execute(&capture, &mut guard, &mut clipboard);
 
@@ -434,7 +430,7 @@ mod tests {
         let capture = content(&[(TEXT, Some(b"alpha")), (IMAGE, Some(b"an image"))]);
         let mut clipboard = FakeClipboard::failing_set(IMAGE, Some(7));
         let mut guard = EchoGuard::new();
-        guard.arm(Some(5), &written(&[(IMAGE, b"old image")]));
+        guard.arm(Some(5), &[(IMAGE, b"old image")]);
 
         let report = execute(&capture, &mut guard, &mut clipboard);
 
@@ -450,7 +446,7 @@ mod tests {
         let capture = content(&[(TEXT, Some(b"alpha")), (IMAGE, Some(b"an image"))]);
         let mut clipboard = FakeClipboard::failing_set(IMAGE, None);
         let mut guard = EchoGuard::new();
-        guard.arm(None, &written(&[(IMAGE, b"old image")]));
+        guard.arm(None, &[(IMAGE, b"old image")]);
 
         let report = execute(&capture, &mut guard, &mut clipboard);
 
@@ -468,7 +464,7 @@ mod tests {
         let mut clipboard = FakeClipboard::failing_set(IMAGE, Some(7));
         clipboard.close_fails = true;
         let mut guard = EchoGuard::new();
-        guard.arm(Some(5), &written(&[(IMAGE, b"old image")]));
+        guard.arm(Some(5), &[(IMAGE, b"old image")]);
 
         let report = execute(&capture, &mut guard, &mut clipboard);
 
@@ -554,7 +550,7 @@ mod tests {
         let mut clipboard = FakeClipboard::new(Some(7));
         clipboard.failing_sets = vec![TEXT, IMAGE];
         let mut guard = EchoGuard::new();
-        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+        guard.arm(Some(7), &[(TEXT, b"alpha")]);
 
         let report = execute(&capture, &mut guard, &mut clipboard);
 
@@ -567,7 +563,7 @@ mod tests {
         let capture = content(&[(TEXT, Some(b"alpha")), (IMAGE, Some(b"an image"))]);
         let mut clipboard = FakeClipboard::failing_open(Some(7));
         let mut guard = EchoGuard::new();
-        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+        guard.arm(Some(7), &[(TEXT, b"alpha")]);
 
         let report = execute(&capture, &mut guard, &mut clipboard);
 
@@ -582,7 +578,7 @@ mod tests {
         let capture = content(&[(TEXT, Some(b"alpha")), (IMAGE, Some(b"an image"))]);
         let mut clipboard = FakeClipboard::failing_empty(Some(7));
         let mut guard = EchoGuard::new();
-        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+        guard.arm(Some(7), &[(TEXT, b"alpha")]);
 
         let report = execute(&capture, &mut guard, &mut clipboard);
 
@@ -614,7 +610,7 @@ mod tests {
         let mut clipboard = FakeClipboard::failing_close(Some(7));
         clipboard.failing_sets = vec![TEXT, IMAGE];
         let mut guard = EchoGuard::new();
-        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+        guard.arm(Some(7), &[(TEXT, b"alpha")]);
 
         let report = execute(&capture, &mut guard, &mut clipboard);
 
@@ -646,7 +642,7 @@ mod tests {
         let mut clipboard = FakeClipboard::failing_empty(Some(7));
         clipboard.close_fails = true;
         let mut guard = EchoGuard::new();
-        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+        guard.arm(Some(7), &[(TEXT, b"alpha")]);
 
         let report = execute(&capture, &mut guard, &mut clipboard);
 

@@ -77,12 +77,11 @@ impl FormatIdentity {
 }
 
 /// The post-write state one observation is judged against.
-///
-/// Each written Representation is reduced to a compact identity; no payload
-/// bytes or shared pointers are kept.
 #[derive(Debug)]
 struct ExpectedEcho {
     sequence: Sequence,
+    /// Written Representations reduced to compact identities, so no payload
+    /// bytes or shared pointers stay pinned.
     written: Vec<FormatIdentity>,
 }
 
@@ -100,9 +99,7 @@ impl EchoGuard {
 
     /// Records the written subset that may produce the next echo.
     ///
-    /// Each written Representation is reduced to its format id, byte length
-    /// and digest when armed; no payload bytes or shared pointers are kept. An
-    /// empty subset leaves the expectation unchanged; a clipboard emptied
+    /// An empty subset leaves the expectation unchanged; a clipboard emptied
     /// without a successful write clears it through [`Self::disarm`].
     pub(crate) fn arm(&mut self, sequence: Sequence, written: &[(u32, &[u8])]) {
         if written.is_empty() {
@@ -248,8 +245,14 @@ mod tests {
     /// An image format, to stand in for a format the OS adds on its own.
     const IMAGE: u32 = 8;
 
-    fn written<'a>(formats: &[(u32, &'a [u8])]) -> Vec<(u32, &'a [u8])> {
-        formats.iter().map(|&(id, bytes)| (id, bytes)).collect()
+    fn captured(representations: Vec<Representation>) -> CapturedContent {
+        CapturedContent::new(
+            "display",
+            Kind::Other,
+            Bundle::new(representations),
+            None,
+            ContentFingerprint::of_display_text("display"),
+        )
     }
 
     fn content(formats: &[(u32, Option<&[u8]>)]) -> CapturedContent {
@@ -265,13 +268,7 @@ mod tests {
                 )
             })
             .collect();
-        CapturedContent::new(
-            "display",
-            Kind::Other,
-            Bundle::new(representations),
-            None,
-            ContentFingerprint::of_display_text("display"),
-        )
+        captured(representations)
     }
 
     fn content_with_reported_size(size: Option<u64>, bytes: &[u8]) -> CapturedContent {
@@ -282,19 +279,13 @@ mod tests {
             Some(Arc::from(bytes)),
             FormatRole::Content,
         );
-        CapturedContent::new(
-            "display",
-            Kind::Other,
-            Bundle::new(vec![representation]),
-            None,
-            ContentFingerprint::of_display_text("display"),
-        )
+        captured(vec![representation])
     }
 
     #[test]
     fn the_armed_sequence_suppresses_without_comparing_content() {
         let mut guard = EchoGuard::new();
-        guard.arm(Some(7), &written(&[(TEXT, b"written")]));
+        guard.arm(Some(7), &[(TEXT, b"written")]);
 
         let observation = content(&[(TEXT, Some(b"something else")), (IMAGE, Some(b"an image"))]);
 
@@ -304,7 +295,7 @@ mod tests {
     #[test]
     fn the_fallback_suppresses_when_every_written_format_reappears() {
         let mut guard = EchoGuard::new();
-        guard.arm(None, &written(&[(TEXT, b"alpha"), (IMAGE, b"an image")]));
+        guard.arm(None, &[(TEXT, b"alpha"), (IMAGE, b"an image")]);
 
         let observation = content(&[
             (IMAGE, Some(b"an image")),
@@ -318,7 +309,7 @@ mod tests {
     #[test]
     fn the_fallback_suppresses_when_the_observation_has_no_sequence() {
         let mut guard = EchoGuard::new();
-        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+        guard.arm(Some(7), &[(TEXT, b"alpha")]);
 
         let observation = content(&[(TEXT, Some(b"alpha"))]);
 
@@ -328,7 +319,7 @@ mod tests {
     #[test]
     fn the_fallback_suppresses_when_the_write_had_no_sequence() {
         let mut guard = EchoGuard::new();
-        guard.arm(None, &written(&[(TEXT, b"alpha")]));
+        guard.arm(None, &[(TEXT, b"alpha")]);
 
         let observation = content(&[(TEXT, Some(b"alpha"))]);
 
@@ -338,7 +329,7 @@ mod tests {
     #[test]
     fn a_different_sequence_with_identical_content_is_a_capture() {
         let mut guard = EchoGuard::new();
-        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+        guard.arm(Some(7), &[(TEXT, b"alpha")]);
 
         let observation = content(&[(TEXT, Some(b"alpha"))]);
 
@@ -358,7 +349,7 @@ mod tests {
     #[test]
     fn the_fallback_rejects_a_byte_mismatch() {
         let mut guard = EchoGuard::new();
-        guard.arm(None, &written(&[(TEXT, b"alpha"), (IMAGE, b"an image")]));
+        guard.arm(None, &[(TEXT, b"alpha"), (IMAGE, b"an image")]);
 
         let observation = content(&[(TEXT, Some(b"alpha!")), (IMAGE, Some(b"an image"))]);
 
@@ -368,7 +359,7 @@ mod tests {
     #[test]
     fn the_fallback_rejects_different_bytes_of_the_same_length() {
         let mut guard = EchoGuard::new();
-        guard.arm(None, &written(&[(TEXT, b"alpha")]));
+        guard.arm(None, &[(TEXT, b"alpha")]);
 
         let observation = content(&[(TEXT, Some(b"alpho"))]);
 
@@ -378,7 +369,7 @@ mod tests {
     #[test]
     fn the_fallback_uses_byte_lengths_not_reported_sizes() {
         let mut guard = EchoGuard::new();
-        guard.arm(None, &written(&[(TEXT, b"alpha")]));
+        guard.arm(None, &[(TEXT, b"alpha")]);
 
         for size in [None, Some(2), Some(99)] {
             let observation = content_with_reported_size(size, b"alpha");
@@ -387,21 +378,33 @@ mod tests {
     }
 
     #[test]
-    fn the_fallback_matches_repeated_format_ids_against_any_observed_representation() {
+    fn the_fallback_matches_repeated_format_ids_in_any_observed_order() {
         let mut guard = EchoGuard::new();
-        guard.arm(None, &written(&[(TEXT, b"alpha"), (TEXT, b"beta")]));
+        guard.arm(None, &[(TEXT, b"alpha"), (TEXT, b"beta")]);
+
         let observation = content(&[(TEXT, Some(b"beta")), (TEXT, Some(b"alpha"))]);
+
         assert_eq!(guard.observe(None, Some(&observation)), Verdict::Echo);
+    }
 
+    #[test]
+    fn the_fallback_rejects_a_missing_repeated_written_representation() {
         let mut guard = EchoGuard::new();
-        guard.arm(None, &written(&[(TEXT, b"alpha"), (TEXT, b"beta")]));
-        let incomplete = content(&[(TEXT, Some(b"alpha")), (TEXT, Some(b"alpha"))]);
-        assert_eq!(guard.observe(None, Some(&incomplete)), Verdict::Accept);
+        guard.arm(None, &[(TEXT, b"alpha"), (TEXT, b"beta")]);
 
+        let observation = content(&[(TEXT, Some(b"alpha")), (TEXT, Some(b"alpha"))]);
+
+        assert_eq!(guard.observe(None, Some(&observation)), Verdict::Accept);
+    }
+
+    #[test]
+    fn the_fallback_matches_a_repeated_observed_format_when_one_representation_matches() {
         let mut guard = EchoGuard::new();
-        guard.arm(None, &written(&[(TEXT, b"alpha")]));
-        let repeated = content(&[(TEXT, Some(b"beta")), (TEXT, Some(b"alpha"))]);
-        assert_eq!(guard.observe(None, Some(&repeated)), Verdict::Echo);
+        guard.arm(None, &[(TEXT, b"alpha")]);
+
+        let observation = content(&[(TEXT, Some(b"beta")), (TEXT, Some(b"alpha"))]);
+
+        assert_eq!(guard.observe(None, Some(&observation)), Verdict::Echo);
     }
 
     #[test]
@@ -421,7 +424,7 @@ mod tests {
     #[test]
     fn the_fallback_rejects_a_missing_format() {
         let mut guard = EchoGuard::new();
-        guard.arm(None, &written(&[(TEXT, b"alpha"), (IMAGE, b"an image")]));
+        guard.arm(None, &[(TEXT, b"alpha"), (IMAGE, b"an image")]);
 
         let observation = content(&[(TEXT, Some(b"alpha"))]);
 
@@ -431,7 +434,7 @@ mod tests {
     #[test]
     fn a_written_format_observed_without_bytes_is_not_suppressed() {
         let mut guard = EchoGuard::new();
-        guard.arm(None, &written(&[(TEXT, b"alpha")]));
+        guard.arm(None, &[(TEXT, b"alpha")]);
 
         let observation = content(&[(TEXT, None)]);
 
@@ -442,7 +445,7 @@ mod tests {
     fn a_partial_write_compares_only_the_written_subset() {
         let mut guard = EchoGuard::new();
         // The Entry's large image block was not retained, so only text was written.
-        guard.arm(None, &written(&[(TEXT, b"alpha")]));
+        guard.arm(None, &[(TEXT, b"alpha")]);
 
         let observation = content(&[(TEXT, Some(b"alpha")), (IMAGE, Some(b"an image"))]);
 
@@ -452,7 +455,7 @@ mod tests {
     #[test]
     fn a_capture_with_no_retained_bytes_is_a_real_capture() {
         let mut guard = EchoGuard::new();
-        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+        guard.arm(Some(7), &[(TEXT, b"alpha")]);
 
         let observation = content(&[(TEXT, None), (IMAGE, None)]);
 
@@ -471,7 +474,7 @@ mod tests {
     #[test]
     fn an_unreadable_observation_with_the_same_sequence_keeps_the_expectation() {
         let mut guard = EchoGuard::new();
-        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+        guard.arm(Some(7), &[(TEXT, b"alpha")]);
 
         assert_eq!(guard.observe(Some(7), None), Verdict::Ignored);
 
@@ -482,7 +485,7 @@ mod tests {
     #[test]
     fn an_unreadable_observation_at_a_different_sequence_clears_the_expectation() {
         let mut guard = EchoGuard::new();
-        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+        guard.arm(Some(7), &[(TEXT, b"alpha")]);
 
         assert_eq!(guard.observe(Some(8), None), Verdict::Ignored);
 
@@ -493,7 +496,7 @@ mod tests {
     #[test]
     fn an_unreadable_observation_without_an_observed_sequence_keeps_the_expectation() {
         let mut guard = EchoGuard::new();
-        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+        guard.arm(Some(7), &[(TEXT, b"alpha")]);
 
         assert_eq!(guard.observe(None, None), Verdict::Ignored);
 
@@ -504,7 +507,7 @@ mod tests {
     #[test]
     fn an_unreadable_observation_without_an_armed_sequence_keeps_the_expectation() {
         let mut guard = EchoGuard::new();
-        guard.arm(None, &written(&[(TEXT, b"alpha")]));
+        guard.arm(None, &[(TEXT, b"alpha")]);
 
         assert_eq!(guard.observe(Some(8), None), Verdict::Ignored);
 
@@ -523,7 +526,7 @@ mod tests {
     #[test]
     fn disarm_clears_an_earlier_expectation() {
         let mut guard = EchoGuard::new();
-        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+        guard.arm(Some(7), &[(TEXT, b"alpha")]);
         guard.disarm();
 
         let observation = content(&[(TEXT, Some(b"alpha"))]);
@@ -544,7 +547,7 @@ mod tests {
     #[test]
     fn an_empty_write_leaves_an_earlier_expectation_armed() {
         let mut guard = EchoGuard::new();
-        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+        guard.arm(Some(7), &[(TEXT, b"alpha")]);
         guard.arm(Some(7), &[]);
 
         let observation = content(&[(TEXT, Some(b"alpha"))]);
@@ -555,7 +558,7 @@ mod tests {
     #[test]
     fn repeated_echoes_keep_the_expectation_armed() {
         let mut guard = EchoGuard::new();
-        guard.arm(Some(7), &written(&[(TEXT, b"written")]));
+        guard.arm(Some(7), &[(TEXT, b"written")]);
         let first = content(&[(TEXT, Some(b"first echo"))]);
         let second = content(&[(TEXT, Some(b"something else"))]);
 
@@ -567,7 +570,7 @@ mod tests {
     #[test]
     fn a_different_sequence_clears_the_expectation() {
         let mut guard = EchoGuard::new();
-        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+        guard.arm(Some(7), &[(TEXT, b"alpha")]);
         let observation = content(&[(TEXT, Some(b"alpha"))]);
 
         assert_eq!(guard.observe(Some(8), Some(&observation)), Verdict::Accept);
@@ -577,7 +580,7 @@ mod tests {
     #[test]
     fn a_fallback_match_keeps_the_expectation_armed() {
         let mut guard = EchoGuard::new();
-        guard.arm(None, &written(&[(TEXT, b"alpha")]));
+        guard.arm(None, &[(TEXT, b"alpha")]);
         let observation = content(&[(TEXT, Some(b"alpha"))]);
 
         assert_eq!(guard.observe(None, Some(&observation)), Verdict::Echo);
@@ -587,7 +590,7 @@ mod tests {
     #[test]
     fn a_fallback_mismatch_clears_the_expectation() {
         let mut guard = EchoGuard::new();
-        guard.arm(None, &written(&[(TEXT, b"alpha")]));
+        guard.arm(None, &[(TEXT, b"alpha")]);
         let mismatch = content(&[(TEXT, Some(b"beta"))]);
         let matching = content(&[(TEXT, Some(b"alpha"))]);
 
@@ -598,7 +601,7 @@ mod tests {
     #[test]
     fn a_probe_match_with_the_armed_sequence_is_an_echo_and_keeps_the_expectation() {
         let mut guard = EchoGuard::new();
-        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+        guard.arm(Some(7), &[(TEXT, b"alpha")]);
         let observation = content(&[(TEXT, Some(b"alpha"))]);
 
         assert_eq!(guard.probe(Some(7)), Probe::Echo);
@@ -628,7 +631,7 @@ mod tests {
         let mut guard = EchoGuard::new();
 
         assert_eq!(guard.probe(Some(7)), Probe::Read);
-        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+        guard.arm(Some(7), &[(TEXT, b"alpha")]);
 
         assert_eq!(guard.probe(Some(7)), Probe::Echo);
     }
@@ -636,7 +639,7 @@ mod tests {
     #[test]
     fn a_handled_probe_echo_makes_later_probes_skip() {
         let mut guard = EchoGuard::new();
-        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+        guard.arm(Some(7), &[(TEXT, b"alpha")]);
 
         assert_eq!(guard.probe(Some(7)), Probe::Echo);
         guard.record_handled(Some(7));
@@ -650,7 +653,7 @@ mod tests {
         let mut guard = EchoGuard::new();
         let observation = content(&[(TEXT, Some(b"alpha"))]);
         assert_eq!(guard.observe(Some(5), Some(&observation)), Verdict::Accept);
-        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+        guard.arm(Some(7), &[(TEXT, b"alpha")]);
 
         assert_eq!(guard.probe(Some(5)), Probe::Handled);
         assert_eq!(guard.probe(Some(7)), Probe::Echo);
