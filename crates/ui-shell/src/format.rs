@@ -109,26 +109,39 @@ pub(crate) fn metadata(entry: &Entry, now: RecencyTime) -> String {
     parts.join(" · ")
 }
 
-/// One inventory line per recorded Representation, in recorded order, shaped
-/// `label · size · state`. The size is the recorded byte length through the
-/// shared IEC formatter, or `size unknown` when the platform reported none; the
-/// state is exactly `retained` or `not retained`. An Entry with an empty Bundle
-/// yields an empty Vec, with no placeholder line, and the inventory never
-/// guesses a size.
-pub(crate) fn inventory(entry: &Entry) -> Vec<String> {
+/// One inventory row: the three columns the Details pane paints for a
+/// Representation, kept apart so the pane can align them across the Entry.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct InventoryRow {
+    /// The Representation's Format label, verbatim.
+    pub(crate) label: String,
+    /// The recorded byte length through the shared IEC formatter, or
+    /// `size unknown` when the platform reported none.
+    pub(crate) size: String,
+    /// Exactly `retained` or `not retained`.
+    pub(crate) state: String,
+}
+
+/// One inventory row per recorded Representation, in recorded order. The size
+/// is the recorded byte length through the shared IEC formatter, or
+/// `size unknown` when the platform reported none; the state is exactly
+/// `retained` or `not retained`. An Entry with an empty Bundle yields an empty
+/// Vec, with no placeholder row, and the inventory never guesses a size.
+pub(crate) fn inventory(entry: &Entry) -> Vec<InventoryRow> {
     entry
         .bundle()
         .iter()
-        .map(|representation| {
-            let size = representation
+        .map(|representation| InventoryRow {
+            label: representation.label().to_owned(),
+            size: representation
                 .size()
-                .map_or_else(|| "size unknown".to_owned(), format_size);
-            let state = if representation.is_retained() {
+                .map_or_else(|| "size unknown".to_owned(), format_size),
+            state: if representation.is_retained() {
                 "retained"
             } else {
                 "not retained"
-            };
-            format!("{} · {size} · {state}", representation.label())
+            }
+            .to_owned(),
         })
         .collect()
 }
@@ -294,7 +307,7 @@ impl<'a> RenderedEntry<'a> {
     }
 
     /// The Details pane's Representation inventory for this Entry.
-    pub(crate) fn inventory(&self) -> Vec<String> {
+    pub(crate) fn inventory(&self) -> Vec<InventoryRow> {
         inventory(self.entry)
     }
 
@@ -465,9 +478,9 @@ mod tests {
     };
 
     use super::{
-        HINT_GLYPH, HintMark, PreparedSegment, RenderedEntry, RenderedLines, TAB_HINT_GLYPH, age,
-        format_size, gutter_digit_count, inventory, marks_within, metadata, prepared_marks,
-        prepared_segments,
+        HINT_GLYPH, HintMark, InventoryRow, PreparedSegment, RenderedEntry, RenderedLines,
+        TAB_HINT_GLYPH, age, format_size, gutter_digit_count, inventory, marks_within, metadata,
+        prepared_marks, prepared_segments,
     };
 
     #[test]
@@ -987,11 +1000,21 @@ mod tests {
         );
     }
 
+    /// The three column strings of one inventory line, so the assertions read
+    /// as the painted columns rather than as a joined string.
+    fn row(label: &str, size: &str, state: &str) -> InventoryRow {
+        InventoryRow {
+            label: label.to_owned(),
+            size: size.to_owned(),
+            state: state.to_owned(),
+        }
+    }
+
     #[test]
     fn inventory_lists_every_representation_in_recorded_order_with_its_state() {
         // Three recorded formats in recorded order, with two states: the first
         // and last retain their blocks, the middle one was never read. Each
-        // line's size is the recorded byte length, through the same IEC
+        // row's size is the recorded byte length, through the same IEC
         // formatter the metadata line uses: 1024 is one KiB, 45 000 bytes is
         // 43.9 KiB at one decimal place and 1023 below one KiB stays plain.
         let picker = captured_content(
@@ -1007,18 +1030,18 @@ mod tests {
         assert_eq!(
             inventory(entry_of(&picker)),
             vec![
-                "PNG · 1 KiB · retained".to_owned(),
-                "CF_DIB · 43.9 KiB · not retained".to_owned(),
-                "CF_BITMAP · 1023 B · retained".to_owned(),
+                row("PNG", "1 KiB", "retained"),
+                row("CF_DIB", "43.9 KiB", "not retained"),
+                row("CF_BITMAP", "1023 B", "retained"),
             ]
         );
     }
 
     #[test]
     fn inventory_reports_an_unknown_size_instead_of_guessing() {
-        // The first format reported no size and holds no block, so its line
-        // says so rather than guessing from anything else. The second retains
-        // its block and reports the size the platform recorded for it.
+        // The first format reported no size and holds no block, so its size
+        // column says so rather than guessing from anything else. The second
+        // retains its block and reports the size the platform recorded for it.
         let picker = captured_content(
             "Image · CF_BITMAP",
             Kind::Image,
@@ -1031,8 +1054,8 @@ mod tests {
         assert_eq!(
             inventory(entry_of(&picker)),
             vec![
-                "CF_BITMAP · size unknown · not retained".to_owned(),
-                "PNG · 1 KiB · retained".to_owned(),
+                row("CF_BITMAP", "size unknown", "not retained"),
+                row("PNG", "1 KiB", "retained"),
             ]
         );
     }

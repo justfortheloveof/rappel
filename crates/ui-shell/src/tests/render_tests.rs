@@ -1,9 +1,10 @@
 //! The painted-output tests.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use eframe::egui::{Color32, CornerRadius, Id};
-use rappel_core::{Bundle, CapturedContent, ContentFingerprint, Kind, Representation};
+use eframe::egui::{Color32, CornerRadius, FontId, Id, TextStyle};
+use rappel_core::{Bundle, Capture, CapturedContent, ContentFingerprint, Kind, Representation};
 
 use crate::accent_fill;
 use crate::view::{PANE_INSET, VIEW_ONLY_EXPLANATION};
@@ -1891,12 +1892,74 @@ fn files_content(display: &str) -> CapturedContent {
     )
 }
 
-/// A non-text Entry's Details pane lists one line per recorded Representation,
-/// in recorded order, inside its scroll area and below its Display text. The
-/// inventory is not selectable: a drag across the Display text copies that text
-/// alone, with no inventory line.
+/// The Details pane's inventory texts named `content`: the painted texts that
+/// share the Display text's scroll clip and sit at or below its top, in top
+/// order. States repeat, so a column needs every match, not the first.
+fn inventory_texts<'a>(
+    texts: &'a [PaintedText],
+    shell: &UiShell,
+    content: &str,
+    display: &PaintedText,
+) -> Vec<&'a PaintedText> {
+    let mut found: Vec<&PaintedText> = find_details_texts(texts, shell, content)
+        .into_iter()
+        .filter(|text| text.clip_rect == display.clip_rect && text.top >= display.top)
+        .collect();
+    found.sort_by(|left, right| left.top.total_cmp(&right.top));
+    found
+}
+
+/// Asserts that `column`'s texts share one left edge, returning it.
+fn shared_left(column: &[&PaintedText], name: &str) -> f32 {
+    let first = column
+        .first()
+        .unwrap_or_else(|| panic!("the inventory paints no {name} text"))
+        .left;
+    for text in column {
+        assert!(
+            (text.left - first).abs() <= 0.5,
+            "the {name} column starts at {} and at {first}",
+            text.left,
+        );
+    }
+    first
+}
+
+/// The one inventory text named `content` in `display`'s scroll area.
+fn one_inventory_text<'a>(
+    texts: &'a [PaintedText],
+    shell: &UiShell,
+    content: &str,
+    display: &PaintedText,
+) -> &'a PaintedText {
+    let mut found = inventory_texts(texts, shell, content, display);
+    assert_eq!(
+        found.len(),
+        1,
+        "the inventory paints {content:?} {} times",
+        found.len()
+    );
+    found.remove(0)
+}
+
+/// Every inventory state text in `display`'s scroll area, in row order.
+fn inventory_states<'a>(
+    texts: &'a [PaintedText],
+    shell: &UiShell,
+    display: &PaintedText,
+) -> Vec<&'a PaintedText> {
+    let mut states = inventory_texts(texts, shell, "retained", display);
+    states.extend(inventory_texts(texts, shell, "not retained", display));
+    states.sort_by(|left, right| left.top.total_cmp(&right.top));
+    states
+}
+
+/// A non-text Entry's Details pane lists its Representations in recorded
+/// order as three columns that share their left edges, inside its scroll area
+/// and below its Display text. The inventory is not selectable: a drag across
+/// the Display text copies that text alone.
 #[test]
-fn the_details_pane_lists_the_representations_in_recorded_order_inside_its_scroll_area() {
+fn the_details_pane_lists_the_representations_as_aligned_columns_inside_its_scroll_area() {
     const DISPLAY: &str = "Image · 32×32 · PNG";
     let content = image_content(
         DISPLAY,
@@ -1916,64 +1979,123 @@ fn the_details_pane_lists_the_representations_in_recorded_order_inside_its_scrol
         .iter()
         .find(|text| is_metadata_line(text) && text.centre.x >= split_x)
         .expect("the Details pane paints no metadata line");
-    let lines = [
-        "PNG · 1 KiB · retained",
-        "CF_DIB · 43.9 KiB · not retained",
-        "CF_BITMAP · size unknown · not retained",
-    ];
-    let painted: Vec<&PaintedText> = lines
+    let labels = ["PNG", "CF_DIB", "CF_BITMAP"];
+    let sizes = ["1 KiB", "43.9 KiB", "size unknown"];
+    let states = ["retained", "not retained", "not retained"];
+    let painted_labels: Vec<&PaintedText> = labels
         .iter()
-        .map(|line| find_details_text(&texts, &shell, line))
+        .map(|label| find_details_text(&texts, &shell, label))
         .collect();
+    let painted_sizes: Vec<&PaintedText> = sizes
+        .iter()
+        .map(|size| one_inventory_text(&texts, &shell, size, display))
+        .collect();
+    let painted_states = inventory_states(&texts, &shell, display);
+    assert_eq!(
+        painted_states.len(),
+        3,
+        "the inventory does not paint one state per row"
+    );
+    for (index, state) in states.iter().enumerate() {
+        assert_eq!(
+            painted_states[index].text, *state,
+            "row {index} paints the state {:?}, not {state:?}",
+            painted_states[index].text,
+        );
+    }
 
     // The metadata line is painted outside the scroll area, above the whole
     // inventory block.
     assert!(
-        painted[0].top >= metadata.top + galley_height(metadata) - 0.5,
+        painted_labels[0].top >= metadata.top + galley_height(metadata) - 0.5,
         "the inventory at {} does not sit below the Details metadata line ending at {}",
-        painted[0].top,
+        painted_labels[0].top,
         metadata.top + galley_height(metadata),
     );
     // The inventory shares the Display text's clip rect, which begins below
     // the metadata line's: the block is painted inside the existing scroll
     // area, not after it.
-    for (line, entry) in painted.iter().zip(lines) {
+    for text in painted_labels
+        .iter()
+        .chain(&painted_sizes)
+        .chain(&painted_states)
+    {
         assert_eq!(
-            line.clip_rect, display.clip_rect,
-            "the inventory line {entry:?} is not painted inside the Display text's scroll area"
+            text.clip_rect, display.clip_rect,
+            "the inventory text {:?} is not painted inside the Display text's scroll area",
+            text.text,
         );
     }
     assert!(
         display.clip_rect.top() > metadata.clip_rect.top(),
         "the scroll area's clip does not begin below the Details metadata line"
     );
-    // The inventory follows the Display text, then each line follows the one
-    // recorded before it.
-    let mut previous_bottom = display.top + galley_height(display);
-    for (line, entry) in painted.iter().zip(lines) {
-        assert!(
-            line.top >= previous_bottom - 0.5,
-            "the inventory line {entry:?} at {} does not sit below the previous line ending at {previous_bottom}",
-            line.top,
-        );
-        previous_bottom = line.top + galley_height(line);
-    }
-    // The inventory starts one pane inset below the content, so it does not
-    // read as another line of it.
-    let content_bottom = display.top + galley_height(display);
+
+    // The three columns each share one left edge, and they run label, size,
+    // state from left to right.
+    let label_left = shared_left(&painted_labels, "label");
+    let size_left = shared_left(&painted_sizes, "size");
+    let state_left = shared_left(&painted_states, "state");
     assert!(
-        (painted[0].top - content_bottom - PANE_INSET).abs() <= 0.5,
-        "the first inventory line at {} is not one pane inset below the content ending at {content_bottom}",
-        painted[0].top,
+        label_left < size_left && size_left < state_left,
+        "the columns do not run label, size, state from left to right: {label_left}, {size_left}, {state_left}"
+    );
+    // Both gaps are one space's advance in the quiet face, measured from the
+    // installed font rather than copied as a pixel literal.
+    let body_font = TextStyle::Body.resolve(&ctx.style_of(ctx.theme()));
+    let quiet_font = FontId::new(crate::view::METADATA_FONT_SIZE, body_font.family);
+    let space = ctx.fonts_mut(|fonts| fonts.glyph_width(&quiet_font, ' '));
+    let label_right = painted_labels
+        .iter()
+        .map(|label| label.left + label.width)
+        .fold(f32::MIN, f32::max);
+    let size_right = painted_sizes
+        .iter()
+        .map(|size| size.left + size.width)
+        .fold(f32::MIN, f32::max);
+    assert!(
+        (size_left - label_right - space).abs() <= 0.5,
+        "the label and size columns are separated by {} px, not one space's {space} px",
+        size_left - label_right,
+    );
+    assert!(
+        (state_left - size_right - space).abs() <= 0.5,
+        "the size and state columns are separated by {} px, not one space's {space} px",
+        state_left - size_right,
     );
 
+    // The inventory follows the Display text, one row per recorded
+    // Representation in recorded order, starting one pane inset below it.
+    let content_bottom = display.top + galley_height(display);
+    assert!(
+        (painted_labels[0].top - content_bottom - PANE_INSET).abs() <= 0.5,
+        "the first inventory row at {} is not one pane inset below the content ending at {content_bottom}",
+        painted_labels[0].top,
+    );
+    let mut previous_bottom = content_bottom + PANE_INSET;
+    for (index, label) in painted_labels.iter().enumerate() {
+        assert!(
+            (painted_sizes[index].top - label.top).abs() <= 0.5,
+            "row {index}'s size at {} does not share its label's first-line top at {}",
+            painted_sizes[index].top,
+            label.top,
+        );
+        assert!(
+            label.top >= previous_bottom - 0.5,
+            "the inventory row {:?} at {} does not sit below the previous row ending at {previous_bottom}",
+            label.text,
+            label.top,
+        );
+        previous_bottom = label.top + galley_height(label);
+    }
+
     // A drag from the Display text down into the inventory selects only the
-    // Display text: the inventory lines are not selectable.
+    // Display text: the inventory columns are not selectable.
     let press = pos2(
         display.centre.x - display.width / 2.0 + 1.0,
         display.centre.y,
     );
-    let last = painted[2];
+    let last = painted_labels[2];
     let drag_to = pos2(last.centre.x - last.width / 2.0 + 1.0, last.centre.y);
     copied_texts(&mut shell, &ctx, press_at(press));
     copied_texts(&mut shell, &ctx, vec![Event::PointerMoved(drag_to)]);
@@ -1987,9 +2109,214 @@ fn the_details_pane_lists_the_representations_in_recorded_order_inside_its_scrol
     );
 }
 
-/// A View-only Entry explains itself after the inventory, inside the Details
-/// scroll area. A restorable Entry shows the inventory without that
-/// explanation.
+/// An Entry whose size the platform never reported still takes its place in
+/// the size column: every size shares one left edge, and `size unknown` starts
+/// there like any other size string.
+#[test]
+fn an_unknown_size_takes_its_place_in_the_size_column() {
+    const DISPLAY: &str = "Image · CF_BITMAP";
+    let content = image_content(
+        DISPLAY,
+        vec![
+            Representation::new(2, "CF_BITMAP", None, None),
+            Representation::new(49354, "PNG", Some(1024), Some(Arc::from(vec![0u8; 1024]))),
+        ],
+    );
+    let mut shell = shell_with_captured_content(content, Settings::default());
+    let ctx = frame_context();
+    let texts = render_frame(&mut shell, &ctx, Vec::new());
+    let display = find_details_text(&texts, &shell, DISPLAY);
+
+    let unknown = one_inventory_text(&texts, &shell, "size unknown", display);
+    let known = one_inventory_text(&texts, &shell, "1 KiB", display);
+    let label = find_details_text(&texts, &shell, "CF_BITMAP");
+    let state = one_inventory_text(&texts, &shell, "not retained", display);
+    assert_eq!(
+        unknown.clip_rect, display.clip_rect,
+        "the unknown size is not painted inside the inventory's scroll area"
+    );
+    assert!(
+        (unknown.left - known.left).abs() <= 0.5,
+        "the unknown size starts at {} and the recorded size at {}",
+        unknown.left,
+        known.left,
+    );
+    assert!(
+        label.left < unknown.left && unknown.left < state.left,
+        "the size column does not sit between the label and state columns: {}, {}, {}",
+        label.left,
+        unknown.left,
+        state.left,
+    );
+    // The size column is measured from its widest string, so `size unknown`
+    // ends before the state column instead of crossing into it.
+    assert!(
+        unknown.left + unknown.width <= state.left + 0.5,
+        "the unknown size ends at {} and crosses the state column at {}",
+        unknown.left + unknown.width,
+        state.left,
+    );
+}
+
+/// A label wider than the width left for the label column wraps inside that
+/// column: its galley takes several lines, the size and state stay on its
+/// first line, and its right edge never crosses into the size column.
+#[test]
+fn an_over_wide_label_wraps_inside_its_column_without_moving_the_other_columns() {
+    const DISPLAY: &str = "Image · PNG";
+    // One unbroken run: the label has no space to break at, so only an
+    // anywhere-wrap keeps it inside its column.
+    let long_label = "W".repeat(200);
+    let content = image_content(
+        DISPLAY,
+        vec![
+            Representation::new(
+                49354,
+                long_label.clone(),
+                Some(1024),
+                Some(Arc::from(vec![0u8; 1024])),
+            ),
+            Representation::new(8, "CF_DIB", Some(45_000), None),
+        ],
+    );
+    let mut shell = shell_with_captured_content(content, Settings::default());
+    let ctx = frame_context();
+    let texts = render_frame(&mut shell, &ctx, Vec::new());
+    let display = find_details_text(&texts, &shell, DISPLAY);
+
+    let label = find_details_text(&texts, &shell, &long_label);
+    let sizes = [
+        one_inventory_text(&texts, &shell, "1 KiB", display),
+        one_inventory_text(&texts, &shell, "43.9 KiB", display),
+    ];
+    let states = inventory_states(&texts, &shell, display);
+    assert_eq!(
+        states.len(),
+        2,
+        "the inventory does not paint one state per row"
+    );
+    let wrapped_size = sizes[0];
+    let wrapped_state = states[0];
+
+    assert!(
+        galley_height(label) > galley_height(wrapped_size) + 0.5,
+        "the label's galley is {} px tall, not taller than the size's {} px",
+        galley_height(label),
+        galley_height(wrapped_size),
+    );
+    assert!(
+        (wrapped_size.top - label.top).abs() <= 0.5 && (wrapped_state.top - label.top).abs() <= 0.5,
+        "the size at {} and state at {} do not share the label's first-line top at {}",
+        wrapped_size.top,
+        wrapped_state.top,
+        label.top,
+    );
+    assert!(
+        label.left + label.width <= wrapped_size.left + 0.5,
+        "the wrapped label ends at {} and the size column starts at {}",
+        label.left + label.width,
+        wrapped_size.left,
+    );
+    // The columns stay uniform across the rows: the wrapped row's size and
+    // state start where the short row's do.
+    assert!(
+        (sizes[1].left - wrapped_size.left).abs() <= 0.5
+            && (states[1].left - wrapped_state.left).abs() <= 0.5,
+        "the second row does not share the first row's columns"
+    );
+}
+
+/// Each Entry measures its own inventory: an Entry with shorter labels starts
+/// its size and state columns further left than one with longer labels, while
+/// the rows within each Entry still align to one left edge per column.
+#[test]
+fn a_second_entry_aligns_its_own_columns_at_a_different_left_edge() {
+    let short = image_content(
+        "Image · PNG",
+        vec![
+            Representation::new(49354, "PNG", Some(1024), Some(Arc::from(vec![0u8; 1024]))),
+            Representation::new(8, "CF_DIB", Some(45_000), None),
+        ],
+    );
+    let long = image_content(
+        "Image · CF_UNICODETEXT",
+        vec![
+            Representation::new(
+                13,
+                "CF_UNICODETEXT",
+                Some(2048),
+                Some(Arc::from(vec![0u8; 2048])),
+            ),
+            Representation::new(49354, "PNG", Some(1024), Some(Arc::from(vec![0u8; 1024]))),
+        ],
+    );
+    let mut shell = UiShell::new(SettingsKeeper::new(Settings::default(), None));
+    shell.first_frame = false;
+    for content in [short, long] {
+        shell.picker.capture(Capture::from_content(
+            content,
+            RecencyTime::new(Duration::from_secs(1)),
+        ));
+    }
+    let ctx = frame_context();
+    // The later capture is newest, so it holds rank 0.
+    let short_texts = {
+        shell.picker.highlight_rank(1);
+        render_frame(&mut shell, &ctx, Vec::new())
+    };
+    let short_display = find_details_text(&short_texts, &shell, "Image · PNG");
+    let short_sizes = [
+        one_inventory_text(&short_texts, &shell, "1 KiB", short_display),
+        one_inventory_text(&short_texts, &shell, "43.9 KiB", short_display),
+    ];
+    let short_states = inventory_states(&short_texts, &shell, short_display);
+    assert_eq!(
+        short_states.len(),
+        2,
+        "the short-label entry does not paint one state per row"
+    );
+
+    let long_texts = {
+        shell.picker.highlight_rank(0);
+        render_frame(&mut shell, &ctx, Vec::new())
+    };
+    let long_display = find_details_text(&long_texts, &shell, "Image · CF_UNICODETEXT");
+    let long_sizes = [
+        one_inventory_text(&long_texts, &shell, "2 KiB", long_display),
+        one_inventory_text(&long_texts, &shell, "1 KiB", long_display),
+    ];
+    let long_states = inventory_states(&long_texts, &shell, long_display);
+    assert_eq!(
+        long_states.len(),
+        2,
+        "the long-label entry does not paint one state per row"
+    );
+
+    let short_size_left = shared_left(&short_sizes, "short entry's size");
+    let short_state_left = shared_left(&short_states, "short entry's state");
+    let long_size_left = shared_left(&long_sizes, "long entry's size");
+    let long_state_left = shared_left(&long_states, "long entry's state");
+    assert!(
+        (short_size_left - long_size_left).abs() > 0.5,
+        "both entries start their size column at {short_size_left}"
+    );
+    assert!(
+        (short_state_left - long_state_left).abs() > 0.5,
+        "both entries start their state column at {short_state_left}"
+    );
+
+    let short_label = find_details_text(&short_texts, &shell, "PNG");
+    assert!(
+        short_label.left < short_size_left && short_size_left < short_state_left,
+        "the short-label entry's columns do not run label, size, state"
+    );
+    let long_label = find_details_text(&long_texts, &shell, "CF_UNICODETEXT");
+    assert!(
+        long_label.left < long_size_left && long_size_left < long_state_left,
+        "the long-label entry's columns do not run label, size, state"
+    );
+}
+
 #[test]
 fn a_view_only_entry_explains_after_the_inventory_that_it_cannot_be_pasted_back() {
     const DISPLAY: &str = "Image · CF_BITMAP";
@@ -2005,8 +2332,8 @@ fn a_view_only_entry_explains_after_the_inventory_that_it_cannot_be_pasted_back(
     let texts = render_frame(&mut shell, &ctx, Vec::new());
 
     let display = find_details_text(&texts, &shell, DISPLAY);
-    let first = find_details_text(&texts, &shell, "CF_BITMAP · size unknown · not retained");
-    let last = find_details_text(&texts, &shell, "CF_DIB · 43.9 KiB · not retained");
+    let first = find_details_text(&texts, &shell, "CF_BITMAP");
+    let last = find_details_text(&texts, &shell, "CF_DIB");
     let explanation = find_details_text(&texts, &shell, VIEW_ONLY_EXPLANATION);
     // The whole chain reads content, one gap, the inventory, one gap, the
     // explanation, with each block's gap in the pane inset and none doubled.

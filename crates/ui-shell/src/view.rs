@@ -7,8 +7,8 @@ use eframe::egui::{
 use rappel_core::{FilterMode, Focus, Picker, RecencyTime, WhiteSpaceHints};
 
 use crate::format::{
-    HintMark, PreparedHighlightedEntry, PreparedSegment, RenderedEntry, RenderedLines,
-    gutter_digit_count,
+    HintMark, InventoryRow, PreparedHighlightedEntry, PreparedSegment, RenderedEntry,
+    RenderedLines, gutter_digit_count,
 };
 use crate::layout::{PaneLayout, RowMeasure};
 use crate::marked_label::clickable_label_with_marks;
@@ -31,7 +31,7 @@ const ROW_PADDING: f32 = 8.0;
 /// The width of the Highlight bar painted at a highlighted row's left edge.
 const HIGHLIGHT_BAR_WIDTH: f32 = 3.0;
 /// The metadata line's face, quieter than the 13 px content it accompanies.
-const METADATA_FONT_SIZE: f32 = 11.0;
+pub(crate) const METADATA_FONT_SIZE: f32 = 11.0;
 /// The gap between the Details pane's Line-number gutter and its text.
 const GUTTER_GAP: f32 = PANE_INSET / 2.0;
 /// The Details pane's explanation for a View-only Entry: it is listed, but the
@@ -535,9 +535,7 @@ pub(crate) fn right_pane(
                 // One gap before the block, so it does not read as another
                 // line of the content above it.
                 ui.add_space(PANE_INSET);
-            }
-            for line in inventory {
-                ui.add(egui::Label::new(quiet_text(line, ui)).selectable(false));
+                paint_inventory(ui, &inventory);
             }
             if !prepared.entry.is_restorable() {
                 // After the inventory, inside the same scroll area. Not
@@ -552,6 +550,102 @@ pub(crate) fn right_pane(
         });
     });
     pressed_inside(ui.ctx(), drawn.response.rect).then_some(PaneEvent::PanePressed)
+}
+
+/// The column measurements one inventory row needs: the label column, the
+/// size column, and the one-space gap between columns. The state column's
+/// width is measured only to bound the label column; its left edge follows
+/// the size column.
+struct InventoryColumns {
+    /// The label column's width: the Entry's widest label, capped so the row
+    /// still fits and an over-wide label wraps.
+    label: f32,
+    /// The size column's width: the Entry's widest size string, unwrapped.
+    size: f32,
+    /// The advance of one space in the quiet face, the exact gap between
+    /// columns.
+    gap: f32,
+}
+
+impl InventoryColumns {
+    /// Measures `rows` against `available_width`. The size and state columns
+    /// take their widest string measured unwrapped, so `size unknown`
+    /// participates; the label column then takes the width left over, never
+    /// below one space's advance, so a label that does not fit wraps instead
+    /// of crossing into the size column.
+    fn measure(ui: &egui::Ui, rows: &[InventoryRow], available_width: f32, font: &FontId) -> Self {
+        let gap = space_advance(ui, font);
+        let size = widest_unwrapped(ui, font, rows.iter().map(|row| row.size.as_str()));
+        let state = widest_unwrapped(ui, font, rows.iter().map(|row| row.state.as_str()));
+        let cap = (available_width - size - state - 2.0 * gap).max(gap);
+        let label = widest_unwrapped(ui, font, rows.iter().map(|row| row.label.as_str())).min(cap);
+        Self { label, size, gap }
+    }
+}
+
+/// The face and ink the pane's secondary text paints in: the Body family at the
+/// metadata size, in the quiet text colour. The metadata line, the inventory
+/// columns and the View-only explanation share it, so measured columns land on
+/// the glyphs actually painted.
+fn quiet_face(ui: &egui::Ui) -> (FontId, Color32) {
+    let font = FontId::new(
+        METADATA_FONT_SIZE,
+        TextStyle::Body.resolve(ui.style()).family,
+    );
+    (font, ui.visuals().weak_text_color())
+}
+
+/// One space's advance in `font`: the separator between inventory columns.
+fn space_advance(ui: &egui::Ui, font: &FontId) -> f32 {
+    ui.painter().fonts_mut(|fonts| fonts.glyph_width(font, ' '))
+}
+
+/// The widest of `texts` laid out on one line in `font`, with no wrapping, so
+/// a string takes its full painted width whatever the column it lands in.
+fn widest_unwrapped<'a>(ui: &egui::Ui, font: &FontId, texts: impl Iterator<Item = &'a str>) -> f32 {
+    texts
+        .map(|text| {
+            ui.painter()
+                .layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER)
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max)
+}
+
+/// Paints one Entry's inventory as three aligned columns, one row per recorded
+/// Representation. The label may wrap inside its column; the size and state
+/// stay on the row's first visual line. Painted, not labelled: the inventory
+/// is never selectable.
+fn paint_inventory(ui: &mut egui::Ui, rows: &[InventoryRow]) {
+    let (font, color) = quiet_face(ui);
+    let columns = InventoryColumns::measure(ui, rows, ui.available_width(), &font);
+    let size_left = columns.label + columns.gap;
+    let state_left = size_left + columns.size + columns.gap;
+    for row in rows {
+        let mut job = LayoutJob::simple(row.label.clone(), font.clone(), color, columns.label);
+        // A Format label may have no spaces, so a break must be allowed
+        // anywhere for it to wrap inside its column.
+        job.wrap.break_anywhere = true;
+        let label = ui.painter().layout_job(job);
+        let size = ui
+            .painter()
+            .layout_no_wrap(row.size.clone(), font.clone(), color);
+        let state = ui
+            .painter()
+            .layout_no_wrap(row.state.clone(), font.clone(), color);
+        // A wrapped label sets the row's height; the size and state keep the
+        // first line's top.
+        let height = label.size().y.max(size.size().y).max(state.size().y);
+        let (slot, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+        let origin = slot.min;
+        ui.painter().galley(origin, label, color);
+        ui.painter()
+            .galley(origin + Vec2::new(size_left, 0.0), size, color);
+        ui.painter()
+            .galley(origin + Vec2::new(state_left, 0.0), state, color);
+    }
 }
 
 /// One row per logical line: a top-aligned gutter cell, then the line's text,
@@ -619,11 +713,12 @@ fn rich_text<'a>(ui: &egui::Ui, rendered: &'a RenderedEntry<'_>) -> (WidgetText,
 
 /// Secondary pane text is quieter than the content it accompanies: the Entry
 /// metadata line, the Representation inventory and the View-only explanation.
-/// Keeping this style in one place leaves every content section at Body 13 px.
+/// The inventory measures and paints through the same `quiet_face`, so its
+/// columns line up with the glyphs. Keeping this style in one place leaves
+/// every content section at Body 13 px.
 fn quiet_text(text: String, ui: &egui::Ui) -> RichText {
-    RichText::new(text)
-        .size(METADATA_FONT_SIZE)
-        .color(ui.visuals().weak_text_color())
+    let (font, color) = quiet_face(ui);
+    RichText::new(text).font(font).color(color)
 }
 
 /// How one displayed segment is inked: bold marks a Match, which gets the

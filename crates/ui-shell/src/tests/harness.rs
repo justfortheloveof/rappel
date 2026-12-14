@@ -17,13 +17,16 @@ use super::window_rect;
 /// One painted text shape: its full text, painted centre, top edge, galley
 /// width, effective glyph colour and the clip rect the shape was painted
 /// under, for geometry, colour and scroll-containment assertions.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(super) struct PaintedText {
     pub(super) text: String,
     pub(super) centre: Pos2,
     /// The top edge of the galley, in screen coordinates: the top of its
     /// first visual row.
     pub(super) top: f32,
+    /// The left edge of the galley, in screen coordinates: where its first
+    /// visual row starts.
+    pub(super) left: f32,
     pub(super) width: f32,
     pub(super) colour: Color32,
     /// The clip rect the shape was painted under: a scroll area's viewport
@@ -58,6 +61,7 @@ fn painted_texts(ui: &mut eframe::egui::Ui) -> Vec<PaintedText> {
                 text: shape.galley.job.text.clone(),
                 centre: pos2(shape.pos.x + centre.x, shape.pos.y + centre.y),
                 top: shape.pos.y + shape.galley.rect.top(),
+                left: shape.pos.x + shape.galley.rect.left(),
                 width: shape.galley.size().x,
                 colour,
                 clip_rect: clipped.clip_rect,
@@ -182,11 +186,25 @@ pub(super) fn find_details_text<'a>(
     shell: &UiShell,
     content: &str,
 ) -> &'a PaintedText {
+    find_details_texts(texts, shell, content)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("the Details pane paints no text named {content:?}"))
+}
+
+/// Every painted text named `content` on the Details pane side of the panes'
+/// split, in paint order. States repeat, so the inventory's column texts need
+/// all matches, not the first.
+pub(super) fn find_details_texts<'a>(
+    texts: &'a [PaintedText],
+    shell: &UiShell,
+    content: &str,
+) -> Vec<&'a PaintedText> {
     let split_x = panes_split_x(shell);
     texts
         .iter()
-        .find(|text| text.text == content && text.centre.x > split_x)
-        .unwrap_or_else(|| panic!("the Details pane paints no text named {content:?}"))
+        .filter(|text| text.text == content && text.centre.x > split_x)
+        .collect()
 }
 
 /// The height of a painted galley: its centre sits half its height below its
