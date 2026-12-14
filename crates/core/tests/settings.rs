@@ -517,7 +517,7 @@ fn unreadable_clear_filter_field_falls_back_to_always() {
 }
 
 #[test]
-fn stored_left_pane_percent_and_clear_filter_field_are_not_rewritten() {
+fn stored_left_pane_percent_and_clear_filter_field_load_as_stored() {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());
     fs::write(

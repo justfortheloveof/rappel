@@ -1,7 +1,7 @@
 //! Pure pane geometry and paging, derived from window width, the left-pane
 //! knob and the measured left-pane rows.
 
-use rappel_core::{HIDDEN_PERCENT, LEFT_PANE_PERCENT_RANGE};
+use rappel_core::{HIDDEN_PERCENT, LEFT_PANE_PERCENT_RANGE, Settings};
 
 use crate::DragState;
 use crate::view::PaneGesture;
@@ -194,7 +194,9 @@ fn width_from_percent(panes_width: f32, left_percent: u8) -> f32 {
 /// Converts a dragged pixel width back into the persisted percent knob.
 fn percent_from_width(panes_width: f32, left_width: f32) -> u8 {
     if panes_width <= 0.0 {
-        return 34;
+        // A zero-width measurement has no percent of its own; fall back to the
+        // shipped left-pane percent.
+        return Settings::default().left_pane_percent;
     }
     let percent = (left_width * 100.0 / panes_width).round();
     (percent as u8).clamp(
@@ -339,7 +341,7 @@ mod tests {
         assert_eq!(percent_from_width(800.0, 272.0), 34);
         assert_eq!(percent_from_width(800.0, 0.0), 1);
         assert_eq!(percent_from_width(800.0, 800.0), 100);
-        assert_eq!(percent_from_width(0.0, 272.0), 34);
+        assert_eq!(percent_from_width(0.0, 272.0), 35);
     }
 
     #[test]

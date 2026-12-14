@@ -1938,6 +1938,21 @@ fn the_clear_filter_field_choice_stores_and_applies_its_value() {
 }
 
 #[test]
+fn the_settings_screen_shows_the_shipped_defaults_on_a_fresh_start() {
+    let mut shell = settled_shell();
+    shell.open_settings();
+
+    assert_eq!(
+        shell.settings_form.draft(NumberField::LeftPanePercent),
+        35.0
+    );
+    assert_eq!(
+        shell.settings().clear_filter_field,
+        ClearFilterField::Always
+    );
+}
+
+#[test]
 fn a_tighter_entry_limit_is_enforced_when_settings_close() {
     let mut shell = shell_with_two_entries();
     shell.picker.capture(Capture::new(
