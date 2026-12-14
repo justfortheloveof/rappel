@@ -181,6 +181,31 @@ pub(crate) fn gutter_digit_count(line_count: usize) -> usize {
     line_count.to_string().len()
 }
 
+/// The character window a History row prepares from one Display text: as many
+/// characters as `char_advance` points of pitch fit in `available_width`, plus
+/// one of slack.
+///
+/// The History row's face is monospaced, and `char_advance` is its measured
+/// pitch in points. The label is single-line and truncated, so it can only
+/// ever paint a prefix of its Entry's Display text: no more characters fit
+/// than `available_width / char_advance`, and the extra character covers one
+/// straddling the row's right edge.
+///
+/// A non-positive advance is floored to one point, so a zero or absurd
+/// measurement still yields a finite window instead of dividing by zero; a
+/// real monospaced pitch is far larger than that floor, so the floor never
+/// changes a measured window, and the window stays an over-approximation of
+/// the painted characters. Zero-advance characters are the pathological case
+/// the window cannot bound: a run of combining marks paints inside the width
+/// of the glyph it follows, so the row could paint more characters than this
+/// window prepares, and truncation would land earlier than the entire text
+/// would allow. The window is a preparation bound, not the truncation itself;
+/// the galley still elides the prepared text at the painted width.
+pub(crate) fn history_window_chars(available_width: f32, char_advance: f32) -> usize {
+    let advance = char_advance.max(1.0);
+    (available_width.max(0.0) / advance).ceil() as usize + 1
+}
+
 /// One piece of a painted Entry's displayed text: a borrowed slice of the
 /// result's CRLF-normalised text, plus whether it is a Match.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -255,7 +280,7 @@ fn prepared_marks(text: &str, hints: WhiteSpaceHints) -> Vec<HintMark> {
         .collect()
 }
 
-/// One result's stretched prepared representation: the History pane's view of
+/// One result's stretched prepared representation: the Details pane's view of
 /// a painted Entry. It carries the borrowed bold/plain segments over the
 /// result's CRLF-normalised text, one whole-text White-space hint mark list
 /// prepared with the current hint setting, and the Entry it paints, whose
@@ -282,8 +307,8 @@ impl<'a> RenderedEntry<'a> {
     }
 
     /// The painted Entry's bold/plain segments, in order, over the whole
-    /// CRLF-normalised text. Line breaks stay in the segments; the History
-    /// pane replaces each with one space when it builds its label.
+    /// CRLF-normalised text. Line breaks stay in the segments, where the
+    /// Details pane paints them as its line breaks.
     pub(crate) fn segments(&self) -> &[PreparedSegment<'a>] {
         &self.segments
     }
@@ -451,8 +476,8 @@ impl<'a> RenderedLines<'a> {
 
 /// The Highlighted entry's two prepared shapes for one frame: the stretched
 /// representation and the per-Logical-line shape built from it. The shell
-/// prepares both once per frame, in this order, and passes references to
-/// both panes; nothing survives the frame.
+/// prepares both once per frame, in this order, for the Details pane; nothing
+/// survives the frame.
 pub(crate) struct PreparedHighlightedEntry<'a> {
     pub entry: RenderedEntry<'a>,
     pub lines: RenderedLines<'a>,
@@ -467,6 +492,76 @@ impl<'a> PreparedHighlightedEntry<'a> {
     }
 }
 
+/// The first `chars` characters of `text`, stopping at their boundary. A text
+/// with no more than `chars` characters is kept whole.
+fn char_window(text: &str, chars: usize) -> &str {
+    match text.char_indices().nth(chars) {
+        Some((offset, _)) => &text[..offset],
+        None => text,
+    }
+}
+
+/// One result's prepared History row: the borrowed bold/plain segments and the
+/// White-space hint marks over only the prefix of the result's
+/// CRLF-normalised text that the row can paint, and the Entry it paints,
+/// whose metadata line is composed beside it.
+///
+/// The window is what bounds the work: the row is single-line and truncated,
+/// so preparing the whole Display text would walk characters no pixel can
+/// show. The marks are still whole-text indices, which is what the painted
+/// galley counts, and the label's galley filter drops any mark past what it
+/// shows.
+///
+/// The value borrows the result's text for the frame in which it is painted
+/// and never escapes it; there is no cross-frame prepared cache.
+#[derive(Debug)]
+pub(crate) struct HistoryRow<'a> {
+    entry: &'a Entry,
+    segments: Vec<PreparedSegment<'a>>,
+    marks: Vec<HintMark>,
+}
+
+impl<'a> HistoryRow<'a> {
+    /// Prepares one result for the History pane, over the first `visible_chars`
+    /// characters of its text. The segments and marks are built once, here.
+    pub(crate) fn new(
+        result: PickerResult<'a>,
+        hints: WhiteSpaceHints,
+        visible_chars: usize,
+    ) -> Self {
+        let window = char_window(result.display_text(), visible_chars);
+        Self {
+            entry: result.entry(),
+            segments: prepared_segments(window, result.ranges()),
+            marks: prepared_marks(window, hints),
+        }
+    }
+
+    /// The row's bold/plain segments, in order, over the painted prefix of the
+    /// CRLF-normalised text. Line breaks stay in the segments; the row
+    /// replaces each with one space when it builds its label.
+    pub(crate) fn segments(&self) -> &[PreparedSegment<'a>] {
+        &self.segments
+    }
+
+    /// The White-space hint marks over the painted prefix, counted in
+    /// characters from the start of the text.
+    pub(crate) fn marks(&self) -> &[HintMark] {
+        &self.marks
+    }
+
+    /// The Entry metadata line at the frame's time `now`.
+    pub(crate) fn metadata(&self, now: RecencyTime) -> String {
+        metadata(self.entry, now)
+    }
+
+    /// Whether the Entry's content can be pasted back, which picks the
+    /// Highlight band's tone.
+    pub(crate) fn is_restorable(&self) -> bool {
+        self.entry.is_restorable()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -478,9 +573,9 @@ mod tests {
     };
 
     use super::{
-        HINT_GLYPH, HintMark, InventoryRow, PreparedSegment, RenderedEntry, RenderedLines,
-        TAB_HINT_GLYPH, age, format_size, gutter_digit_count, inventory, marks_within, metadata,
-        prepared_marks, prepared_segments,
+        HINT_GLYPH, HintMark, HistoryRow, InventoryRow, PreparedSegment, RenderedEntry,
+        RenderedLines, TAB_HINT_GLYPH, age, format_size, gutter_digit_count, history_window_chars,
+        inventory, marks_within, metadata, prepared_marks, prepared_segments,
     };
 
     #[test]
@@ -1108,6 +1203,127 @@ mod tests {
 
     fn rendered_lines_of(picker: &Picker, hints: WhiteSpaceHints) -> RenderedLines<'_> {
         RenderedLines::new(&rendered_of(picker, hints))
+    }
+
+    fn history_row_of(
+        picker: &Picker,
+        hints: WhiteSpaceHints,
+        visible_chars: usize,
+    ) -> HistoryRow<'_> {
+        let result = picker
+            .highlighted()
+            .expect("a captured entry is highlighted");
+        HistoryRow::new(result, hints, visible_chars)
+    }
+
+    /// The characters the row's segments prepare.
+    fn prepared_chars(segments: &[PreparedSegment<'_>]) -> usize {
+        segments
+            .iter()
+            .map(|segment| segment.text.chars().count())
+            .sum()
+    }
+
+    #[test]
+    fn the_history_window_is_measured_in_the_faces_character_pitch() {
+        // The bundled face is monospaced with a pitch of roughly 0.6 em, which
+        // is about 7.8 points at the row's Body size. 230 / 7.8 is 29.487, so
+        // 30 characters fit, plus one of slack; 320 / 7.8 is 41.02, so 42 fit,
+        // plus one.
+        assert_eq!(history_window_chars(230.0, 7.8), 31);
+        assert_eq!(history_window_chars(320.0, 7.8), 43);
+        // A partition narrower than one character still prepares the first
+        // character rather than nothing.
+        assert_eq!(history_window_chars(0.0, 7.8), 1);
+        assert_eq!(history_window_chars(-12.0, 7.8), 1);
+    }
+
+    #[test]
+    fn a_non_positive_advance_falls_back_to_one_point_without_dividing_by_zero() {
+        // A measured face always has a positive pitch, but a zero or inverted
+        // measurement must still yield a finite window. One-point cells paint
+        // 230 characters here; the slack keeps the window above them.
+        assert_eq!(history_window_chars(230.0, 0.0), 231);
+        assert_eq!(history_window_chars(230.0, -1.0), 231);
+    }
+
+    #[test]
+    fn a_huge_history_row_prepares_only_the_window_it_can_paint() {
+        let window = history_window_chars(320.0, 7.8);
+        let text = "a".repeat(100_000);
+        let picker = captured(&text);
+        let row = history_row_of(&picker, WhiteSpaceHints::Visible, window);
+        assert!(!row.segments().is_empty(), "the row prepared no segments");
+        let painted = prepared_chars(row.segments());
+        assert!(
+            painted <= window,
+            "the row prepared {painted} characters, past its {window}-character window"
+        );
+        assert!(
+            painted < 100_000,
+            "the row prepared the whole {painted}-character text"
+        );
+        // One character per pitch of the window, plus the slack character.
+        assert_eq!(painted, window);
+    }
+
+    #[test]
+    fn a_huge_whitespace_history_row_prepares_only_the_window_of_marks() {
+        let window = history_window_chars(320.0, 7.8);
+        let text = " ".repeat(100_000);
+        let picker = captured(&text);
+        let row = history_row_of(&picker, WhiteSpaceHints::Visible, window);
+        assert!(!row.marks().is_empty(), "the row prepared no marks");
+        assert!(
+            row.marks().len() <= window,
+            "the row prepared {} marks, past its {window}-character window",
+            row.marks().len()
+        );
+        assert!(
+            marks_within(row.marks(), window).eq(row.marks()),
+            "a prepared mark falls outside the window"
+        );
+    }
+
+    #[test]
+    fn the_history_window_stops_on_a_character_boundary() {
+        // A window of one character must keep the whole first character, never
+        // a partial UTF-8 sequence: the emoji is four bytes on its own.
+        let emoji = captured("😀ab");
+        let row = history_row_of(&emoji, WhiteSpaceHints::Visible, 1);
+        let rebuilt: String = row.segments().iter().map(|segment| segment.text).collect();
+        assert_eq!(rebuilt, "😀");
+        // The same slice for a combining sequence keeps its base character
+        // whole; the mark is a character of its own, past the window.
+        let combining = captured("e\u{0301}ab");
+        let row = history_row_of(&combining, WhiteSpaceHints::Visible, 1);
+        let rebuilt: String = row.segments().iter().map(|segment| segment.text).collect();
+        assert_eq!(rebuilt, "e");
+        // A window past the whole text keeps all of it.
+        let row = history_row_of(&emoji, WhiteSpaceHints::Visible, 99);
+        let rebuilt: String = row.segments().iter().map(|segment| segment.text).collect();
+        assert_eq!(rebuilt, "😀ab");
+    }
+
+    #[test]
+    fn a_normal_history_row_prepares_what_the_stretched_rendering_does() {
+        // A window wider than the text leaves the whole text in view, so the
+        // History row must prepare exactly the stretched rendering's segments
+        // and marks: normal rows paint as they always did.
+        let mut picker = Picker::new(&Settings {
+            filter_mode: FilterMode::Substring,
+            ..Settings::default()
+        });
+        picker.capture(Capture::new("a\r\nb cd\te", at(1)));
+        picker.set_query("cd");
+        let stretched = rendered_of(&picker, WhiteSpaceHints::Visible);
+        let row = history_row_of(
+            &picker,
+            WhiteSpaceHints::Visible,
+            history_window_chars(1024.0, 7.8),
+        );
+        assert_eq!(row.segments(), stretched.segments());
+        assert_eq!(row.marks(), stretched.marks());
     }
 
     #[test]

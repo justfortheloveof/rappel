@@ -789,9 +789,9 @@ impl UiShell {
         let mut panes_left = 0.0;
 
         // The Highlighted entry's shapes, prepared once per frame — the
-        // stretched representation first, then the per-line shape — and
-        // shared by both panes. The History pane prepares the other visible
-        // rows itself. Nothing survives the frame.
+        // stretched representation first, then the per-line shape — for the
+        // Details pane. The History pane prepares each visible row's painted
+        // window itself. Nothing survives the frame.
         let prepared_highlight = self.picker.highlighted().map(|result| {
             PreparedHighlightedEntry::new(result, self.keeper.values().white_space_hints)
         });
@@ -831,7 +831,6 @@ impl UiShell {
                                         white_space_hints: self.keeper.values().white_space_hints,
                                         scroll_to_highlight: self.scroll_left,
                                     },
-                                    prepared_highlight.as_ref(),
                                 );
                                 events.extend(pane_events);
                                 self.row_measure = row_measure.or(self.row_measure);

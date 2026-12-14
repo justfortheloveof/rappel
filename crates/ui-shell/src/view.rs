@@ -7,8 +7,8 @@ use eframe::egui::{
 use rappel_core::{FilterMode, Focus, Picker, RecencyTime, WhiteSpaceHints};
 
 use crate::format::{
-    HintMark, InventoryRow, PreparedHighlightedEntry, PreparedSegment, RenderedEntry,
-    RenderedLines, gutter_digit_count,
+    HintMark, HistoryRow, InventoryRow, PreparedHighlightedEntry, PreparedSegment, RenderedEntry,
+    RenderedLines, gutter_digit_count, history_window_chars,
 };
 use crate::layout::{PaneLayout, RowMeasure};
 use crate::marked_label::clickable_label_with_marks;
@@ -237,7 +237,6 @@ pub(crate) fn left_pane(
     picker: &Picker,
     now: RecencyTime,
     view: LeftPaneView,
-    prepared: Option<&PreparedHighlightedEntry<'_>>,
 ) -> (Vec<PaneEvent>, Option<RowMeasure>) {
     let LeftPaneView {
         metadata_visible,
@@ -289,29 +288,26 @@ pub(crate) fn left_pane(
                     // `None` aligns means the smallest move that reveals it.
                     ui.scroll_to_rect(rect, None);
                 }
+                // The one window every row prepares this frame: the row is
+                // single-line and truncated, so characters past its painted
+                // width could never show. Read once, before any row is
+                // prepared. `ui.available_width()` here is wider than the
+                // label's own width, because the row frame insets its
+                // content, so the window is a safe over-approximation.
+                let visible_chars =
+                    history_window_chars(ui.available_width(), history_char_advance(ui));
                 for rank in rows {
                     let result = picker
                         .result_at(rank)
                         .expect("a rank inside the result window");
                     let highlighted = picker.highlight() == Some(rank);
-                    // One prepared value per visible row, borrowed for this
-                    // frame only; it never escapes the row. The highlighted
-                    // row paints from the value the shell prepared and shares
-                    // with the Details pane; every other visible row is
-                    // prepared here, once each.
-                    let own_row =
-                        (!highlighted).then(|| RenderedEntry::new(result, white_space_hints));
-                    let rendered = match (highlighted, prepared) {
-                        (true, Some(prepared)) => &prepared.entry,
-                        // Unreachable: the shell prepares the value exactly
-                        // when the picker has a Highlighted entry, and the
-                        // picker is immutable this frame.
-                        _ => own_row
-                            .as_ref()
-                            .expect("the shell prepares the highlighted row's value"),
-                    };
+                    // One prepared value per visible row, including the
+                    // highlighted one, borrowed for this frame only; it never
+                    // escapes the row. Only the painted window of each Entry's
+                    // text is prepared.
+                    let rendered = HistoryRow::new(result, white_space_hints, visible_chars);
                     let (content, marks, details) =
-                        left_row_parts(ui, rendered, now, metadata_visible, highlighted);
+                        left_row_parts(ui, &rendered, now, metadata_visible, highlighted);
                     let row_origin = ui.cursor().min;
                     let row_width = ui.available_width();
                     egui::Frame::new()
@@ -422,6 +418,18 @@ fn painted_line_height(ui: &egui::Ui, size: f32) -> f32 {
     (line_height(ui, size) * pixels_per_point).round() / pixels_per_point
 }
 
+/// The History row's character pitch in points: one glyph's advance in the
+/// face its label paints with. The face is monospaced, so every glyph measures
+/// the same pitch; `M` stands in for the row's characters.
+fn history_char_advance(ui: &egui::Ui) -> f32 {
+    let font = FontId::new(
+        TextStyle::Body.resolve(ui.style()).size,
+        FontFamily::Proportional,
+    );
+    ui.painter()
+        .fonts_mut(|fonts| fonts.glyph_width(&font, 'M'))
+}
+
 /// The height of the content one Entry's row holds, as painted: the content
 /// line always, the metadata line when shown. The row frame then adds the
 /// padding around it.
@@ -442,7 +450,7 @@ fn row_content_height(ui: &egui::Ui, metadata_visible: bool) -> f32 {
 /// there is no metadata. The marks follow the content line's characters.
 fn left_row_parts<'a>(
     ui: &egui::Ui,
-    rendered: &'a RenderedEntry<'_>,
+    rendered: &'a HistoryRow<'_>,
     now: RecencyTime,
     metadata_visible: bool,
     highlighted: bool,
@@ -460,11 +468,12 @@ fn left_row_parts<'a>(
     (WidgetText::LayoutJob(job.into()), rendered.marks(), details)
 }
 
-/// The History pane's label from one prepared Entry: each segment's text with
+/// The History pane's label from one prepared row: each segment's text with
 /// its line breaks replaced by spaces, the one owned copy the layout job needs.
 /// The replacement is one character for one character, so the prepared marks'
-/// indices still match the painted characters.
-fn left_content_job(rendered: &RenderedEntry<'_>, ui: &egui::Ui, foreground: Color32) -> LayoutJob {
+/// indices still match the painted characters. The text is only the row's
+/// painted window, so this copies a prefix rather than the whole Display text.
+fn left_content_job(rendered: &HistoryRow<'_>, ui: &egui::Ui, foreground: Color32) -> LayoutJob {
     let mut job = LayoutJob::default();
     for segment in rendered.segments() {
         append_styled_text(
