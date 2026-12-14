@@ -179,11 +179,17 @@ fn highlighted_text(picker: &Picker) -> Option<&str> {
 }
 
 fn char_counts(picker: &Picker) -> Vec<usize> {
-    picker.results().map(|result| result.char_count()).collect()
+    picker
+        .results()
+        .map(|result| result.entry().char_count())
+        .collect()
 }
 
 fn line_counts(picker: &Picker) -> Vec<usize> {
-    picker.results().map(|result| result.line_count()).collect()
+    picker
+        .results()
+        .map(|result| result.entry().line_count())
+        .collect()
 }
 
 #[test]
@@ -243,6 +249,15 @@ fn kind_text_line_ending_equivalence_overrides_a_different_fingerprint() {
         assert_eq!(texts(&picker), [head], "{head:?} then {candidate:?}");
         assert_eq!(recencies(&picker), [at(1)]);
     }
+}
+
+#[test]
+fn a_lone_carriage_return_before_a_line_break_is_not_folded_away() {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::new("a\r\r\nb", at(1)));
+    picker.capture(Capture::new("a\r\nb", at(2)));
+
+    assert_eq!(texts(&picker), ["a\r\nb", "a\r\r\nb"]);
 }
 
 #[test]
@@ -1540,6 +1555,36 @@ fn a_capture_while_open_keeps_the_highlighted_entry_at_its_new_rank() {
 
     assert_eq!(picker.highlight(), Some(2));
     assert_eq!(highlighted_text(&picker), Some("beta"));
+}
+
+#[test]
+fn a_rejected_empty_capture_leaves_the_results_and_highlight_untouched() {
+    let mut picker = picker_filtered_by_o(ClearFilterField::Always);
+    let results = result_snapshot(&picker);
+    let count = picker.result_count();
+    assert_eq!(picker.highlight(), Some(1));
+
+    picker.capture(Capture::new("", at(4)));
+
+    assert_eq!(picker.result_count(), count);
+    assert_eq!(result_snapshot(&picker), results);
+    assert_eq!(picker.highlight(), Some(1));
+    assert_eq!(highlighted_text(&picker), Some("one"));
+}
+
+#[test]
+fn a_rejected_duplicate_capture_leaves_the_results_and_highlight_untouched() {
+    let mut picker = picker_filtered_by_o(ClearFilterField::Always);
+    let results = result_snapshot(&picker);
+    let count = picker.result_count();
+    assert_eq!(picker.highlight(), Some(1));
+
+    picker.capture(Capture::new("three", at(4)));
+
+    assert_eq!(picker.result_count(), count);
+    assert_eq!(result_snapshot(&picker), results);
+    assert_eq!(picker.highlight(), Some(1));
+    assert_eq!(highlighted_text(&picker), Some("one"));
 }
 
 #[test]

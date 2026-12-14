@@ -229,8 +229,35 @@ fn is_expired(recency: RecencyTime, now: RecencyTime, window: Duration) -> bool 
 }
 
 /// Whether two texts compare equal after folding `\r\n` to `\n` on both sides.
+///
+/// The comparison is made character by character, so checking a Capture
+/// against the newest Entry never allocates a copy of either text.
 fn line_ending_equivalent(left: &str, right: &str) -> bool {
-    left.replace("\r\n", "\n") == right.replace("\r\n", "\n")
+    NormalisedLineEndings {
+        chars: left.chars(),
+    }
+    .eq(NormalisedLineEndings {
+        chars: right.chars(),
+    })
+}
+
+/// A text's characters with each `\r\n` yielded as a single `\n`.
+struct NormalisedLineEndings<'a> {
+    chars: std::str::Chars<'a>,
+}
+
+impl Iterator for NormalisedLineEndings<'_> {
+    type Item = char;
+
+    fn next(&mut self) -> Option<char> {
+        match self.chars.next()? {
+            '\r' if self.chars.as_str().starts_with('\n') => {
+                self.chars.next();
+                Some('\n')
+            }
+            other => Some(other),
+        }
+    }
 }
 
 /// The ordered set of entries available to the user, newest first.
@@ -252,17 +279,18 @@ impl History {
     }
 
     /// Adds a non-empty capture as the newest entry unless it repeats the newest
-    /// entry's content.
-    pub fn capture(&mut self, capture: Capture) {
+    /// entry's content, reporting whether it was stored.
+    pub fn capture(&mut self, capture: Capture) -> bool {
         let recency = capture.recency;
         let content = capture.content;
         if content.display_text().is_empty() || self.is_duplicate_of_head(&content) {
-            return;
+            return false;
         }
         self.entries
             .insert(0, Entry::from_content(content, recency));
         self.ids.insert(0, EntryId::next());
         self.enforce(recency);
+        true
     }
 
     /// Replaces the limits applied on the next capture or window open.

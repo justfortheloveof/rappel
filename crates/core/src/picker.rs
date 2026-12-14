@@ -55,16 +55,6 @@ impl<'a> PickerResult<'a> {
         self.display_text
     }
 
-    /// Codepoints in the Display text, so a CRLF counts as one character.
-    pub fn char_count(&self) -> usize {
-        self.entry.char_count()
-    }
-
-    /// Lines in the Display text: one plus its `\n` breaks, so a trailing break adds an empty line.
-    pub fn line_count(&self) -> usize {
-        self.entry.line_count()
-    }
-
     /// The Matches to render in bold, owned by this result; empty when
     /// nothing was matched.
     pub fn ranges(&self) -> &[MatchRange] {
@@ -92,10 +82,17 @@ impl Picker {
         }
     }
 
-    /// Adds a Capture; the Highlighted entry stays on its Entry at its new
-    /// rank, or moves to the first result if that Entry was evicted.
+    /// Adds a Capture. An empty or Duplicate Capture that History rejects
+    /// leaves the query, results and Highlighted entry untouched, without
+    /// re-running the query. A stored Capture refilters, and the Highlighted
+    /// entry stays on its Entry at its new rank, or moves to the first result
+    /// if that Entry was evicted.
     pub fn capture(&mut self, capture: Capture) {
-        self.change_history(|history| history.capture(capture));
+        let followed = self.highlighted_entry_id();
+        if !self.history.capture(capture) {
+            return;
+        }
+        self.refilter_following(followed);
     }
 
     /// Enforces the limits when the window opens at `now`, keeping the query
@@ -217,16 +214,26 @@ impl Picker {
     /// Applies a History change and refilters, keeping the Highlighted entry
     /// on its Entry when that Entry is still a result.
     fn change_history<T>(&mut self, change: impl FnOnce(&mut History) -> T) -> T {
-        let followed = self
-            .filter
-            .highlighted_entry_index()
-            .map(|index| self.id_at(index));
+        let followed = self.highlighted_entry_id();
         let outcome = change(&mut self.history);
+        self.refilter_following(followed);
+        outcome
+    }
+
+    /// Refilters and keeps the highlight on `followed` at its new rank, or on
+    /// the first result when that Entry is no longer a result.
+    fn refilter_following(&mut self, followed: Option<EntryId>) {
         self.filter.set_history(&self.history);
         if let Some(rank) = followed.and_then(|id| self.rank_of(id)) {
             self.filter.set_highlight(rank);
         }
-        outcome
+    }
+
+    /// The EntryId of the Highlighted entry, read before the History changes.
+    fn highlighted_entry_id(&self) -> Option<EntryId> {
+        self.filter
+            .highlighted_entry_index()
+            .map(|index| self.id_at(index))
     }
 
     fn rank_of(&self, id: EntryId) -> Option<usize> {
