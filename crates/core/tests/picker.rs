@@ -1558,33 +1558,20 @@ fn a_capture_while_open_keeps_the_highlighted_entry_at_its_new_rank() {
 }
 
 #[test]
-fn a_rejected_empty_capture_leaves_the_results_and_highlight_untouched() {
-    let mut picker = picker_filtered_by_o(ClearFilterField::Always);
-    let results = result_snapshot(&picker);
-    let count = picker.result_count();
-    assert_eq!(picker.highlight(), Some(1));
+fn a_rejected_capture_leaves_the_results_and_highlight_untouched() {
+    for (rejected, reason) in [("", "empty"), ("three", "a duplicate of the head")] {
+        let mut picker = picker_filtered_by_o(ClearFilterField::Always);
+        let results = result_snapshot(&picker);
+        let count = picker.result_count();
+        assert_eq!(picker.highlight(), Some(1), "{reason}");
 
-    picker.capture(Capture::new("", at(4)));
+        picker.capture(Capture::new(rejected, at(4)));
 
-    assert_eq!(picker.result_count(), count);
-    assert_eq!(result_snapshot(&picker), results);
-    assert_eq!(picker.highlight(), Some(1));
-    assert_eq!(highlighted_text(&picker), Some("one"));
-}
-
-#[test]
-fn a_rejected_duplicate_capture_leaves_the_results_and_highlight_untouched() {
-    let mut picker = picker_filtered_by_o(ClearFilterField::Always);
-    let results = result_snapshot(&picker);
-    let count = picker.result_count();
-    assert_eq!(picker.highlight(), Some(1));
-
-    picker.capture(Capture::new("three", at(4)));
-
-    assert_eq!(picker.result_count(), count);
-    assert_eq!(result_snapshot(&picker), results);
-    assert_eq!(picker.highlight(), Some(1));
-    assert_eq!(highlighted_text(&picker), Some("one"));
+        assert_eq!(picker.result_count(), count, "{reason}");
+        assert_eq!(result_snapshot(&picker), results, "{reason}");
+        assert_eq!(picker.highlight(), Some(1), "{reason}");
+        assert_eq!(highlighted_text(&picker), Some("one"), "{reason}");
+    }
 }
 
 #[test]
