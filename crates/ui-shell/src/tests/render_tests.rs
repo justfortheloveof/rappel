@@ -2029,11 +2029,11 @@ fn a_view_only_entry_explains_after_the_inventory_that_it_cannot_be_pasted_back(
     );
 }
 
-/// Line numbers count a text Entry's Logical lines. A non-text Entry's Display
-/// text is a one-line summary, so the gutter is absent even with the user
-/// setting on; a text Entry still paints its numbers.
+/// Line numbers count a text Entry's Logical lines. Only a Kind Text Entry is
+/// numbered, so a non-text Entry's gutter is absent even with the user setting
+/// on, including a multi-line Files copy; a text Entry still paints its numbers.
 #[test]
-fn the_line_number_gutter_is_absent_for_an_image_entry_and_present_for_text() {
+fn the_line_number_gutter_is_absent_for_non_text_entries_and_present_for_text() {
     const DISPLAY: &str = "Image · 32×32 · PNG";
     let content = image_content(
         DISPLAY,
@@ -2057,6 +2057,29 @@ fn the_line_number_gutter_is_absent_for_an_image_entry_and_present_for_text() {
         "an Image Entry paints a line-number gutter"
     );
 
+    const FILES: &str = "Files · C:\\a.txt\nC:\\b.txt";
+    let content = CapturedContent::new(
+        FILES,
+        Kind::Files,
+        Bundle::new(vec![Representation::new(
+            15,
+            "CF_HDROP",
+            Some(24),
+            Some(Arc::from(vec![0u8; 24])),
+        )]),
+        Some(2),
+        ContentFingerprint::of_display_text(FILES),
+    );
+    let mut files_shell = shell_with_captured_content(content, Settings::default());
+    let texts = render_frame(&mut files_shell, &frame_context(), Vec::new());
+    let split_x = panes_split_x(&files_shell);
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text.text == "1" && text.centre.x >= split_x),
+        "a multi-line Files Entry paints a line-number gutter"
+    );
+
     let mut text_shell = shell_with_marked_entry("alpha");
     let texts = render_frame(&mut text_shell, &frame_context(), Vec::new());
     let split_x = panes_split_x(&text_shell);
@@ -2065,5 +2088,46 @@ fn the_line_number_gutter_is_absent_for_an_image_entry_and_present_for_text() {
             .iter()
             .any(|text| text.text == "1" && text.centre.x >= split_x),
         "a text Entry paints no line-number gutter"
+    );
+}
+
+/// The History pane paints one row per Entry, so a Files Entry's multi-line
+/// Display text is flattened there: each line break is painted as a space. The
+/// Details pane keeps the breaks, so the assertion is restricted to the text
+/// left of the panes' split.
+#[test]
+fn the_history_row_paints_a_files_entrys_line_breaks_as_spaces() {
+    const DISPLAY: &str = "Files · C:\\a.txt\nC:\\b.txt";
+    const FLAT: &str = "Files · C:\\a.txt C:\\b.txt";
+    let content = CapturedContent::new(
+        DISPLAY,
+        Kind::Files,
+        Bundle::new(vec![Representation::new(
+            15,
+            "CF_HDROP",
+            Some(24),
+            Some(Arc::from(vec![0u8; 24])),
+        )]),
+        Some(2),
+        ContentFingerprint::of_display_text(DISPLAY),
+    );
+    let mut shell = shell_with_captured_content(content, Settings::default());
+    let texts = render_frame(&mut shell, &frame_context(), Vec::new());
+    let split_x = panes_split_x(&shell);
+
+    let rows: Vec<&PaintedText> = texts
+        .iter()
+        .filter(|text| text.text == FLAT && text.centre.x < split_x)
+        .collect();
+    assert_eq!(
+        rows.len(),
+        1,
+        "the History pane does not paint the Files row as {FLAT:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text.text == DISPLAY && text.centre.x < split_x),
+        "the History pane painted the Files row with its line break"
     );
 }

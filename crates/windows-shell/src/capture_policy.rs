@@ -23,8 +23,17 @@ pub(crate) const MAX_REPRESENTATIONS: usize = 256;
 /// The most path or label text one Display text ever carries.
 const DISPLAY_TEXT_CAP: usize = 64 * 1024;
 
-/// The separator between path list entries and between labels.
+/// The separator between labels.
 const DISPLAY_SEPARATOR: &str = " · ";
+
+/// The prefix that opens a single-path File list Display text.
+const FILE_DISPLAY_PREFIX: &str = "File · ";
+
+/// The prefix that opens a multi-path Files list Display text.
+const FILES_DISPLAY_PREFIX: &str = "Files · ";
+
+/// The line break between the paths of a file list.
+const DISPLAY_LINE_BREAK: &str = "\n";
 
 /// The fixed size of a `DROPFILES` header, in bytes.
 const DROPFILES_HEADER_SIZE: usize = 20;
@@ -348,7 +357,7 @@ fn derive_display_text(
 ) -> DerivedDisplayText {
     if let Some(paths) = first_file_list(descriptors, &mut read) {
         return DerivedDisplayText {
-            display_text: join_paths(&paths),
+            display_text: file_list_display_text(&paths),
             kind: rappel_core::Kind::Files,
             file_count: Some(paths.len()),
         };
@@ -555,11 +564,45 @@ fn first_rich_text(descriptors: &[Descriptor]) -> Option<&Descriptor> {
         })
 }
 
-/// Joins the file list paths, capped to the Display-text cap.
-fn join_paths(paths: &[String]) -> String {
-    join_with_cap(paths.iter().map(String::as_str), |omitted| {
-        format!("{DISPLAY_SEPARATOR}and {omitted} more")
-    })
+/// Renders a file list, one path per line beneath its File or Files prefix.
+///
+/// The cap bounds the path text alone, so the prefix never counts against it.
+/// The first path is always shown, ellipsised when it alone overruns the cap;
+/// later paths follow in order while the next one fits, and any left out fall
+/// into a final `and N more` line that spends none of the budget.
+fn file_list_display_text(paths: &[String]) -> String {
+    let prefix = if paths.len() == 1 {
+        FILE_DISPLAY_PREFIX
+    } else {
+        FILES_DISPLAY_PREFIX
+    };
+    let mut body = String::new();
+    let mut shown = 0;
+    for (index, path) in paths.iter().enumerate() {
+        if index == 0 {
+            if path.len() <= DISPLAY_TEXT_CAP {
+                body.push_str(path);
+            } else {
+                body.push_str(&ellipsise(path, DISPLAY_TEXT_CAP));
+            }
+        } else {
+            if body.len() + DISPLAY_LINE_BREAK.len() + path.len() > DISPLAY_TEXT_CAP {
+                break;
+            }
+            body.push_str(DISPLAY_LINE_BREAK);
+            body.push_str(path);
+        }
+        shown += 1;
+    }
+    let mut text = String::with_capacity(prefix.len() + body.len());
+    text.push_str(prefix);
+    text.push_str(&body);
+    let omitted = paths.len() - shown;
+    if omitted > 0 {
+        text.push_str(DISPLAY_LINE_BREAK);
+        text.push_str(&format!("and {omitted} more"));
+    }
+    text
 }
 
 /// Joins every distinct label in recorded order for the fallback rule,
@@ -1106,7 +1149,7 @@ mod tests {
     }
 
     #[test]
-    fn one_ansi_file_path_is_the_display_text() {
+    fn one_ansi_file_path_is_prefixed_as_a_file() {
         let derived = derive(
             &[descriptor(CF_HDROP)],
             &[(CF_HDROP, ansi_dropfiles(&["C:\\Users\\ana\\report.txt"]))],
@@ -1115,7 +1158,7 @@ mod tests {
         assert_eq!(
             derived,
             DerivedDisplayText {
-                display_text: "C:\\Users\\ana\\report.txt".to_owned(),
+                display_text: "File · C:\\Users\\ana\\report.txt".to_owned(),
                 kind: rappel_core::Kind::Files,
                 file_count: Some(1),
             }
@@ -1123,7 +1166,7 @@ mod tests {
     }
 
     #[test]
-    fn several_wide_file_paths_are_joined_in_list_order() {
+    fn two_wide_file_paths_each_take_their_own_line() {
         let derived = derive(
             &[descriptor(CF_HDROP)],
             &[(CF_HDROP, wide_dropfiles(&["C:\\one.txt", "D:\\two.txt"]))],
@@ -1132,9 +1175,29 @@ mod tests {
         assert_eq!(
             derived,
             DerivedDisplayText {
-                display_text: "C:\\one.txt · D:\\two.txt".to_owned(),
+                display_text: "Files · C:\\one.txt\nD:\\two.txt".to_owned(),
                 kind: rappel_core::Kind::Files,
                 file_count: Some(2),
+            }
+        );
+    }
+
+    #[test]
+    fn three_wide_file_paths_each_take_their_own_line() {
+        let derived = derive(
+            &[descriptor(CF_HDROP)],
+            &[(
+                CF_HDROP,
+                wide_dropfiles(&["C:\\one.txt", "D:\\two.txt", "E:\\three.txt"]),
+            )],
+        );
+
+        assert_eq!(
+            derived,
+            DerivedDisplayText {
+                display_text: "Files · C:\\one.txt\nD:\\two.txt\nE:\\three.txt".to_owned(),
+                kind: rappel_core::Kind::Files,
+                file_count: Some(3),
             }
         );
     }
@@ -1145,7 +1208,7 @@ mod tests {
         block[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
         let derived = derive(&[descriptor(CF_HDROP)], &[(CF_HDROP, Arc::from(block))]);
 
-        assert_eq!(derived.display_text, "C:\\one.txt");
+        assert_eq!(derived.display_text, "File · C:\\one.txt");
         assert_eq!(derived.file_count, Some(1));
     }
 
@@ -1480,7 +1543,7 @@ mod tests {
             )],
         );
 
-        assert_eq!(derived.display_text, format!("{first} · and 2 more"));
+        assert_eq!(derived.display_text, format!("Files · {first}\nand 2 more"));
         assert_eq!(derived.kind, rappel_core::Kind::Files);
         assert_eq!(derived.file_count, Some(3));
     }
@@ -1495,11 +1558,11 @@ mod tests {
 
         let body = derived
             .display_text
-            .strip_suffix(" · and 1 more")
+            .strip_suffix("\nand 1 more")
             .expect("an omission suffix");
         assert_eq!(
             body,
-            format!("{}…", "a".repeat(DISPLAY_TEXT_CAP - '…'.len_utf8()))
+            format!("Files · {}…", "a".repeat(DISPLAY_TEXT_CAP - '…'.len_utf8()))
         );
         assert_eq!(derived.file_count, Some(2));
     }
@@ -1560,7 +1623,7 @@ mod tests {
             }],
             &[(CF_HDROP, ansi_dropfiles(&["C:\\a"]))],
         );
-        assert_eq!(file.display_text, "C:\\a");
+        assert_eq!(file.display_text, "File · C:\\a");
         assert_eq!(file.file_count, Some(1));
 
         let text = derive(
@@ -2280,7 +2343,7 @@ mod tests {
         );
         let captured = capture_from(&mut source, SizeBudget::default()).expect("a file capture");
 
-        assert_eq!(captured.display_text(), "C:\\one.txt · D:\\two.txt");
+        assert_eq!(captured.display_text(), "Files · C:\\one.txt\nD:\\two.txt");
         assert_eq!(captured.kind(), rappel_core::Kind::Files);
         assert_eq!(captured.file_count(), Some(2));
         assert_eq!(
@@ -2410,7 +2473,7 @@ mod tests {
             Some(block_len),
             "the dropped file list keeps its reported size"
         );
-        assert_eq!(captured.display_text(), "C:\\one.txt · D:\\two.txt");
+        assert_eq!(captured.display_text(), "Files · C:\\one.txt\nD:\\two.txt");
         assert_eq!(captured.kind(), rappel_core::Kind::Files);
         assert_eq!(captured.file_count(), Some(2));
     }

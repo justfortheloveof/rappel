@@ -375,7 +375,7 @@ fn a_capture_carries_content_and_gives_it_up_on_request() {
 #[test]
 fn an_entry_delegates_its_content_accessors_to_the_capture() {
     let content = captured(
-        "a.txt · b.txt",
+        "Files · a.txt\nb.txt",
         Kind::Files,
         Bundle::new(vec![plain(15, "CF_HDROP"), plain(1, "CF_TEXT")]),
         Some(2),
@@ -384,12 +384,17 @@ fn an_entry_delegates_its_content_accessors_to_the_capture() {
     picker.capture(Capture::from_content(content.clone(), at(1)));
 
     let entry = picker.results().next().expect("the captured entry").entry();
-    assert_eq!(entry.display_text(), "a.txt · b.txt");
+    assert_eq!(entry.display_text(), "Files · a.txt\nb.txt");
     assert_eq!(entry.kind(), Kind::Files);
     assert_eq!(entry.bundle(), content.bundle());
     assert_eq!(entry.file_count(), Some(2));
     assert_eq!(entry.format_count(), 2);
     assert_eq!(entry.fingerprint(), content.fingerprint());
+    assert_eq!(entry.line_count(), 2);
+    // 20 bytes of Display text ("Files · " 9 + "a.txt" 5 + the break 1 +
+    // "b.txt" 5), a CF_HDROP label (8) with its 3 retained bytes, and a
+    // CF_TEXT label (7) with its 3 retained bytes: 20 + 11 + 10 = 41.
+    assert_eq!(entry.byte_len(), 41);
 }
 
 #[test]
@@ -405,6 +410,27 @@ fn an_entry_keeps_its_char_and_line_counts_from_the_display_text() {
 }
 
 #[test]
+fn a_files_entry_is_found_by_a_path_and_by_its_singular_or_plural_prefix() {
+    let content = captured(
+        "Files · C:\\a.txt\nC:\\b.txt",
+        Kind::Files,
+        Bundle::new(vec![plain(15, "CF_HDROP")]),
+        Some(2),
+    );
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::from_content(content, at(1)));
+
+    for query in ["C:\\a.txt", "File", "Files"] {
+        picker.set_query(query);
+        assert_eq!(
+            picker.results().count(),
+            1,
+            "the Files entry is not found by {query:?}"
+        );
+    }
+}
+
+#[test]
 fn byte_len_counts_display_text_retained_bytes_and_every_label() {
     let bundle = Bundle::new(vec![
         retained(49161, "PNG", &[9u8, 8, 7]),
@@ -413,6 +439,20 @@ fn byte_len_counts_display_text_retained_bytes_and_every_label() {
     let entry = entry_of(captured("PNG · CF_BITMAP", Kind::Image, bundle, None));
 
     assert_eq!(entry.byte_len(), 31);
+}
+
+#[test]
+fn byte_len_charges_a_files_prefix_and_line_break_to_the_display_text() {
+    const DISPLAY: &str = "Files · /tmp/a.txt\n/tmp/b.txt";
+    // The literal is 30 bytes: "Files · " 9 ("Files" 5, space 1, "·" 2,
+    // space 1), the first path 10, the break 1 and the second path 10.
+    assert_eq!(DISPLAY.len(), 30);
+    let bundle = Bundle::new(vec![retained(15, "CF_HDROP", &[0u8; 24])]);
+    let entry = entry_of(captured(DISPLAY, Kind::Files, bundle, Some(2)));
+
+    // 30 bytes of Display text, then the CF_HDROP label (8) and its 24
+    // retained bytes: 30 + 8 + 24 = 62.
+    assert_eq!(entry.byte_len(), 62);
 }
 
 #[test]

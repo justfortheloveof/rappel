@@ -516,8 +516,10 @@ pub(crate) fn right_pane(
             let Some(prepared) = prepared else {
                 return;
             };
-            // The setting decides whether text Entries are numbered; a
-            // non-text Entry has no lines to count.
+            // The setting decides whether the gutter shows, but the gutter is
+            // only for Kind Text. A non-text Entry stays unnumbered even when
+            // its Display text has line breaks, such as a multi-path Files
+            // copy.
             let number_lines = show_gutter && prepared.entry.numbers_lines();
             if number_lines {
                 numbered_rows(ui, &prepared.lines);

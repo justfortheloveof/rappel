@@ -286,9 +286,9 @@ impl<'a> RenderedEntry<'a> {
         metadata(self.entry, now)
     }
 
-    /// Whether the Details pane numbers this Entry's lines: only a text Entry
-    /// is line-oriented, while every other Kind's Display text is a one-line
-    /// summary with no lines to count.
+    /// Whether the Details pane numbers this Entry's lines: only a Kind Text
+    /// Entry is numbered. A non-text Entry is never numbered, even when its
+    /// Display text spans lines, as a multi-path Files copy does.
     pub(crate) fn numbers_lines(&self) -> bool {
         self.entry.kind() == Kind::Text
     }
@@ -822,10 +822,11 @@ mod tests {
             metadata(entry_of(&two_formats), at(121)),
             "2m ago · 1 line · 1 char · 2 formats · 18 B"
         );
-        // One file: the 10-byte path plus its 8-byte label and 10 retained
-        // bytes is 10 + (8 + 10) = 28.
+        // One file: "File · /tmp/a.txt" is 18 bytes ("File · " 8, path 10),
+        // and its 8-byte label with the same 10 retained bytes follows:
+        // 18 + 8 + 10 = 36.
         let one_file = captured_content(
-            "/tmp/a.txt",
+            "File · /tmp/a.txt",
             Kind::Files,
             Bundle::new(vec![Representation::new(
                 15,
@@ -837,12 +838,14 @@ mod tests {
         );
         assert_eq!(
             metadata(entry_of(&one_file), at(121)),
-            "2m ago · 1 file · 1 format · 28 B"
+            "2m ago · 1 file · 1 format · 36 B"
         );
-        // Two files: the 24 bytes of both paths plus the 8-byte label and the
-        // same 24 retained bytes is 24 + (8 + 24) = 56.
+        // Two files: "Files · /tmp/a.txt\n/tmp/b.txt" is 30 bytes ("Files · "
+        // 9, the first path 10, the break 1 and the second path 10), and its
+        // 8-byte label with the same 24 retained bytes follows:
+        // 30 + 8 + 24 = 62.
         let two_files = captured_content(
-            "/tmp/a.txt · /tmp/b.txt",
+            "Files · /tmp/a.txt\n/tmp/b.txt",
             Kind::Files,
             Bundle::new(vec![Representation::new(
                 15,
@@ -854,7 +857,7 @@ mod tests {
         );
         assert_eq!(
             metadata(entry_of(&two_files), at(121)),
-            "2m ago · 2 files · 1 format · 56 B"
+            "2m ago · 2 files · 1 format · 62 B"
         );
     }
 
@@ -921,11 +924,12 @@ mod tests {
 
     #[test]
     fn metadata_omits_the_file_count_when_the_adapter_parsed_no_list() {
-        // The one path is 10 bytes; its format is charged an 8-byte "CF_HDROP"
-        // label plus the same 10 retained bytes: 10 + (8 + 10) = 28. No File
-        // count was recorded, so the line has no file segment.
+        // "File · /tmp/a.txt" is 18 bytes ("File · " 8, path 10), and its
+        // format is charged an 8-byte "CF_HDROP" label plus the same 10
+        // retained bytes: 18 + 8 + 10 = 36. No File count was recorded, so
+        // the line has no file segment.
         let picker = captured_content(
-            "/tmp/a.txt",
+            "File · /tmp/a.txt",
             Kind::Files,
             Bundle::new(vec![Representation::new(
                 15,
@@ -937,7 +941,7 @@ mod tests {
         );
         assert_eq!(
             metadata(entry_of(&picker), at(121)),
-            "2m ago · 1 format · 28 B"
+            "2m ago · 1 format · 36 B"
         );
     }
 
@@ -1056,17 +1060,28 @@ mod tests {
 
     #[test]
     fn rendered_entry_numbers_lines_for_text_entries_only() {
-        // Only a text Entry's Display text is line-oriented. Every other Kind
-        // shows a one-line summary, so the gutter never applies to it.
+        // Only a Kind Text Entry is numbered. A non-text Entry stays unnumbered
+        // even when its Display text spans lines, as a multi-path Files copy
+        // does.
         let text = captured("alpha");
         assert!(rendered_of(&text, WhiteSpaceHints::Hidden).numbers_lines());
-        for kind in [Kind::RichText, Kind::Image, Kind::Files, Kind::Other] {
+        for kind in [Kind::RichText, Kind::Image, Kind::Other] {
             let picker = captured_content("summary", kind, Bundle::default(), None);
             assert!(
                 !rendered_of(&picker, WhiteSpaceHints::Hidden).numbers_lines(),
                 "{kind:?} is numbered like a text Entry"
             );
         }
+        let files = captured_content(
+            "Files · a.txt\nb.txt",
+            Kind::Files,
+            Bundle::default(),
+            Some(2),
+        );
+        assert!(
+            !rendered_of(&files, WhiteSpaceHints::Hidden).numbers_lines(),
+            "a multi-line Files Entry is numbered like a text Entry"
+        );
     }
 
     #[test]
