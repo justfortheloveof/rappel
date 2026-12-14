@@ -2304,10 +2304,10 @@ mod tests {
 
     #[test]
     fn read_receives_the_probed_descriptor() {
-        let descriptor = with_state(0xC000, "PNG", SizeState::Known(4));
+        let probed = with_state(0xC000, "PNG", SizeState::Known(4));
         let mut observed = Vec::new();
         let (bundle, _) = retain_and_fingerprint(
-            std::slice::from_ref(&descriptor),
+            std::slice::from_ref(&probed),
             |read_descriptor| {
                 observed.push(read_descriptor.clone());
                 Some(Arc::from(&b"\x89PNG"[..]))
@@ -2317,7 +2317,7 @@ mod tests {
 
         assert_eq!(
             observed,
-            vec![descriptor],
+            vec![probed],
             "the read receives the already-probed descriptor"
         );
         assert_eq!(kept_block(&bundle, 0xC000), Some(&b"\x89PNG"[..]));

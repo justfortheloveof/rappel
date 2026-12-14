@@ -11,7 +11,7 @@ use std::time::Duration;
 use clipboard_win::raw;
 use windows_sys::Win32::Foundation::{HANDLE, HGLOBAL};
 use windows_sys::Win32::System::DataExchange::GetClipboardData;
-use windows_sys::Win32::System::Memory::{GlobalFlags, GlobalSize};
+use windows_sys::Win32::System::Memory::{GlobalFlags, GlobalLock, GlobalSize, GlobalUnlock};
 
 use super::capture_policy::{self, ClipboardSource, Descriptor, MAX_REPRESENTATIONS, SizeState};
 
@@ -104,10 +104,10 @@ fn registered_name(id: u32) -> Option<String> {
 
 /// The block's byte length as an explicit size state.
 ///
-/// A denied handle is never queried, so its handle is never dereferenced. A
-/// present zero-length block is distinguished from absent, failed or unreadable
-/// data; `GlobalFlags` detects a bad handle because `GlobalLock` cannot lock an
-/// empty block.
+/// A denied handle is never queried, so its handle is never dereferenced.
+/// `GetClipboardData` rejects an absent or failed format, `GlobalFlags` rejects
+/// a non-global handle, and a present zero-length block is classified before
+/// locking because `GlobalLock` refuses an empty block.
 fn probe_size(id: u32) -> SizeState {
     if capture_policy::is_denied_handle(id) {
         return SizeState::Unknown;
@@ -123,8 +123,13 @@ fn probe_size(id: u32) -> SizeState {
     }
     let size = unsafe { GlobalSize(global) } as u64;
     if size == 0 {
-        SizeState::Zero
-    } else {
-        SizeState::Known(size)
+        return SizeState::Zero;
     }
+    if unsafe { GlobalLock(global) }.is_null() {
+        return SizeState::Unknown;
+    }
+    unsafe {
+        GlobalUnlock(global);
+    }
+    SizeState::Known(size)
 }
