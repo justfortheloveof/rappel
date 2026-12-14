@@ -6,9 +6,11 @@
 //! capture for core policy. Expectations stay armed for the clipboard state the
 //! write produced until a readable observation of a different state clears
 //! them. Two rules apply in order: an available sequence is authoritative on
-//! its own, and only when a sequence is unavailable does the guard fall back to
-//! comparing the formats it wrote with the formats the observation carries.
-//! Display text and fingerprints are never compared.
+//! its own, and only when a sequence is unavailable on either side does the
+//! guard fall back to comparing the formats it wrote with the formats the
+//! observation carries. Without a sequence, identical external content is
+//! indistinguishable from our own write and stays suppressed. Display text and
+//! fingerprints are never compared.
 
 use std::sync::Arc;
 
@@ -84,28 +86,27 @@ impl EchoGuard {
 
     /// Classifies one sampled sequence before any content is read.
     ///
-    /// A known sequence is recorded as handled as soon as the clipboard state
-    /// has been reached, including when this probe echoes or reads.
-    pub(crate) fn probe(&mut self, sequence: Sequence) -> Probe {
+    /// The armed expectation is checked first so an echo is never reported as a
+    /// plain handled skip after a write.
+    pub(crate) fn probe(&self, sequence: Sequence) -> Probe {
         let Some(observed) = sequence else {
             return Probe::Read;
         };
-        // The armed expectation is checked first so an echo is never reported
-        // as a plain handled skip after a write.
-        if self
-            .expected
-            .as_ref()
-            .and_then(|expected| expected.sequence)
-            == Some(observed)
-        {
-            self.last_handled = Some(observed);
+        if self.armed_sequence() == Some(observed) {
             return Probe::Echo;
         }
         if self.last_handled == Some(observed) {
             return Probe::Handled;
         }
-        self.last_handled = Some(observed);
         Probe::Read
+    }
+
+    /// Records a known sequence from an observation that reached the clipboard
+    /// state as handled; a missing sequence records nothing.
+    pub(crate) fn record_handled(&mut self, sequence: Sequence) {
+        if let Some(observed) = sequence {
+            self.last_handled = Some(observed);
+        }
     }
 
     /// Classifies one clipboard change and updates the sticky expectation.
@@ -118,9 +119,7 @@ impl EchoGuard {
         sequence: Sequence,
         content: Option<&CapturedContent>,
     ) -> Verdict {
-        if let Some(observed) = sequence {
-            self.last_handled = Some(observed);
-        }
+        self.record_handled(sequence);
         let Some(content) = content else {
             self.settle_unreadable(sequence);
             return Verdict::Ignored;
@@ -135,13 +134,16 @@ impl EchoGuard {
         verdict
     }
 
+    /// The sequence the armed expectation expects, when it carries one.
+    fn armed_sequence(&self) -> Sequence {
+        self.expected
+            .as_ref()
+            .and_then(|expected| expected.sequence)
+    }
+
     /// Clears the expectation only when both sequences are known and differ.
     fn settle_unreadable(&mut self, sequence: Sequence) {
-        let armed = self
-            .expected
-            .as_ref()
-            .and_then(|expected| expected.sequence);
-        if let (Some(armed), Some(observed)) = (armed, sequence)
+        if let (Some(armed), Some(observed)) = (self.armed_sequence(), sequence)
             && armed != observed
         {
             self.expected = None;
@@ -493,7 +495,7 @@ mod tests {
 
     #[test]
     fn a_probe_for_an_unknown_sequence_reads() {
-        let mut guard = EchoGuard::new();
+        let guard = EchoGuard::new();
 
         assert_eq!(guard.probe(Some(5)), Probe::Read);
         assert_eq!(guard.probe(Some(6)), Probe::Read);
@@ -511,14 +513,27 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_echo_records_the_handled_sequence() {
+    fn a_handled_probe_echo_makes_later_probes_skip() {
         let mut guard = EchoGuard::new();
         guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
 
         assert_eq!(guard.probe(Some(7)), Probe::Echo);
+        guard.record_handled(Some(7));
         guard.write_failed();
 
         assert_eq!(guard.probe(Some(7)), Probe::Handled);
+    }
+
+    #[test]
+    fn a_stale_handled_sequence_does_not_consume_the_armed_expectation() {
+        let mut guard = EchoGuard::new();
+        let observation = content(&[(TEXT, Some(b"alpha"))]);
+        assert_eq!(guard.observe(Some(5), Some(&observation)), Verdict::Accept);
+        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+
+        assert_eq!(guard.probe(Some(5)), Probe::Handled);
+        assert_eq!(guard.probe(Some(7)), Probe::Echo);
+        assert_eq!(guard.observe(Some(7), Some(&observation)), Verdict::Echo);
     }
 
     #[test]

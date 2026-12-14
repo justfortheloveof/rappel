@@ -112,9 +112,17 @@ where
             return;
         };
         let sequence = source.sequence();
-        if !matches!(self.guard.probe(sequence), Probe::Read) {
-            drop(source);
-            return;
+        match self.guard.probe(sequence) {
+            Probe::Echo => {
+                self.guard.record_handled(sequence);
+                drop(source);
+                return;
+            }
+            Probe::Handled => {
+                drop(source);
+                return;
+            }
+            Probe::Read => {}
         }
         let captured = capture_from(&mut source, self.budget.load());
         drop(source);
@@ -1103,5 +1111,43 @@ mod tests {
                 Event::Wake,
             ]
         );
+    }
+
+    #[test]
+    fn a_stale_handled_sequence_does_not_consume_the_armed_expectation() {
+        let mut harness = Harness::new();
+        harness.clipboard.set_text(b"initial", Some(5));
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.outputs.captures().len(), 1);
+        let descriptor_reads = harness.clipboard.descriptor_reads();
+        let block_reads = harness.clipboard.block_reads();
+        let events = harness.outputs.events();
+
+        harness
+            .mailbox
+            .write(CapturedContent::text("restored"))
+            .expect("the owner is alive");
+        assert_eq!(harness.step(), Step::Handled);
+        let events_after_restore = harness.outputs.events();
+        assert_ne!(events_after_restore, events);
+
+        harness.clipboard.set_text(b"initial", Some(5));
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.descriptor_reads(), descriptor_reads);
+        assert_eq!(harness.clipboard.block_reads(), block_reads);
+        assert_eq!(harness.outputs.events(), events_after_restore);
+
+        let restored = utf16_nul("restored");
+        harness
+            .clipboard
+            .set_formats(&[(CF_UNICODETEXT, Some(restored.as_slice()))], Some(6));
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.descriptor_reads(), descriptor_reads);
+        assert_eq!(harness.clipboard.block_reads(), block_reads);
+        assert_eq!(harness.outputs.captures().len(), 1);
+        assert_eq!(harness.outputs.events(), events_after_restore);
     }
 }
