@@ -6,6 +6,7 @@
 mod format;
 mod input;
 mod layout;
+mod line_window;
 mod marked_label;
 mod settings_form;
 mod settings_view;
@@ -23,9 +24,10 @@ use rappel_core::{
     SettingsEffects, SettingsKeeper, WindowSize, placement,
 };
 
-use crate::format::{HighlightedEntry, LineGeometry};
+use crate::format::HighlightedEntry;
 use crate::input::{CaptureOutcome, take_capture_key};
 use crate::layout::{PaneSplit, RowMeasure};
+use crate::line_window::LineGeometry;
 use crate::settings_form::SettingsForm;
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::view::{FilterRowReport, LeftPaneView, PaneEvent, PaneGesture, RightPaneView};
@@ -796,9 +798,10 @@ impl UiShell {
 
         // The Details pane borrows the Highlighted entry for the frame and
         // prepares only what it paints: its stretched shape when the text is
-        // one label, or the visible Logical-line window through the per-line
-        // geometry. Nothing survives the frame except that geometry's measured
-        // line heights, which bound the next frame's window and scroll extent.
+        // one label, or the visible Logical-line window one line at a time.
+        // Nothing survives the frame except the line model — the Entry's line
+        // index and each line's measured or estimated height — which bounds
+        // the next frame's window and scroll extent.
         let highlighted = layout
             .right_visible
             .then(|| {

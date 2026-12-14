@@ -2043,6 +2043,15 @@ fn the_final_empty_line_is_numbered_like_any_other_logical_line() {
     );
 }
 
+/// `count` numbered one-row lines, so a fixture's line count and each
+/// painted line's index are readable from its text.
+fn flat_lines(count: usize) -> String {
+    (0..count)
+        .map(|number| format!("line{number:05}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// A huge numbered Entry paints only the Logical lines its scroll viewport
 /// shows: the painted text set is bounded by the viewport's rows, not by the
 /// Entry's Line count. Each painted line is prepared on its own, and the
@@ -2050,10 +2059,7 @@ fn the_final_empty_line_is_numbered_like_any_other_logical_line() {
 #[test]
 fn a_huge_numbered_entry_paints_only_the_lines_its_viewport_shows() {
     const LINES: usize = 5_000;
-    let text = (0..LINES)
-        .map(|number| format!("line{number:05}"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let text = flat_lines(LINES);
     let mut shell = shell_with_marked_entry(&text);
     let texts = render_frame(&mut shell, &frame_context(), Vec::new());
     let split_x = panes_split_x(&shell);
@@ -2084,6 +2090,15 @@ fn a_huge_numbered_entry_paints_only_the_lines_its_viewport_shows() {
 
     // The window starts at the first line, whose gutter number is 1.
     find_details_text(&texts, &shell, "1");
+    // No painted shape is the whole Display text: the pane never prepares or
+    // lays out the text as one value.
+    assert!(
+        texts
+            .iter()
+            .filter(|text| text.centre.x > split_x)
+            .all(|text| text.text.len() < 256),
+        "the Details pane painted a text longer than a line"
+    );
 }
 
 /// The Line-number gutter's digit width follows the Entry's cached Line count,
@@ -2091,12 +2106,9 @@ fn a_huge_numbered_entry_paints_only_the_lines_its_viewport_shows() {
 /// column while its window shows only the first few dozen numbers, so its text
 /// starts three digits further right than a two-line Entry's.
 #[test]
-fn the_gutter_digit_width_follows_the_entrys_full_line_count() {
+fn the_gutter_digits_follow_the_entrys_full_line_count() {
     const LINES: usize = 5_000;
-    let text = (0..LINES)
-        .map(|number| format!("line{number:05}"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let text = flat_lines(LINES);
     let mut shell = shell_with_marked_entry(&text);
     let ctx = frame_context();
     let texts = render_frame(&mut shell, &ctx, Vec::new());
@@ -2153,14 +2165,11 @@ fn a_huge_entry_of_wrapped_lines_paints_a_contiguous_window() {
     );
 }
 
-/// A numbered Entry's Representation inventory still follows the whole Display
-/// text inside the scroll area: with the window covering every line, the block
-/// begins one pane inset below the last line and shares the text's clip rect.
-#[test]
-fn a_numbered_entrys_inventory_follows_its_whole_text() {
-    const DISPLAY: &str = "line one\nline two\nline three";
-    let content = CapturedContent::new(
-        DISPLAY,
+/// A Text CapturedContent with one recorded CF_UNICODETEXT format, so the
+/// Details pane shows a Representation inventory under its numbered text.
+fn text_with_unicode_inventory(display: &str) -> CapturedContent {
+    CapturedContent::new(
+        display,
         Kind::Text,
         Bundle::new(vec![Representation::new(
             13,
@@ -2169,9 +2178,18 @@ fn a_numbered_entrys_inventory_follows_its_whole_text() {
             None,
         )]),
         None,
-        ContentFingerprint::of_display_text(DISPLAY),
-    );
-    let mut shell = shell_with_captured_content(content, Settings::default());
+        ContentFingerprint::of_display_text(display),
+    )
+}
+
+/// A numbered Entry's Representation inventory still follows the whole Display
+/// text inside the scroll area: with the window covering every line, the block
+/// begins one pane inset below the last line and shares the text's clip rect.
+#[test]
+fn a_numbered_entrys_inventory_follows_its_whole_text() {
+    const DISPLAY: &str = "line one\nline two\nline three";
+    let mut shell =
+        shell_with_captured_content(text_with_unicode_inventory(DISPLAY), Settings::default());
     let texts = render_frame(&mut shell, &frame_context(), Vec::new());
 
     let first = find_details_text(&texts, &shell, "line one");
@@ -2189,16 +2207,52 @@ fn a_numbered_entrys_inventory_follows_its_whole_text() {
     );
 }
 
+/// The unnumbered Details text is windowed like the numbered one: with the
+/// Line-number gutter off, a huge Entry still prepares and paints only the
+/// Logical lines its viewport shows, not the whole Display text as one label.
+#[test]
+fn a_huge_unnumbered_entry_paints_only_the_lines_its_viewport_shows() {
+    const LINES: usize = 5_000;
+    let text = flat_lines(LINES);
+    let settings = Settings {
+        right_pane_line_numbers: false,
+        ..Settings::default()
+    };
+    let mut shell = shell_with_marked_entry_and_settings(&text, settings);
+    let texts = render_frame(&mut shell, &frame_context(), Vec::new());
+    let split_x = panes_split_x(&shell);
+
+    let first = find_details_text(&texts, &shell, "line00000");
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text.centre.x > split_x && text.text == format!("line{:05}", LINES - 1)),
+        "the unnumbered Details pane painted the last line of a {LINES}-line Entry"
+    );
+    let visible_rows = (first.clip_rect.height() / galley_height(first)).ceil() as usize + 2;
+    let painted = texts.iter().filter(|text| text.centre.x > split_x).count();
+    assert!(
+        painted <= visible_rows + 1,
+        "the unnumbered Details pane painted {painted} texts for {visible_rows} visible rows"
+    );
+    // No painted shape is the whole Display text: the pane never prepares or
+    // lays out the text as one value.
+    assert!(
+        texts
+            .iter()
+            .filter(|text| text.centre.x > split_x)
+            .all(|text| text.text.len() < 256),
+        "the unnumbered Details pane painted a text longer than a line"
+    );
+}
+
 /// The Details pane's wheel moves the numbered window: the first line leaves
 /// the painted set, a later line takes the viewport's top with the number of
 /// its place in the Entry, and the painted set stays bounded by the viewport.
 #[test]
 fn scrolling_the_numbered_details_text_paints_later_lines_with_their_numbers() {
     const LINES: usize = 5_000;
-    let text = (0..LINES)
-        .map(|number| format!("line{number:05}"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let text = flat_lines(LINES);
     let mut shell = shell_with_marked_entry(&text);
     let ctx = frame_context();
     let split_x = panes_split_x(&shell);
@@ -2253,23 +2307,9 @@ fn scrolling_the_numbered_details_text_paints_later_lines_with_their_numbers() {
 #[test]
 fn the_numbered_details_scroll_reaches_the_last_line_and_inventory() {
     const LINES: usize = 2_000;
-    let text = (0..LINES)
-        .map(|number| format!("line{number:05}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let content = CapturedContent::new(
-        &text,
-        Kind::Text,
-        Bundle::new(vec![Representation::new(
-            13,
-            "CF_UNICODETEXT",
-            Some(5),
-            None,
-        )]),
-        None,
-        ContentFingerprint::of_display_text(&text),
-    );
-    let mut shell = shell_with_captured_content(content, Settings::default());
+    let text = flat_lines(LINES);
+    let mut shell =
+        shell_with_captured_content(text_with_unicode_inventory(&text), Settings::default());
     let ctx = frame_context();
     let split_x = panes_split_x(&shell);
     render_frame(&mut shell, &ctx, Vec::new());

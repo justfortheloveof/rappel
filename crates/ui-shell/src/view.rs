@@ -7,10 +7,11 @@ use eframe::egui::{
 use rappel_core::{FilterMode, Focus, Picker, RecencyTime, WhiteSpaceHints};
 
 use crate::format::{
-    HighlightedEntry, HintMark, HistoryRow, InventoryRow, LineGeometry, PreparedSegment,
-    RenderedEntry, RenderedLine, gutter_digit_count, history_window_chars,
+    HighlightedEntry, HintMark, HistoryRow, InventoryRow, PreparedSegment, RenderedEntry,
+    RenderedLine, gutter_digit_count, history_window_chars,
 };
 use crate::layout::{PaneLayout, RowMeasure};
+use crate::line_window::{LineGeometry, LineMetrics};
 use crate::marked_label::clickable_label_with_marks;
 use crate::{
     ACCENT, ACCENT_ALPHA, BOLD_FONT_NAME, DragState, FILTER_ROW_HEIGHT, GEAR_FONT_SIZE, GEAR_GLYPH,
@@ -534,13 +535,7 @@ pub(crate) fn right_pane(
             if number_lines {
                 paint_numbered_lines(ui, highlighted, line_geometry, viewport);
             } else {
-                // The unnumbered text is one wrapping label over the whole
-                // Display text; it has no per-line shape, and the model is not
-                // needed while the gutter is off.
-                *line_geometry = None;
-                let rendered = highlighted.rendered();
-                let (text, marks) = rich_text(ui, &rendered);
-                clickable_label_with_marks(ui, egui::Label::new(text).wrap(), marks);
+                paint_unnumbered_lines(ui, highlighted, line_geometry, viewport);
             }
             // The inventory sits inside the same scroll area, after the
             // Display text. Not selectable: a drag across it copies no
@@ -572,13 +567,67 @@ pub(crate) fn right_pane(
     pressed_inside(ui.ctx(), drawn.response.rect).then_some(PaneEvent::PanePressed)
 }
 
-/// Paints the numbered Display text's visible Logical-line window and reserves
-/// the height of the lines above and below it, so the scroll area's extent
-/// still covers every line while only the window is prepared and laid out.
-/// The leading space is the height of the lines above the window, the trailing
-/// space the height of the lines below it, and both come from the model's
-/// measured heights where a line has been painted and from its estimate
-/// otherwise.
+/// The text geometry shared by both text modes: the Line model at the width
+/// the text wraps in, set up for the Highlighted entry and kept between
+/// frames so only painted lines are measured.
+fn line_geometry_at<'a>(
+    ui: &egui::Ui,
+    highlighted: &HighlightedEntry<'_>,
+    line_geometry: &'a mut Option<LineGeometry>,
+    width: f32,
+) -> &'a mut LineGeometry {
+    let metrics = LineMetrics {
+        width,
+        row_height: painted_line_height(ui, TextStyle::Body.resolve(ui.style()).size),
+        char_advance: body_char_advance(ui),
+    };
+    let geometry =
+        LineGeometry::in_slot(line_geometry, highlighted.id(), highlighted.text(), metrics);
+    debug_assert_eq!(
+        geometry.line_count(),
+        highlighted.line_count(),
+        "the line model and the Entry's cached Line count agree"
+    );
+    geometry
+}
+
+/// Paints the visible Logical-line window: from the line under the viewport's
+/// top edge, on until the rows reach its bottom, with the heights above and
+/// below reserved so the scroll area still spans the whole text. Painting each
+/// line through `paint_line` keeps the numbered and unnumbered modes on one
+/// window; each painted height replaces its estimate for the next frame.
+fn paint_line_window(
+    ui: &mut egui::Ui,
+    highlighted: &HighlightedEntry<'_>,
+    geometry: &mut LineGeometry,
+    viewport: Rect,
+    mut paint_line: impl FnMut(&mut egui::Ui, usize, &RenderedLine<'_>),
+) {
+    let content_top = ui.cursor().top();
+    let mut line = geometry.first_line(viewport.min.y);
+    ui.add_space(geometry.offset_of(line));
+    // Paint until the rows reach the viewport's bottom, rather than trusting
+    // an end computed from estimates: a line whose actual height exceeds its
+    // estimate then overpaints (clipped) instead of leaving a blank band. The
+    // loop is bounded by the viewport's height in rows, plus one for the line
+    // that straddles the bottom edge.
+    while line < highlighted.line_count() && ui.cursor().top() - content_top < viewport.max.y {
+        let prepared = highlighted.line(geometry.index(), line);
+        let top = ui.cursor().top();
+        paint_line(ui, line, &prepared);
+        geometry.record(line, ui.cursor().top() - top);
+        line += 1;
+    }
+    let painted = ui.cursor().top() - content_top;
+    let below = (geometry.total() - painted).max(0.0);
+    // `add_space` advances the cursor and grows the scroll area's content, so
+    // the reserved remainder keeps the extent covering every unpainted line.
+    ui.add_space(below);
+}
+
+/// Paints the numbered Display text's visible window, one gutter cell and one
+/// wrapping line per row. The gutter's digit width comes from the Entry's
+/// cached Line count, so it numbers the whole Entry, not just the window.
 fn paint_numbered_lines(
     ui: &mut egui::Ui,
     highlighted: &HighlightedEntry<'_>,
@@ -595,44 +644,33 @@ fn paint_numbered_lines(
     );
     let cell_height = line_height(ui, number_font.size);
     let text_width = (ui.available_width() - gutter - GUTTER_GAP).max(0.0);
-    let row_height = painted_line_height(ui, TextStyle::Body.resolve(ui.style()).size);
-    let char_advance = body_char_advance(ui);
-    let geometry = line_geometry.get_or_insert_with(|| {
-        LineGeometry::new(
-            highlighted.id(),
-            highlighted.text(),
-            text_width,
-            row_height,
-            char_advance,
-        )
+    let geometry = line_geometry_at(ui, highlighted, line_geometry, text_width);
+    paint_line_window(ui, highlighted, geometry, viewport, |ui, index, line| {
+        numbered_line(ui, index + 1, gutter, cell_height, line);
     });
-    geometry.ensure(
-        highlighted.id(),
-        highlighted.text(),
-        text_width,
-        row_height,
-        char_advance,
-    );
-    let content_top = ui.cursor().top();
-    let mut line = geometry.first_line(viewport.min.y);
-    ui.add_space(geometry.offset_of(line));
-    // Paint from the first visible line until the rows reach the viewport's
-    // bottom, rather than trusting an end computed from estimates: a line
-    // whose actual height exceeds its estimate then overpaints (clipped)
-    // instead of leaving a blank band. The loop is bounded by the viewport's
-    // height in rows, plus one for the line that straddles the bottom edge.
-    while line < highlighted.line_count() && ui.cursor().top() - content_top < viewport.max.y {
-        let prepared = highlighted.line(geometry.index(), line);
-        let top = ui.cursor().top();
-        numbered_line(ui, line + 1, gutter, cell_height, &prepared);
-        geometry.record(line, ui.cursor().top() - top);
-        line += 1;
+}
+
+/// Paints the unnumbered Display text's visible window. While the model says
+/// the whole text fits the viewport, it stays one label over the entire
+/// Display text, exactly as before; otherwise only the visible Logical lines
+/// are prepared, one wrapping label each, and the unpainted lines are reserved
+/// by space.
+fn paint_unnumbered_lines(
+    ui: &mut egui::Ui,
+    highlighted: &HighlightedEntry<'_>,
+    line_geometry: &mut Option<LineGeometry>,
+    viewport: Rect,
+) {
+    let geometry = line_geometry_at(ui, highlighted, line_geometry, ui.available_width());
+    if geometry.first_line(viewport.min.y) == 0 && geometry.total() <= viewport.max.y {
+        let rendered = highlighted.rendered();
+        let (text, marks) = rich_text(ui, &rendered);
+        clickable_label_with_marks(ui, egui::Label::new(text).wrap(), marks);
+        return;
     }
-    let painted = ui.cursor().top() - content_top;
-    let below = (geometry.total() - painted).max(0.0);
-    // `add_space` advances the cursor and grows the scroll area's content, so
-    // the reserved remainder keeps the extent covering every unpainted line.
-    ui.add_space(below);
+    paint_line_window(ui, highlighted, geometry, viewport, |ui, _, line| {
+        unnumbered_line(ui, line);
+    });
 }
 
 /// The column measurements one inventory row needs: the label column, the
@@ -742,16 +780,23 @@ fn numbered_line(
     cell_height: f32,
     line: &RenderedLine<'_>,
 ) {
-    let color = ui.visuals().widgets.inactive.fg_stroke.color;
     let number_color = ui.visuals().weak_text_color();
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let (cell, _) = ui.allocate_exact_size(Vec2::new(gutter, cell_height), Sense::hover());
         paint_gutter_number(ui, &number.to_string(), number_color, cell);
         ui.add_space(GUTTER_GAP);
-        let text = WidgetText::LayoutJob(content_job(line.segments(), ui, color).into());
-        clickable_label_with_marks(ui, egui::Label::new(text).wrap(), line.marks());
+        unnumbered_line(ui, line);
     });
+}
+
+/// One Logical line as a wrapping label carrying its own White-space hint
+/// marks. Both text modes paint a line through it, so their inking and marks
+/// cannot drift.
+fn unnumbered_line(ui: &mut egui::Ui, line: &RenderedLine<'_>) {
+    let color = ui.visuals().widgets.inactive.fg_stroke.color;
+    let text = WidgetText::LayoutJob(content_job(line.segments(), ui, color).into());
+    clickable_label_with_marks(ui, egui::Label::new(text).wrap(), line.marks());
 }
 
 /// Paints one gutter number right-aligned in its cell, as a galley laid out
