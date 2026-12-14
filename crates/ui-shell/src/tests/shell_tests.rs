@@ -546,95 +546,120 @@ fn a_same_frame_capture_after_an_accepted_outcome_stays_newest() {
 
 #[test]
 fn manual_hide_while_pending_then_accepted_promotes_in_background_without_another_hide() {
-    for by_escape in [true, false] {
-        let mut shell = shell_filtered_by_a_under(ClearFilterField::OnSelection);
-        shell.picker.highlight_rank(1);
-        let selected = shell.picker.highlighted().unwrap().id();
-        press_enter(&mut shell);
-        let write = shell
-            .take_pending_write()
-            .expect("selection stages a write");
-        assert_staged_text(&write, "beta");
+    for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+        for by_escape in [true, false] {
+            let mut shell = shell_filtered_by_a_under(choice);
+            shell.picker.highlight_rank(1);
+            let selected = shell.picker.highlighted().unwrap().id();
+            press_enter(&mut shell);
+            let write = shell
+                .take_pending_write()
+                .expect("selection stages a write");
+            assert_staged_text(&write, "beta");
 
-        let hide_ctx = eframe::egui::Context::default();
-        if by_escape {
-            press_key_in(&hide_ctx, eframe::egui::Key::Escape);
-            shell.logic(&hide_ctx, FrameEvents::default());
-        } else {
-            shell.apply_action(&hide_ctx, AppAction::Close);
+            let hide_ctx = eframe::egui::Context::default();
+            if by_escape {
+                press_key_in(&hide_ctx, eframe::egui::Key::Escape);
+                shell.logic(&hide_ctx, FrameEvents::default());
+            } else {
+                shell.apply_action(&hide_ctx, AppAction::Close);
+            }
+            assert_hidden_once(&mut shell, &hide_ctx);
+            match choice {
+                ClearFilterField::Always => {
+                    assert_eq!(shell.query, "", "{choice:?} {by_escape}");
+                    assert_eq!(result_texts(&shell), ["zed", "beta", "alpha"]);
+                    assert_eq!(shell.picker.highlight(), Some(0));
+                    assert_eq!(shell.picker.highlighted().unwrap().display_text(), "zed");
+                }
+                ClearFilterField::OnSelection => {
+                    assert_eq!(shell.query, "a", "{choice:?} {by_escape}");
+                    assert_eq!(result_texts(&shell), ["alpha", "beta"]);
+                    assert_eq!(shell.picker.highlight(), Some(1));
+                    assert_eq!(shell.picker.highlighted().unwrap().id(), selected);
+                }
+            }
+
+            let accept_ctx = eframe::egui::Context::default();
+            shell.logic(
+                &accept_ctx,
+                FrameEvents {
+                    restore_outcomes: vec![RestoreOutcome::Accepted],
+                    ..Default::default()
+                },
+            );
+
+            assert!(shell.is_hidden());
+            assert_eq!(hidden_commands(&accept_ctx), 0);
+            assert_eq!(shell.take_pending_visibility(), None);
+            assert!(
+                viewport_commands(&accept_ctx)
+                    .iter()
+                    .all(|command| !matches!(command, ViewportCommand::Visible(true)))
+            );
+            assert_eq!(shell.query, "");
+            assert_eq!(result_texts(&shell), ["beta", "zed", "alpha"]);
+            assert_eq!(shell.picker.highlight(), Some(0));
+            assert_eq!(shell.picker.highlighted().unwrap().id(), selected);
         }
-        assert_hidden_once(&mut shell, &hide_ctx);
-        assert_eq!(shell.query, "a");
-        assert_eq!(result_texts(&shell), ["alpha", "beta"]);
-        assert_eq!(shell.picker.highlight(), Some(1));
-
-        let accept_ctx = eframe::egui::Context::default();
-        shell.logic(
-            &accept_ctx,
-            FrameEvents {
-                restore_outcomes: vec![RestoreOutcome::Accepted],
-                ..Default::default()
-            },
-        );
-
-        assert!(shell.is_hidden());
-        assert_eq!(hidden_commands(&accept_ctx), 0);
-        assert_eq!(shell.take_pending_visibility(), None);
-        assert!(
-            viewport_commands(&accept_ctx)
-                .iter()
-                .all(|command| !matches!(command, ViewportCommand::Visible(true)))
-        );
-        assert_eq!(shell.query, "");
-        assert_eq!(result_texts(&shell), ["beta", "zed", "alpha"]);
-        assert_eq!(shell.picker.highlight(), Some(0));
-        assert_eq!(shell.picker.highlighted().unwrap().id(), selected);
     }
 }
 
 #[test]
 fn manual_hide_while_pending_then_rejected_leaves_history_hidden_and_unchanged() {
-    for by_escape in [true, false] {
-        let mut shell = shell_filtered_by_a_under(ClearFilterField::OnSelection);
-        shell.picker.highlight_rank(1);
-        let selected = shell.picker.highlighted().unwrap().id();
-        press_enter(&mut shell);
-        let write = shell
-            .take_pending_write()
-            .expect("selection stages a write");
-        assert_staged_text(&write, "beta");
+    for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
+        for by_escape in [true, false] {
+            let mut shell = shell_filtered_by_a_under(choice);
+            shell.picker.highlight_rank(1);
+            let selected = shell.picker.highlighted().unwrap().id();
+            press_enter(&mut shell);
+            let write = shell
+                .take_pending_write()
+                .expect("selection stages a write");
+            assert_staged_text(&write, "beta");
 
-        let hide_ctx = eframe::egui::Context::default();
-        if by_escape {
-            press_key_in(&hide_ctx, eframe::egui::Key::Escape);
-            shell.logic(&hide_ctx, FrameEvents::default());
-        } else {
-            shell.apply_action(&hide_ctx, AppAction::Close);
+            let hide_ctx = eframe::egui::Context::default();
+            if by_escape {
+                press_key_in(&hide_ctx, eframe::egui::Key::Escape);
+                shell.logic(&hide_ctx, FrameEvents::default());
+            } else {
+                shell.apply_action(&hide_ctx, AppAction::Close);
+            }
+            assert_hidden_once(&mut shell, &hide_ctx);
+
+            let reject_ctx = eframe::egui::Context::default();
+            shell.logic(
+                &reject_ctx,
+                FrameEvents {
+                    restore_outcomes: vec![RestoreOutcome::Rejected],
+                    ..Default::default()
+                },
+            );
+
+            assert!(shell.is_hidden());
+            assert_eq!(hidden_commands(&reject_ctx), 0);
+            assert_eq!(shell.take_pending_visibility(), None);
+            assert!(
+                viewport_commands(&reject_ctx)
+                    .iter()
+                    .all(|command| !matches!(command, ViewportCommand::Visible(true)))
+            );
+            match choice {
+                ClearFilterField::Always => {
+                    assert_eq!(shell.query, "", "{choice:?} {by_escape}");
+                    assert_eq!(result_texts(&shell), ["zed", "beta", "alpha"]);
+                    assert_eq!(shell.picker.highlight(), Some(0));
+                    assert_eq!(shell.picker.highlighted().unwrap().display_text(), "zed");
+                }
+                ClearFilterField::OnSelection => {
+                    assert_eq!(shell.query, "a", "{choice:?} {by_escape}");
+                    assert_eq!(result_texts(&shell), ["alpha", "beta"]);
+                    assert_eq!(shell.picker.highlight(), Some(1));
+                    assert_eq!(shell.picker.highlighted().unwrap().id(), selected);
+                }
+            }
+            assert!(shell.take_pending_write().is_none());
         }
-        assert_hidden_once(&mut shell, &hide_ctx);
-
-        let reject_ctx = eframe::egui::Context::default();
-        shell.logic(
-            &reject_ctx,
-            FrameEvents {
-                restore_outcomes: vec![RestoreOutcome::Rejected],
-                ..Default::default()
-            },
-        );
-
-        assert!(shell.is_hidden());
-        assert_eq!(hidden_commands(&reject_ctx), 0);
-        assert_eq!(shell.take_pending_visibility(), None);
-        assert!(
-            viewport_commands(&reject_ctx)
-                .iter()
-                .all(|command| !matches!(command, ViewportCommand::Visible(true)))
-        );
-        assert_eq!(shell.query, "a");
-        assert_eq!(result_texts(&shell), ["alpha", "beta"]);
-        assert_eq!(shell.picker.highlight(), Some(1));
-        assert_eq!(shell.picker.highlighted().unwrap().id(), selected);
-        assert!(shell.take_pending_write().is_none());
     }
 }
 
@@ -679,6 +704,125 @@ fn captures_navigation_and_filtering_remain_available_while_a_restore_is_pending
     assert_eq!(shell.query, "");
     assert_eq!(result_texts(&shell), ["alpha", "delta", "beta"]);
     assert_eq!(shell.picker.highlighted().unwrap().id(), selected);
+    assert_hidden_once(&mut shell, &ctx);
+}
+
+#[test]
+fn accepted_outcome_reinserts_a_pending_entry_evicted_by_a_capture_and_hides_once() {
+    let mut shell = shell_with_settings(Settings {
+        max_entries: 2,
+        filter_mode: FilterMode::Substring,
+        ..Settings::default()
+    });
+    shell.logic(
+        &eframe::egui::Context::default(),
+        FrameEvents {
+            captures: vec![
+                CapturedContent::text("alpha"),
+                CapturedContent::text("gamma"),
+            ],
+            ..Default::default()
+        },
+    );
+    shell.query = "a".to_owned();
+    shell.picker.set_query("a");
+    shell.picker.highlight_rank(1);
+    let selected = shell.picker.highlighted().unwrap().id();
+    press_enter(&mut shell);
+    assert_selection_staged_once(&mut shell, "alpha");
+    assert_eq!(shell.query, "a");
+    assert_eq!(result_texts(&shell), ["gamma", "alpha"]);
+
+    shell.logic(
+        &eframe::egui::Context::default(),
+        FrameEvents {
+            captures: vec![CapturedContent::text("beta")],
+            ..Default::default()
+        },
+    );
+    assert_eq!(shell.query, "a");
+    assert_eq!(result_texts(&shell), ["beta", "gamma"]);
+    assert_eq!(shell.picker.highlight(), Some(0));
+    assert_eq!(shell.picker.highlighted().unwrap().display_text(), "beta");
+    assert!(shell.take_pending_write().is_none());
+    let capture_recency = shell.picker.result_at(0).unwrap().entry().recency();
+
+    std::thread::sleep(Duration::from_millis(2));
+    let ctx = deliver_restore_outcome(&mut shell, RestoreOutcome::Accepted);
+
+    assert_eq!(shell.query, "");
+    assert_eq!(result_texts(&shell), ["alpha", "beta"]);
+    assert_eq!(shell.picker.highlight(), Some(0));
+    assert_eq!(shell.picker.highlighted().unwrap().id(), selected);
+    assert!(
+        shell.picker.highlighted().unwrap().entry().recency() > capture_recency,
+        "reinserted entry did not use the acceptance time as its recency"
+    );
+    assert_hidden_once(&mut shell, &ctx);
+    assert!(shell.take_pending_write().is_none());
+}
+
+#[test]
+fn rejected_outcome_after_a_capture_evicts_the_pending_entry_does_not_resurrect_it() {
+    let mut shell = shell_with_settings(Settings {
+        max_entries: 2,
+        filter_mode: FilterMode::Substring,
+        ..Settings::default()
+    });
+    shell.logic(
+        &eframe::egui::Context::default(),
+        FrameEvents {
+            captures: vec![
+                CapturedContent::text("alpha"),
+                CapturedContent::text("gamma"),
+            ],
+            ..Default::default()
+        },
+    );
+    shell.query = "a".to_owned();
+    shell.picker.set_query("a");
+    shell.picker.highlight_rank(1);
+    let selected = shell.picker.highlighted().unwrap().id();
+    press_enter(&mut shell);
+    assert_selection_staged_once(&mut shell, "alpha");
+
+    shell.logic(
+        &eframe::egui::Context::default(),
+        FrameEvents {
+            captures: vec![CapturedContent::text("beta")],
+            ..Default::default()
+        },
+    );
+    assert_eq!(result_texts(&shell), ["beta", "gamma"]);
+    let before_recencies: Vec<_> = shell
+        .picker
+        .results()
+        .map(|result| result.entry().recency())
+        .collect();
+
+    let ctx = deliver_restore_outcome(&mut shell, RestoreOutcome::Rejected);
+
+    assert!(!shell.is_hidden());
+    assert_eq!(hidden_commands(&ctx), 0);
+    assert_eq!(shell.take_pending_visibility(), None);
+    assert_eq!(shell.query, "a");
+    assert_eq!(result_texts(&shell), ["beta", "gamma"]);
+    assert_eq!(shell.picker.highlight(), Some(0));
+    assert_eq!(shell.picker.highlighted().unwrap().display_text(), "beta");
+    assert_ne!(shell.picker.highlighted().unwrap().id(), selected);
+    let after_recencies: Vec<_> = shell
+        .picker
+        .results()
+        .map(|result| result.entry().recency())
+        .collect();
+    assert_eq!(after_recencies, before_recencies);
+    assert!(shell.take_pending_write().is_none());
+
+    press_enter(&mut shell);
+    assert_selection_staged_once(&mut shell, "beta");
+    let ctx = deliver_restore_outcome(&mut shell, RestoreOutcome::Accepted);
+    assert_eq!(shell.query, "");
+    assert_eq!(result_texts(&shell), ["beta", "gamma"]);
     assert_hidden_once(&mut shell, &ctx);
 }
 
@@ -1792,6 +1936,12 @@ fn a_pane_drag_is_saved_only_on_release() {
 
     shell.handle_gesture(&ctx, PaneGesture::GripDragEnd, PANES_LEFT, PANES_WIDTH);
     assert_eq!(shell.settings().left_pane_percent, 50);
+}
+
+fn shell_with_settings(settings: Settings) -> UiShell {
+    let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
+    shell.first_frame = false;
+    shell
 }
 
 fn shell_with_two_entries() -> UiShell {

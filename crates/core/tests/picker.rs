@@ -534,25 +534,189 @@ fn accepted_completion_promotes_the_requested_entry_even_after_the_highlight_mov
 }
 
 #[test]
-fn an_accepted_completion_of_an_evicted_entry_changes_nothing_and_keeps_its_request() {
-    let mut picker = Picker::new(&settings_with_limits(1, 1_000, 1));
+fn accepted_completion_of_an_evicted_entry_reinserts_it_with_acceptance_recency_and_clears_the_query()
+ {
+    let settings = Settings {
+        filter_mode: FilterMode::Substring,
+        ..settings_with_limits(1, 1_000, 1)
+    };
+    let mut picker = Picker::new(&settings);
+    picker.capture(Capture::new("alpha", at(1)));
+    picker.set_query("alpha");
+    let request = picker
+        .request_selection()
+        .expect("a restorable highlighted entry");
+    let requested_id = request.id();
+    picker.capture(Capture::new("beta", at(2)));
+    assert!(picker.highlighted().is_none());
+
+    let promoted = picker
+        .complete_selection(&request, RestoreOutcome::Accepted, at(9))
+        .expect("an accepted completion promotes the evicted entry");
+
+    assert_eq!(promoted.content().display_text(), "alpha");
+    assert_eq!(promoted.recency(), at(9));
+    assert_eq!(texts(&picker), ["alpha"]);
+    assert_eq!(result_texts(&picker), ["alpha"]);
+    assert!(picker.results().all(|result| result.ranges().is_empty()));
+    assert_eq!(picker.highlight(), Some(0));
+    assert_eq!(highlighted_text(&picker), Some("alpha"));
+    assert_eq!(
+        picker.highlighted().expect("the promoted result").id(),
+        requested_id
+    );
+    assert_eq!(request.content().display_text(), "alpha");
+}
+
+#[test]
+fn reinsertion_of_an_evicted_entry_enforces_the_count_limit() {
+    let mut picker = Picker::new(&settings_with_limits(2, 1_000, 1));
     picker.capture(Capture::new("alpha", at(1)));
     let request = picker
         .request_selection()
         .expect("a restorable highlighted entry");
     picker.capture(Capture::new("beta", at(2)));
+    picker.capture(Capture::new("gamma", at(3)));
+    assert_eq!(texts(&picker), ["gamma", "beta"]);
+
+    let promoted = picker
+        .complete_selection(&request, RestoreOutcome::Accepted, at(9))
+        .expect("an accepted completion promotes the evicted entry");
+
+    assert_eq!(promoted.content().display_text(), "alpha");
+    assert_eq!(texts(&picker), ["alpha", "gamma"]);
+    assert_eq!(recencies(&picker), [at(9), at(3)]);
+}
+
+#[test]
+fn reinsertion_of_an_evicted_entry_enforces_the_byte_limit() {
+    let mut picker = Picker::new(&settings_with_limits(10, 4, 1));
+    picker.capture(Capture::new("aaa", at(1)));
+    let request = picker
+        .request_selection()
+        .expect("a restorable highlighted entry");
+    picker.capture(Capture::new("bbbb", at(2)));
+    assert_eq!(texts(&picker), ["bbbb"]);
+
+    let promoted = picker
+        .complete_selection(&request, RestoreOutcome::Accepted, at(9))
+        .expect("an accepted completion promotes the evicted entry");
+
+    assert_eq!(promoted.content().display_text(), "aaa");
+    assert_eq!(texts(&picker), ["aaa"]);
+    assert_eq!(recencies(&picker), [at(9)]);
+}
+
+#[test]
+fn reinsertion_of_an_evicted_entry_enforces_the_age_limit_at_acceptance() {
+    let mut picker = Picker::new(&settings_with_limits(10, 1_000, 1));
+    picker.capture(Capture::new("alpha", at(0)));
+    let request = picker
+        .request_selection()
+        .expect("a restorable highlighted entry");
+    picker.capture(Capture::new("beta", at(DAY.as_secs())));
+    assert_eq!(texts(&picker), ["beta"]);
+    let acceptance = at(3 * DAY.as_secs());
+
+    let promoted = picker
+        .complete_selection(&request, RestoreOutcome::Accepted, acceptance)
+        .expect("an accepted completion promotes the evicted entry");
+
+    assert_eq!(promoted.content().display_text(), "alpha");
+    assert_eq!(promoted.recency(), acceptance);
+    assert_eq!(texts(&picker), ["alpha"]);
+    assert_eq!(recencies(&picker), [acceptance]);
+}
+
+#[test]
+fn promotion_of_a_present_entry_does_not_create_a_duplicate() {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::new("alpha", at(1)));
+    picker.capture(Capture::new("beta", at(2)));
+    picker.capture(Capture::new("alpha", at(3)));
+    picker.highlight_rank(2);
+    let request = picker
+        .request_selection()
+        .expect("a restorable highlighted entry");
+    let requested_id = request.id();
+
+    let promoted = picker
+        .complete_selection(&request, RestoreOutcome::Accepted, at(9))
+        .expect("the requested entry is still in History");
+
+    assert_eq!(promoted.content().display_text(), "alpha");
+    assert_eq!(texts(&picker), ["alpha", "alpha", "beta"]);
+    assert_eq!(entries(&picker).len(), 3);
+    assert_eq!(
+        picker.highlighted().expect("the promoted result").id(),
+        requested_id
+    );
+}
+
+#[test]
+fn a_rejected_completion_of_an_evicted_entry_does_not_resurrect_it() {
+    let settings = Settings {
+        filter_mode: FilterMode::Substring,
+        ..settings_with_limits(2, 1_000, 1)
+    };
+    let mut picker = Picker::new(&settings);
+    picker.capture(Capture::new("alpha", at(1)));
+    picker.capture(Capture::new("gamma", at(2)));
+    picker.set_query("a");
+    picker.highlight_rank(1);
+    assert_eq!(highlighted_text(&picker), Some("alpha"));
+    let request = picker
+        .request_selection()
+        .expect("a restorable highlighted entry");
+    picker.capture(Capture::new("beta", at(3)));
     let before_results = result_snapshot(&picker);
     let before_recencies = recencies(&picker);
     let before_highlight = picker.highlight();
+    assert_eq!(result_texts(&picker), ["beta", "gamma"]);
+    assert_eq!(highlighted_text(&picker), Some("beta"));
 
-    let completed = picker.complete_selection(&request, RestoreOutcome::Accepted, at(9));
+    let completed = picker.complete_selection(&request, RestoreOutcome::Rejected, at(9));
 
     assert!(completed.is_none());
-    assert_eq!(texts(&picker), ["beta"]);
     assert_eq!(result_snapshot(&picker), before_results);
     assert_eq!(recencies(&picker), before_recencies);
     assert_eq!(picker.highlight(), before_highlight);
-    assert_eq!(request.content().display_text(), "alpha");
+    assert_eq!(result_texts(&picker), ["beta", "gamma"]);
+    assert_eq!(highlighted_text(&picker), Some("beta"));
+    assert_eq!(picker.result_count(), 2);
+}
+
+#[test]
+fn a_capture_while_a_selection_is_pending_updates_history_and_follows_the_highlight() {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::new("alpha", at(1)));
+    picker.capture(Capture::new("beta", at(2)));
+    picker.highlight_rank(1);
+    assert_eq!(highlighted_text(&picker), Some("alpha"));
+    let request = picker
+        .request_selection()
+        .expect("a restorable highlighted entry");
+    let requested_id = request.id();
+
+    picker.capture(Capture::new("gamma", at(3)));
+
+    assert_eq!(result_texts(&picker), ["gamma", "beta", "alpha"]);
+    assert_eq!(picker.highlight(), Some(2));
+    assert_eq!(highlighted_text(&picker), Some("alpha"));
+    assert_eq!(
+        picker.highlighted().expect("the followed result").id(),
+        requested_id
+    );
+
+    let promoted = picker
+        .complete_selection(&request, RestoreOutcome::Accepted, at(9))
+        .expect("the requested entry is still in History");
+    assert_eq!(promoted.content().display_text(), "alpha");
+    assert_eq!(result_texts(&picker), ["alpha", "gamma", "beta"]);
+    assert_eq!(
+        picker.highlighted().expect("the promoted result").id(),
+        requested_id
+    );
 }
 
 #[test]

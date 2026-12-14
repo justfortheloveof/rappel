@@ -323,19 +323,37 @@ impl History {
     }
 
     /// Promotes the Entry with `id` to newest with `recency`, keeping its
-    /// identity. Returns None when that Entry is no longer in History.
-    pub fn promote(&mut self, id: EntryId, recency: RecencyTime) -> Option<Promotion> {
-        let index = self.ids.iter().position(|&candidate| candidate == id)?;
-        let mut entry = self.entries.remove(index);
-        entry.recency = recency;
+    /// identity. When that Entry is no longer in History, reinserts `content`
+    /// as newest with `recency` under the same identity and enforces the
+    /// current limits.
+    pub fn promote(
+        &mut self,
+        id: EntryId,
+        content: CapturedContent,
+        recency: RecencyTime,
+    ) -> Promotion {
+        if let Some(index) = self.ids.iter().position(|&candidate| candidate == id) {
+            let mut entry = self.entries.remove(index);
+            entry.recency = recency;
+            let promoted = Promotion {
+                content: entry.content.clone(),
+                recency: entry.recency,
+            };
+            self.entries.insert(0, entry);
+            let promoted_id = self.ids.remove(index);
+            self.ids.insert(0, promoted_id);
+            return promoted;
+        }
+
+        let entry = Entry::from_content(content, recency);
         let promoted = Promotion {
             content: entry.content.clone(),
-            recency: entry.recency,
+            recency,
         };
         self.entries.insert(0, entry);
-        let promoted_id = self.ids.remove(index);
-        self.ids.insert(0, promoted_id);
-        Some(promoted)
+        self.ids.insert(0, id);
+        self.enforce(recency);
+        promoted
     }
 
     /// Entries in recency order, newest first.
