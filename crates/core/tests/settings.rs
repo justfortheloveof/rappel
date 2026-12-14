@@ -26,6 +26,7 @@ fn customized() -> Settings {
         left_pane_metadata: true,
         left_pane_percent: 55,
         right_pane_line_numbers: false,
+        right_pane_inventory: false,
         window_width: 640,
         window_height: 480,
         max_entries: 42,
@@ -214,6 +215,7 @@ fn save_then_load_round_trips_every_knob() {
     assert!(text.contains("left_pane_metadata = true"));
     assert!(text.contains("left_pane_percent = 55"));
     assert!(text.contains("right_pane_line_numbers = false"));
+    assert!(text.contains("right_pane_inventory = false"));
     assert!(text.contains("window_width = 640"));
     assert!(text.contains("window_height = 480"));
     assert!(text.contains("white_space_hints = \"hidden\""));
@@ -388,6 +390,59 @@ fn unreadable_right_pane_line_numbers_fall_back_to_visible() {
     }
 
     fs::write(store.path(), others).expect("write file without line numbers");
+    assert_eq!(store.load(), expected, "missing key");
+}
+
+#[test]
+fn right_pane_inventory_round_trips_both_values() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+
+    for (text, visible) in [("true", true), ("false", false)] {
+        fs::write(store.path(), format!("right_pane_inventory = {text}\n"))
+            .expect("write inventory by hand");
+        assert_eq!(store.load().right_pane_inventory, visible, "decode {text}");
+
+        let settings = Settings {
+            right_pane_inventory: visible,
+            ..Settings::default()
+        };
+        store.save(&settings).expect("save inventory");
+        let saved = fs::read_to_string(store.path()).expect("read saved file");
+        assert!(
+            saved.contains(&format!("right_pane_inventory = {text}")),
+            "encode {text}"
+        );
+        assert_eq!(
+            store.load().right_pane_inventory,
+            visible,
+            "round trip {text}"
+        );
+    }
+}
+
+#[test]
+fn unreadable_right_pane_inventory_falls_back_to_visible() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    let others = "max_entries = 12\nleft_pane_metadata = true\nwindow_width = 640\n";
+    let expected = Settings {
+        max_entries: 12,
+        left_pane_metadata: true,
+        window_width: 640,
+        ..Settings::default()
+    };
+
+    for line in [
+        "right_pane_inventory = \"false\"",
+        "right_pane_inventory = \"hidden\"",
+        "right_pane_inventory = 0",
+    ] {
+        fs::write(store.path(), format!("{line}\n{others}")).expect("write bad inventory");
+        assert_eq!(store.load(), expected, "{line}");
+    }
+
+    fs::write(store.path(), others).expect("write file without inventory");
     assert_eq!(store.load(), expected, "missing key");
 }
 

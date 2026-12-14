@@ -17,6 +17,7 @@ pub enum SettingChange {
     ClearFilterField(ClearFilterField),
     LeftPanePercent(u8),
     RightPaneLineNumbers(bool),
+    RightPaneInventory(bool),
     /// A size chosen in the form, which the window must be resized to.
     WindowSize {
         width: u32,
@@ -42,6 +43,7 @@ impl SettingChange {
             Self::ClearFilterField(choice) => settings.clear_filter_field = choice,
             Self::LeftPanePercent(percent) => settings.left_pane_percent = percent,
             Self::RightPaneLineNumbers(visible) => settings.right_pane_line_numbers = visible,
+            Self::RightPaneInventory(visible) => settings.right_pane_inventory = visible,
             Self::WindowSize { width, height } | Self::WindowResized { width, height } => {
                 settings.window_width = width;
                 settings.window_height = height;

@@ -227,6 +227,7 @@ pub(crate) struct LeftPaneView {
 /// The Details pane's layout flags that change how it is drawn this frame.
 pub(crate) struct RightPaneView {
     pub show_gutter: bool,
+    pub show_inventory: bool,
     pub scroll_to_top: bool,
 }
 
@@ -484,6 +485,7 @@ pub(crate) fn right_pane(
 ) -> Option<PaneEvent> {
     let RightPaneView {
         show_gutter,
+        show_inventory,
         scroll_to_top,
     } = view;
     // Invisible frame: keeps the metadata line and content off the divider.
@@ -529,8 +531,13 @@ pub(crate) fn right_pane(
             }
             // The inventory sits inside the same scroll area, after the
             // Display text. Not selectable: a drag across it copies no
-            // inventory text.
-            let inventory = prepared.entry.inventory();
+            // inventory text. Empty when the setting hides it, so the block
+            // and its gap both drop out.
+            let inventory = if show_inventory {
+                prepared.entry.inventory()
+            } else {
+                Vec::new()
+            };
             if !inventory.is_empty() {
                 // One gap before the block, so it does not read as another
                 // line of the content above it.

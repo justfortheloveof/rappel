@@ -104,6 +104,21 @@ fn a_right_pane_line_numbers_change_survives_a_store_round_trip() {
 }
 
 #[test]
+fn a_right_pane_inventory_change_survives_a_store_round_trip() {
+    let dir = tempdir().expect("temporary directory");
+    let mut keeper = SettingsKeeper::load(Some(store_in(dir.path())));
+
+    let effects = keeper
+        .apply(SettingChange::RightPaneInventory(false))
+        .expect("valid change");
+
+    assert!(effects.save_error.is_none());
+    assert!(!keeper.values().right_pane_inventory);
+    let reloaded = SettingsKeeper::load(Some(store_in(dir.path())));
+    assert!(!reloaded.values().right_pane_inventory);
+}
+
+#[test]
 fn a_clear_filter_field_change_survives_a_store_round_trip() {
     let dir = tempdir().expect("temporary directory");
     let mut keeper = SettingsKeeper::load(Some(store_in(dir.path())));
@@ -160,6 +175,13 @@ fn an_unchanged_value_writes_no_file() {
 
     let effects = keeper
         .apply(SettingChange::RightPaneLineNumbers(true))
+        .expect("valid change");
+
+    assert!(effects.save_error.is_none());
+    assert!(!store.path().exists());
+
+    let effects = keeper
+        .apply(SettingChange::RightPaneInventory(true))
         .expect("valid change");
 
     assert!(effects.save_error.is_none());
@@ -359,6 +381,7 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
         white_space_hints: WhiteSpaceHints::Hidden,
         left_pane_metadata: true,
         right_pane_line_numbers: false,
+        right_pane_inventory: false,
         ..Settings::default()
     };
     let mut keeper = SettingsKeeper::new(customized, Some(store.clone()));

@@ -476,6 +476,9 @@ impl UiShell {
             SettingsEvent::RightPaneLineNumbers(visible) => {
                 self.apply_setting(ctx, SettingChange::RightPaneLineNumbers(visible));
             }
+            SettingsEvent::RightPaneInventory(visible) => {
+                self.apply_setting(ctx, SettingChange::RightPaneInventory(visible));
+            }
             SettingsEvent::FilterMode(mode) => {
                 self.apply_setting(ctx, SettingChange::FilterMode(mode));
             }
@@ -843,6 +846,10 @@ impl UiShell {
                                                 .keeper
                                                 .values()
                                                 .right_pane_line_numbers,
+                                            show_inventory: self
+                                                .keeper
+                                                .values()
+                                                .right_pane_inventory,
                                             scroll_to_top: self.scroll_right_top,
                                         },
                                         prepared_highlight.as_ref(),

@@ -1898,6 +1898,19 @@ fn the_line_numbers_toggle_stores_and_applies_its_value() {
 }
 
 #[test]
+fn the_format_inventory_toggle_stores_and_applies_its_value() {
+    let mut shell = shell_with_two_entries();
+    let ctx = eframe::egui::Context::default();
+    shell.open_settings();
+
+    shell.handle_settings_event(&ctx, SettingsEvent::RightPaneInventory(false), PANES_WIDTH);
+    assert!(!shell.settings().right_pane_inventory);
+
+    shell.handle_settings_event(&ctx, SettingsEvent::RightPaneInventory(true), PANES_WIDTH);
+    assert!(shell.settings().right_pane_inventory);
+}
+
+#[test]
 fn the_clear_filter_field_choice_stores_and_applies_its_value() {
     let mut shell = shell_with_two_entries();
     let ctx = eframe::egui::Context::default();

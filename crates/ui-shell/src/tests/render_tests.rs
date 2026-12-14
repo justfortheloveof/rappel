@@ -46,6 +46,7 @@ fn the_settings_rows_run_in_the_display_filtering_history_order() {
         "Left-Pane Width",
         "Right-Pane Visibility",
         "Right-Pane Line Numbers",
+        "Right-Pane Format Inventory",
         "White-space hints",
         "Window Width",
         "Window Height",
@@ -200,6 +201,7 @@ fn every_on_off_row_paints_show_and_hide_and_no_visible_or_hidden() {
         "Left-Pane Metadata",
         "Right-Pane Visibility",
         "Right-Pane Line Numbers",
+        "Right-Pane Format Inventory",
         "White-space hints",
     ] {
         let row = find_text(&frame.texts, row_label);
@@ -326,8 +328,12 @@ fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain(
         (container.rect.left() + CHOICE_WIDTH)..=container.rect.right(),
         container.rect.top()..=container.rect.bottom(),
     );
-    let filled_over_hide: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
+    let band = row_band(label);
+    let filled_over_hide: Vec<&PaintedRect> = rects_in_band(&frame.rects, band)
         .into_iter()
+        // A row's fills lie inside the row: the window's own background rect
+        // reaches far past the band and decorates no row.
+        .filter(|rect| rect.rect.top() >= band.0 && rect.rect.bottom() <= band.1)
         .filter(|rect| rect.fill != Color32::TRANSPARENT && rect.rect.intersects(hide_cell))
         .collect();
     assert!(
@@ -2559,6 +2565,154 @@ fn an_entry_without_an_inventory_gets_no_inventory_gap() {
             && text.text != VIEW_ONLY_EXPLANATION
             && text.top >= content_bottom - 0.5),
         "an Entry with no recorded Representation paints an inventory line"
+    );
+}
+
+/// The inventory setting drops the whole block and its gap without a restart:
+/// with it off no inventory line is painted and the Display text keeps the
+/// scroll area's top, and turning it back on brings every row back, the first
+/// exactly one pane inset below the content.
+#[test]
+fn the_inventory_setting_hides_and_restores_the_block_without_a_restart() {
+    const DISPLAY: &str = "Image · 32×32 · PNG";
+    let content = image_content(
+        DISPLAY,
+        vec![
+            Representation::new(49354, "PNG", Some(1024), Some(Arc::from(vec![0u8; 1024]))),
+            Representation::new(8, "CF_DIB", Some(45_000), None),
+            Representation::new(2, "CF_BITMAP", None, None),
+        ],
+    );
+    let settings = Settings {
+        right_pane_inventory: false,
+        ..Settings::default()
+    };
+    let mut shell = shell_with_captured_content(content, settings);
+    let ctx = frame_context();
+    let texts = render_frame(&mut shell, &ctx, Vec::new());
+    let display = find_details_text(&texts, &shell, DISPLAY);
+
+    for absent in [
+        "PNG",
+        "CF_DIB",
+        "CF_BITMAP",
+        "1 KiB",
+        "43.9 KiB",
+        "size unknown",
+    ] {
+        assert!(
+            inventory_texts(&texts, &shell, absent, display).is_empty(),
+            "the inventory off paints {absent:?} inside the Display text's scroll area"
+        );
+    }
+    assert!(
+        inventory_states(&texts, &shell, display).is_empty(),
+        "the inventory off paints a state inside the Display text's scroll area"
+    );
+    // No rows means no reserved gap either: the content keeps the scroll
+    // area's top rather than sitting one pane inset below it.
+    let offset = display.top - display.clip_rect.top();
+    assert!(
+        offset.abs() <= 0.5,
+        "the content with the inventory off sits {offset} below its scroll area's clip top, not at its top"
+    );
+
+    // The same shell, no restart: the toggle reaches the pane through the
+    // keeper and the next frame paints the block again.
+    shell.handle_settings_event(
+        &ctx,
+        SettingsEvent::RightPaneInventory(true),
+        crate::layout::panes_width(window_rect().width()),
+    );
+    let texts = render_frame(&mut shell, &ctx, Vec::new());
+    let display = find_details_text(&texts, &shell, DISPLAY);
+    let labels = ["PNG", "CF_DIB", "CF_BITMAP"];
+    let sizes = ["1 KiB", "43.9 KiB", "size unknown"];
+    let painted_labels: Vec<&PaintedText> = labels
+        .iter()
+        .map(|label| one_inventory_text(&texts, &shell, label, display))
+        .collect();
+    for size in sizes {
+        one_inventory_text(&texts, &shell, size, display);
+    }
+    assert_eq!(
+        inventory_states(&texts, &shell, display).len(),
+        3,
+        "the restored inventory does not paint one state per row"
+    );
+
+    let content_bottom = display.top + galley_height(display);
+    assert!(
+        (painted_labels[0].top - content_bottom - PANE_INSET).abs() <= 0.5,
+        "the first restored inventory row at {} is not one pane inset below the content ending at {content_bottom}",
+        painted_labels[0].top,
+    );
+}
+
+/// With the inventory off, a View-only Entry still explains itself inside the
+/// scroll area, one pane inset below the content because no inventory gap is
+/// reserved, and its Details metadata line keeps the text and position it has
+/// under the shipped settings.
+#[test]
+fn a_view_only_entry_keeps_its_explanation_and_metadata_with_the_inventory_off() {
+    const DISPLAY: &str = "Image · CF_BITMAP";
+    let content = || {
+        image_content(
+            DISPLAY,
+            vec![
+                Representation::new(2, "CF_BITMAP", None, None),
+                Representation::new(8, "CF_DIB", Some(45_000), None),
+            ],
+        )
+    };
+    let ctx = frame_context();
+
+    let mut default_shell = shell_with_captured_content(content(), Settings::default());
+    let default_texts = render_frame(&mut default_shell, &ctx, Vec::new());
+    let default_split_x = panes_split_x(&default_shell);
+    let default_metadata = default_texts
+        .iter()
+        .find(|text| is_metadata_line(text) && text.centre.x >= default_split_x)
+        .expect("the Details pane paints no metadata line under the default settings");
+
+    let mut shell = shell_with_captured_content(
+        content(),
+        Settings {
+            right_pane_inventory: false,
+            ..Settings::default()
+        },
+    );
+    let texts = render_frame(&mut shell, &ctx, Vec::new());
+    let split_x = panes_split_x(&shell);
+    let display = find_details_text(&texts, &shell, DISPLAY);
+    let explanation = find_details_text(&texts, &shell, VIEW_ONLY_EXPLANATION);
+    let metadata = texts
+        .iter()
+        .find(|text| is_metadata_line(text) && text.centre.x >= split_x)
+        .expect("the Details pane paints no metadata line with the inventory off");
+
+    assert_eq!(
+        metadata.text, default_metadata.text,
+        "the Details metadata line changed text with the inventory off"
+    );
+    assert_eq!(
+        metadata.top, default_metadata.top,
+        "the Details metadata line moved with the inventory off"
+    );
+    assert_eq!(
+        metadata.left, default_metadata.left,
+        "the Details metadata line moved with the inventory off"
+    );
+
+    assert_eq!(
+        explanation.clip_rect, display.clip_rect,
+        "the explanation is not painted inside the Display text's scroll area"
+    );
+    let content_bottom = display.top + galley_height(display);
+    assert!(
+        (explanation.top - content_bottom - PANE_INSET).abs() <= 0.5,
+        "the explanation at {} is not one pane inset below the inventory-less content ending at {content_bottom}",
+        explanation.top,
     );
 }
 

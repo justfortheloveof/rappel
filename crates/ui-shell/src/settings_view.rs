@@ -48,6 +48,7 @@ pub(crate) enum SettingsEvent {
     Metadata(bool),
     RightPane(bool),
     RightPaneLineNumbers(bool),
+    RightPaneInventory(bool),
     FilterMode(FilterMode),
     ClearFilterField(ClearFilterField),
     WhiteSpaceHints(WhiteSpaceHints),
@@ -135,6 +136,17 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                         view.settings.right_pane_line_numbers,
                     ) {
                         events.push(SettingsEvent::RightPaneLineNumbers(visible));
+                    }
+                    ui.end_row();
+
+                    ui.label("Right-Pane Format Inventory");
+                    if let Some(visible) = segmented_selector(
+                        ui,
+                        Id::unique("rappel_settings_right_pane_inventory"),
+                        &[(true, "Show"), (false, "Hide")],
+                        view.settings.right_pane_inventory,
+                    ) {
+                        events.push(SettingsEvent::RightPaneInventory(visible));
                     }
                     ui.end_row();
 
