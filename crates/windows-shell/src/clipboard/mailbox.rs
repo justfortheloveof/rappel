@@ -53,14 +53,14 @@ impl Mailbox {
 
     /// Raises the single pending-change flag; repeated calls coalesce.
     pub(crate) fn request_change(&self) {
-        let mut state = self.lock();
+        let mut state = lock(&self.shared);
         state.pending_change = true;
         self.shared.changed.notify_one();
     }
 
     /// Queues a write unless the mailbox stopped or has no live owner.
     pub(crate) fn write(&self, content: CapturedContent) -> Result<(), ClipboardError> {
-        let mut state = self.lock();
+        let mut state = lock(&self.shared);
         if state.stopped || !state.owner_alive {
             return Err(ClipboardError::Stopped);
         }
@@ -71,14 +71,14 @@ impl Mailbox {
 
     /// Stops the owner; no queued work runs afterwards.
     pub(crate) fn stop(&self) {
-        let mut state = self.lock();
+        let mut state = lock(&self.shared);
         state.stopped = true;
         self.shared.changed.notify_all();
     }
 
     /// Marks an owner alive until the returned lease is dropped.
     pub(crate) fn acquire_owner(&self) -> OwnerLease {
-        let mut state = self.lock();
+        let mut state = lock(&self.shared);
         state.owner_alive = true;
         OwnerLease {
             shared: Arc::clone(&self.shared),
@@ -88,7 +88,7 @@ impl Mailbox {
     /// Blocks until the owner has work or must stop.
     #[cfg(target_os = "windows")]
     pub(crate) fn next(&self) -> Work {
-        let mut state = self.lock();
+        let mut state = lock(&self.shared);
         loop {
             if let Some(work) = take_ready(&mut state) {
                 return work;
@@ -104,15 +104,16 @@ impl Mailbox {
     /// Non-blocking sibling of the blocking loop for synchronous tests.
     #[cfg(test)]
     pub(crate) fn try_next(&self) -> Option<Work> {
-        take_ready(&mut self.lock())
+        take_ready(&mut lock(&self.shared))
     }
+}
 
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.shared
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
+/// Locks the shared state, recovering from a poisoned lock.
+fn lock(shared: &Shared) -> MutexGuard<'_, State> {
+    shared
+        .state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Keeps the mailbox's owner liveness set while the owner runs.
@@ -122,11 +123,7 @@ pub(crate) struct OwnerLease {
 
 impl Drop for OwnerLease {
     fn drop(&mut self) {
-        let mut state = self
-            .shared
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = lock(&self.shared);
         state.owner_alive = false;
         self.shared.changed.notify_all();
     }

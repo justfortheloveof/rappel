@@ -72,10 +72,9 @@ where
     #[cfg(target_os = "windows")]
     pub(crate) fn run(mut self) {
         loop {
-            match self.mailbox.next() {
-                Work::Stop => break,
-                Work::Change => self.observe(),
-                Work::Write(content) => self.restore(content),
+            let work = self.mailbox.next();
+            if !self.handle(work) {
+                break;
             }
         }
     }
@@ -83,18 +82,24 @@ where
     /// Drives one available work item without blocking.
     #[cfg(test)]
     pub(crate) fn step(&mut self) -> Step {
-        match self.mailbox.try_next() {
-            None => Step::Idle,
-            Some(Work::Stop) => Step::Stopped,
-            Some(Work::Change) => {
-                self.observe();
-                Step::Handled
-            }
-            Some(Work::Write(content)) => {
-                self.restore(content);
-                Step::Handled
-            }
+        let Some(work) = self.mailbox.try_next() else {
+            return Step::Idle;
+        };
+        if self.handle(work) {
+            Step::Handled
+        } else {
+            Step::Stopped
         }
+    }
+
+    /// Handles one work item, returning whether the owner should keep going.
+    fn handle(&mut self, work: Work) -> bool {
+        match work {
+            Work::Stop => return false,
+            Work::Change => self.observe(),
+            Work::Write(content) => self.restore(content),
+        }
+        true
     }
 
     /// Reads the clipboard once for one change and queues an accepted capture.
