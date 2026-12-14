@@ -2,7 +2,7 @@
 //! entry that the normal view shows over it.
 
 use crate::commands::Navigation;
-use crate::filter::{Filter, FilterHit, MatchRange};
+use crate::filter::{Filter, MatchRange, ResultView};
 use crate::history::{
     Capture, Entry, EntryId, History, HistoryLimits, Promotion, RecencyTime, Selection,
 };
@@ -14,7 +14,7 @@ use crate::settings::{ClearFilterField, FilterMode, Settings};
 /// Capture or Selection can leave it pointing at another Entry. It owns the
 /// Matches it exposes, so cloning it keeps them; it is not Copy.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0502
 /// use rappel_core::{Picker, Settings};
 /// let mut picker = Picker::new(&Settings::default());
 /// let result = picker.highlighted();
@@ -22,7 +22,7 @@ use crate::settings::{ClearFilterField, FilterMode, Settings};
 /// let _ = result.unwrap().display_text();
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0382
 /// use rappel_core::{Picker, Settings};
 /// let picker = Picker::new(&Settings::default());
 /// let result = picker.highlighted();
@@ -190,12 +190,12 @@ impl Picker {
     }
 
     pub fn highlighted(&self) -> Option<PickerResult<'_>> {
-        self.filter.highlighted().map(|hit| self.result_of(hit))
+        self.filter.highlighted().map(|view| self.result_of(view))
     }
 
     /// All results in display order, newest first for an empty query.
     pub fn results(&self) -> impl Iterator<Item = PickerResult<'_>> {
-        self.filter.results().map(|hit| self.result_of(hit))
+        self.filter.results().map(|view| self.result_of(view))
     }
 
     /// How many results the current Filter has, in display order.
@@ -205,7 +205,7 @@ impl Picker {
 
     /// The result at `rank` in display order, or `None` past the last result.
     pub fn result_at(&self, rank: usize) -> Option<PickerResult<'_>> {
-        self.filter.result_at(rank).map(|hit| self.result_of(hit))
+        self.filter.result_at(rank).map(|view| self.result_of(view))
     }
 
     /// Applies a History change and refilters, keeping the Highlighted entry
@@ -214,7 +214,7 @@ impl Picker {
         let followed = self
             .filter
             .highlighted_entry_index()
-            .map(|index| self.history.ids()[index]);
+            .map(|index| self.id_at(index));
         let outcome = change(&mut self.history);
         self.filter.set_history(&self.history);
         if let Some(rank) = followed.and_then(|id| self.rank_of(id)) {
@@ -226,15 +226,19 @@ impl Picker {
     fn rank_of(&self, id: EntryId) -> Option<usize> {
         self.filter
             .entry_indices()
-            .position(|index| self.history.ids()[index] == id)
+            .position(|index| self.id_at(index) == id)
     }
 
-    fn result_of<'a>(&'a self, hit: FilterHit<'a>) -> PickerResult<'a> {
+    fn id_at(&self, index: usize) -> EntryId {
+        self.history.ids()[index]
+    }
+
+    fn result_of<'a>(&'a self, view: ResultView<'a>) -> PickerResult<'a> {
         PickerResult {
-            id: self.history.ids()[hit.entry_index],
-            entry: &self.history.entries()[hit.entry_index],
-            display_text: hit.display_text,
-            ranges: hit.ranges,
+            id: self.id_at(view.entry_index),
+            entry: &self.history.entries()[view.entry_index],
+            display_text: view.display_text,
+            ranges: view.ranges,
         }
     }
 }

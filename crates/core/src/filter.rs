@@ -34,12 +34,12 @@ struct ResultEntry {
     ranges: Vec<MatchRange>,
 }
 
-/// One result of a filter run, borrowed from the Filter state it was read
-/// from, with the position of its Entry in the History that state holds.
+/// A borrowed view of one result: the Entry's position in the History the
+/// Filter was last given, its Display text and the Match ranges it exposes.
 ///
-/// It borrows the Display text but owns the Match ranges it carries, so a
-/// later run cannot change them.
-pub(crate) struct FilterHit<'a> {
+/// The view borrows the Display text but owns the Match ranges, so a later
+/// run cannot change them.
+pub(crate) struct ResultView<'a> {
     pub entry_index: usize,
     pub display_text: &'a str,
     pub ranges: Vec<MatchRange>,
@@ -339,9 +339,9 @@ impl Filter {
     }
 
     /// The highlighted result, if any.
-    pub fn highlighted(&self) -> Option<FilterHit<'_>> {
+    pub fn highlighted(&self) -> Option<ResultView<'_>> {
         let result = self.results.get(self.highlight?)?;
-        Some(self.hit(result))
+        Some(self.view(result))
     }
 
     /// The Entry index of the highlighted result, without its ranges.
@@ -378,8 +378,8 @@ impl Filter {
     }
 
     /// All results in display order, newest-first for an empty query.
-    pub fn results(&self) -> impl Iterator<Item = FilterHit<'_>> {
-        self.results.iter().map(|result| self.hit(result))
+    pub fn results(&self) -> impl Iterator<Item = ResultView<'_>> {
+        self.results.iter().map(|result| self.view(result))
     }
 
     /// The Entry index of each result, in display order, without its ranges.
@@ -393,22 +393,24 @@ impl Filter {
     }
 
     /// The result at `rank` in display order, or `None` past the last result.
-    pub fn result_at(&self, rank: usize) -> Option<FilterHit<'_>> {
+    pub fn result_at(&self, rank: usize) -> Option<ResultView<'_>> {
         let result = self.results.get(rank)?;
-        Some(self.hit(result))
+        Some(self.view(result))
     }
 
-    /// Builds a hit from one stored result, cloning its ranges so the hit
-    /// owns the Matches it exposes.
-    fn hit(&self, result: &ResultEntry) -> FilterHit<'_> {
-        FilterHit {
+    /// Builds a view of one stored result, cloning its ranges so the view
+    /// owns the Matches it exposes. A scan bounds how many Matches it
+    /// records, so the clone stays small.
+    fn view(&self, result: &ResultEntry) -> ResultView<'_> {
+        ResultView {
             entry_index: result.entry_index,
             display_text: self.prepared[result.entry_index].display_text(),
             ranges: result.ranges.clone(),
         }
     }
 
-    /// Maps grapheme ordinals to byte ranges, sorted and merged where adjacent.
+    /// Sorts and deduplicates the collected grapheme ordinals in place, then
+    /// maps them to byte ranges, merged where adjacent.
     fn ranges_from_ordinals(table: OffsetTable<'_>, ordinals: &mut Vec<usize>) -> Vec<MatchRange> {
         ordinals.sort_unstable();
         ordinals.dedup();
@@ -642,7 +644,7 @@ impl Filter {
     }
 
     /// Finds the occurrences in one ASCII Entry, folding each candidate byte
-    /// on the fly so the scan allocates nothing, and returns the byte ranges
+    /// on the fly instead of copying the text, and returns the byte ranges
     /// they cover.
     fn scan_substring_ascii(&mut self, entry_index: usize) -> Option<Vec<MatchRange>> {
         let Self {
