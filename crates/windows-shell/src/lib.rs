@@ -7,28 +7,13 @@ use std::fmt;
 use std::sync::Arc;
 
 #[cfg(any(target_os = "windows", test))]
-mod budget;
-
-#[cfg(any(target_os = "windows", test))]
-mod capture_policy;
-
-#[cfg(any(target_os = "windows", test))]
-mod echo;
+mod clipboard;
 
 #[cfg(target_os = "windows")]
 mod keybind;
 
 #[cfg(target_os = "windows")]
 mod monitor;
-
-#[cfg(target_os = "windows")]
-mod platform;
-
-#[cfg(any(target_os = "windows", test))]
-mod restore;
-
-#[cfg(target_os = "windows")]
-mod win32_source;
 
 #[cfg(target_os = "windows")]
 use rappel_core::{CapturedContent, Keybind, KeybindChange, KeybindRegistration, SizeBudget};
@@ -60,9 +45,7 @@ impl std::error::Error for ClipboardError {}
 #[derive(Default)]
 pub struct WindowsShell {
     #[cfg(target_os = "windows")]
-    adapter: Option<platform::ClipboardAdapter>,
-    #[cfg(target_os = "windows")]
-    budget: budget::SharedSizeBudget,
+    clipboard: clipboard::Clipboard,
     #[cfg(target_os = "windows")]
     keybind_adapter: Option<keybind::KeybindAdapter>,
 }
@@ -89,17 +72,12 @@ impl WindowsShell {
         wake: WakeSignal,
         size_budget: SizeBudget,
     ) -> Result<(), ClipboardError> {
-        self.budget.set(size_budget);
-        self.adapter = Some(platform::ClipboardAdapter::start(
-            wake,
-            self.budget.clone(),
-        )?);
-        Ok(())
+        self.clipboard.start(wake, size_budget)
     }
 
     /// Replaces the budget later captures read; no OS call happens here.
     pub fn set_size_budget(&self, size_budget: SizeBudget) {
-        self.budget.set(size_budget);
+        self.clipboard.set_size_budget(size_budget);
     }
 
     /// Queues a write for the clipboard owner; no OS call happens here.
@@ -107,20 +85,17 @@ impl WindowsShell {
     /// The queued write restores the content's retained Representations on the
     /// clipboard owner thread.
     pub fn write(&self, content: CapturedContent) -> Result<(), ClipboardError> {
-        match &self.adapter {
-            Some(adapter) => adapter.write(content),
-            None => Err(ClipboardError::Stopped),
-        }
+        self.clipboard.write(content)
     }
 
     /// Takes one capture queued by the clipboard owner, if any.
     pub fn try_take_capture(&mut self) -> Option<rappel_core::CapturedContent> {
-        self.adapter.as_mut()?.try_take_capture()
+        self.clipboard.try_take_capture()
     }
 
     /// Takes one restore outcome queued by the clipboard owner, if any.
     pub fn try_take_restore_outcome(&mut self) -> Option<rappel_core::RestoreOutcome> {
-        self.adapter.as_mut()?.try_take_restore_outcome()
+        self.clipboard.try_take_restore_outcome()
     }
 
     /// Creates the keybind manager on this thread and registers the saved combo.
@@ -163,6 +138,6 @@ impl WindowsShell {
     /// Stops both clipboard threads and releases the keybind. Subsequent calls are harmless.
     pub fn shutdown(&mut self) {
         self.keybind_adapter.take();
-        self.adapter.take();
+        self.clipboard.shutdown();
     }
 }

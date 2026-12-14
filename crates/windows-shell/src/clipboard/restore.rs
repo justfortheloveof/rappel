@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use rappel_core::{CapturedContent, RestoreOutcome};
 
-use crate::capture_policy::{WriteOp, restore_plan};
-use crate::echo::{EchoGuard, Sequence};
+use super::capture_policy::{WriteOp, restore_plan};
+use super::echo::{EchoGuard, Sequence};
 
 /// One clipboard operation that failed during a restore.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -142,8 +142,8 @@ fn close(clipboard: &mut impl ClipboardWrite, failures: &mut Vec<RestoreFailure>
 mod tests {
     use rappel_core::{Bundle, ContentFingerprint, Kind, Representation, RestoreOutcome};
 
+    use super::super::echo::Verdict;
     use super::*;
-    use crate::echo::Verdict;
 
     /// Plain text, the format a Kind Text write always offers.
     const TEXT: u32 = 13;

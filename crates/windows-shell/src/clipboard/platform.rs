@@ -8,11 +8,11 @@ use clipboard_win::monitor::{Monitor, Shutdown};
 use clipboard_win::raw;
 use rappel_core::{CapturedContent, RestoreOutcome};
 
-use crate::budget::SharedSizeBudget;
-use crate::capture_policy::{ClipboardSource, capture_from};
-use crate::echo::{EchoGuard, Sequence, Verdict};
-use crate::restore::{ClipboardWrite, RestoreFailure, execute};
-use crate::win32_source::Win32Source;
+use super::budget::SharedSizeBudget;
+use super::capture_policy::{ClipboardSource, capture_from};
+use super::echo::{EchoGuard, Sequence, Verdict};
+use super::restore::{ClipboardWrite, RestoreFailure, execute};
+use super::win32_source::Win32Source;
 use crate::{ClipboardError, WakeSignal};
 
 /// How often the clipboard is reopened while another process holds it.

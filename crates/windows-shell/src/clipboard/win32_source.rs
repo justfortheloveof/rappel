@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use clipboard_win::raw;
 
-use crate::capture_policy::{self, ClipboardSource, Descriptor, READ_CEILING};
+use super::capture_policy::{self, ClipboardSource, Descriptor, READ_CEILING};
 
 /// How often the clipboard is reopened while another process holds it.
 const OPEN_ATTEMPTS: usize = 8;
