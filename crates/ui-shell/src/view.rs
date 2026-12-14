@@ -530,12 +530,20 @@ pub(crate) fn right_pane(
             // The inventory sits inside the same scroll area, after the
             // Display text. Not selectable: a drag across it copies no
             // inventory text.
-            for line in prepared.entry.inventory() {
+            let inventory = prepared.entry.inventory();
+            if !inventory.is_empty() {
+                // One gap before the block, so it does not read as another
+                // line of the content above it.
+                ui.add_space(PANE_INSET);
+            }
+            for line in inventory {
                 ui.add(egui::Label::new(quiet_text(line, ui)).selectable(false));
             }
             if !prepared.entry.is_restorable() {
                 // After the inventory, inside the same scroll area. Not
-                // selectable, like the inventory and the metadata line.
+                // selectable, like the inventory and the metadata line. Its
+                // own gap keeps it clear of whatever precedes it.
+                ui.add_space(PANE_INSET);
                 ui.add(
                     egui::Label::new(quiet_text(VIEW_ONLY_EXPLANATION.to_owned(), ui))
                         .selectable(false),
