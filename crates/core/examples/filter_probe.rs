@@ -20,7 +20,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use rappel_core::{Capture, FilterMode, Picker, RecencyTime, Settings};
+use rappel_core::{Capture, EntryId, FilterMode, Picker, RecencyTime, Settings};
 
 const MIB: usize = 1024 * 1024;
 const TEN_MIB: usize = 10 * MIB;
@@ -333,6 +333,83 @@ fn probe_many_small_entries() -> Picker {
     picker
 }
 
+/// The observable state a rejected Capture must leave untouched.
+#[derive(PartialEq)]
+struct CaptureState {
+    count: usize,
+    ids: Vec<EntryId>,
+    highlight: Option<usize>,
+}
+
+fn capture_state(picker: &Picker) -> CaptureState {
+    CaptureState {
+        count: picker.result_count(),
+        ids: picker.results().map(|result| result.id()).collect(),
+        highlight: picker.highlight(),
+    }
+}
+
+/// Scenario (d): an empty Capture and a repeat of the newest Entry over the
+/// full History of 1000 Entries.
+///
+/// The History rejects both, so neither may allocate or change the result
+/// count, the display order or the Highlighted rank. The highlight is moved
+/// off the first rank before measuring, so a refilter that reset it would show.
+/// Both facts are deterministic and gate `--check`; the timings only report.
+fn probe_rejected_captures(picker: &mut Picker) -> bool {
+    let duplicate = Capture::new(filler_entry(ENTRY_COUNT - 1), at(ENTRY_COUNT as u64 + 1));
+    let empty = Capture::new("", at(ENTRY_COUNT as u64 + 2));
+
+    picker.highlight_rank(VIEWPORT_ROWS);
+    let before = capture_state(picker);
+
+    begin_scenario();
+    let baseline = live();
+
+    let started = Instant::now();
+    picker.capture(duplicate);
+    let duplicate_time = started.elapsed();
+
+    let started = Instant::now();
+    picker.capture(empty);
+    let empty_time = started.elapsed();
+
+    let allocated = peak().saturating_sub(baseline);
+    let after = capture_state(picker);
+
+    let no_allocation = allocated == 0;
+    let unchanged = before == after;
+
+    println!();
+    println!(
+        "(d) {ENTRY_COUNT} unique {ENTRY_BYTES} B Entries, one repeated and one empty Capture"
+    );
+    print_time("capture duplicate", duplicate_time);
+    print_time("capture empty", empty_time);
+    print_time("both captures", duplicate_time + empty_time);
+    print_bytes("allocated", allocated);
+    println!("  results before        {:>10}", before.count);
+    println!("  results after         {:>10}", after.count);
+    println!(
+        "  rejected captures allocate nothing: {}",
+        if no_allocation { "PASS" } else { "FAIL" }
+    );
+    println!(
+        "  results, order and highlight unchanged: {}",
+        if unchanged { "PASS" } else { "FAIL" }
+    );
+    println!(
+        "  both captures <= 16 ms: {}",
+        if duplicate_time + empty_time <= FRAME_TARGET {
+            "PASS"
+        } else {
+            "FAIL"
+        }
+    );
+
+    no_allocation && unchanged
+}
+
 /// Scenario (e): a query that matches none of the same History.
 ///
 /// Nothing matches, so no rows are painted; only the query run is timed.
@@ -395,74 +472,6 @@ fn probe_one_huge_fuzzy_entry() -> bool {
     print_frame(query + paint <= FRAME_TARGET);
 
     exact
-}
-
-/// Scenario (d): an empty Capture and a repeat of the newest Entry over the
-/// full History of 1000 Entries.
-///
-/// The History rejects both, so neither may allocate or change the result
-/// count, the display order or the Highlighted rank. The highlight is moved
-/// off the first rank before measuring, so a refilter that reset it would show.
-/// Both facts are deterministic and gate `--check`; the timings only report.
-fn probe_rejected_captures(picker: &mut Picker) -> bool {
-    let duplicate = Capture::new(filler_entry(ENTRY_COUNT - 1), at(ENTRY_COUNT as u64 + 1));
-    let empty = Capture::new("", at(ENTRY_COUNT as u64 + 2));
-
-    picker.highlight_rank(VIEWPORT_ROWS);
-    let before_count = picker.result_count();
-    let before_ids: Vec<_> = picker.results().map(|result| result.id()).collect();
-    let before_highlight = picker.highlight();
-
-    begin_scenario();
-    let baseline = live();
-
-    let started = Instant::now();
-    picker.capture(duplicate);
-    let duplicate_time = started.elapsed();
-
-    let started = Instant::now();
-    picker.capture(empty);
-    let empty_time = started.elapsed();
-
-    let allocated = peak().saturating_sub(baseline);
-
-    let after_count = picker.result_count();
-    let after_ids: Vec<_> = picker.results().map(|result| result.id()).collect();
-    let after_highlight = picker.highlight();
-
-    let no_allocation = allocated == 0;
-    let unchanged = before_count == after_count
-        && before_ids == after_ids
-        && before_highlight == after_highlight;
-
-    println!();
-    println!(
-        "(d) {ENTRY_COUNT} unique {ENTRY_BYTES} B Entries, one repeated and one empty Capture"
-    );
-    print_time("capture duplicate", duplicate_time);
-    print_time("capture empty", empty_time);
-    print_time("both captures", duplicate_time + empty_time);
-    print_bytes("allocated", allocated);
-    println!("  results before        {before_count:>10}");
-    println!("  results after         {after_count:>10}");
-    println!(
-        "  rejected captures allocate nothing: {}",
-        if no_allocation { "PASS" } else { "FAIL" }
-    );
-    println!(
-        "  results, order and highlight unchanged: {}",
-        if unchanged { "PASS" } else { "FAIL" }
-    );
-    println!(
-        "  both captures <= 16 ms: {}",
-        if duplicate_time + empty_time <= FRAME_TARGET {
-            "PASS"
-        } else {
-            "FAIL"
-        }
-    );
-
-    no_allocation && unchanged
 }
 
 /// Prints whether a measured filter frame fits the frame target. This never
