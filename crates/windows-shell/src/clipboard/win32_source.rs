@@ -9,8 +9,11 @@ use std::thread;
 use std::time::Duration;
 
 use clipboard_win::raw;
+use windows_sys::Win32::Foundation::{HANDLE, HGLOBAL};
+use windows_sys::Win32::System::DataExchange::GetClipboardData;
+use windows_sys::Win32::System::Memory::{GlobalFlags, GlobalSize};
 
-use super::capture_policy::{self, ClipboardSource, Descriptor, READ_CEILING};
+use super::capture_policy::{self, ClipboardSource, Descriptor, MAX_REPRESENTATIONS, SizeState};
 
 /// How often the clipboard is reopened while another process holds it.
 const OPEN_ATTEMPTS: usize = 8;
@@ -20,6 +23,9 @@ const OPEN_BACKOFF: Duration = Duration::from_millis(20);
 
 /// The first clipboard id the platform assigns to a registered format.
 const FIRST_REGISTERED_FORMAT: u32 = 0xC000;
+
+/// The `GlobalFlags` result for an invalid or non-global handle.
+const GMEM_INVALID_HANDLE: u32 = 0x8000;
 
 /// The clipboard, held open for the lifetime of one capture observation.
 pub(crate) struct Win32Source {
@@ -58,19 +64,16 @@ impl Win32Source {
 
 impl ClipboardSource for Win32Source {
     fn descriptors(&mut self) -> Vec<Descriptor> {
-        raw::EnumFormats::new().map(descriptor).collect()
+        raw::EnumFormats::new()
+            .take(MAX_REPRESENTATIONS)
+            .map(descriptor)
+            .collect()
     }
 
-    fn read(&mut self, id: u32) -> Option<Arc<[u8]>> {
-        if capture_policy::is_denied_handle(id) {
-            return None;
-        }
-        let length = raw::size(id)?.get();
-        if length as u64 > READ_CEILING {
-            return None;
-        }
-        let mut block = Vec::with_capacity(length);
-        raw::get_vec(id, &mut block).ok()?;
+    fn read(&mut self, descriptor: &Descriptor) -> Option<Arc<[u8]>> {
+        let length = descriptor.readable_size()?;
+        let mut block = Vec::with_capacity(length as usize);
+        raw::get_vec(descriptor.id, &mut block).ok()?;
         Some(Arc::from(block))
     }
 
@@ -84,7 +87,7 @@ fn descriptor(id: u32) -> Descriptor {
     Descriptor {
         id,
         name: registered_name(id),
-        size: reported_size(id),
+        size: probe_size(id),
     }
 }
 
@@ -99,12 +102,29 @@ fn registered_name(id: u32) -> Option<String> {
     raw::format_name_big(id)
 }
 
-/// The block's byte length, which a handle-backed format never reports.
+/// The block's byte length as an explicit size state.
 ///
-/// A denied handle is not even queried, so its handle is never dereferenced.
-fn reported_size(id: u32) -> Option<u64> {
+/// A denied handle is never queried, so its handle is never dereferenced. A
+/// present zero-length block is distinguished from absent, failed or unreadable
+/// data; `GlobalFlags` detects a bad handle because `GlobalLock` cannot lock an
+/// empty block.
+fn probe_size(id: u32) -> SizeState {
     if capture_policy::is_denied_handle(id) {
-        return None;
+        return SizeState::Unknown;
     }
-    raw::size(id).map(|length| length.get() as u64)
+    let handle: HANDLE = unsafe { GetClipboardData(id) };
+    if handle == 0 {
+        return SizeState::Unknown;
+    }
+    let global = handle as HGLOBAL;
+    let flags = unsafe { GlobalFlags(global) };
+    if flags == GMEM_INVALID_HANDLE {
+        return SizeState::Unknown;
+    }
+    let size = unsafe { GlobalSize(global) } as u64;
+    if size == 0 {
+        SizeState::Zero
+    } else {
+        SizeState::Known(size)
+    }
 }

@@ -82,13 +82,36 @@ const PLAIN_TEXT_FORMATS: [u32; 3] = [CF_UNICODETEXT, CF_TEXT, CF_OEMTEXT];
 /// process-local handle rather than content, matched ASCII-case-insensitively.
 const DATA_OBJECT: &str = "DataObject";
 
+/// The byte length reported for one enumerated format, when the platform can
+/// distinguish the possibilities.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SizeState {
+    /// The platform could not report a length; the block is never read.
+    Unknown,
+    /// The platform reported a present but empty block; it is never read.
+    Zero,
+    /// The platform reported a byte length; it is read only when allowed.
+    Known(u64),
+}
+
+impl SizeState {
+    /// The byte length recorded in the Entry's inventory, when known.
+    fn recorded_size(self) -> Option<u64> {
+        match self {
+            Self::Unknown => None,
+            Self::Zero => Some(0),
+            Self::Known(length) => Some(length),
+        }
+    }
+}
+
 /// One enumerated clipboard format: its native id, the registered name when the
-/// platform has one, and the reported byte length when the platform has one.
+/// platform has one, and its size state when the platform has probed one.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Descriptor {
     pub(crate) id: u32,
     pub(crate) name: Option<String>,
-    pub(crate) size: Option<u64>,
+    pub(crate) size: SizeState,
 }
 
 /// The image encoding a descriptor claims.
@@ -111,10 +134,10 @@ pub(crate) trait ClipboardSource: Sized {
     /// The bytes of one block, or `None` when the source will not or cannot
     /// supply it.
     ///
-    /// The policy only calls this for a descriptor whose size is known and at
-    /// or below [`READ_CEILING`], so it needs no separate "present but empty"
-    /// outcome.
-    fn read(&mut self, id: u32) -> Option<Arc<[u8]>>;
+    /// The policy only calls this with a descriptor whose size is known,
+    /// non-zero and at or below [`READ_CEILING`], so it needs no separate
+    /// "present but empty" outcome.
+    fn read(&mut self, descriptor: &Descriptor) -> Option<Arc<[u8]>>;
 
     /// The clipboard sequence number, sampled while the same observation is
     /// still open.
@@ -246,11 +269,14 @@ impl Descriptor {
     ///
     /// Only a known, non-zero size at or below the Read ceiling qualifies: the
     /// size gates the read, and a denied handle never does.
-    fn readable_size(&self) -> Option<u64> {
+    pub(crate) fn readable_size(&self) -> Option<u64> {
         if self.role() == FormatRole::Denied {
             return None;
         }
-        self.size.filter(|&size| size != 0 && size <= READ_CEILING)
+        match self.size {
+            SizeState::Known(size) if size != 0 && size <= READ_CEILING => Some(size),
+            _ => None,
+        }
     }
 
     /// The size recorded in the Entry's inventory.
@@ -259,7 +285,7 @@ impl Descriptor {
     fn recorded_size(&self) -> Option<u64> {
         match self.role() {
             FormatRole::Denied => None,
-            _ => self.size,
+            _ => self.size.recorded_size(),
         }
     }
 }
@@ -270,9 +296,9 @@ impl Descriptor {
 /// a zero-length block and one above the Read ceiling are never fetched.
 fn read_block(
     descriptor: &Descriptor,
-    read: &mut impl FnMut(u32) -> Option<Arc<[u8]>>,
+    read: &mut impl FnMut(&Descriptor) -> Option<Arc<[u8]>>,
 ) -> Option<Arc<[u8]>> {
-    descriptor.readable_size().and_then(|_| read(descriptor.id))
+    descriptor.readable_size().and_then(|_| read(descriptor))
 }
 
 /// Retains the blocks that fit the retention caps and fingerprints every block
@@ -283,7 +309,7 @@ fn read_block(
 /// budget. Descriptors past [`MAX_REPRESENTATIONS`] are ignored entirely.
 fn retain_and_fingerprint(
     descriptors: &[Descriptor],
-    read: impl FnMut(u32) -> Option<Arc<[u8]>>,
+    read: impl FnMut(&Descriptor) -> Option<Arc<[u8]>>,
     size_budget: SizeBudget,
 ) -> (Bundle, ContentFingerprint) {
     let mut recorder = Recorder::new(read, size_budget);
@@ -303,7 +329,7 @@ struct Recorder<R> {
     fingerprint: FingerprintBuilder,
 }
 
-impl<R: FnMut(u32) -> Option<Arc<[u8]>>> Recorder<R> {
+impl<R: FnMut(&Descriptor) -> Option<Arc<[u8]>>> Recorder<R> {
     /// Starts a recording whose per-Representation and per-Entry caps are both
     /// the smaller of the Read ceiling and the Size budget.
     fn new(read: R, size_budget: SizeBudget) -> Self {
@@ -421,9 +447,12 @@ pub(crate) fn capture_from(
 ) -> Option<CapturedContent> {
     let descriptors = source.descriptors();
     let recorded_descriptors = &descriptors[..descriptors.len().min(MAX_REPRESENTATIONS)];
-    let (bundle, fingerprint) =
-        retain_and_fingerprint(recorded_descriptors, |id| source.read(id), size_budget);
-    let mut read = |id: u32| source.read(id);
+    let (bundle, fingerprint) = retain_and_fingerprint(
+        recorded_descriptors,
+        |descriptor| source.read(descriptor),
+        size_budget,
+    );
+    let mut read = |descriptor: &Descriptor| source.read(descriptor);
     let derived = derive_display_text(recorded_descriptors, |descriptor| {
         read_block(descriptor, &mut read)
     });
@@ -836,7 +865,7 @@ mod tests {
         Descriptor {
             id,
             name: None,
-            size: None,
+            size: SizeState::Unknown,
         }
     }
 
@@ -844,22 +873,26 @@ mod tests {
         Descriptor {
             id,
             name: Some(name.to_owned()),
-            size: None,
+            size: SizeState::Unknown,
+        }
+    }
+
+    fn with_state(id: u32, name: &str, size: SizeState) -> Descriptor {
+        Descriptor {
+            id,
+            name: Some(name.to_owned()),
+            size,
         }
     }
 
     fn sized(id: u32, name: &str, size: u64) -> Descriptor {
-        Descriptor {
-            id,
-            name: Some(name.to_owned()),
-            size: Some(size),
-        }
+        with_state(id, name, SizeState::Known(size))
     }
 
     fn derive(recorded: &[Descriptor], blocks: &[(u32, Arc<[u8]>)]) -> DerivedDisplayText {
         let mut source = fake_source(recorded.to_vec(), blocks.to_vec());
         let descriptors = source.descriptors();
-        derive_display_text(&descriptors, |descriptor| source.read(descriptor.id))
+        derive_display_text(&descriptors, |descriptor| source.read(descriptor))
     }
 
     fn dropfiles(list: &[u8], wide: bool) -> Arc<[u8]> {
@@ -909,7 +942,11 @@ mod tests {
         let descriptor = Descriptor {
             id: format_id,
             name: Some(label.to_owned()),
-            size,
+            size: match size {
+                None => SizeState::Unknown,
+                Some(0) => SizeState::Zero,
+                Some(length) => SizeState::Known(length),
+            },
         };
         descriptor.representation(label.to_owned(), size, bytes.map(Arc::from))
     }
@@ -1679,7 +1716,7 @@ mod tests {
             &[Descriptor {
                 id: CF_HDROP,
                 name: None,
-                size: Some(1_024),
+                size: SizeState::Known(1_024),
             }],
             &[(CF_HDROP, ansi_dropfiles(&["C:\\a"]))],
         );
@@ -1690,7 +1727,7 @@ mod tests {
             &[Descriptor {
                 id: CF_UNICODETEXT,
                 name: None,
-                size: Some(48),
+                size: SizeState::Known(48),
             }],
             &[(CF_UNICODETEXT, utf16("forty two"))],
         );
@@ -1880,6 +1917,7 @@ mod tests {
         descriptors: Vec<Descriptor>,
         blocks: Vec<(u32, Arc<[u8]>)>,
         refused: Vec<u32>,
+        read_ids: Vec<u32>,
         sequence: Option<u32>,
     }
 
@@ -1888,7 +1926,9 @@ mod tests {
             self.descriptors.clone()
         }
 
-        fn read(&mut self, id: u32) -> Option<Arc<[u8]>> {
+        fn read(&mut self, descriptor: &Descriptor) -> Option<Arc<[u8]>> {
+            let id = descriptor.id;
+            self.read_ids.push(id);
             if self.refused.contains(&id) {
                 return None;
             }
@@ -1908,6 +1948,7 @@ mod tests {
             descriptors,
             blocks,
             refused: Vec::new(),
+            read_ids: Vec::new(),
             sequence: None,
         }
     }
@@ -1927,8 +1968,8 @@ mod tests {
             vec![descriptor(CF_TEXT), descriptor(CF_DIB)]
         );
         assert_eq!(source.sequence(), Some(42));
-        assert_eq!(source.read(CF_TEXT), Some(block));
-        assert_eq!(source.read(CF_DIB), None);
+        assert_eq!(source.read(&descriptor(CF_TEXT)), Some(block));
+        assert_eq!(source.read(&descriptor(CF_DIB)), None);
     }
 
     fn retain(
@@ -1957,9 +1998,9 @@ mod tests {
         let mut read_ids = Vec::new();
         let (bundle, fingerprint) = retain_and_fingerprint(
             &descriptors,
-            |id| {
-                read_ids.push(id);
-                source.read(id)
+            |descriptor| {
+                read_ids.push(descriptor.id);
+                source.read(descriptor)
             },
             SizeBudget::new(budget_bytes),
         );
@@ -2192,17 +2233,17 @@ mod tests {
     }
 
     #[test]
-    fn a_descriptor_without_a_reported_size_is_not_read() {
+    fn an_unknown_size_descriptor_is_not_read() {
         let id = 0xC000;
         let (bundle, _, read_ids) = retain_tracking_reads(
-            &[named(id, "PNG")],
+            &[with_state(id, "PNG", SizeState::Unknown)],
             &[(id, Arc::from(&b"\x89PNG"[..]))],
             SizeBudget::default().bytes(),
         );
 
         assert!(
             read_ids.is_empty(),
-            "a descriptor with no reported size is never read"
+            "a descriptor with an unknown size is never read"
         );
         assert_eq!(
             recorded(&bundle, id).size(),
@@ -2219,7 +2260,7 @@ mod tests {
     fn a_zero_length_block_is_not_read() {
         let id = 0xC000;
         let (bundle, _, read_ids) = retain_tracking_reads(
-            &[sized(id, "PNG", 0)],
+            &[with_state(id, "PNG", SizeState::Zero)],
             &[(id, Arc::from(&b""[..]))],
             SizeBudget::default().bytes(),
         );
@@ -2234,6 +2275,52 @@ mod tests {
             kept_block(&bundle, id).is_none(),
             "it records no bytes, so no empty block is ever stored"
         );
+    }
+
+    #[test]
+    fn a_zero_length_block_fingerprints_differently_from_an_unknown_size() {
+        let id = 0xC000;
+        let budget = SizeBudget::default().bytes();
+        let (zero_bundle, zero_fingerprint, zero_reads) = retain_tracking_reads(
+            &[with_state(id, "PNG", SizeState::Zero)],
+            &[(id, Arc::from(&b""[..]))],
+            budget,
+        );
+        let (unknown_bundle, unknown_fingerprint, unknown_reads) = retain_tracking_reads(
+            &[with_state(id, "PNG", SizeState::Unknown)],
+            &[(id, Arc::from(&b""[..]))],
+            budget,
+        );
+
+        assert!(zero_reads.is_empty(), "the zero block is never read");
+        assert!(unknown_reads.is_empty(), "the unknown block is never read");
+        assert_eq!(recorded(&zero_bundle, id).size(), Some(0));
+        assert_eq!(recorded(&unknown_bundle, id).size(), None);
+        assert!(
+            zero_fingerprint != unknown_fingerprint,
+            "a known zero size folds into the fingerprint, unlike an unknown size"
+        );
+    }
+
+    #[test]
+    fn read_receives_the_probed_descriptor() {
+        let descriptor = with_state(0xC000, "PNG", SizeState::Known(4));
+        let mut observed = Vec::new();
+        let (bundle, _) = retain_and_fingerprint(
+            std::slice::from_ref(&descriptor),
+            |read_descriptor| {
+                observed.push(read_descriptor.clone());
+                Some(Arc::from(&b"\x89PNG"[..]))
+            },
+            SizeBudget::default(),
+        );
+
+        assert_eq!(
+            observed,
+            vec![descriptor],
+            "the read receives the already-probed descriptor"
+        );
+        assert_eq!(kept_block(&bundle, 0xC000), Some(&b"\x89PNG"[..]));
     }
 
     #[test]
@@ -2284,7 +2371,7 @@ mod tests {
         let with_size = Descriptor {
             id: CF_BITMAP,
             name: None,
-            size: Some(4_096),
+            size: SizeState::Known(4_096),
         };
 
         let (bundle, sized_fingerprint, read_ids) =
@@ -2938,16 +3025,32 @@ mod tests {
 
     #[test]
     fn the_two_hundred_and_fifty_seventh_format_is_dropped_entirely() {
-        let dropped = 0x3001;
+        let first = 0x3000;
+        let dropped = first + MAX_REPRESENTATIONS as u32;
         let descriptors: Vec<Descriptor> = (0..MAX_REPRESENTATIONS)
-            .map(|_| named(0x3000, "Custom"))
-            .chain(std::iter::once(named(dropped, "HTML Format")))
+            .map(|index| sized(first + index as u32, "Custom", 4))
+            .chain(std::iter::once(sized(dropped, "HTML Format", 4)))
             .collect();
-        let mut source = fake_source(descriptors, vec![]);
+        let blocks: Vec<(u32, Arc<[u8]>)> = (0..=MAX_REPRESENTATIONS)
+            .map(|index| {
+                let id = first + index as u32;
+                (id, Arc::from(vec![index as u8; 4]))
+            })
+            .collect();
+        let mut source = fake_source(descriptors, blocks);
         let captured =
             capture_from(&mut source, SizeBudget::default()).expect("a many-format capture");
 
         assert_eq!(captured.format_count(), MAX_REPRESENTATIONS);
+        assert_eq!(
+            source.read_ids.len(),
+            MAX_REPRESENTATIONS,
+            "only the first 256 descriptors are read"
+        );
+        assert!(
+            !source.read_ids.contains(&dropped),
+            "the 257th descriptor is never read"
+        );
         assert!(
             captured
                 .bundle()

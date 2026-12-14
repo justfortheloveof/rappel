@@ -157,7 +157,7 @@ mod tests {
     use rappel_core::{CapturedContent, RestoreOutcome, SizeBudget};
 
     use super::super::budget::SharedSizeBudget;
-    use super::super::capture_policy::{CF_TEXT, CF_UNICODETEXT, Descriptor};
+    use super::super::capture_policy::{CF_TEXT, CF_UNICODETEXT, Descriptor, SizeState};
     use super::super::mailbox::Mailbox;
     use super::super::restore::RestoreFailure;
     use super::*;
@@ -314,18 +314,22 @@ mod tests {
                 .map(|(id, bytes)| Descriptor {
                     id: *id,
                     name: None,
-                    size: bytes.as_ref().map(|bytes| bytes.len() as u64),
+                    size: match bytes {
+                        None => SizeState::Unknown,
+                        Some(bytes) if bytes.is_empty() => SizeState::Zero,
+                        Some(bytes) => SizeState::Known(bytes.len() as u64),
+                    },
                 })
                 .collect()
         }
 
-        fn read(&mut self, id: u32) -> Option<Arc<[u8]>> {
+        fn read(&mut self, descriptor: &Descriptor) -> Option<Arc<[u8]>> {
             let mut state = self.state.borrow_mut();
             state.block_reads += 1;
             state
                 .formats
                 .iter()
-                .find(|(format_id, _)| *format_id == id)
+                .find(|(format_id, _)| *format_id == descriptor.id)
                 .and_then(|(_, bytes)| bytes.as_ref())
                 .map(|bytes| Arc::from(bytes.as_slice()))
         }
