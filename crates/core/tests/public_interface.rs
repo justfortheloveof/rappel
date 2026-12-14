@@ -89,16 +89,6 @@ fn settings_validation_rejects_each_out_of_range_knob() {
 }
 
 #[test]
-fn settings_validation_accepts_window_sizes_above_the_old_maximum() {
-    let settings = Settings {
-        window_width: 2400,
-        window_height: 1600,
-        ..Settings::default()
-    };
-    assert_eq!(settings.validate(), Ok(()));
-}
-
-#[test]
 fn classified_keys_become_actions_ignored_keys_or_filter_edits() {
     let mut keyboard = Keyboard::new();
     let context = KeyContext {

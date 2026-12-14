@@ -73,9 +73,9 @@ fn shipped_strings_parse_to_the_same_value() {
 }
 
 #[test]
-fn the_new_spellings_parse_and_display_writes_the_canonical_order() {
+fn the_canonical_spellings_parse_and_display_in_the_canonical_order() {
     assert_eq!(
-        Keybind::from_str("ctrl+equal").expect("new spelling"),
+        Keybind::from_str("ctrl+equal").expect("canonical spelling"),
         Keybind::new(
             KeybindModifiers {
                 ctrl: true,
@@ -85,19 +85,19 @@ fn the_new_spellings_parse_and_display_writes_the_canonical_order() {
         )
     );
     assert_eq!(
-        Keybind::from_str("bracketleft").expect("new spelling"),
+        Keybind::from_str("bracketleft").expect("canonical spelling"),
         Keybind::new(KeybindModifiers::default(), KeybindKey::BracketLeft)
     );
     assert_eq!(
-        Keybind::from_str("contextmenu").expect("new spelling"),
+        Keybind::from_str("contextmenu").expect("canonical spelling"),
         Keybind::new(KeybindModifiers::default(), KeybindKey::ContextMenu)
     );
     assert_eq!(
-        Keybind::from_str("numpadadd").expect("new spelling"),
+        Keybind::from_str("numpadadd").expect("canonical spelling"),
         Keybind::new(KeybindModifiers::default(), KeybindKey::NumpadAdd)
     );
     assert_eq!(
-        Keybind::from_str("alt+win+k").expect("new spelling"),
+        Keybind::from_str("alt+win+k").expect("canonical spelling"),
         Keybind::new(
             KeybindModifiers {
                 alt: true,

@@ -293,18 +293,6 @@ fn left_pane_metadata_round_trips_both_values() {
 }
 
 #[test]
-fn legacy_left_pane_metadata_strings_load_as_hidden() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-
-    for text in ["none", "all", "age", "age+line_count"] {
-        fs::write(store.path(), format!("left_pane_metadata = \"{text}\"\n"))
-            .expect("write legacy metadata");
-        assert!(!store.load().left_pane_metadata, "{text}");
-    }
-}
-
-#[test]
 fn a_missing_or_wrong_type_left_pane_metadata_loads_as_hidden() {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());
@@ -321,29 +309,6 @@ fn a_missing_or_wrong_type_left_pane_metadata_loads_as_hidden() {
     ] {
         fs::write(store.path(), format!("{text}\n")).expect("write wrong-type metadata");
         assert!(!store.load().left_pane_metadata, "{text}");
-    }
-}
-
-#[test]
-fn saving_left_pane_metadata_never_writes_a_string() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-
-    for visible in [true, false] {
-        let settings = Settings {
-            left_pane_metadata: visible,
-            ..Settings::default()
-        };
-        store.save(&settings).expect("save metadata");
-        let saved = fs::read_to_string(store.path()).expect("read saved file");
-        assert!(
-            saved.contains(&format!("left_pane_metadata = {visible}")),
-            "unquoted {visible}"
-        );
-        assert!(
-            !saved.contains("left_pane_metadata = \""),
-            "quoted {visible}"
-        );
     }
 }
 

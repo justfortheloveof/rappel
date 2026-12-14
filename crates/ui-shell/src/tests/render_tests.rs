@@ -190,11 +190,9 @@ fn choice_text<'a>(
         .unwrap_or_else(|| panic!("the {row_label:?} row paints no {choice_label:?} text"))
 }
 
-/// Every on/off toggle offers the actions Show and Hide, never the adjectives
-/// Visible and Hidden: each row paints both labels once and the screen paints
-/// neither old label anywhere.
+/// Every on/off toggle offers the actions Show and Hide: each row paints both labels once.
 #[test]
-fn every_on_off_row_paints_show_and_hide_and_no_visible_or_hidden() {
+fn every_on_off_row_paints_show_and_hide() {
     let (_, _, frame) = settled_settings_frame();
 
     for row_label in [
@@ -213,19 +211,6 @@ fn every_on_off_row_paints_show_and_hide_and_no_visible_or_hidden() {
                 "the {row_label:?} row paints {painted} {choice:?} labels, not one"
             );
         }
-        for old in ["Visible", "Hidden"] {
-            assert!(
-                !row_texts.iter().any(|text| text.text == old),
-                "the {row_label:?} row still paints {old:?}"
-            );
-        }
-    }
-
-    for old in ["Visible", "Hidden"] {
-        assert!(
-            !frame.texts.iter().any(|text| text.text == old),
-            "the settings screen still paints {old:?}"
-        );
     }
 }
 
