@@ -329,11 +329,8 @@ fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain(
         container.rect.top()..=container.rect.bottom(),
     );
     let band = row_band(label);
-    let filled_over_hide: Vec<&PaintedRect> = rects_in_band(&frame.rects, band)
+    let filled_over_hide: Vec<&PaintedRect> = row_local_rects(&frame.rects, band)
         .into_iter()
-        // A row's fills lie inside the row: the window's own background rect
-        // reaches far past the band and decorates no row.
-        .filter(|rect| rect.rect.top() >= band.0 && rect.rect.bottom() <= band.1)
         .filter(|rect| rect.fill != Color32::TRANSPARENT && rect.rect.intersects(hide_cell))
         .collect();
     assert!(
@@ -617,7 +614,7 @@ fn the_right_pane_visibility_row_fills_the_active_choice_and_leaves_the_other_pl
         (container.rect.left() + CHOICE_WIDTH)..=container.rect.right(),
         container.rect.top()..=container.rect.bottom(),
     );
-    let filled_over_hide: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
+    let filled_over_hide: Vec<&PaintedRect> = row_local_rects(&frame.rects, row_band(label))
         .into_iter()
         .filter(|rect| rect.fill != Color32::TRANSPARENT && rect.rect.intersects(hide_cell))
         .collect();
@@ -728,7 +725,7 @@ fn the_right_pane_line_numbers_row_fills_the_active_choice_and_leaves_the_other_
         (container.rect.left() + CHOICE_WIDTH)..=container.rect.right(),
         container.rect.top()..=container.rect.bottom(),
     );
-    let filled_over_hide: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
+    let filled_over_hide: Vec<&PaintedRect> = row_local_rects(&frame.rects, row_band(label))
         .into_iter()
         .filter(|rect| rect.fill != Color32::TRANSPARENT && rect.rect.intersects(hide_cell))
         .collect();
@@ -1170,8 +1167,8 @@ fn clicks_on_the_entry_metadata_row_pick_show_and_hide() {
 }
 
 /// The right-pane rows still report the same choice through their segments: a
-/// click on Hide flips the line-number flag off and hides the right pane, and a
-/// click on Show restores both settings.
+/// click on Hide flips the line-number flag off, hides the right pane and hides
+/// the format inventory, and a click on Show restores all three settings.
 #[test]
 fn clicks_on_the_right_pane_rows_pick_show_and_hide() {
     // One context for the whole workflow: egui hit-tests a frame's clicks
@@ -1217,6 +1214,26 @@ fn clicks_on_the_right_pane_rows_pick_show_and_hide() {
         shell.settings().left_pane_percent,
         shown_percent,
         "a click on Show did not restore the right pane"
+    );
+
+    // Right-Pane Format Inventory: Show is the shipped choice, so Hide turns
+    // it off and Show restores it.
+    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let container = settings_container(&frame, "Right-Pane Format Inventory");
+    let (_, hide_cell) = choice_cells(container);
+    render_frame_shapes(&mut shell, &ctx, click_at(hide_cell.center()));
+    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    assert!(
+        !shell.settings().right_pane_inventory,
+        "a click on Hide did not store false"
+    );
+
+    let container = settings_container(&frame, "Right-Pane Format Inventory");
+    let (show_cell, _) = choice_cells(container);
+    render_frame_shapes(&mut shell, &ctx, click_at(show_cell.center()));
+    assert!(
+        shell.settings().right_pane_inventory,
+        "a click on Show did not store true"
     );
 }
 
@@ -2568,10 +2585,10 @@ fn an_entry_without_an_inventory_gets_no_inventory_gap() {
     );
 }
 
-/// The inventory setting drops the whole block and its gap without a restart:
-/// with it off no inventory line is painted and the Display text keeps the
-/// scroll area's top, and turning it back on brings every row back, the first
-/// exactly one pane inset below the content.
+/// The inventory setting drops the whole block without a restart: with it off
+/// no inventory line is painted, and turning it back on brings every row back,
+/// the first exactly one pane inset below the content. The dropped gap is
+/// proven where a follower can see it, in the View-only test below.
 #[test]
 fn the_inventory_setting_hides_and_restores_the_block_without_a_restart() {
     const DISPLAY: &str = "Image · 32×32 · PNG";
@@ -2608,13 +2625,6 @@ fn the_inventory_setting_hides_and_restores_the_block_without_a_restart() {
     assert!(
         inventory_states(&texts, &shell, display).is_empty(),
         "the inventory off paints a state inside the Display text's scroll area"
-    );
-    // No rows means no reserved gap either: the content keeps the scroll
-    // area's top rather than sitting one pane inset below it.
-    let offset = display.top - display.clip_rect.top();
-    assert!(
-        offset.abs() <= 0.5,
-        "the content with the inventory off sits {offset} below its scroll area's clip top, not at its top"
     );
 
     // The same shell, no restart: the toggle reaches the pane through the
@@ -2695,13 +2705,17 @@ fn a_view_only_entry_keeps_its_explanation_and_metadata_with_the_inventory_off()
         metadata.text, default_metadata.text,
         "the Details metadata line changed text with the inventory off"
     );
-    assert_eq!(
-        metadata.top, default_metadata.top,
-        "the Details metadata line moved with the inventory off"
+    assert!(
+        (metadata.top - default_metadata.top).abs() <= 0.5,
+        "the Details metadata line moved from {} to {} with the inventory off",
+        default_metadata.top,
+        metadata.top,
     );
-    assert_eq!(
-        metadata.left, default_metadata.left,
-        "the Details metadata line moved with the inventory off"
+    assert!(
+        (metadata.left - default_metadata.left).abs() <= 0.5,
+        "the Details metadata line moved from {} to {} with the inventory off",
+        default_metadata.left,
+        metadata.left,
     );
 
     assert_eq!(

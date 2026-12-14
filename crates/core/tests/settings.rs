@@ -430,6 +430,8 @@ fn unreadable_right_pane_inventory_falls_back_to_visible() {
         max_entries: 12,
         left_pane_metadata: true,
         window_width: 640,
+        // The shipped value, pinned independently of `Settings::default()`.
+        right_pane_inventory: true,
         ..Settings::default()
     };
 

@@ -242,6 +242,16 @@ pub(super) fn rects_in_band(rects: &[PaintedRect], band: (f32, f32)) -> Vec<&Pai
         .collect()
 }
 
+/// The painted rects that lie wholly inside `band`: a row-local shape. A
+/// screen-wide background rect can have its centre in a row's band while
+/// reaching far past it, so it is not a row shape.
+pub(super) fn row_local_rects(rects: &[PaintedRect], band: (f32, f32)) -> Vec<&PaintedRect> {
+    rects_in_band(rects, band)
+        .into_iter()
+        .filter(|rect| rect.rect.top() >= band.0 && rect.rect.bottom() <= band.1)
+        .collect()
+}
+
 fn centre_in_band(y: f32, band: (f32, f32)) -> bool {
     y > band.0 && y < band.1
 }
