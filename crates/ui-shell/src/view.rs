@@ -7,8 +7,8 @@ use eframe::egui::{
 use rappel_core::{FilterMode, Focus, Picker, RecencyTime, WhiteSpaceHints};
 
 use crate::format::{
-    HintMark, HistoryRow, InventoryRow, PreparedHighlightedEntry, PreparedSegment, RenderedEntry,
-    RenderedLines, gutter_digit_count, history_window_chars,
+    HighlightedEntry, HintMark, HistoryRow, InventoryRow, LineGeometry, PreparedSegment,
+    RenderedEntry, RenderedLine, gutter_digit_count, history_window_chars,
 };
 use crate::layout::{PaneLayout, RowMeasure};
 use crate::marked_label::clickable_label_with_marks;
@@ -295,7 +295,7 @@ pub(crate) fn left_pane(
                 // label's own width, because the row frame insets its
                 // content, so the window is a safe over-approximation.
                 let window_chars =
-                    history_window_chars(ui.available_width(), history_char_advance(ui));
+                    history_window_chars(ui.available_width(), body_char_advance(ui));
                 for rank in rows {
                     let result = picker
                         .result_at(rank)
@@ -419,11 +419,11 @@ fn painted_line_height(ui: &egui::Ui, size: f32) -> f32 {
 }
 
 /// The History row's character pitch in points: one glyph's advance in Body's
-/// face, which is the face the label paints with. That face's bundled font is
-/// monospaced, so one glyph measures the row's pitch; both bundled faces — the
-/// regular one and the matched text's ExtraBold — advance 600/1000 em, so the
-/// bold segments paint at the same pitch.
-fn history_char_advance(ui: &egui::Ui) -> f32 {
+/// face, which is the face both panes' text paints with. That face's bundled
+/// font is monospaced, so one glyph measures the pitch; both bundled faces —
+/// the regular one and the matched text's ExtraBold — advance 600/1000 em, so
+/// the bold segments paint at the same pitch.
+fn body_char_advance(ui: &egui::Ui) -> f32 {
     let body = TextStyle::Body.resolve(ui.style());
     let font = FontId::new(body.size, body.family);
     ui.painter()
@@ -490,7 +490,8 @@ pub(crate) fn right_pane(
     ui: &mut egui::Ui,
     now: RecencyTime,
     view: RightPaneView,
-    prepared: Option<&PreparedHighlightedEntry<'_>>,
+    highlighted: Option<&HighlightedEntry<'_>>,
+    line_geometry: &mut Option<LineGeometry>,
 ) -> Option<PaneEvent> {
     let RightPaneView {
         show_gutter,
@@ -507,12 +508,10 @@ pub(crate) fn right_pane(
         // below the metadata line measures exactly one pane inset.
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(PANE_INSET);
-        if let Some(prepared) = prepared {
+        if let Some(highlighted) = highlighted {
             // The Details pane always shows its line. Not selectable: a drag
             // across the line copies no metadata text.
-            ui.add(
-                egui::Label::new(quiet_text(prepared.entry.metadata(now), ui)).selectable(false),
-            );
+            ui.add(egui::Label::new(quiet_text(highlighted.metadata(now), ui)).selectable(false));
         }
         ui.add_space(PANE_INSET);
         let mut area = egui::ScrollArea::vertical()
@@ -523,19 +522,24 @@ pub(crate) fn right_pane(
         if scroll_to_top {
             area = area.vertical_scroll_offset(0.0);
         }
-        area.show(ui, |ui| {
-            let Some(prepared) = prepared else {
+        area.show_viewport(ui, |ui, viewport| {
+            let Some(highlighted) = highlighted else {
                 return;
             };
             // The setting decides whether the gutter shows, but the gutter is
             // only for Kind Text. A non-text Entry stays unnumbered even when
             // its Display text has line breaks, such as a multi-path Files
             // copy.
-            let number_lines = show_gutter && prepared.entry.numbers_lines();
+            let number_lines = show_gutter && highlighted.numbers_lines();
             if number_lines {
-                numbered_rows(ui, &prepared.lines);
+                paint_numbered_lines(ui, highlighted, line_geometry, viewport);
             } else {
-                let (text, marks) = rich_text(ui, &prepared.entry);
+                // The unnumbered text is one wrapping label over the whole
+                // Display text; it has no per-line shape, and the model is not
+                // needed while the gutter is off.
+                *line_geometry = None;
+                let rendered = highlighted.rendered();
+                let (text, marks) = rich_text(ui, &rendered);
                 clickable_label_with_marks(ui, egui::Label::new(text).wrap(), marks);
             }
             // The inventory sits inside the same scroll area, after the
@@ -543,7 +547,7 @@ pub(crate) fn right_pane(
             // inventory text. Empty when the setting hides it, so the block
             // and its gap both drop out.
             let inventory = if show_inventory {
-                prepared.entry.inventory()
+                highlighted.inventory()
             } else {
                 Vec::new()
             };
@@ -553,7 +557,7 @@ pub(crate) fn right_pane(
                 ui.add_space(PANE_INSET);
                 paint_inventory(ui, &inventory);
             }
-            if !prepared.entry.is_restorable() {
+            if !highlighted.is_restorable() {
                 // After the inventory, inside the same scroll area. Not
                 // selectable, like the inventory and the metadata line. Its
                 // own gap keeps it clear of whatever precedes it.
@@ -566,6 +570,69 @@ pub(crate) fn right_pane(
         });
     });
     pressed_inside(ui.ctx(), drawn.response.rect).then_some(PaneEvent::PanePressed)
+}
+
+/// Paints the numbered Display text's visible Logical-line window and reserves
+/// the height of the lines above and below it, so the scroll area's extent
+/// still covers every line while only the window is prepared and laid out.
+/// The leading space is the height of the lines above the window, the trailing
+/// space the height of the lines below it, and both come from the model's
+/// measured heights where a line has been painted and from its estimate
+/// otherwise.
+fn paint_numbered_lines(
+    ui: &mut egui::Ui,
+    highlighted: &HighlightedEntry<'_>,
+    line_geometry: &mut Option<LineGeometry>,
+    viewport: Rect,
+) {
+    // The digits' face is the one the content's font selection resolves to,
+    // so the column width and the cell height fit the face actually painted.
+    let number_font = FontSelection::Default.resolve(ui.style());
+    let gutter = gutter_width(
+        ui,
+        gutter_digit_count(highlighted.line_count()),
+        &number_font,
+    );
+    let cell_height = line_height(ui, number_font.size);
+    let text_width = (ui.available_width() - gutter - GUTTER_GAP).max(0.0);
+    let row_height = painted_line_height(ui, TextStyle::Body.resolve(ui.style()).size);
+    let char_advance = body_char_advance(ui);
+    let geometry = line_geometry.get_or_insert_with(|| {
+        LineGeometry::new(
+            highlighted.id(),
+            highlighted.text(),
+            text_width,
+            row_height,
+            char_advance,
+        )
+    });
+    geometry.ensure(
+        highlighted.id(),
+        highlighted.text(),
+        text_width,
+        row_height,
+        char_advance,
+    );
+    let content_top = ui.cursor().top();
+    let mut line = geometry.first_line(viewport.min.y);
+    ui.add_space(geometry.offset_of(line));
+    // Paint from the first visible line until the rows reach the viewport's
+    // bottom, rather than trusting an end computed from estimates: a line
+    // whose actual height exceeds its estimate then overpaints (clipped)
+    // instead of leaving a blank band. The loop is bounded by the viewport's
+    // height in rows, plus one for the line that straddles the bottom edge.
+    while line < highlighted.line_count() && ui.cursor().top() - content_top < viewport.max.y {
+        let prepared = highlighted.line(geometry.index(), line);
+        let top = ui.cursor().top();
+        numbered_line(ui, line + 1, gutter, cell_height, &prepared);
+        geometry.record(line, ui.cursor().top() - top);
+        line += 1;
+    }
+    let painted = ui.cursor().top() - content_top;
+    let below = (geometry.total() - painted).max(0.0);
+    // `add_space` advances the cursor and grows the scroll area's content, so
+    // the reserved remainder keeps the extent covering every unpainted line.
+    ui.add_space(below);
 }
 
 /// The column measurements one inventory row needs: the label column, the
@@ -664,28 +731,27 @@ fn paint_inventory(ui: &mut egui::Ui, rows: &[InventoryRow]) {
     }
 }
 
-/// One row per logical line: a top-aligned gutter cell, then the line's text,
-/// which wraps in the rest of the row. Only a line's first visual row has a
+/// One numbered Logical line: a top-aligned gutter cell, then the line's text,
+/// which wraps in the rest of the row. Only the line's first visual row has a
 /// number. The line's label carries its own white-space hints, painted over
-/// its text; the gutter numbers stay painted text, part of no label.
-fn numbered_rows(ui: &mut egui::Ui, lines: &RenderedLines<'_>) {
+/// its text; the gutter number stays painted text, part of no label.
+fn numbered_line(
+    ui: &mut egui::Ui,
+    number: usize,
+    gutter: f32,
+    cell_height: f32,
+    line: &RenderedLine<'_>,
+) {
     let color = ui.visuals().widgets.inactive.fg_stroke.color;
     let number_color = ui.visuals().weak_text_color();
-    // The digits' face is the one the content's font selection resolves to,
-    // so the column width and the cell height fit the face actually painted.
-    let number_font = FontSelection::Default.resolve(ui.style());
-    let gutter = gutter_width(ui, gutter_digit_count(lines.line_count()), &number_font);
-    let cell_height = line_height(ui, number_font.size);
-    for (index, line) in lines.lines().iter().enumerate() {
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let (cell, _) = ui.allocate_exact_size(Vec2::new(gutter, cell_height), Sense::hover());
-            paint_gutter_number(ui, &(index + 1).to_string(), number_color, cell);
-            ui.add_space(GUTTER_GAP);
-            let text = WidgetText::LayoutJob(content_job(line.segments(), ui, color).into());
-            clickable_label_with_marks(ui, egui::Label::new(text).wrap(), line.marks());
-        });
-    }
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let (cell, _) = ui.allocate_exact_size(Vec2::new(gutter, cell_height), Sense::hover());
+        paint_gutter_number(ui, &number.to_string(), number_color, cell);
+        ui.add_space(GUTTER_GAP);
+        let text = WidgetText::LayoutJob(content_job(line.segments(), ui, color).into());
+        clickable_label_with_marks(ui, egui::Label::new(text).wrap(), line.marks());
+    });
 }
 
 /// Paints one gutter number right-aligned in its cell, as a galley laid out

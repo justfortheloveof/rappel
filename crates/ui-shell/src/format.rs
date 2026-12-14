@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use rappel_core::{Entry, Kind, MatchRange, PickerResult, RecencyTime, WhiteSpaceHints};
+use rappel_core::{Entry, EntryId, Kind, MatchRange, PickerResult, RecencyTime, WhiteSpaceHints};
 
 /// The glyph that marks a hinted space or other hintable whitespace.
 pub(crate) const HINT_GLYPH: char = '\u{ec07}';
@@ -282,32 +282,20 @@ fn prepared_marks(text: &str, hints: WhiteSpaceHints) -> Vec<HintMark> {
         .collect()
 }
 
-/// One result's stretched prepared representation: the Details pane's view of
-/// a painted Entry. It carries the borrowed bold/plain segments over the
-/// result's CRLF-normalised text, one whole-text White-space hint mark list
-/// prepared with the current hint setting, and the Entry it paints, whose
-/// metadata line is composed beside it.
+/// One result's stretched prepared representation: the whole Display text's
+/// bold/plain segments and whole-text White-space hint marks, prepared with the
+/// current hint setting. The Details pane paints it as one label when the
+/// Line-number gutter is off.
 ///
 /// The value borrows the result's text for the frame in which it is painted
 /// and never escapes it; there is no cross-frame prepared cache.
 #[derive(Debug)]
 pub(crate) struct RenderedEntry<'a> {
-    entry: &'a Entry,
     segments: Vec<PreparedSegment<'a>>,
     marks: Vec<HintMark>,
 }
 
 impl<'a> RenderedEntry<'a> {
-    /// Prepares one result for painting with the given hint setting. The
-    /// segments and marks are built once, over the result's text, here.
-    pub(crate) fn new(result: PickerResult<'a>, hints: WhiteSpaceHints) -> Self {
-        Self {
-            entry: result.entry(),
-            segments: prepared_segments(result.display_text(), result.ranges()),
-            marks: prepared_marks(result.display_text(), hints),
-        }
-    }
-
     /// The painted Entry's bold/plain segments, in order, over the whole
     /// CRLF-normalised text. Line breaks stay in the segments, where the
     /// Details pane paints them as its line breaks.
@@ -318,30 +306,6 @@ impl<'a> RenderedEntry<'a> {
     /// The White-space hint marks over the whole text, counted in characters.
     pub(crate) fn marks(&self) -> &[HintMark] {
         &self.marks
-    }
-
-    /// The Entry metadata line at the frame's time `now`: the age, then the
-    /// facts this Entry's Kind supports, then the size Rappel holds.
-    pub(crate) fn metadata(&self, now: RecencyTime) -> String {
-        metadata(self.entry, now)
-    }
-
-    /// Whether the Details pane numbers this Entry's lines: only a Kind Text
-    /// Entry is numbered. A non-text Entry is never numbered, even when its
-    /// Display text spans lines, as a multi-path Files copy does.
-    pub(crate) fn numbers_lines(&self) -> bool {
-        self.entry.kind() == Kind::Text
-    }
-
-    /// The Details pane's Representation inventory for this Entry.
-    pub(crate) fn inventory(&self) -> Vec<InventoryRow> {
-        inventory(self.entry)
-    }
-
-    /// Whether the Entry's content can be pasted back. The Details pane adds
-    /// its View-only explanation when it cannot.
-    pub(crate) fn is_restorable(&self) -> bool {
-        self.entry.is_restorable()
     }
 }
 
@@ -370,128 +334,392 @@ impl<'a> RenderedLine<'a> {
     }
 }
 
-/// One result's per-Logical-line prepared shape for the Details pane and the
-/// Line-number gutter: one line per line break, a final empty line after a
-/// trailing break, and adjacent empty lines kept. Built from a prepared
-/// `RenderedEntry` by re-slicing its segments and shifting its whole-text
-/// marks; the result text is not walked again to start it.
+/// The byte boundaries of one Entry's Logical lines in its CRLF-normalised
+/// Display text: where each line starts and how many characters it holds
+/// before its break. Line `i` spans `starts[i]..ends(i)`, where the end is the
+/// next line's start minus its one-byte break, or the text's length for the
+/// final line; a trailing break therefore leaves a final empty line.
 ///
-/// The value borrows the result's text for the frame in which it is painted
-/// and never escapes it; there is no cross-frame prepared cache.
+/// Built by one walk of the text when the Highlighted entry changes, so the
+/// pane can find a line's span without walking the text again each frame. The
+/// byte offsets fit a `u32` because Display text is bounded by the Read
+/// ceiling.
 #[derive(Debug)]
-pub(crate) struct RenderedLines<'a> {
-    lines: Vec<RenderedLine<'a>>,
-    line_count: usize,
+pub(crate) struct LineIndex {
+    starts: Vec<u32>,
+    chars: Vec<u32>,
+    text_len: u32,
 }
 
-/// One whole-text mark shifted onto a line: its character index restarts at
-/// the line's start. Line breaks are never hinted and carry no marks, so a
-/// mark never falls behind the line it is shifted onto.
-fn mark_on_line(mark: &HintMark, line_start: usize) -> HintMark {
-    debug_assert!(mark.index >= line_start, "marks stay within their line");
-    HintMark {
-        index: mark.index - line_start,
-        glyph: mark.glyph,
-    }
-}
-
-impl<'a> RenderedLines<'a> {
-    /// Splits one prepared result into Logical lines. The entry's segments are
-    /// split at `\n` only: the result text is CRLF-normalised, so a lone `\r`
-    /// is ordinary content and never splits a line. A bold run crossing a
-    /// break stays bold on both sides, because the pieces keep their parent
-    /// segment's boldness. Empty text keeps its single empty plain sentinel
-    /// segment, which walks to one empty line: the empty segment list every
-    /// empty line carries, not the sentinel segment.
-    ///
-    /// Each line takes the whole-text marks whose indices fall in its span and
-    /// shifts them so the indices restart at zero. Marks are sorted ascending
-    /// and line breaks are never hinted, so a break's index belongs to the
-    /// preceding line's span and one forward cursor shifts every mark exactly
-    /// once.
-    pub(crate) fn new(entry: &RenderedEntry<'a>) -> Self {
-        let mut lines: Vec<RenderedLine<'a>> = Vec::new();
-        let mut line = RenderedLine {
-            segments: Vec::new(),
-            marks: Vec::new(),
-        };
-        // The whole-text character offset where the current line starts, and
-        // where the next character lands. When a piece after the first begins,
-        // the line break sits exactly at `offset`.
-        let mut line_start = 0;
-        let mut offset = 0;
-        let mut marks = entry.marks().iter().peekable();
-
-        for segment in entry.segments() {
-            for (index, piece) in segment.text.split('\n').enumerate() {
-                if index > 0 {
-                    while marks.peek().is_some_and(|mark| mark.index < offset) {
-                        let mark = marks.next().expect("the peek just matched");
-                        line.marks.push(mark_on_line(mark, line_start));
-                    }
-                    lines.push(line);
-                    line = RenderedLine {
-                        segments: Vec::new(),
-                        marks: Vec::new(),
-                    };
-                    offset += 1;
-                    line_start = offset;
-                }
-                if !piece.is_empty() {
-                    line.segments.push(PreparedSegment {
-                        text: piece,
-                        bold: segment.bold,
-                    });
-                    offset += piece.chars().count();
-                }
+impl LineIndex {
+    /// Indexes `text` at its `\n` breaks only. The text is CRLF-normalised, so
+    /// a lone `\r` is ordinary content and never starts a line.
+    pub(crate) fn new(text: &str) -> Self {
+        let mut starts = vec![0u32];
+        let mut chars = Vec::new();
+        let mut line_chars = 0u32;
+        for (offset, ch) in text.char_indices() {
+            if ch == '\n' {
+                chars.push(line_chars);
+                starts.push((offset + 1) as u32);
+                line_chars = 0;
+            } else {
+                line_chars += 1;
             }
         }
-        // The final line takes every mark from its start to the end of the
-        // text; line breaks are never hinted, so none are left behind.
-        for mark in marks {
-            line.marks.push(mark_on_line(mark, line_start));
-        }
-        lines.push(line);
-        debug_assert_eq!(
-            lines.len(),
-            entry.entry.line_count(),
-            "one line per break, so the line list and the Line count always agree"
-        );
+        chars.push(line_chars);
         Self {
-            lines,
-            line_count: entry.entry.line_count(),
+            starts,
+            chars,
+            text_len: text.len() as u32,
         }
     }
 
-    /// The result's Logical lines, in order: one per line break, with a final
-    /// empty line after a trailing break.
-    pub(crate) fn lines(&self) -> &[RenderedLine<'a>] {
-        &self.lines
+    /// The number of Logical lines: one per break, plus the final line.
+    pub(crate) fn line_count(&self) -> usize {
+        self.starts.len()
+    }
+
+    /// The byte span of `line` in `text`, without its break.
+    pub(crate) fn span(&self, text: &str, line: usize) -> std::ops::Range<usize> {
+        let start = self.starts[line] as usize;
+        let end = if line + 1 < self.starts.len() {
+            self.starts[line + 1] as usize - 1
+        } else {
+            self.text_len as usize
+        };
+        debug_assert!(
+            end <= text.len(),
+            "the index and the text it was built from agree"
+        );
+        start..end
+    }
+
+    /// The characters on `line`, without its break: the count that sets the
+    /// line's character-grid height estimate.
+    pub(crate) fn char_len(&self, line: usize) -> usize {
+        self.chars[line] as usize
+    }
+}
+
+/// The Match ranges that overlap one Logical line, rebased so their byte
+/// offsets start at the line. A range crossing a break keeps its bold on both
+/// sides because each line takes its own clipped piece.
+fn ranges_on_line(ranges: &[MatchRange], span: std::ops::Range<usize>) -> Vec<MatchRange> {
+    let start = span.start;
+    let end = span.end;
+    let first = ranges.partition_point(|range| range.end <= start);
+    ranges[first..]
+        .iter()
+        .take_while(|range| range.start < end)
+        .map(|range| MatchRange {
+            start: range.start.max(start) - start,
+            end: range.end.min(end) - start,
+        })
+        .collect()
+}
+
+/// One result's prepared shape for the Details pane: the borrowed result, with
+/// its Entry, CRLF-normalised Display text and Match ranges, plus the current
+/// hint setting. The pane asks it for either the stretched representation of
+/// the whole text or one Logical line at a time; nothing is prepared until it
+/// is asked for, and nothing survives the frame.
+#[derive(Debug)]
+pub(crate) struct HighlightedEntry<'a> {
+    result: PickerResult<'a>,
+    hints: WhiteSpaceHints,
+}
+
+impl<'a> HighlightedEntry<'a> {
+    /// Borrows one result for the frame in which it is painted.
+    pub(crate) fn new(result: PickerResult<'a>, hints: WhiteSpaceHints) -> Self {
+        Self { result, hints }
+    }
+
+    /// The identity of the borrowed Entry: a new entry or a new text is a new
+    /// prepared line model.
+    pub(crate) fn id(&self) -> EntryId {
+        self.result.id()
+    }
+
+    /// The Entry's CRLF-normalised Display text.
+    pub(crate) fn text(&self) -> &'a str {
+        self.result.display_text()
     }
 
     /// The result's Line count, copied from the entry's cached count, which
     /// sets the Line-number gutter's digit width.
     pub(crate) fn line_count(&self) -> usize {
-        self.line_count
+        self.result.entry().line_count()
+    }
+
+    /// The stretched representation of the whole text: one bold/plain segment
+    /// list and one whole-text mark list. The Details pane uses it only when
+    /// it paints the text as one label, with the Line-number gutter off.
+    pub(crate) fn rendered(&self) -> RenderedEntry<'a> {
+        RenderedEntry {
+            segments: prepared_segments(self.result.display_text(), self.result.ranges()),
+            marks: prepared_marks(self.result.display_text(), self.hints),
+        }
+    }
+
+    /// One Logical line's prepared shape, sliced from the Entry's text by
+    /// `index`. A bold span crossing the line's break keeps its bold on this
+    /// side, and the line's marks restart at zero. An empty line gets an empty
+    /// segment list, not the sentinel segment.
+    ///
+    /// The line is prepared whole: the window bounds how many lines a frame
+    /// prepares, while a single line taller than the viewport is still one
+    /// visible line.
+    pub(crate) fn line(&self, index: &LineIndex, line: usize) -> RenderedLine<'a> {
+        let text = self.result.display_text();
+        let span = index.span(text, line);
+        let line_text = &text[span.clone()];
+        if line_text.is_empty() {
+            return RenderedLine {
+                segments: Vec::new(),
+                marks: Vec::new(),
+            };
+        }
+        RenderedLine {
+            segments: prepared_segments(line_text, &ranges_on_line(self.result.ranges(), span)),
+            marks: prepared_marks(line_text, self.hints),
+        }
+    }
+
+    /// The Entry metadata line at the frame's time `now`.
+    pub(crate) fn metadata(&self, now: RecencyTime) -> String {
+        metadata(self.result.entry(), now)
+    }
+
+    /// Whether the Details pane numbers this Entry's lines: only a Kind Text
+    /// Entry is numbered.
+    pub(crate) fn numbers_lines(&self) -> bool {
+        self.result.entry().kind() == Kind::Text
+    }
+
+    /// The Details pane's Representation inventory for this Entry.
+    pub(crate) fn inventory(&self) -> Vec<InventoryRow> {
+        inventory(self.result.entry())
+    }
+
+    /// Whether the Entry's content can be pasted back. The Details pane adds
+    /// its View-only explanation when it cannot.
+    pub(crate) fn is_restorable(&self) -> bool {
+        self.result.entry().is_restorable()
     }
 }
 
-/// The Highlighted entry's two prepared shapes for one frame: the stretched
-/// representation and the per-Logical-line shape built from it. The shell
-/// prepares both once per frame, in this order, for the Details pane; nothing
-/// survives the frame.
-pub(crate) struct PreparedHighlightedEntry<'a> {
-    pub entry: RenderedEntry<'a>,
-    pub lines: RenderedLines<'a>,
+/// The Details pane's per-Logical-line geometry for one Highlighted entry at
+/// one text width: the line index and every line's painted height. A line
+/// keeps the height it took when it was last painted; until then its height is
+/// estimated from its character count, packed into the monospaced face's
+/// columns, which is the least it can take.
+///
+/// A Fenwick tree over the heights keeps three operations cheap for a huge
+/// Entry: recording a painted line's height, the height of the lines above a
+/// line, and finding the line under a scroll offset. The pane never walks
+/// every line to place its window.
+///
+/// The model is rebuilt when the Highlighted entry, the text width or the
+/// face's row height changes. Nothing else depends on the frame: the pane
+/// records each painted line's height and the next frame's window and scroll
+/// extent follow from it.
+pub(crate) struct LineGeometry {
+    entry: EntryId,
+    width: f32,
+    row_height: f32,
+    char_advance: f32,
+    index: LineIndex,
+    heights: HeightTree,
 }
 
-impl<'a> PreparedHighlightedEntry<'a> {
-    /// Prepares the stretched representation first, then the per-line shape.
-    pub(crate) fn new(result: PickerResult<'a>, hints: WhiteSpaceHints) -> Self {
-        let entry = RenderedEntry::new(result, hints);
-        let lines = RenderedLines::new(&entry);
-        Self { entry, lines }
+impl LineGeometry {
+    /// Builds the model for `entry`'s Display text at `width` points of text,
+    /// with `row_height` the face's painted line height and `char_advance` its
+    /// measured character pitch.
+    pub(crate) fn new(
+        entry: EntryId,
+        text: &str,
+        width: f32,
+        row_height: f32,
+        char_advance: f32,
+    ) -> Self {
+        let index = LineIndex::new(text);
+        let heights = (0..index.line_count())
+            .map(|line| estimated_height(index.char_len(line), width, row_height, char_advance))
+            .collect();
+        Self {
+            entry,
+            width,
+            row_height,
+            char_advance,
+            index,
+            heights: HeightTree::new(heights),
+        }
     }
+
+    /// Keeps the model for `entry` at `width`, rebuilding it when any input
+    /// that changes a line's height changed: a new Entry has new lines, a new
+    /// width re-wraps every line, and a new row height or pitch rescales the
+    /// estimates.
+    pub(crate) fn ensure(
+        &mut self,
+        entry: EntryId,
+        text: &str,
+        width: f32,
+        row_height: f32,
+        char_advance: f32,
+    ) {
+        if self.entry != entry
+            || self.width != width
+            || self.row_height != row_height
+            || self.char_advance != char_advance
+        {
+            *self = Self::new(entry, text, width, row_height, char_advance);
+        }
+    }
+
+    /// The Entry's line boundaries.
+    pub(crate) fn index(&self) -> &LineIndex {
+        &self.index
+    }
+
+    /// The first line whose bottom edge is past `offset`, so the line the
+    /// scroll viewport's top edge cuts, or `line_count()` when the offset is
+    /// past the whole text.
+    pub(crate) fn first_line(&self, offset: f32) -> usize {
+        self.heights.line_at(offset)
+    }
+
+    /// The height of the lines above `line`: where the line starts in the
+    /// scroll content.
+    pub(crate) fn offset_of(&self, line: usize) -> f32 {
+        self.heights.prefix(line)
+    }
+
+    /// The whole text's estimated-plus-measured height.
+    pub(crate) fn total(&self) -> f32 {
+        self.heights.total()
+    }
+
+    /// Records the height `line` actually took when painted, replacing its
+    /// estimate in the next frame's window and scroll extent.
+    pub(crate) fn record(&mut self, line: usize, height: f32) {
+        self.heights.set(line, height);
+    }
+}
+
+/// Per-line heights in a Fenwick tree, so the pane finds the line under a
+/// scroll offset, sums the heights above a line and replaces one line's height
+/// in logarithmic time rather than walking every line each frame.
+struct HeightTree {
+    heights: Vec<f32>,
+    tree: Vec<f32>,
+    total: f32,
+}
+
+impl HeightTree {
+    /// Wraps `heights`, building the tree's partial sums in linear time.
+    fn new(heights: Vec<f32>) -> Self {
+        let mut tree = vec![0.0; heights.len() + 1];
+        for (index, height) in heights.iter().enumerate() {
+            tree[index + 1] += height;
+            let parent = index + 1 + low_bit(index + 1);
+            if parent < tree.len() {
+                tree[parent] += tree[index + 1];
+            }
+        }
+        let total = heights.iter().sum();
+        Self {
+            heights,
+            tree,
+            total,
+        }
+    }
+
+    /// The sum of the heights before `end`.
+    fn prefix(&self, end: usize) -> f32 {
+        let mut sum = 0.0;
+        let mut index = end.min(self.heights.len());
+        while index > 0 {
+            sum += self.tree[index];
+            index -= low_bit(index);
+        }
+        sum
+    }
+
+    /// The first line whose bottom edge is past `offset`.
+    ///
+    /// The tree's partial sums climb by binary lifting instead of a walk, so
+    /// a viewport past a million unpainted lines costs the same as one past a
+    /// dozen. An offset at or past the whole text yields the line count.
+    fn line_at(&self, offset: f32) -> usize {
+        let count = self.heights.len();
+        if count == 0 || offset <= 0.0 {
+            return 0;
+        }
+        let mut line = 0;
+        let mut sum = 0.0;
+        let mut step = 1usize << (usize::BITS - 1 - count.leading_zeros());
+        while step > 0 {
+            let next = line + step;
+            if next <= count && sum + self.tree[next] <= offset {
+                line = next;
+                sum += self.tree[next];
+            }
+            step >>= 1;
+        }
+        line
+    }
+
+    /// Replaces one line's height. An index past the lines is ignored.
+    fn set(&mut self, line: usize, height: f32) {
+        let Some(stored) = self.heights.get_mut(line) else {
+            return;
+        };
+        let delta = height - *stored;
+        *stored = height;
+        self.total += delta;
+        let mut index = line + 1;
+        while index < self.tree.len() {
+            self.tree[index] += delta;
+            index += low_bit(index);
+        }
+    }
+
+    fn total(&self) -> f32 {
+        self.total
+    }
+}
+
+/// The largest power of two dividing `value`; `value` is never zero where the
+/// tree calls this.
+fn low_bit(value: usize) -> usize {
+    value.isolate_lowest_one()
+}
+
+/// The least height a Logical line of `chars` characters can take at `width`
+/// points of text: the characters packed into monospaced cells, never fewer
+/// than one row. The face is monospaced, so this is the character-grid wrap;
+/// egui's word wrap only ever adds rows, so an estimate never understates an
+/// unpainted line. A zero or non-finite pitch falls back to one point so the
+/// arithmetic cannot divide by zero.
+pub(crate) fn estimated_height(
+    chars: usize,
+    width: f32,
+    row_height: f32,
+    char_advance: f32,
+) -> f32 {
+    let advance = if char_advance.is_finite() {
+        char_advance.max(1.0)
+    } else {
+        1.0
+    };
+    let columns = (width.max(0.0) / advance).floor().max(1.0);
+    let rows = (chars as f32 / columns).ceil();
+    let rows = if rows.is_finite() { rows.max(1.0) } else { 1.0 };
+    rows * row_height
 }
 
 /// The first `chars` characters of `text`, stopping at their boundary. A text
@@ -575,9 +803,10 @@ mod tests {
     };
 
     use super::{
-        HINT_GLYPH, HintMark, HistoryRow, InventoryRow, PreparedSegment, RenderedEntry,
-        RenderedLines, TAB_HINT_GLYPH, age, format_size, gutter_digit_count, history_window_chars,
-        inventory, marks_within, metadata, prepared_marks, prepared_segments,
+        HINT_GLYPH, HighlightedEntry, HintMark, HistoryRow, InventoryRow, LineGeometry, LineIndex,
+        PreparedSegment, RenderedEntry, RenderedLine, TAB_HINT_GLYPH, age, estimated_height,
+        format_size, gutter_digit_count, history_window_chars, inventory, marks_within, metadata,
+        prepared_segments,
     };
 
     #[test]
@@ -1197,14 +1426,46 @@ mod tests {
     }
 
     fn rendered_of(picker: &Picker, hints: WhiteSpaceHints) -> RenderedEntry<'_> {
+        highlighted_of(picker, hints).rendered()
+    }
+
+    fn highlighted_of(picker: &Picker, hints: WhiteSpaceHints) -> HighlightedEntry<'_> {
         let result = picker
             .highlighted()
             .expect("a captured entry is highlighted");
-        RenderedEntry::new(result, hints)
+        HighlightedEntry::new(result, hints)
     }
 
-    fn rendered_lines_of(picker: &Picker, hints: WhiteSpaceHints) -> RenderedLines<'_> {
-        RenderedLines::new(&rendered_of(picker, hints))
+    /// The Logical lines a picker's highlighted Entry holds, prepared one by
+    /// one as the Details pane would prepare its window.
+    struct PreparedLines<'a> {
+        lines: Vec<RenderedLine<'a>>,
+        line_count: usize,
+    }
+
+    impl<'a> std::ops::Deref for PreparedLines<'a> {
+        type Target = Vec<RenderedLine<'a>>;
+
+        fn deref(&self) -> &Self::Target {
+            &self.lines
+        }
+    }
+
+    impl PreparedLines<'_> {
+        fn line_count(&self) -> usize {
+            self.line_count
+        }
+    }
+
+    fn rendered_lines_of(picker: &Picker, hints: WhiteSpaceHints) -> PreparedLines<'_> {
+        let highlighted = highlighted_of(picker, hints);
+        let index = LineIndex::new(highlighted.text());
+        PreparedLines {
+            lines: (0..index.line_count())
+                .map(|line| highlighted.line(&index, line))
+                .collect(),
+            line_count: highlighted.line_count(),
+        }
     }
 
     fn history_row_of(
@@ -1339,11 +1600,11 @@ mod tests {
         // even when its Display text spans lines, as a multi-path Files copy
         // does.
         let text = captured("alpha");
-        assert!(rendered_of(&text, WhiteSpaceHints::Hidden).numbers_lines());
+        assert!(highlighted_of(&text, WhiteSpaceHints::Hidden).numbers_lines());
         for kind in [Kind::RichText, Kind::Image, Kind::Other] {
             let picker = captured_content("summary", kind, Bundle::default(), None);
             assert!(
-                !rendered_of(&picker, WhiteSpaceHints::Hidden).numbers_lines(),
+                !highlighted_of(&picker, WhiteSpaceHints::Hidden).numbers_lines(),
                 "{kind:?} is numbered like a text Entry"
             );
         }
@@ -1354,7 +1615,7 @@ mod tests {
             Some(2),
         );
         assert!(
-            !rendered_of(&files, WhiteSpaceHints::Hidden).numbers_lines(),
+            !highlighted_of(&files, WhiteSpaceHints::Hidden).numbers_lines(),
             "a multi-line Files Entry is numbered like a text Entry"
         );
     }
@@ -1498,9 +1759,9 @@ mod tests {
         picker.set_query("cd");
         let lines = rendered_lines_of(&picker, WhiteSpaceHints::Hidden);
         assert_eq!(lines.line_count(), 1);
-        assert_eq!(lines.lines().len(), 1);
+        assert_eq!(lines.len(), 1);
         assert_eq!(
-            lines.lines()[0].segments(),
+            lines[0].segments(),
             &[
                 PreparedSegment {
                     text: "ab ",
@@ -1512,7 +1773,7 @@ mod tests {
                 },
             ]
         );
-        assert!(lines.lines()[0].marks().is_empty());
+        assert!(lines[0].marks().is_empty());
     }
 
     #[test]
@@ -1520,16 +1781,16 @@ mod tests {
         let picker = captured("ab\n");
         let lines = rendered_lines_of(&picker, WhiteSpaceHints::Hidden);
         assert_eq!(lines.line_count(), 2);
-        assert_eq!(lines.lines().len(), 2);
+        assert_eq!(lines.len(), 2);
         assert_eq!(
-            lines.lines()[0].segments(),
+            lines[0].segments(),
             &[PreparedSegment {
                 text: "ab",
                 bold: false
             }]
         );
-        assert!(lines.lines()[1].segments().is_empty());
-        assert!(lines.lines()[1].marks().is_empty());
+        assert!(lines[1].segments().is_empty());
+        assert!(lines[1].marks().is_empty());
     }
 
     #[test]
@@ -1537,18 +1798,18 @@ mod tests {
         let picker = captured("a\n\nb");
         let lines = rendered_lines_of(&picker, WhiteSpaceHints::Hidden);
         assert_eq!(lines.line_count(), 3);
-        assert_eq!(lines.lines().len(), 3);
+        assert_eq!(lines.len(), 3);
         assert_eq!(
-            lines.lines()[0].segments(),
+            lines[0].segments(),
             &[PreparedSegment {
                 text: "a",
                 bold: false
             }]
         );
-        assert!(lines.lines()[1].segments().is_empty());
-        assert!(lines.lines()[1].marks().is_empty());
+        assert!(lines[1].segments().is_empty());
+        assert!(lines[1].marks().is_empty());
         assert_eq!(
-            lines.lines()[2].segments(),
+            lines[2].segments(),
             &[PreparedSegment {
                 text: "b",
                 bold: false
@@ -1566,7 +1827,7 @@ mod tests {
         picker.set_query("b\nc");
         let lines = rendered_lines_of(&picker, WhiteSpaceHints::Hidden);
         assert_eq!(
-            lines.lines()[0].segments(),
+            lines[0].segments(),
             &[
                 PreparedSegment {
                     text: "a",
@@ -1579,7 +1840,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            lines.lines()[1].segments(),
+            lines[1].segments(),
             &[
                 PreparedSegment {
                     text: "c",
@@ -1595,21 +1856,14 @@ mod tests {
 
     #[test]
     fn rendered_lines_for_empty_text_prepare_one_empty_line() {
-        // History drops empty captures, so this builds the same prepared parts
-        // RenderedEntry::new makes for empty text: its empty plain sentinel
-        // segment must normalise to one line with an empty segment list, not a
-        // sentinel segment.
-        let entry = Entry::new("", at(1));
-        let rendered = RenderedEntry {
-            entry: &entry,
-            segments: prepared_segments("", &[]),
-            marks: prepared_marks("", WhiteSpaceHints::Visible),
-        };
-        let lines = RenderedLines::new(&rendered);
-        assert_eq!(lines.line_count(), 1);
-        assert_eq!(lines.lines().len(), 1);
-        assert!(lines.lines()[0].segments().is_empty());
-        assert!(lines.lines()[0].marks().is_empty());
+        // History drops empty captures, so no pane paints empty text; the
+        // line index still has to model it as one empty line rather than no
+        // line. A reachable final empty line is covered by the trailing-break
+        // test below.
+        let index = LineIndex::new("");
+        assert_eq!(index.line_count(), 1);
+        assert_eq!(index.span("", 0), 0..0);
+        assert_eq!(index.char_len(0), 0);
     }
 
     #[test]
@@ -1619,15 +1873,15 @@ mod tests {
         let picker = captured("a\rb");
         let lines = rendered_lines_of(&picker, WhiteSpaceHints::Visible);
         assert_eq!(lines.line_count(), 1);
-        assert_eq!(lines.lines().len(), 1);
+        assert_eq!(lines.len(), 1);
         assert_eq!(
-            lines.lines()[0].segments(),
+            lines[0].segments(),
             &[PreparedSegment {
                 text: "a\rb",
                 bold: false
             }]
         );
-        assert!(lines.lines()[0].marks().is_empty());
+        assert!(lines[0].marks().is_empty());
     }
 
     #[test]
@@ -1635,15 +1889,15 @@ mod tests {
         let trailing_picker = captured("a\n");
         let trailing = rendered_lines_of(&trailing_picker, WhiteSpaceHints::Hidden);
         assert_eq!(trailing.line_count(), 2);
-        assert_eq!(trailing.lines().len(), 2);
+        assert_eq!(trailing.len(), 2);
         let windows_picker = captured("a\r\nb");
         let windows = rendered_lines_of(&windows_picker, WhiteSpaceHints::Hidden);
         assert_eq!(windows.line_count(), 2);
-        assert_eq!(windows.lines().len(), 2);
+        assert_eq!(windows.len(), 2);
         let single_picker = captured("ab");
         let single = rendered_lines_of(&single_picker, WhiteSpaceHints::Hidden);
         assert_eq!(single.line_count(), 1);
-        assert_eq!(single.lines().len(), 1);
+        assert_eq!(single.len(), 1);
     }
 
     #[test]
@@ -1656,7 +1910,6 @@ mod tests {
         picker.set_query("cd");
         let lines = rendered_lines_of(&picker, WhiteSpaceHints::Visible);
         let rebuilt = lines
-            .lines()
             .iter()
             .map(|line| {
                 line.segments()
@@ -1675,31 +1928,31 @@ mod tests {
         let picker = captured(" a \n b");
         let lines = rendered_lines_of(&picker, WhiteSpaceHints::Visible);
         assert_eq!(
-            lines.lines()[0].marks(),
+            lines[0].marks(),
             &[mark(0, HINT_GLYPH), mark(2, HINT_GLYPH)]
         );
-        assert_eq!(lines.lines()[1].marks(), &[mark(0, HINT_GLYPH)]);
+        assert_eq!(lines[1].marks(), &[mark(0, HINT_GLYPH)]);
     }
 
     #[test]
     fn rendered_lines_restart_their_mark_indices_on_each_line() {
         let picker = captured(" a\nb \nc\t");
         let lines = rendered_lines_of(&picker, WhiteSpaceHints::Visible);
-        assert_eq!(lines.lines()[0].marks(), &[mark(0, HINT_GLYPH)]);
-        assert_eq!(lines.lines()[1].marks(), &[mark(1, HINT_GLYPH)]);
-        assert_eq!(lines.lines()[2].marks(), &[mark(1, TAB_HINT_GLYPH)]);
+        assert_eq!(lines[0].marks(), &[mark(0, HINT_GLYPH)]);
+        assert_eq!(lines[1].marks(), &[mark(1, HINT_GLYPH)]);
+        assert_eq!(lines[2].marks(), &[mark(1, TAB_HINT_GLYPH)]);
     }
 
     #[test]
     fn rendered_lines_keep_a_whitespace_only_line_with_its_marks() {
         let picker = captured("a\n \t\nb");
         let lines = rendered_lines_of(&picker, WhiteSpaceHints::Visible);
-        assert!(lines.lines()[0].marks().is_empty());
+        assert!(lines[0].marks().is_empty());
         assert_eq!(
-            lines.lines()[1].marks(),
+            lines[1].marks(),
             &[mark(0, HINT_GLYPH), mark(1, TAB_HINT_GLYPH)]
         );
-        assert!(lines.lines()[2].marks().is_empty());
+        assert!(lines[2].marks().is_empty());
     }
 
     #[test]
@@ -1711,10 +1964,10 @@ mod tests {
         picker.capture(Capture::new("a\n b", at(1)));
         picker.set_query(" b");
         let lines = rendered_lines_of(&picker, WhiteSpaceHints::Visible);
-        assert!(lines.lines()[0].marks().is_empty());
-        assert_eq!(lines.lines()[1].marks(), &[mark(0, HINT_GLYPH)]);
+        assert!(lines[0].marks().is_empty());
+        assert_eq!(lines[1].marks(), &[mark(0, HINT_GLYPH)]);
         assert_eq!(
-            lines.lines()[1].segments(),
+            lines[1].segments(),
             &[PreparedSegment {
                 text: " b",
                 bold: true
@@ -1728,19 +1981,232 @@ mod tests {
         let lines = rendered_lines_of(&picker, WhiteSpaceHints::Visible);
         assert_eq!(lines.line_count(), 2);
         assert_eq!(
-            lines.lines()[0].marks(),
+            lines[0].marks(),
             &[mark(1, HINT_GLYPH), mark(2, TAB_HINT_GLYPH)]
         );
-        assert_eq!(lines.lines()[1].marks(), &[mark(1, HINT_GLYPH)]);
+        assert_eq!(lines[1].marks(), &[mark(1, HINT_GLYPH)]);
     }
 
     #[test]
     fn rendered_lines_hidden_hints_have_no_marks() {
         let picker = captured(" a\tb\n\u{a0}");
         let lines = rendered_lines_of(&picker, WhiteSpaceHints::Hidden);
-        assert_eq!(lines.lines().len(), 2);
-        for line in lines.lines() {
+        assert_eq!(lines.len(), 2);
+        for line in lines.iter() {
             assert!(line.marks().is_empty());
         }
+    }
+
+    #[test]
+    fn line_index_counts_a_line_per_break_with_a_final_empty_line() {
+        let picker = captured("a\r\nb\nc\n");
+        let text = highlighted_of(&picker, WhiteSpaceHints::Hidden).text();
+        let index = LineIndex::new(text);
+        assert_eq!(index.line_count(), 4);
+        assert_eq!(index.span(text, 0), 0..1);
+        assert_eq!(index.span(text, 1), 2..3);
+        assert_eq!(index.span(text, 2), 4..5);
+        assert_eq!(index.span(text, 3), 6..6);
+        assert_eq!(index.char_len(0), 1);
+        assert_eq!(index.char_len(2), 1);
+        assert_eq!(index.char_len(3), 0);
+    }
+
+    #[test]
+    fn line_index_keeps_a_lone_carriage_return_inside_its_line() {
+        // Only `\n` starts a line: the Display text is CRLF-normalised, so a
+        // lone `\r` is ordinary content.
+        let picker = captured("a\rb\nc");
+        let text = highlighted_of(&picker, WhiteSpaceHints::Hidden).text();
+        let index = LineIndex::new(text);
+        assert_eq!(index.line_count(), 2);
+        assert_eq!(index.span(text, 0), 0..3);
+        assert_eq!(index.span(text, 1), 4..5);
+        assert_eq!(index.char_len(0), 3);
+    }
+
+    #[test]
+    fn a_line_prepares_only_its_own_text() {
+        const LINES: usize = 1_000;
+        let text = (0..LINES)
+            .map(|number| format!("line{number:04}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let picker = captured(&text);
+        let highlighted = highlighted_of(&picker, WhiteSpaceHints::Hidden);
+        let index = LineIndex::new(highlighted.text());
+        let painted: String = highlighted
+            .line(&index, 700)
+            .segments()
+            .iter()
+            .map(|segment| segment.text)
+            .collect();
+        assert_eq!(painted, "line0700");
+    }
+
+    #[test]
+    fn a_match_on_a_line_bolds_only_that_line() {
+        // The whole-text ranges are byte offsets into the Entry's text, so a
+        // line's segments must take only the ranges clipped to its own span.
+        let mut picker = Picker::new(&Settings {
+            filter_mode: FilterMode::Substring,
+            ..Settings::default()
+        });
+        picker.capture(Capture::new("aa\nbb\ncc", at(1)));
+        picker.set_query("bb");
+        let highlighted = highlighted_of(&picker, WhiteSpaceHints::Hidden);
+        let index = LineIndex::new(highlighted.text());
+        let first = highlighted.line(&index, 0);
+        assert!(
+            first.segments().iter().all(|segment| !segment.bold),
+            "a Match on the second line bolded the first: {:?}",
+            first.segments()
+        );
+        assert_eq!(
+            highlighted.line(&index, 1).segments(),
+            &[PreparedSegment {
+                text: "bb",
+                bold: true
+            }]
+        );
+    }
+
+    #[test]
+    fn a_match_crossing_a_break_keeps_its_bold_on_both_lines() {
+        let mut picker = Picker::new(&Settings {
+            filter_mode: FilterMode::Substring,
+            ..Settings::default()
+        });
+        picker.capture(Capture::new("ab\ncd", at(1)));
+        picker.set_query("b\nc");
+        let highlighted = highlighted_of(&picker, WhiteSpaceHints::Hidden);
+        let index = LineIndex::new(highlighted.text());
+        assert_eq!(
+            highlighted.line(&index, 0).segments(),
+            &[
+                PreparedSegment {
+                    text: "a",
+                    bold: false
+                },
+                PreparedSegment {
+                    text: "b",
+                    bold: true
+                },
+            ]
+        );
+        assert_eq!(
+            highlighted.line(&index, 1).segments(),
+            &[
+                PreparedSegment {
+                    text: "c",
+                    bold: true
+                },
+                PreparedSegment {
+                    text: "d",
+                    bold: false
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_height_estimate_packs_characters_into_monospaced_columns() {
+        // An 8-point pitch in 80 points holds 10 characters and every row is
+        // 15 points: the eleventh character needs a second row, and an empty
+        // line still takes one.
+        assert_eq!(estimated_height(0, 80.0, 15.0, 8.0), 15.0);
+        assert_eq!(estimated_height(1, 80.0, 15.0, 8.0), 15.0);
+        assert_eq!(estimated_height(10, 80.0, 15.0, 8.0), 15.0);
+        assert_eq!(estimated_height(11, 80.0, 15.0, 8.0), 30.0);
+        assert_eq!(estimated_height(100, 80.0, 15.0, 8.0), 150.0);
+        // A partition narrower than one character still holds one column; a
+        // non-positive pitch falls back to one point rather than dividing by
+        // zero, and a non-finite width saturates to one row.
+        assert_eq!(estimated_height(1, 0.0, 15.0, 8.0), 15.0);
+        assert_eq!(estimated_height(81, 80.0, 15.0, 0.0), 30.0);
+        assert_eq!(estimated_height(81, 80.0, 15.0, -1.0), 30.0);
+        assert_eq!(estimated_height(5, f32::INFINITY, 15.0, 8.0), 15.0);
+    }
+
+    fn line_geometry_of(
+        picker: &Picker,
+        width: f32,
+        row_height: f32,
+        char_advance: f32,
+    ) -> LineGeometry {
+        let result = picker
+            .highlighted()
+            .expect("a captured entry is highlighted");
+        LineGeometry::new(
+            result.id(),
+            result.display_text(),
+            width,
+            row_height,
+            char_advance,
+        )
+    }
+
+    #[test]
+    fn line_geometry_finds_the_line_under_an_offset() {
+        // Three one-row lines of 10 points each at 800 points of width.
+        let picker = captured("aa\nbb\ncc");
+        let geometry = line_geometry_of(&picker, 800.0, 10.0, 8.0);
+        assert_eq!(geometry.total(), 30.0);
+        assert_eq!(geometry.offset_of(0), 0.0);
+        assert_eq!(geometry.offset_of(2), 20.0);
+        assert_eq!(geometry.first_line(0.0), 0);
+        assert_eq!(geometry.first_line(9.9), 0);
+        assert_eq!(geometry.first_line(10.0), 1);
+        assert_eq!(geometry.first_line(19.9), 1);
+        assert_eq!(geometry.first_line(20.0), 2);
+        assert_eq!(geometry.first_line(30.0), 3);
+    }
+
+    #[test]
+    fn line_geometry_records_painted_heights_into_its_offsets_and_total() {
+        let picker = captured("aa\nbb\ncc");
+        let mut geometry = line_geometry_of(&picker, 800.0, 10.0, 8.0);
+        // A wrapped second line takes three rows instead of one.
+        geometry.record(1, 30.0);
+        assert_eq!(geometry.total(), 50.0);
+        assert_eq!(geometry.offset_of(2), 40.0);
+        assert_eq!(geometry.first_line(39.9), 1);
+        assert_eq!(geometry.first_line(40.0), 2);
+        // An index past the lines changes nothing.
+        geometry.record(9, 999.0);
+        assert_eq!(geometry.total(), 50.0);
+    }
+
+    #[test]
+    fn line_geometry_re_estimates_when_the_width_changes_and_keeps_measurements_otherwise() {
+        let long = "x".repeat(20);
+        let text = format!("{long}\nshort");
+        let picker = captured(&text);
+        let result = picker
+            .highlighted()
+            .expect("a captured entry is highlighted");
+        let mut geometry = line_geometry_of(&picker, 800.0, 10.0, 8.0);
+        assert_eq!(geometry.total(), 20.0);
+        geometry.record(0, 40.0);
+        // The same inputs keep the measured height.
+        geometry.ensure(result.id(), result.display_text(), 800.0, 10.0, 8.0);
+        assert_eq!(geometry.total(), 50.0);
+        // A narrower partition re-wraps every line, so the estimate replaces
+        // the measurement: 20 characters in 10 columns take two rows.
+        geometry.ensure(result.id(), result.display_text(), 80.0, 10.0, 8.0);
+        assert_eq!(geometry.total(), 30.0);
+    }
+
+    #[test]
+    fn line_geometry_finds_a_line_deep_in_a_long_entry() {
+        const LINES: usize = 200_000;
+        let text = (0..LINES).map(|_| "x").collect::<Vec<_>>().join("\n");
+        let picker = captured(&text);
+        let geometry = line_geometry_of(&picker, 800.0, 10.0, 8.0);
+        assert_eq!(geometry.total(), LINES as f32 * 10.0);
+        let offset = 10.0 * 150_000.0;
+        assert_eq!(geometry.first_line(offset), 150_000);
+        assert_eq!(geometry.first_line(offset + 9.9), 150_000);
+        assert_eq!(geometry.first_line(offset + 10.0), 150_001);
     }
 }

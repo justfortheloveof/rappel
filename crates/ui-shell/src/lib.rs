@@ -23,7 +23,7 @@ use rappel_core::{
     SettingsEffects, SettingsKeeper, WindowSize, placement,
 };
 
-use crate::format::PreparedHighlightedEntry;
+use crate::format::{HighlightedEntry, LineGeometry};
 use crate::input::{CaptureOutcome, take_capture_key};
 use crate::layout::{PaneSplit, RowMeasure};
 use crate::settings_form::SettingsForm;
@@ -215,6 +215,11 @@ pub struct UiShell {
     /// The left pane's rows as the last frame that drew one measured them:
     /// `logic()` runs before `ui()`, so paging reads the previous frame.
     row_measure: Option<RowMeasure>,
+    /// The Details pane's per-line geometry for the highlighted Entry, kept
+    /// between frames so only lines that were painted are measured and the
+    /// rest keep their character-count estimate. Dropped when the pane hides
+    /// or shows no highlighted Entry.
+    line_geometry: Option<LineGeometry>,
     previous_highlight: HighlightSnapshot,
     scroll_left: bool,
     scroll_right_top: bool,
@@ -267,6 +272,7 @@ impl UiShell {
             pending_visibility: None,
             pane_split: PaneSplit::default(),
             row_measure: None,
+            line_geometry: None,
             previous_highlight: HighlightSnapshot::default(),
             scroll_left: false,
             scroll_right_top: false,
@@ -788,18 +794,22 @@ impl UiShell {
         let mut filter_row: Option<FilterRowReport> = None;
         let mut panes_left = 0.0;
 
-        // The History pane prepares each visible row's painted window itself.
-        // The Details pane's shapes — the stretched representation first, then
-        // the per-line shape — are prepared once per frame only while that
-        // pane is shown. Nothing survives the frame.
-        let prepared_highlight = layout
+        // The Details pane borrows the Highlighted entry for the frame and
+        // prepares only what it paints: its stretched shape when the text is
+        // one label, or the visible Logical-line window through the per-line
+        // geometry. Nothing survives the frame except that geometry's measured
+        // line heights, which bound the next frame's window and scroll extent.
+        let highlighted = layout
             .right_visible
             .then(|| {
                 self.picker.highlighted().map(|result| {
-                    PreparedHighlightedEntry::new(result, self.keeper.values().white_space_hints)
+                    HighlightedEntry::new(result, self.keeper.values().white_space_hints)
                 })
             })
             .flatten();
+        if highlighted.is_none() {
+            self.line_geometry = None;
+        }
 
         let panel = egui::CentralPanel::default().frame(panel_frame(ui));
         panel.show(ui, |ui| {
@@ -856,7 +866,8 @@ impl UiShell {
                                                 .right_pane_inventory,
                                             scroll_to_top: self.scroll_right_top,
                                         },
-                                        prepared_highlight.as_ref(),
+                                        highlighted.as_ref(),
+                                        &mut self.line_geometry,
                                     ) {
                                         events.push(event);
                                     }

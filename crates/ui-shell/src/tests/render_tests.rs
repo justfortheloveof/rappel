@@ -3,7 +3,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use eframe::egui::{Color32, CornerRadius, FontId, Id, TextStyle};
+use eframe::egui::{
+    Color32, CornerRadius, Event, FontId, Id, Modifiers, MouseWheelUnit, TextStyle, TouchPhase,
+    pos2, vec2,
+};
 use rappel_core::{
     Bundle, Capture, CapturedContent, ContentFingerprint, Kind, Representation, WhiteSpaceHints,
 };
@@ -2037,6 +2040,268 @@ fn the_final_empty_line_is_numbered_like_any_other_logical_line() {
         "the final empty line's number at {} does not sit below the first line's at {}",
         last.top,
         first.top,
+    );
+}
+
+/// A huge numbered Entry paints only the Logical lines its scroll viewport
+/// shows: the painted text set is bounded by the viewport's rows, not by the
+/// Entry's Line count. Each painted line is prepared on its own, and the
+/// gutter still numbers the lines by their place in the Entry.
+#[test]
+fn a_huge_numbered_entry_paints_only_the_lines_its_viewport_shows() {
+    const LINES: usize = 5_000;
+    let text = (0..LINES)
+        .map(|number| format!("line{number:05}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut shell = shell_with_marked_entry(&text);
+    let texts = render_frame(&mut shell, &frame_context(), Vec::new());
+    let split_x = panes_split_x(&shell);
+
+    let first = find_details_text(&texts, &shell, "line00000");
+    let last = format!("line{:05}", LINES - 1);
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text.centre.x > split_x && text.text == last),
+        "the Details pane painted the last line of a {LINES}-line Entry"
+    );
+
+    // One content label and one gutter number per visible row, plus the
+    // metadata line outside the scroll area and the line straddling the
+    // viewport's bottom edge.
+    let row_height = galley_height(first);
+    let visible_rows = (first.clip_rect.height() / row_height).ceil() as usize + 2;
+    let painted_details = texts.iter().filter(|text| text.centre.x > split_x).count();
+    assert!(
+        painted_details <= 2 * visible_rows + 2,
+        "the Details pane painted {painted_details} texts for {visible_rows} visible rows"
+    );
+    assert!(
+        painted_details * 10 < LINES,
+        "the Details pane painted {painted_details} texts of a {LINES}-line Entry"
+    );
+
+    // The window starts at the first line, whose gutter number is 1.
+    find_details_text(&texts, &shell, "1");
+}
+
+/// The Line-number gutter's digit width follows the Entry's cached Line count,
+/// not the lines the viewport paints: a 5 000-line Entry keeps a four-digit
+/// column while its window shows only the first few dozen numbers, so its text
+/// starts three digits further right than a two-line Entry's.
+#[test]
+fn the_gutter_digit_width_follows_the_entrys_full_line_count() {
+    const LINES: usize = 5_000;
+    let text = (0..LINES)
+        .map(|number| format!("line{number:05}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut shell = shell_with_marked_entry(&text);
+    let ctx = frame_context();
+    let texts = render_frame(&mut shell, &ctx, Vec::new());
+    let long_left = find_details_text(&texts, &shell, "line00000").left;
+
+    let mut short = shell_with_marked_entry("a\nb");
+    let short_texts = render_frame(&mut short, &ctx, Vec::new());
+    let short_left = find_details_text(&short_texts, &short, "a").left;
+
+    let body = TextStyle::Body.resolve(&ctx.style_of(ctx.theme()));
+    let digit_width =
+        ctx.fonts_mut(|fonts| fonts.glyph_width(&FontId::new(body.size, body.family), '0'));
+    assert!(
+        long_left - short_left >= 2.5 * digit_width,
+        "the four-digit gutter starts the text at {long_left}, only {} digits past the one-digit gutter's {short_left}",
+        (long_left - short_left) / digit_width,
+    );
+}
+
+/// Wrapped lines paint taller than their one-row estimate, yet the window
+/// still fills the viewport with a contiguous run of lines: the paint loop
+/// stops on the painted height, not on the estimated one.
+#[test]
+fn a_huge_entry_of_wrapped_lines_paints_a_contiguous_window() {
+    const LINES: usize = 2_000;
+    let text = (0..LINES)
+        .map(|number| format!("line{number:04} {}", "wrapped ".repeat(20)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut shell = shell_with_marked_entry(&text);
+    let ctx = frame_context();
+    let texts = render_frame(&mut shell, &ctx, Vec::new());
+    let split_x = panes_split_x(&shell);
+
+    let mut indexes: Vec<usize> = texts
+        .iter()
+        .filter(|text| text.centre.x > split_x && text.text.starts_with("line"))
+        .map(|text| {
+            text.text[4..8]
+                .parse()
+                .expect("a painted line carries its index")
+        })
+        .collect();
+    indexes.sort_unstable();
+    assert!(
+        (3..40).contains(&indexes.len()),
+        "the wrapped window painted {} lines",
+        indexes.len()
+    );
+    assert_eq!(indexes[0], 0, "the window does not start at the first line");
+    assert!(
+        indexes.windows(2).all(|pair| pair[0] + 1 == pair[1]),
+        "the painted lines are not contiguous: {indexes:?}"
+    );
+}
+
+/// A numbered Entry's Representation inventory still follows the whole Display
+/// text inside the scroll area: with the window covering every line, the block
+/// begins one pane inset below the last line and shares the text's clip rect.
+#[test]
+fn a_numbered_entrys_inventory_follows_its_whole_text() {
+    const DISPLAY: &str = "line one\nline two\nline three";
+    let content = CapturedContent::new(
+        DISPLAY,
+        Kind::Text,
+        Bundle::new(vec![Representation::new(
+            13,
+            "CF_UNICODETEXT",
+            Some(5),
+            None,
+        )]),
+        None,
+        ContentFingerprint::of_display_text(DISPLAY),
+    );
+    let mut shell = shell_with_captured_content(content, Settings::default());
+    let texts = render_frame(&mut shell, &frame_context(), Vec::new());
+
+    let first = find_details_text(&texts, &shell, "line one");
+    let last = find_details_text(&texts, &shell, "line three");
+    let label = find_details_text(&texts, &shell, "CF_UNICODETEXT");
+    assert_eq!(
+        label.clip_rect, first.clip_rect,
+        "the inventory is not painted inside the Display text's scroll area"
+    );
+    let text_bottom = last.top + galley_height(last);
+    assert!(
+        (label.top - text_bottom - PANE_INSET).abs() <= 0.5,
+        "the inventory at {} is not one pane inset below the last line ending at {text_bottom}",
+        label.top,
+    );
+}
+
+/// The Details pane's wheel moves the numbered window: the first line leaves
+/// the painted set, a later line takes the viewport's top with the number of
+/// its place in the Entry, and the painted set stays bounded by the viewport.
+#[test]
+fn scrolling_the_numbered_details_text_paints_later_lines_with_their_numbers() {
+    const LINES: usize = 5_000;
+    let text = (0..LINES)
+        .map(|number| format!("line{number:05}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut shell = shell_with_marked_entry(&text);
+    let ctx = frame_context();
+    let split_x = panes_split_x(&shell);
+    let first = render_frame(&mut shell, &ctx, Vec::new());
+    let row_height = galley_height(find_details_text(&first, &shell, "line00000"));
+
+    let pointer = pos2(split_x + 60.0, 300.0);
+    render_frame(&mut shell, &ctx, move_to(pointer));
+    let mut texts = render_frame(
+        &mut shell,
+        &ctx,
+        vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0.0, -3_000.0),
+            phase: TouchPhase::Move,
+            source: eframe::egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    for _ in 0..20 {
+        texts = render_frame(&mut shell, &ctx, Vec::new());
+    }
+
+    assert!(
+        find_details_texts(&texts, &shell, "line00000").is_empty(),
+        "the first line stayed painted after the pane scrolled"
+    );
+    let top_line = texts
+        .iter()
+        .filter(|text| text.centre.x > split_x && text.text.starts_with("line"))
+        .min_by(|left, right| left.top.total_cmp(&right.top))
+        .expect("the scrolled Details pane paints no line");
+    let index: usize = top_line
+        .text
+        .trim_start_matches("line")
+        .parse()
+        .expect("a painted line carries its index");
+    assert!(index > 50, "the pane scrolled only to line {index}");
+    find_details_text(&texts, &shell, &(index + 1).to_string());
+
+    let visible_rows = (top_line.clip_rect.height() / row_height).ceil() as usize + 2;
+    let painted = texts.iter().filter(|text| text.centre.x > split_x).count();
+    assert!(
+        painted <= 2 * visible_rows + 2,
+        "the scrolled pane painted {painted} texts for {visible_rows} visible rows"
+    );
+}
+
+/// The reserved height of the unpainted lines keeps the scroll range: a wheel
+/// to the far end reaches the last line and the inventory after it, both
+/// inside the text's scroll area.
+#[test]
+fn the_numbered_details_scroll_reaches_the_last_line_and_inventory() {
+    const LINES: usize = 2_000;
+    let text = (0..LINES)
+        .map(|number| format!("line{number:05}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let content = CapturedContent::new(
+        &text,
+        Kind::Text,
+        Bundle::new(vec![Representation::new(
+            13,
+            "CF_UNICODETEXT",
+            Some(5),
+            None,
+        )]),
+        None,
+        ContentFingerprint::of_display_text(&text),
+    );
+    let mut shell = shell_with_captured_content(content, Settings::default());
+    let ctx = frame_context();
+    let split_x = panes_split_x(&shell);
+    render_frame(&mut shell, &ctx, Vec::new());
+    let pointer = pos2(split_x + 60.0, 300.0);
+    render_frame(&mut shell, &ctx, move_to(pointer));
+    render_frame(
+        &mut shell,
+        &ctx,
+        vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0.0, -1.0e6),
+            phase: TouchPhase::Move,
+            source: eframe::egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    let mut texts = Vec::new();
+    for _ in 0..20 {
+        texts = render_frame(&mut shell, &ctx, Vec::new());
+    }
+
+    let last = find_details_text(&texts, &shell, &format!("line{:05}", LINES - 1));
+    let label = find_details_text(&texts, &shell, "CF_UNICODETEXT");
+    assert_eq!(
+        label.clip_rect, last.clip_rect,
+        "the inventory is not painted inside the Display text's scroll area at the end"
+    );
+    assert!(
+        label.top > last.top,
+        "the inventory at {} does not follow the last line at {}",
+        label.top,
+        last.top,
     );
 }
 
