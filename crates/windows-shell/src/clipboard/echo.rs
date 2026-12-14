@@ -422,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_write_arms_nothing() {
+    fn an_empty_write_does_not_create_an_expectation() {
         let mut guard = EchoGuard::new();
         guard.arm(Some(7), &[]);
 

@@ -882,7 +882,7 @@ mod tests {
     }
 
     #[test]
-    fn an_untouched_restore_failure_preserves_an_earlier_restore_echo() {
+    fn an_untouched_restore_failure_preserves_an_armed_echo_expectation() {
         let mut harness = Harness::new();
         harness.clipboard.set_text(b"initial", Some(1));
         harness
@@ -906,7 +906,7 @@ mod tests {
     }
 
     #[test]
-    fn an_emptied_restore_with_no_written_format_clears_an_earlier_restore_echo() {
+    fn an_emptied_restore_with_no_written_format_clears_an_armed_echo_expectation() {
         let mut harness = Harness::new();
         harness.clipboard.set_text(b"initial", Some(1));
         harness

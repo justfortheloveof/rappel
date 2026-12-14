@@ -2,7 +2,7 @@
 //!
 //! The clipboard owner thread supplies one capture and the clipboard port it
 //! writes through; this module replays the capture's retained Representations
-//! and arms the echo guard for exactly the formats it wrote. It has no
+//! and updates the echo guard to match exactly what it wrote. It has no
 //! `windows` imports and is unit-tested on Linux.
 
 use std::sync::Arc;
@@ -69,16 +69,13 @@ impl RestoreReport {
 
 /// Restores one capture's retained Representations and updates the echo guard.
 ///
-/// A capture that plans nothing performs no clipboard call and leaves any
-/// earlier expectation armed, because the clipboard was not touched. Otherwise
-/// the clipboard is opened and emptied once, then every planned write is
-/// attempted in recorded order; a failed write is recorded without stopping
-/// later ones. An open or empty failure also leaves the clipboard untouched and
-/// preserves the earlier expectation. Once emptied, zero successful writes
-/// clears the expectation and rejects the restore. At least one successful
-/// write is accepted, even when another write or close fails, samples the
-/// sequence before close, and replaces the expectation after close with exactly
-/// the written subset, so a partial restore still suppresses its own echo.
+/// A restore that never touches the clipboard (an empty plan, open failure, or
+/// empty failure) leaves any earlier expectation armed. A restore that empties
+/// the clipboard but writes no format clears the expectation and is rejected.
+/// Otherwise planned writes are attempted in recorded order without stopping at
+/// failures; at least one successful write is accepted even when another write
+/// or close fails, samples the sequence before close, and replaces the
+/// expectation after close with exactly the written subset.
 pub(crate) fn execute(
     content: &CapturedContent,
     guard: &mut EchoGuard,
@@ -355,6 +352,23 @@ mod tests {
     }
 
     #[test]
+    fn a_successful_restore_replaces_the_armed_subset_without_a_sequence() {
+        let capture = content(&[(TEXT, Some(b"alpha")), (IMAGE, Some(b"an image"))]);
+        let mut clipboard = FakeClipboard::new(None);
+        let mut guard = EchoGuard::new();
+        guard.arm(None, &written(&[(IMAGE, b"old image")]));
+
+        let report = execute(&capture, &mut guard, &mut clipboard);
+
+        assert_eq!(report.outcome(), RestoreOutcome::Accepted);
+        assert!(report.failures().is_empty());
+        let restored = content(&[(TEXT, Some(b"alpha")), (IMAGE, Some(b"an image"))]);
+        assert_eq!(guard.observe(None, Some(&restored)), Verdict::Echo);
+        let old_only = content(&[(IMAGE, Some(b"old image"))]);
+        assert_eq!(guard.observe(None, Some(&old_only)), Verdict::Accept);
+    }
+
+    #[test]
     fn a_partial_write_replaces_an_expectation_with_the_written_subset_and_sequence() {
         let capture = content(&[(TEXT, Some(b"alpha")), (IMAGE, Some(b"an image"))]);
         let mut clipboard = FakeClipboard::failing_set(IMAGE, Some(7));
@@ -368,6 +382,23 @@ mod tests {
         let text_only = content(&[(TEXT, Some(b"alpha"))]);
         assert_eq!(guard.observe(Some(7), Some(&text_only)), Verdict::Echo);
         assert_eq!(guard.observe(Some(8), Some(&text_only)), Verdict::Accept);
+    }
+
+    #[test]
+    fn a_partial_restore_replaces_the_armed_subset_without_a_sequence() {
+        let capture = content(&[(TEXT, Some(b"alpha")), (IMAGE, Some(b"an image"))]);
+        let mut clipboard = FakeClipboard::failing_set(IMAGE, None);
+        let mut guard = EchoGuard::new();
+        guard.arm(None, &written(&[(IMAGE, b"old image")]));
+
+        let report = execute(&capture, &mut guard, &mut clipboard);
+
+        assert_eq!(report.outcome(), RestoreOutcome::Accepted);
+        assert_eq!(report.failures(), &[RestoreFailure::Set(IMAGE)]);
+        let text_only = content(&[(TEXT, Some(b"alpha"))]);
+        assert_eq!(guard.observe(None, Some(&text_only)), Verdict::Echo);
+        let old_only = content(&[(IMAGE, Some(b"old image"))]);
+        assert_eq!(guard.observe(None, Some(&old_only)), Verdict::Accept);
     }
 
     #[test]
