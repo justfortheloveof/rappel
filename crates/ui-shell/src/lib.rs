@@ -20,8 +20,9 @@ use eframe::egui;
 use egui_extras::{Size, StripBuilder};
 use rappel_core::{
     AppAction, Capture, CapturedContent, CursorMonitor, EntryId, Focus, KeyContext, Keybind,
-    KeybindChange, KeybindRegistration, Keyboard, Picker, RecencyTime, SettingChange, Settings,
-    SettingsEffects, SettingsKeeper, WindowSize, placement,
+    KeybindChange, KeybindRegistration, Keyboard, Picker, RecencyTime, RestoreOutcome,
+    SelectionRequest, SettingChange, Settings, SettingsEffects, SettingsKeeper, WindowSize,
+    placement,
 };
 
 use crate::format::HighlightedEntry;
@@ -136,6 +137,9 @@ pub fn install_input_options(ctx: &egui::Context) {
 /// with.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FrameEvents {
+    /// The Restore outcomes reported since the last frame, processed before
+    /// the captures so a capture after an accepted outcome stays newest.
+    pub restore_outcomes: Vec<RestoreOutcome>,
     /// The captured content queued since the last frame.
     pub captures: Vec<CapturedContent>,
     /// The registered keybind was pressed.
@@ -211,6 +215,7 @@ pub struct UiShell {
     filter_id: egui::Id,
     gear_id: egui::Id,
     window_size_watch: WindowSizeWatch,
+    pending_selection: Option<SelectionRequest>,
     pending_write: Option<CapturedContent>,
     pending_visibility: Option<VisibilityCommand>,
     pane_split: PaneSplit,
@@ -270,6 +275,7 @@ impl UiShell {
             filter_id: egui::Id::unique("rappel_filter"),
             gear_id: egui::Id::unique("rappel_gear"),
             window_size_watch: WindowSizeWatch::default(),
+            pending_selection: None,
             pending_write: None,
             pending_visibility: None,
             pane_split: PaneSplit::default(),
@@ -596,7 +602,7 @@ impl UiShell {
                 self.picker.move_highlight(navigation, page_size);
             }
             AppAction::ToggleFilterMode => self.toggle_filter_mode(ctx),
-            AppAction::Select => self.select_and_close(ctx),
+            AppAction::Select => self.select_highlighted(),
             AppAction::Close => self.hide(ctx),
             AppAction::OpenSettings => self.open_settings(),
             // Focus is already moved by the core classifier and applied below.
@@ -604,22 +610,44 @@ impl UiShell {
         }
     }
 
-    /// Commits the highlighted entry and closes the window on success.
-    fn select_and_close(&mut self, ctx: &egui::Context) {
-        if self.commit_highlighted() {
-            self.hide(ctx);
+    /// The one Selection path for Enter and double click: stages one write
+    /// and waits for its Restore outcome. While a Restore is pending, further
+    /// selections are inert.
+    fn select_highlighted(&mut self) {
+        if self.pending_selection.is_some() {
+            return;
         }
+        let Some(request) = self.picker.request_selection() else {
+            return;
+        };
+        self.pending_write = Some(request.content().clone());
+        self.pending_selection = Some(request);
     }
 
-    /// The one Selection path for Enter and double click.
-    fn commit_highlighted(&mut self) -> bool {
-        let Some(promotion) = self.picker.select(self.now()) else {
-            return false;
+    /// Applies one Restore outcome from the clipboard adapter. Without a
+    /// pending selection it is ignored; a rejected Restore clears the pending
+    /// selection, and an accepted Restore promotes the entry, clears the query
+    /// and hides only a still-shown window.
+    fn apply_restore_outcome(&mut self, ctx: &egui::Context, outcome: RestoreOutcome) {
+        let Some(request) = self.pending_selection.take() else {
+            return;
         };
-        self.pending_write = Some(promotion.into_content());
-        // The next frame's sync would copy the old text back into the query.
-        self.query.clear();
-        true
+        self.pending_write = None;
+        match outcome {
+            RestoreOutcome::Rejected => {}
+            RestoreOutcome::Accepted => {
+                if self
+                    .picker
+                    .complete_selection(&request, RestoreOutcome::Accepted, self.now())
+                    .is_some()
+                {
+                    self.query.clear();
+                    if !self.is_hidden() {
+                        self.hide(ctx);
+                    }
+                }
+            }
+        }
     }
 
     fn highlight_snapshot(&self) -> HighlightSnapshot {
@@ -633,8 +661,11 @@ impl UiShell {
         match event {
             PaneEvent::EntryClicked(rank) => self.picker.highlight_rank(rank),
             PaneEvent::EntryDoubleClicked(rank) => {
+                if self.pending_selection.is_some() {
+                    return;
+                }
                 self.picker.highlight_rank(rank);
-                self.select_and_close(ctx);
+                self.select_highlighted();
             }
             PaneEvent::PanePressed => {
                 self.keyboard.focus_filter();
@@ -697,21 +728,26 @@ impl UiShell {
     ///
     /// A quit request is consumed first: it only queues the `Close` the
     /// window's X sends, and the frame's remaining input is applied as usual
-    /// before eframe acts on the command. The frame's captures are applied
-    /// next, then its window events, then key routing. Captures always land
-    /// before the window events: a capture in a summon frame arrives before the
-    /// window opens, so the summon highlights the newest entry. On the first
-    /// frame only, a one-shot summon runs after the captures and before the
-    /// window events; it leaves visibility untouched, so a keybind in that
-    /// frame still reads against the starting shown state. The window events
-    /// are judged against the visibility the frame started with, and keys in
-    /// the frame that ends hidden still route as before.
+    /// before eframe acts on the command. Restore outcomes are applied next,
+    /// in order, before the frame's captures so a capture after an accepted
+    /// Restore stays newest. Then its window events and key routing run.
+    /// Captures always land before the window events: a capture in a summon
+    /// frame arrives before the window opens, so the summon highlights the
+    /// newest entry. On the first frame only, a one-shot summon runs after the
+    /// captures and before the window events; it leaves visibility untouched,
+    /// so a keybind in that frame still reads against the starting shown
+    /// state. The window events are judged against the visibility the frame
+    /// started with, and keys in the frame that ends hidden still route as
+    /// before.
     pub fn logic(&mut self, ctx: &egui::Context, mut events: FrameEvents) {
         // `apply` consumes the events; the monitor is Copy and a summon step
         // still needs it.
         let cursor_monitor = events.cursor_monitor;
         if events.quit_requested {
             self.quit(ctx);
+        }
+        for outcome in std::mem::take(&mut events.restore_outcomes) {
+            self.apply_restore_outcome(ctx, outcome);
         }
         // Each capture is stamped with its own `now()`, so recencies stay
         // monotonic in the order the clipboard queued them.

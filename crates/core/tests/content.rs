@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use rappel_core::{
     Bundle, Capture, CapturedContent, ContentFingerprint, Entry, Kind, Picker, RecencyTime,
-    Representation, Settings,
+    Representation, RestoreOutcome, Settings,
 };
 
 fn plain(format_id: u32, label: &str) -> Representation {
@@ -891,7 +891,10 @@ fn a_promotion_carries_the_bundle_without_copying_its_bytes() {
     let mut picker = Picker::new(&Settings::default());
     picker.capture(Capture::from_content(content, at(1)));
 
-    let promotion = picker.select(at(2)).expect("a highlighted entry");
+    let request = picker.request_selection().expect("a highlighted entry");
+    let promotion = picker
+        .complete_selection(&request, RestoreOutcome::Accepted, at(2))
+        .expect("a highlighted entry");
 
     assert_eq!(promotion.recency(), at(2));
     assert_eq!(promotion.content().kind(), Kind::Other);

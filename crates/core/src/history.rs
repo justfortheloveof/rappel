@@ -80,6 +80,10 @@ impl Entry {
         self.content.bundle()
     }
 
+    pub(crate) const fn content(&self) -> &CapturedContent {
+        &self.content
+    }
+
     pub const fn file_count(&self) -> Option<usize> {
         self.content.file_count()
     }
@@ -185,19 +189,6 @@ impl Capture {
     }
 }
 
-/// The user's choice of an entry, expressed as its position and time.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Selection {
-    pub index: usize,
-    pub recency: RecencyTime,
-}
-
-impl Selection {
-    pub const fn new(index: usize, recency: RecencyTime) -> Self {
-        Self { index, recency }
-    }
-}
-
 /// The effect of a Selection: the promoted entry's content and refreshed recency.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Promotion {
@@ -218,10 +209,6 @@ impl Promotion {
         self.recency
     }
 }
-
-/// An entry position outside the history.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct SelectionError;
 
 /// Whether an entry's age has reached the window at the supplied time.
 fn is_expired(recency: RecencyTime, now: RecencyTime, window: Duration) -> bool {
@@ -335,22 +322,20 @@ impl History {
         None
     }
 
-    /// Moves the selected entry to the newest position and refreshes its recency.
-    pub fn select(&mut self, selection: Selection) -> Result<Promotion, SelectionError> {
-        if selection.index >= self.entries.len() {
-            return Err(SelectionError);
-        }
-
-        let mut entry = self.entries.remove(selection.index);
-        entry.recency = selection.recency;
+    /// Promotes the Entry with `id` to newest with `recency`, keeping its
+    /// identity. Returns None when that Entry is no longer in History.
+    pub fn promote(&mut self, id: EntryId, recency: RecencyTime) -> Option<Promotion> {
+        let index = self.ids.iter().position(|&candidate| candidate == id)?;
+        let mut entry = self.entries.remove(index);
+        entry.recency = recency;
         let promoted = Promotion {
             content: entry.content.clone(),
             recency: entry.recency,
         };
         self.entries.insert(0, entry);
-        let id = self.ids.remove(selection.index);
-        self.ids.insert(0, id);
-        Ok(promoted)
+        let promoted_id = self.ids.remove(index);
+        self.ids.insert(0, promoted_id);
+        Some(promoted)
     }
 
     /// Entries in recency order, newest first.

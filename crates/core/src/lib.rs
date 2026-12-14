@@ -27,7 +27,7 @@ pub use content::{
 pub use filter::MatchRange;
 pub use history::{Capture, Entry, EntryId, Promotion, RecencyTime};
 pub use keybind::{Keybind, KeybindKey, KeybindModifiers, KeybindParseError, KeybindRegistration};
-pub use picker::{Picker, PickerResult};
+pub use picker::{Picker, PickerResult, SelectionRequest};
 pub use placement::{CursorMonitor, Point, Size, WorkArea, placement};
 pub use restore::RestoreOutcome;
 pub use settings::{

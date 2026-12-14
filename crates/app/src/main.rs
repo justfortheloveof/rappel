@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use eframe::egui;
 use rappel_core::{
-    CapturedContent, SettingsKeeper, SettingsStore, SizeBudget, WINDOW_HEIGHT_RANGE,
-    WINDOW_WIDTH_RANGE,
+    CapturedContent, RestoreOutcome, SettingsKeeper, SettingsStore, SizeBudget,
+    WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE,
 };
 use rappel_ui_shell::{FrameEvents, UiShell, VisibilityCommand};
 
@@ -47,22 +47,36 @@ struct App {
     /// The Size budget the native shell last received, so an unchanged
     /// settings value never reaches it again.
     applied_size_budget: SizeBudget,
+    /// Outcomes produced by a write that failed to queue, waiting to enter the
+    /// UI as frame input on the next logic pass.
+    queued_restore_outcomes: Vec<RestoreOutcome>,
     // The icon is presence-only: dropping the adapter removes it on exit.
     #[cfg(target_os = "windows")]
     tray: Option<tray::TrayAdapter>,
 }
 
 impl App {
-    fn flush_writes(&mut self) {
+    fn flush_writes(&mut self, ctx: &egui::Context) {
         while let Some(content) = self.shell.take_pending_write() {
             if let Err(error) = self.native.write(content) {
                 tracing::error!("clipboard write failed: {error}");
+                self.queued_restore_outcomes.push(RestoreOutcome::Rejected);
+                // Flush runs after the frame's logic, so ask for another
+                // frame to deliver the rejection to the pending selection.
+                ctx.request_repaint();
             }
         }
     }
 
-    fn drain_restore_outcomes(&mut self) {
-        while self.native.try_take_restore_outcome().is_some() {}
+    /// Collects every Restore outcome waiting for the UI — immediate queue
+    /// failures recorded by an earlier flush and asynchronous reports from
+    /// the native shell.
+    fn take_restore_outcomes(&mut self) -> Vec<RestoreOutcome> {
+        let mut outcomes = std::mem::take(&mut self.queued_restore_outcomes);
+        while let Some(outcome) = self.native.try_take_restore_outcome() {
+            outcomes.push(outcome);
+        }
+        outcomes
     }
 
     /// A reported registration repaints, so a result landing after `ui`
@@ -131,7 +145,7 @@ impl App {
     /// Hands shell-staged commands to the adapters. Called after both `logic`
     /// and `ui` so a selection made on the frame the window hides still writes.
     fn flush_shell_commands(&mut self, ctx: &egui::Context) {
-        self.flush_writes();
+        self.flush_writes(ctx);
         self.flush_keybind_changes(ctx);
         self.flush_keybind_reports(ctx);
         self.flush_visibility();
@@ -141,7 +155,7 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.drain_restore_outcomes();
+        let restore_outcomes = self.take_restore_outcomes();
         // Both shells hand over the whole capture they observed.
         let mut captures: Vec<CapturedContent> = Vec::new();
         while let Some(content) = self.native.try_take_capture() {
@@ -162,6 +176,7 @@ impl eframe::App for App {
         self.shell.logic(
             ctx,
             FrameEvents {
+                restore_outcomes,
                 captures,
                 keybind_pressed: self.native.try_take_keybind(),
                 cursor_monitor: self.native.cursor_monitor(),
@@ -350,6 +365,7 @@ fn main() -> eframe::Result {
                 shell,
                 native,
                 applied_size_budget: size_budget,
+                queued_restore_outcomes: Vec::new(),
                 #[cfg(target_os = "windows")]
                 tray,
             }))

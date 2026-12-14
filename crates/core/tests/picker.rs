@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use rappel_core::{
     Bundle, Capture, CapturedContent, ClearFilterField, ContentFingerprint, Entry, EntryId,
     FilterMode, Kind, MatchRange, Navigation, Picker, Promotion, RecencyTime, Representation,
-    Settings, SizeBudget,
+    RestoreOutcome, Settings, SizeBudget,
 };
 
 /// The Display text of the marker-only fixture below.
@@ -423,6 +423,140 @@ fn capture_compares_text_byte_for_byte_without_case_folding_normalising_or_trimm
 }
 
 #[test]
+fn requesting_a_selection_preserves_identity_and_content_without_changing_state() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
+    picker.capture(Capture::new("one", at(1)));
+    picker.capture(Capture::new("two", at(2)));
+    picker.set_query("o");
+    picker.highlight_rank(1);
+    assert_eq!(highlighted_text(&picker), Some("one"));
+
+    let before_results = result_snapshot(&picker);
+    let before_recencies = recencies(&picker);
+    let before_highlight = picker.highlight();
+    let (chosen_id, chosen_text) = {
+        let chosen = picker.highlighted().expect("a highlighted entry");
+        (chosen.id(), chosen.display_text().to_owned())
+    };
+
+    let request = picker
+        .request_selection()
+        .expect("a restorable highlighted entry");
+
+    assert_eq!(request.id(), chosen_id);
+    assert_eq!(request.content().display_text(), chosen_text);
+    assert_eq!(request.clone().into_content().display_text(), chosen_text);
+    assert_eq!(result_snapshot(&picker), before_results);
+    assert_eq!(recencies(&picker), before_recencies);
+    assert_eq!(picker.highlight(), before_highlight);
+    assert_eq!(result_texts(&picker), ["two", "one"]);
+}
+
+#[test]
+fn requesting_a_selection_preserves_the_full_captured_content() {
+    let content = other_content("Report", &[7u8, 8, 9]);
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::from_content(content.clone(), at(1)));
+
+    let request = picker
+        .request_selection()
+        .expect("a restorable highlighted entry");
+
+    assert_eq!(request.content(), &content);
+    let original_bytes = content
+        .bundle()
+        .get(0)
+        .expect("the retained format")
+        .bytes()
+        .expect("retained bytes");
+    let requested_bytes = request
+        .content()
+        .bundle()
+        .get(0)
+        .expect("the retained format")
+        .bytes()
+        .expect("retained bytes");
+    assert!(Arc::ptr_eq(original_bytes, requested_bytes));
+    assert_eq!(request.into_content(), content);
+}
+
+#[test]
+fn a_rejected_selection_completion_leaves_history_query_highlight_and_results_untouched() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
+    picker.capture(Capture::new("one", at(1)));
+    picker.capture(Capture::new("two", at(2)));
+    picker.capture(Capture::new("three", at(3)));
+    picker.set_query("o");
+    picker.highlight_rank(1);
+    let request = picker
+        .request_selection()
+        .expect("a restorable highlighted entry");
+    let before_results = result_snapshot(&picker);
+    let before_recencies = recencies(&picker);
+    let before_highlight = picker.highlight();
+
+    let completed = picker.complete_selection(&request, RestoreOutcome::Rejected, at(9));
+
+    assert!(completed.is_none());
+    assert_eq!(result_snapshot(&picker), before_results);
+    assert_eq!(recencies(&picker), before_recencies);
+    assert_eq!(picker.highlight(), before_highlight);
+    assert_eq!(result_texts(&picker), ["two", "one"]);
+    assert_eq!(highlighted_text(&picker), Some("one"));
+}
+
+#[test]
+fn accepted_completion_promotes_the_requested_entry_even_after_the_highlight_moved() {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::new("alpha", at(1)));
+    picker.capture(Capture::new("beta", at(2)));
+    picker.capture(Capture::new("gamma", at(3)));
+    picker.highlight_rank(2);
+    let request = picker
+        .request_selection()
+        .expect("a restorable highlighted entry");
+    let requested_id = request.id();
+    picker.highlight_rank(0);
+    assert_eq!(highlighted_text(&picker), Some("gamma"));
+
+    let promoted = picker
+        .complete_selection(&request, RestoreOutcome::Accepted, at(9))
+        .expect("the requested entry is still in History");
+
+    assert_eq!(promoted.content().display_text(), "alpha");
+    assert_eq!(promoted.recency(), at(9));
+    assert_eq!(texts(&picker), ["alpha", "gamma", "beta"]);
+    assert_eq!(result_texts(&picker), ["alpha", "gamma", "beta"]);
+    assert_eq!(picker.highlight(), Some(0));
+    assert_eq!(
+        picker.highlighted().expect("the promoted result").id(),
+        requested_id
+    );
+}
+
+#[test]
+fn an_accepted_completion_of_an_evicted_entry_changes_nothing_and_keeps_its_request() {
+    let mut picker = Picker::new(&settings_with_limits(1, 1_000, 1));
+    picker.capture(Capture::new("alpha", at(1)));
+    let request = picker
+        .request_selection()
+        .expect("a restorable highlighted entry");
+    picker.capture(Capture::new("beta", at(2)));
+    let before_results = result_snapshot(&picker);
+    let before_recencies = recencies(&picker);
+    let before_highlight = picker.highlight();
+
+    let completed = picker.complete_selection(&request, RestoreOutcome::Accepted, at(9));
+
+    assert!(completed.is_none());
+    assert_eq!(texts(&picker), ["beta"]);
+    assert_eq!(result_snapshot(&picker), before_results);
+    assert_eq!(recencies(&picker), before_recencies);
+    assert_eq!(picker.highlight(), before_highlight);
+    assert_eq!(request.content().display_text(), "alpha");
+}
+
+#[test]
 fn selection_promotes_entry_and_refreshes_recency() {
     let mut picker = Picker::new(&Settings::default());
     picker.capture(Capture::new("alpha", at(1)));
@@ -430,7 +564,10 @@ fn selection_promotes_entry_and_refreshes_recency() {
     picker.capture(Capture::new("gamma", at(3)));
 
     picker.highlight_rank(2);
-    let promoted: Promotion = picker.select(at(9)).expect("a highlighted entry");
+    let request = picker.request_selection().expect("a highlighted entry");
+    let promoted: Promotion = picker
+        .complete_selection(&request, RestoreOutcome::Accepted, at(9))
+        .expect("a highlighted entry");
 
     let texts = texts(&picker);
     assert_eq!(texts, ["alpha", "gamma", "beta"]);
@@ -446,7 +583,10 @@ fn selection_of_the_newest_entry_refreshes_its_recency() {
     picker.capture(Capture::new("beta", at(2)));
 
     picker.highlight_rank(0);
-    picker.select(at(9)).expect("a highlighted entry");
+    let request = picker.request_selection().expect("a highlighted entry");
+    picker
+        .complete_selection(&request, RestoreOutcome::Accepted, at(9))
+        .expect("a highlighted entry");
 
     let texts = texts(&picker);
     assert_eq!(texts, ["beta", "alpha"]);
@@ -462,7 +602,10 @@ fn selection_preserves_adjacent_identical_entries() {
     picker.capture(Capture::new("alpha", at(3)));
 
     picker.highlight_rank(2);
-    picker.select(at(9)).expect("a highlighted entry");
+    let request = picker.request_selection().expect("a highlighted entry");
+    picker
+        .complete_selection(&request, RestoreOutcome::Accepted, at(9))
+        .expect("a highlighted entry");
 
     let texts = texts(&picker);
     assert_eq!(texts, ["alpha", "alpha", "beta"]);
@@ -1478,7 +1621,7 @@ fn without_a_highlighted_entry_navigation_and_selection_are_no_ops() {
     ] {
         picker.move_highlight(navigation, 3);
     }
-    assert!(picker.select(at(1)).is_none());
+    assert!(picker.request_selection().is_none());
 
     assert!(picker.results().next().is_none());
     assert_eq!(picker.highlight(), None);
@@ -1501,7 +1644,7 @@ fn selecting_a_view_only_entry_is_refused_and_changes_nothing() {
     let before_recencies = recencies(&picker);
     let before_highlight = picker.highlight();
 
-    assert!(picker.select(at(9)).is_none());
+    assert!(picker.request_selection().is_none());
 
     assert_eq!(result_snapshot(&picker), before);
     assert_eq!(recencies(&picker), before_recencies);
@@ -1519,7 +1662,7 @@ fn selecting_a_view_only_entry_is_refused_and_changes_nothing() {
     // so the first refusal did not stage an accidental promotion.
     picker.open_window(at(4));
     assert_eq!(highlighted_text(&picker), Some(VIEW_ONLY_TEXT));
-    assert!(picker.select(at(10)).is_none());
+    assert!(picker.request_selection().is_none());
 
     assert_eq!(result_snapshot(&picker), before);
     assert_eq!(recencies(&picker), before_recencies);
@@ -1537,11 +1680,14 @@ fn navigation_still_lands_on_a_view_only_entry_and_only_selection_is_refused() {
 
     picker.move_highlight(Navigation::Next, 1);
     assert_eq!(highlighted_text(&picker), Some(VIEW_ONLY_TEXT));
-    assert!(picker.select(at(5)).is_none(), "selection is refused");
+    assert!(picker.request_selection().is_none(), "selection is refused");
 
     picker.move_highlight(Navigation::Next, 1);
     assert_eq!(highlighted_text(&picker), Some("one"));
-    let promoted = picker.select(at(6)).expect("a restorable entry");
+    let request = picker.request_selection().expect("a restorable entry");
+    let promoted = picker
+        .complete_selection(&request, RestoreOutcome::Accepted, at(6))
+        .expect("a restorable entry");
     assert_eq!(promoted.content().display_text(), "one");
 }
 
@@ -1671,7 +1817,10 @@ fn after_a_selection_the_promoted_entry_is_first_and_results_agree_with_their_en
     let mut picker = picker_with(&["alpha", "beta", "gamma"]);
     picker.highlight_rank(2);
 
-    let promoted = picker.select(at(9)).expect("a highlighted entry");
+    let request = picker.request_selection().expect("a highlighted entry");
+    let promoted = picker
+        .complete_selection(&request, RestoreOutcome::Accepted, at(9))
+        .expect("a highlighted entry");
 
     assert_eq!(promoted.content().display_text(), "alpha");
     assert_eq!(result_texts(&picker), ["alpha", "gamma", "beta"]);
@@ -1691,7 +1840,11 @@ fn selection_clears_the_query_and_highlights_the_chosen_entry_first() {
     picker.highlight_rank(1);
     assert_eq!(highlighted_text(&picker), Some("one"));
 
-    let promoted = picker.select(at(9)).expect("a highlighted entry");
+    let request = picker.request_selection().expect("a highlighted entry");
+    let requested_id = request.id();
+    let promoted = picker
+        .complete_selection(&request, RestoreOutcome::Accepted, at(9))
+        .expect("a highlighted entry");
 
     assert_eq!(promoted.content().display_text(), "one");
     assert_eq!(texts(&picker), ["one", "three", "two"]);
@@ -1699,6 +1852,10 @@ fn selection_clears_the_query_and_highlights_the_chosen_entry_first() {
     assert!(picker.results().all(|result| result.ranges().is_empty()));
     assert_eq!(picker.highlight(), Some(0));
     assert_eq!(highlighted_text(&picker), Some("one"));
+    assert_eq!(
+        picker.highlighted().expect("the promoted result").id(),
+        requested_id
+    );
 }
 
 #[test]
@@ -1799,7 +1956,7 @@ fn a_selection_without_a_highlighted_entry_keeps_the_query() {
     picker.set_query("zzz");
     assert_eq!(picker.highlight(), None);
 
-    assert!(picker.select(at(9)).is_none());
+    assert!(picker.request_selection().is_none());
 
     assert!(picker.results().next().is_none(), "the query still filters");
     assert_eq!(picker.highlight(), None);

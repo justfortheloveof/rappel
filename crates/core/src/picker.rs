@@ -2,10 +2,10 @@
 //! entry that the normal view shows over it.
 
 use crate::commands::Navigation;
+use crate::content::CapturedContent;
 use crate::filter::{Filter, MatchRange, ResultView};
-use crate::history::{
-    Capture, Entry, EntryId, History, HistoryLimits, Promotion, RecencyTime, Selection,
-};
+use crate::history::{Capture, Entry, EntryId, History, HistoryLimits, Promotion, RecencyTime};
+use crate::restore::RestoreOutcome;
 use crate::settings::{ClearFilterField, FilterMode, Settings};
 
 /// One result in display order, borrowed from the Picker that produced it.
@@ -59,6 +59,32 @@ impl<'a> PickerResult<'a> {
     /// nothing was matched.
     pub fn ranges(&self) -> &[MatchRange] {
         &self.ranges
+    }
+}
+
+/// A request to select the Highlighted entry, preserving its identity and
+/// Captured content until a Restore outcome completes the Selection.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SelectionRequest {
+    id: EntryId,
+    content: CapturedContent,
+}
+
+impl SelectionRequest {
+    fn new(id: EntryId, content: CapturedContent) -> Self {
+        Self { id, content }
+    }
+
+    pub const fn id(&self) -> EntryId {
+        self.id
+    }
+
+    pub const fn content(&self) -> &CapturedContent {
+        &self.content
+    }
+
+    pub fn into_content(self) -> CapturedContent {
+        self.content
     }
 }
 
@@ -164,18 +190,39 @@ impl Picker {
         self.filter.move_highlight(navigation, page_size);
     }
 
-    /// Selects the Highlighted entry at `now`, promoting it to newest, then
-    /// clears the query so the results show the whole History with that entry
-    /// first. A View-only entry cannot be promoted: the selection is refused
-    /// and nothing changes. Without a Highlighted entry nothing changes either.
-    pub fn select(&mut self, now: RecencyTime) -> Option<Promotion> {
+    /// Requests Selection of the Highlighted entry without changing History,
+    /// the query or the highlight. A View-only entry or no Highlighted entry
+    /// yields no request.
+    pub fn request_selection(&self) -> Option<SelectionRequest> {
         let index = self.filter.highlighted_entry_index()?;
-        if !self.history.entries()[index].is_restorable() {
+        let entry = &self.history.entries()[index];
+        if !entry.is_restorable() {
             return None;
         }
-        let promotion =
-            self.change_history(|history| history.select(Selection::new(index, now)).ok())?;
-        self.set_query("");
+        Some(SelectionRequest::new(
+            self.id_at(index),
+            entry.content().clone(),
+        ))
+    }
+
+    /// Completes a Selection request with the Restore outcome at `now`.
+    ///
+    /// A rejected Restore changes nothing. An accepted Restore promotes the
+    /// requested Entry to newest with `now` as its recency, clears the query
+    /// and refilters so that Entry is highlighted first. If the Entry is no
+    /// longer in History nothing changes and None is returned.
+    pub fn complete_selection(
+        &mut self,
+        request: &SelectionRequest,
+        outcome: RestoreOutcome,
+        now: RecencyTime,
+    ) -> Option<Promotion> {
+        let promotion = match outcome {
+            RestoreOutcome::Rejected => return None,
+            RestoreOutcome::Accepted => self.history.promote(request.id(), now)?,
+        };
+        self.filter.set_history(&self.history);
+        self.filter.set_query("");
         Some(promotion)
     }
 
