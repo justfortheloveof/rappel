@@ -61,10 +61,7 @@ impl App {
         }
     }
 
-    /// Drains clipboard writes' asynchronous outcomes each frame. Selection
-    /// still promotes, hides and writes immediately, so the outcomes are
-    /// observed and dropped until the UI consumes them.
-    fn flush_restore_outcomes(&mut self) {
+    fn drain_restore_outcomes(&mut self) {
         while self.native.try_take_restore_outcome().is_some() {}
     }
 
@@ -144,7 +141,7 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.flush_restore_outcomes();
+        self.drain_restore_outcomes();
         // Both shells hand over the whole capture they observed.
         let mut captures: Vec<CapturedContent> = Vec::new();
         while let Some(content) = self.native.try_take_capture() {
