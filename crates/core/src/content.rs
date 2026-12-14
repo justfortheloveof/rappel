@@ -104,8 +104,10 @@ const DISPLAY_TEXT_TAG: u8 = 2;
 
 /// An opaque identity for the content of one copy.
 ///
-/// Two fingerprints compare equal when every folded component matched, in the
-/// same order. Diagnostic instrumentation prints the digest through `Debug`;
+/// Two fingerprints compare equal when they fold the same components in
+/// canonical order: ascending format id, with components sharing an id keeping
+/// their recorded order. Diagnostic instrumentation prints the digest through
+/// `Debug`;
 /// otherwise it stays private, so callers compare identities but never
 /// recombine them. It is an in-memory identity: Rappel never deserializes it or
 /// compares it across runs, so it may change with the Rust version. Being a
@@ -126,32 +128,46 @@ impl fmt::Debug for ContentFingerprint {
 impl ContentFingerprint {
     /// Folds one Display text, the identity a text-only capture carries.
     pub fn of_display_text(text: &str) -> Self {
-        let mut builder = Self::builder();
-        builder.fold(DISPLAY_TEXT_TAG, &[text.as_bytes()]);
-        builder.finish()
+        let mut hasher = DefaultHasher::new();
+        fold(&mut hasher, DISPLAY_TEXT_TAG, &[text.as_bytes()]);
+        Self(hasher.finish())
     }
 
-    /// Starts a fingerprint folding the blocks of one copy in recorded order.
+    /// Starts a fingerprint folding the blocks of one copy in any order.
     pub fn builder() -> FingerprintBuilder {
         FingerprintBuilder {
-            hasher: DefaultHasher::new(),
+            components: Vec::new(),
         }
+    }
+}
+
+/// Writes a kind tag, the whole payload's length and the payload itself into
+/// one hasher, so a component's bytes can never be read as its neighbour's.
+fn fold(hasher: &mut DefaultHasher, tag: u8, parts: &[&[u8]]) {
+    let payload_len: usize = parts.iter().map(|part| part.len()).sum();
+    hasher.write(&[tag]);
+    hasher.write(&(payload_len as u64).to_le_bytes());
+    for part in parts {
+        hasher.write(part);
     }
 }
 
 /// Builds a [`ContentFingerprint`] by folding one component per call.
 ///
-/// Call order matters, and every component is length-prefixed, so one block's
-/// bytes can never be read as the next component's format id.
+/// Components may arrive in any order: each call digests its own component as
+/// it is recorded, so no payload is held, and `finish` combines those digests in
+/// ascending format id. That is equivalent to sorting the components by format
+/// id and then folding them, and it costs one digest per component rather than
+/// any payload bytes.
 pub struct FingerprintBuilder {
-    hasher: DefaultHasher,
+    components: Vec<(u32, u64)>,
 }
 
 impl FingerprintBuilder {
     /// Folds one block the capture read, identified by its native format id.
     pub fn block(&mut self, format_id: u32, bytes: &[u8]) -> &mut Self {
         let format_id_bytes = format_id.to_le_bytes();
-        self.fold(READ_BLOCK_TAG, &[&format_id_bytes, bytes]);
+        self.record(format_id, READ_BLOCK_TAG, &[&format_id_bytes, bytes]);
         self
     }
 
@@ -163,10 +179,14 @@ impl FingerprintBuilder {
         match size {
             Some(size) => {
                 let size_bytes = size.to_le_bytes();
-                self.fold(UNREAD_BLOCK_TAG, &[&format_id_bytes, &present, &size_bytes]);
+                self.record(
+                    format_id,
+                    UNREAD_BLOCK_TAG,
+                    &[&format_id_bytes, &present, &size_bytes],
+                );
             }
             None => {
-                self.fold(UNREAD_BLOCK_TAG, &[&format_id_bytes, &present]);
+                self.record(format_id, UNREAD_BLOCK_TAG, &[&format_id_bytes, &present]);
             }
         }
         self
@@ -174,18 +194,22 @@ impl FingerprintBuilder {
 
     /// The identity folded from every component added so far.
     pub fn finish(self) -> ContentFingerprint {
-        ContentFingerprint(self.hasher.finish())
+        let mut components = self.components;
+        // Stable, so components sharing a format id keep their recorded order.
+        components.sort_by_key(|(format_id, _)| *format_id);
+        let mut hasher = DefaultHasher::new();
+        for (_, digest) in components {
+            hasher.write(&digest.to_le_bytes());
+        }
+        ContentFingerprint(hasher.finish())
     }
 
-    /// Writes a kind tag, the whole payload's length and the payload itself
-    /// into the one hasher.
-    fn fold(&mut self, tag: u8, parts: &[&[u8]]) {
-        let payload_len: usize = parts.iter().map(|part| part.len()).sum();
-        self.hasher.write(&[tag]);
-        self.hasher.write(&(payload_len as u64).to_le_bytes());
-        for part in parts {
-            self.hasher.write(part);
-        }
+    /// Digests one component on its own and keeps it under its format id, so a
+    /// later component cannot change its digest and no bytes are retained.
+    fn record(&mut self, format_id: u32, tag: u8, parts: &[&[u8]]) {
+        let mut hasher = DefaultHasher::new();
+        fold(&mut hasher, tag, parts);
+        self.components.push((format_id, hasher.finish()));
     }
 }
 
