@@ -43,7 +43,9 @@ pub(crate) struct FilterHit<'a> {
 ///
 /// Only the text and the Entry's identity are retained; graphemes, folded
 /// text and offsets are derived per run into the Filter's `Scratch`, so a
-/// long Entry costs its text and nothing more.
+/// long Entry costs its text and nothing more. The byte-span fast path is
+/// used only while every byte is a grapheme; text left with a CRLF grapheme
+/// after normalisation takes the grapheme path instead.
 struct PreparedEntry {
     id: EntryId,
     /// The CRLF-normalised Display text, kept as bytes so the ASCII match
@@ -163,7 +165,9 @@ struct MaskedAscii<'a> {
 
 impl<'a> MaskedAscii<'a> {
     fn new(bytes: &'a mut Vec<u8>, restore: &'a mut Vec<(usize, u8)>, sentinel: u8) -> Self {
-        debug_assert!(sentinel.is_ascii(), "the ASCII mask must stay ASCII");
+        // The unchecked text view relies on every mask byte keeping the
+        // buffer valid UTF-8, in release builds too.
+        assert!(sentinel.is_ascii(), "the ASCII mask must stay ASCII");
         restore.clear();
         Self {
             bytes,
