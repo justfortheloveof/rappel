@@ -445,7 +445,6 @@ fn requesting_a_selection_preserves_identity_and_content_without_changing_state(
 
     assert_eq!(request.id(), chosen_id);
     assert_eq!(request.content().display_text(), chosen_text);
-    assert_eq!(request.clone().into_content().display_text(), chosen_text);
     assert_eq!(result_snapshot(&picker), before_results);
     assert_eq!(recencies(&picker), before_recencies);
     assert_eq!(picker.highlight(), before_highlight);
@@ -477,7 +476,7 @@ fn requesting_a_selection_preserves_the_full_captured_content() {
         .bytes()
         .expect("retained bytes");
     assert!(Arc::ptr_eq(original_bytes, requested_bytes));
-    assert_eq!(request.into_content(), content);
+    assert_eq!(request.content(), &content);
 }
 
 #[test]

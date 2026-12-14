@@ -82,10 +82,6 @@ impl SelectionRequest {
     pub const fn content(&self) -> &CapturedContent {
         &self.content
     }
-
-    pub fn into_content(self) -> CapturedContent {
-        self.content
-    }
 }
 
 /// Owns the History and keeps its filtered results and Highlighted entry in

@@ -205,6 +205,13 @@ struct HighlightSnapshot {
     entry: Option<EntryId>,
 }
 
+/// The one Selection waiting for its Restore outcome, together with the
+/// one-shot write staged for the OS adapter.
+struct PendingSelection {
+    request: SelectionRequest,
+    write: Option<CapturedContent>,
+}
+
 /// Shell that renders the normal view and translates input through core policy.
 pub struct UiShell {
     picker: Picker,
@@ -215,8 +222,7 @@ pub struct UiShell {
     filter_id: egui::Id,
     gear_id: egui::Id,
     window_size_watch: WindowSizeWatch,
-    pending_selection: Option<SelectionRequest>,
-    pending_write: Option<CapturedContent>,
+    pending_selection: Option<PendingSelection>,
     pending_visibility: Option<VisibilityCommand>,
     pane_split: PaneSplit,
     /// The left pane's rows as the last frame that drew one measured them:
@@ -276,7 +282,6 @@ impl UiShell {
             gear_id: egui::Id::unique("rappel_gear"),
             window_size_watch: WindowSizeWatch::default(),
             pending_selection: None,
-            pending_write: None,
             pending_visibility: None,
             pane_split: PaneSplit::default(),
             row_measure: None,
@@ -300,7 +305,7 @@ impl UiShell {
     /// The selected entry's content, staged by Enter or a double click for the
     /// OS adapter.
     pub fn take_pending_write(&mut self) -> Option<CapturedContent> {
-        self.pending_write.take()
+        self.pending_selection.as_mut()?.write.take()
     }
 
     /// The visibility command the executed steps left, for the OS adapter.
@@ -602,7 +607,7 @@ impl UiShell {
                 self.picker.move_highlight(navigation, page_size);
             }
             AppAction::ToggleFilterMode => self.toggle_filter_mode(ctx),
-            AppAction::Select => self.select_highlighted(),
+            AppAction::Select => self.begin_selection(None),
             AppAction::Close => self.hide(ctx),
             AppAction::OpenSettings => self.open_settings(),
             // Focus is already moved by the core classifier and applied below.
@@ -612,16 +617,21 @@ impl UiShell {
 
     /// The one Selection path for Enter and double click: stages one write
     /// and waits for its Restore outcome. While a Restore is pending, further
-    /// selections are inert.
-    fn select_highlighted(&mut self) {
+    /// selections are inert, including the double click's highlight move.
+    fn begin_selection(&mut self, rank: Option<usize>) {
         if self.pending_selection.is_some() {
             return;
+        }
+        if let Some(rank) = rank {
+            self.picker.highlight_rank(rank);
         }
         let Some(request) = self.picker.request_selection() else {
             return;
         };
-        self.pending_write = Some(request.content().clone());
-        self.pending_selection = Some(request);
+        self.pending_selection = Some(PendingSelection {
+            write: Some(request.content().clone()),
+            request,
+        });
     }
 
     /// Applies one Restore outcome from the clipboard adapter. Without a
@@ -629,16 +639,15 @@ impl UiShell {
     /// selection, and an accepted Restore promotes the entry, clears the query
     /// and hides only a still-shown window.
     fn apply_restore_outcome(&mut self, ctx: &egui::Context, outcome: RestoreOutcome) {
-        let Some(request) = self.pending_selection.take() else {
+        let Some(pending) = self.pending_selection.take() else {
             return;
         };
-        self.pending_write = None;
         match outcome {
             RestoreOutcome::Rejected => {}
             RestoreOutcome::Accepted => {
                 if self
                     .picker
-                    .complete_selection(&request, RestoreOutcome::Accepted, self.now())
+                    .complete_selection(&pending.request, outcome, self.now())
                     .is_some()
                 {
                     self.query.clear();
@@ -660,13 +669,7 @@ impl UiShell {
     fn handle_pane_event(&mut self, ctx: &egui::Context, event: PaneEvent) {
         match event {
             PaneEvent::EntryClicked(rank) => self.picker.highlight_rank(rank),
-            PaneEvent::EntryDoubleClicked(rank) => {
-                if self.pending_selection.is_some() {
-                    return;
-                }
-                self.picker.highlight_rank(rank);
-                self.select_highlighted();
-            }
+            PaneEvent::EntryDoubleClicked(rank) => self.begin_selection(Some(rank)),
             PaneEvent::PanePressed => {
                 self.keyboard.focus_filter();
                 self.collapse_filter_selection(ctx);
