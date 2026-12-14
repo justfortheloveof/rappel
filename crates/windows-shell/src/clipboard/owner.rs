@@ -8,7 +8,7 @@ use rappel_core::{CapturedContent, RestoreOutcome};
 
 use super::budget::SharedSizeBudget;
 use super::capture_policy::{ClipboardSource, capture_from};
-use super::echo::{EchoGuard, Verdict};
+use super::echo::{EchoGuard, Probe, Verdict};
 use super::mailbox::{Mailbox, Work};
 use super::restore::{ClipboardWrite, RestoreFailure, execute};
 
@@ -103,12 +103,20 @@ where
     }
 
     /// Reads the clipboard once for one change and queues an accepted capture.
+    ///
+    /// The sequence is sampled before anything else so an echo or an already
+    /// handled state can close the clipboard without reading descriptors or
+    /// blocks.
     fn observe(&mut self) {
         let Some(mut source) = self.observer.open() else {
             return;
         };
-        let captured = capture_from(&mut source, self.budget.load());
         let sequence = source.sequence();
+        if !matches!(self.guard.probe(sequence), Probe::Read) {
+            drop(source);
+            return;
+        }
+        let captured = capture_from(&mut source, self.budget.load());
         drop(source);
 
         let verdict = self.guard.observe(sequence, captured.as_ref());
@@ -193,6 +201,15 @@ mod tests {
             state.sequence = sequence;
         }
 
+        fn set_formats(&self, formats: &[(u32, Option<&[u8]>)], sequence: Option<u32>) {
+            let mut state = self.state.borrow_mut();
+            state.formats = formats
+                .iter()
+                .map(|(id, bytes)| (*id, bytes.map(|bytes| bytes.to_vec())))
+                .collect();
+            state.sequence = sequence;
+        }
+
         fn set_empty(&self, sequence: Option<u32>) {
             let mut state = self.state.borrow_mut();
             state.formats.clear();
@@ -201,6 +218,10 @@ mod tests {
 
         fn read_open_fails(&self) {
             self.state.borrow_mut().read_open_fails = true;
+        }
+
+        fn clear_read_open_failure(&self) {
+            self.state.borrow_mut().read_open_fails = false;
         }
 
         fn write_open_fails(&self) {
@@ -229,6 +250,14 @@ mod tests {
 
         fn descriptor_reads(&self) -> usize {
             self.state.borrow().descriptor_reads
+        }
+
+        fn block_reads(&self) -> usize {
+            self.state.borrow().block_reads
+        }
+
+        fn sequence_reads(&self) -> usize {
+            self.state.borrow().sequence_reads
         }
 
         fn write_calls(&self) -> Vec<WriteCall> {
@@ -675,6 +704,7 @@ mod tests {
         harness.mailbox.request_change();
         assert_eq!(harness.step(), Step::Handled);
 
+        harness.clipboard.set_text(b"hello", Some(2));
         harness.budget.set(SizeBudget::new(8));
         harness.mailbox.request_change();
         assert_eq!(harness.step(), Step::Handled);
@@ -809,6 +839,267 @@ mod tests {
             vec![
                 Event::Log(RestoreFailure::Open),
                 Event::QueueOutcome(RestoreOutcome::Rejected),
+                Event::Wake,
+            ]
+        );
+    }
+
+    #[test]
+    fn repeated_notifications_after_a_restore_echo_stay_suppressed() {
+        let mut harness = Harness::new();
+        harness.clipboard.set_text(b"initial", Some(1));
+        harness
+            .mailbox
+            .write(CapturedContent::text("restored"))
+            .expect("the owner is alive");
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(
+            harness.outputs.events(),
+            vec![Event::QueueOutcome(RestoreOutcome::Accepted), Event::Wake,]
+        );
+
+        for _ in 0..3 {
+            harness.mailbox.request_change();
+            assert_eq!(harness.step(), Step::Handled);
+        }
+
+        assert_eq!(harness.clipboard.read_opens(), 3);
+        assert_eq!(harness.clipboard.descriptor_reads(), 0);
+        assert_eq!(harness.clipboard.block_reads(), 0);
+        assert!(harness.outputs.captures().is_empty());
+        assert_eq!(
+            harness.outputs.events(),
+            vec![Event::QueueOutcome(RestoreOutcome::Accepted), Event::Wake,]
+        );
+    }
+
+    #[test]
+    fn a_duplicate_notification_for_a_handled_sequence_skips_without_reading_content() {
+        let mut harness = Harness::new();
+        harness.clipboard.set_text(b"external", Some(5));
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.outputs.captures().len(), 1);
+        let descriptor_reads = harness.clipboard.descriptor_reads();
+        let block_reads = harness.clipboard.block_reads();
+        let events = harness.outputs.events();
+        assert!(descriptor_reads > 0);
+        assert!(block_reads > 0);
+        let read_opens = harness.clipboard.read_opens();
+
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+
+        assert_eq!(harness.clipboard.read_opens(), read_opens + 1);
+        assert_eq!(harness.clipboard.descriptor_reads(), descriptor_reads);
+        assert_eq!(harness.clipboard.block_reads(), block_reads);
+        assert_eq!(harness.outputs.captures().len(), 1);
+        assert_eq!(harness.outputs.events(), events);
+    }
+
+    #[test]
+    fn an_empty_observation_records_its_sequence_as_handled() {
+        let mut harness = Harness::new();
+        harness.clipboard.set_empty(Some(9));
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+
+        assert_eq!(harness.clipboard.read_opens(), 1);
+        assert_eq!(harness.clipboard.descriptor_reads(), 1);
+        assert!(harness.outputs.captures().is_empty());
+        assert!(harness.outputs.events().is_empty());
+
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+
+        assert_eq!(harness.clipboard.read_opens(), 2);
+        assert_eq!(harness.clipboard.descriptor_reads(), 1);
+        assert!(harness.outputs.captures().is_empty());
+        assert!(harness.outputs.events().is_empty());
+    }
+
+    #[test]
+    fn an_observation_open_failure_records_nothing_and_later_observations_work() {
+        let mut harness = Harness::new();
+        harness.clipboard.read_open_fails();
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+
+        assert_eq!(harness.clipboard.read_opens(), 1);
+        assert_eq!(harness.clipboard.sequence_reads(), 0);
+        assert_eq!(harness.clipboard.descriptor_reads(), 0);
+        assert!(harness.outputs.events().is_empty());
+
+        harness.clipboard.clear_read_open_failure();
+        harness.clipboard.set_text(b"later", Some(3));
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+
+        let captures = harness.outputs.captures();
+        assert_eq!(captures.len(), 1);
+        assert_eq!(captures[0].display_text(), "later");
+        assert_eq!(
+            harness.outputs.events(),
+            vec![Event::QueueCapture("later".to_owned()), Event::Wake,]
+        );
+    }
+
+    #[test]
+    fn an_observation_open_failure_preserves_an_armed_expectation() {
+        let mut harness = Harness::new();
+        harness.clipboard.set_text(b"initial", Some(1));
+        harness
+            .mailbox
+            .write(CapturedContent::text("restored"))
+            .expect("the owner is alive");
+        assert_eq!(harness.step(), Step::Handled);
+        let events = harness.outputs.events();
+
+        harness.clipboard.read_open_fails();
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+        assert!(harness.outputs.captures().is_empty());
+
+        harness.clipboard.clear_read_open_failure();
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+
+        assert_eq!(harness.clipboard.descriptor_reads(), 0);
+        assert_eq!(harness.clipboard.block_reads(), 0);
+        assert_eq!(harness.outputs.events(), events);
+    }
+
+    #[test]
+    fn identical_external_content_under_a_new_sequence_is_captured_and_clears_the_echo() {
+        let mut harness = Harness::new();
+        harness.clipboard.set_text(b"initial", Some(10));
+        harness
+            .mailbox
+            .write(CapturedContent::text("same"))
+            .expect("the owner is alive");
+        assert_eq!(harness.step(), Step::Handled);
+
+        let restored_bytes = utf16_nul("same");
+        harness.clipboard.set_formats(
+            &[(CF_UNICODETEXT, Some(restored_bytes.as_slice()))],
+            Some(12),
+        );
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+
+        let captures = harness.outputs.captures();
+        assert_eq!(captures.len(), 1);
+        assert_eq!(captures[0].display_text(), "same");
+        assert_eq!(
+            harness.outputs.events(),
+            vec![
+                Event::QueueOutcome(RestoreOutcome::Accepted),
+                Event::Wake,
+                Event::QueueCapture("same".to_owned()),
+                Event::Wake,
+            ]
+        );
+
+        harness.clipboard.set_formats(
+            &[(CF_UNICODETEXT, Some(restored_bytes.as_slice()))],
+            Some(11),
+        );
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+
+        assert_eq!(harness.outputs.captures().len(), 2);
+    }
+
+    #[test]
+    fn an_unreadable_observation_at_a_different_sequence_clears_the_expectation() {
+        let mut harness = Harness::new();
+        harness.clipboard.set_text(b"initial", Some(10));
+        harness
+            .mailbox
+            .write(CapturedContent::text("restored"))
+            .expect("the owner is alive");
+        assert_eq!(harness.step(), Step::Handled);
+        let restored_bytes = utf16_nul("restored");
+
+        harness.clipboard.set_empty(Some(12));
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+        assert!(harness.outputs.captures().is_empty());
+
+        harness.clipboard.set_formats(
+            &[(CF_UNICODETEXT, Some(restored_bytes.as_slice()))],
+            Some(11),
+        );
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+
+        let captures = harness.outputs.captures();
+        assert_eq!(captures.len(), 1);
+        assert_eq!(captures[0].display_text(), "restored");
+        assert_eq!(
+            harness.outputs.events(),
+            vec![
+                Event::QueueOutcome(RestoreOutcome::Accepted),
+                Event::Wake,
+                Event::QueueCapture("restored".to_owned()),
+                Event::Wake,
+            ]
+        );
+    }
+
+    #[test]
+    fn without_a_sequence_a_matching_restore_echo_stays_suppressed_until_mismatch() {
+        let mut harness = Harness::new();
+        harness
+            .mailbox
+            .write(CapturedContent::text("restored"))
+            .expect("the owner is alive");
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(
+            harness.outputs.events(),
+            vec![Event::QueueOutcome(RestoreOutcome::Accepted), Event::Wake,]
+        );
+
+        let matching = utf16_nul("restored");
+        harness
+            .clipboard
+            .set_formats(&[(CF_UNICODETEXT, Some(matching.as_slice()))], None);
+        for _ in 0..2 {
+            harness.mailbox.request_change();
+            assert_eq!(harness.step(), Step::Handled);
+        }
+        assert!(harness.outputs.captures().is_empty());
+        assert_eq!(
+            harness.outputs.events(),
+            vec![Event::QueueOutcome(RestoreOutcome::Accepted), Event::Wake,]
+        );
+
+        let mismatch = utf16_nul("external");
+        harness
+            .clipboard
+            .set_formats(&[(CF_UNICODETEXT, Some(mismatch.as_slice()))], None);
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+        let captures = harness.outputs.captures();
+        assert_eq!(captures.len(), 1);
+        assert_eq!(captures[0].display_text(), "external");
+
+        harness
+            .clipboard
+            .set_formats(&[(CF_UNICODETEXT, Some(matching.as_slice()))], None);
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+        let captures = harness.outputs.captures();
+        assert_eq!(captures.len(), 2);
+        assert_eq!(captures[1].display_text(), "restored");
+        assert_eq!(
+            harness.outputs.events(),
+            vec![
+                Event::QueueOutcome(RestoreOutcome::Accepted),
+                Event::Wake,
+                Event::QueueCapture("external".to_owned()),
+                Event::Wake,
+                Event::QueueCapture("restored".to_owned()),
                 Event::Wake,
             ]
         );

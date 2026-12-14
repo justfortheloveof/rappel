@@ -1,11 +1,14 @@
 //! Platform-independent decision logic for self-write echo suppression.
 //!
-//! The OS thread supplies one capture together with the sequence number it was
-//! read under; this module decides whether that change is our own write or a
-//! capture for core policy. Two rules apply in order: an available sequence is
-//! authoritative on its own, and only when a sequence is unavailable does the
-//! guard fall back to comparing the formats it wrote with the formats the
-//! observation carries. Display text and fingerprints are never compared.
+//! The OS thread samples one clipboard sequence and, only when no sequence
+//! shortcut applies, supplies one capture together with that sequence. This
+//! module decides whether the state is our own write, already handled, or a
+//! capture for core policy. Expectations stay armed for the clipboard state the
+//! write produced until a readable observation of a different state clears
+//! them. Two rules apply in order: an available sequence is authoritative on
+//! its own, and only when a sequence is unavailable does the guard fall back to
+//! comparing the formats it wrote with the formats the observation carries.
+//! Display text and fingerprints are never compared.
 
 use std::sync::Arc;
 
@@ -13,6 +16,17 @@ use rappel_core::CapturedContent;
 
 /// Clipboard sequence number when `GetClipboardSequenceNumber` reports one.
 pub(crate) type Sequence = Option<u32>;
+
+/// What one clipboard observation should do after sampling its sequence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Probe {
+    /// The sequence matches the armed expectation; close without reading.
+    Echo,
+    /// The sequence was already handled; close without reading again.
+    Handled,
+    /// No shortcut applies; read the capture and judge it.
+    Read,
+}
 
 /// What one clipboard-change observation means for the echo guard.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,10 +46,11 @@ struct ExpectedEcho {
     written: Vec<(u32, Arc<[u8]>)>,
 }
 
-/// One-shot expectation of the echo of the most recent write.
+/// Sticky expectation of one write's echo and the last handled sequence.
 #[derive(Debug, Default)]
 pub(crate) struct EchoGuard {
     expected: Option<ExpectedEcho>,
+    last_handled: Sequence,
 }
 
 impl EchoGuard {
@@ -67,23 +82,74 @@ impl EchoGuard {
         self.expected = None;
     }
 
-    /// Consumes the expectation, if any, and classifies one clipboard change.
+    /// Classifies one sampled sequence before any content is read.
     ///
-    /// The expectation is one-shot: every observation takes it, whether or not
-    /// the verdict is an echo.
+    /// A known sequence is recorded as handled as soon as the clipboard state
+    /// has been reached, including when this probe echoes or reads.
+    pub(crate) fn probe(&mut self, sequence: Sequence) -> Probe {
+        let Some(observed) = sequence else {
+            return Probe::Read;
+        };
+        // The armed expectation is checked first so an echo is never reported
+        // as a plain handled skip after a write.
+        if self
+            .expected
+            .as_ref()
+            .and_then(|expected| expected.sequence)
+            == Some(observed)
+        {
+            self.last_handled = Some(observed);
+            return Probe::Echo;
+        }
+        if self.last_handled == Some(observed) {
+            return Probe::Handled;
+        }
+        self.last_handled = Some(observed);
+        Probe::Read
+    }
+
+    /// Classifies one clipboard change and updates the sticky expectation.
+    ///
+    /// Echo keeps the expectation armed; Accept clears it. An unreadable
+    /// observation keeps it unless both known sequences differ. A known
+    /// sequence records the last handled sequence even when nothing was read.
     pub(crate) fn observe(
         &mut self,
         sequence: Sequence,
         content: Option<&CapturedContent>,
     ) -> Verdict {
-        let expected = self.expected.take();
+        if let Some(observed) = sequence {
+            self.last_handled = Some(observed);
+        }
         let Some(content) = content else {
+            self.settle_unreadable(sequence);
             return Verdict::Ignored;
         };
-        let Some(expected) = expected else {
+        let Some(expected) = self.expected.as_ref() else {
             return Verdict::Accept;
         };
+        let verdict = Self::judge(expected, sequence, content);
+        if verdict == Verdict::Accept {
+            self.expected = None;
+        }
+        verdict
+    }
 
+    /// Clears the expectation only when both sequences are known and differ.
+    fn settle_unreadable(&mut self, sequence: Sequence) {
+        let armed = self
+            .expected
+            .as_ref()
+            .and_then(|expected| expected.sequence);
+        if let (Some(armed), Some(observed)) = (armed, sequence)
+            && armed != observed
+        {
+            self.expected = None;
+        }
+    }
+
+    /// Judges one readable observation against an armed expectation.
+    fn judge(expected: &ExpectedEcho, sequence: Sequence, content: &CapturedContent) -> Verdict {
         // Rule 1: an available sequence decides on its own, so formats the OS
         // adds cannot turn our own write into a capture, and identical bytes
         // under a new sequence are a genuine copy.
@@ -290,14 +356,55 @@ mod tests {
     }
 
     #[test]
-    fn a_capture_that_read_nothing_is_ignored_and_consumes_the_expectation() {
+    fn an_unreadable_observation_with_the_same_sequence_keeps_the_expectation() {
         let mut guard = EchoGuard::new();
         guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
 
         assert_eq!(guard.observe(Some(7), None), Verdict::Ignored);
 
         let observation = content(&[(TEXT, Some(b"alpha"))]);
+        assert_eq!(guard.observe(Some(7), Some(&observation)), Verdict::Echo);
+    }
+
+    #[test]
+    fn an_unreadable_observation_at_a_different_sequence_clears_the_expectation() {
+        let mut guard = EchoGuard::new();
+        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+
+        assert_eq!(guard.observe(Some(8), None), Verdict::Ignored);
+
+        let observation = content(&[(TEXT, Some(b"alpha"))]);
         assert_eq!(guard.observe(Some(7), Some(&observation)), Verdict::Accept);
+    }
+
+    #[test]
+    fn an_unreadable_observation_without_an_observed_sequence_keeps_the_expectation() {
+        let mut guard = EchoGuard::new();
+        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+
+        assert_eq!(guard.observe(None, None), Verdict::Ignored);
+
+        let observation = content(&[(TEXT, Some(b"alpha"))]);
+        assert_eq!(guard.observe(Some(7), Some(&observation)), Verdict::Echo);
+    }
+
+    #[test]
+    fn an_unreadable_observation_without_an_armed_sequence_keeps_the_expectation() {
+        let mut guard = EchoGuard::new();
+        guard.arm(None, &written(&[(TEXT, b"alpha")]));
+
+        assert_eq!(guard.observe(Some(8), None), Verdict::Ignored);
+
+        let observation = content(&[(TEXT, Some(b"alpha"))]);
+        assert_eq!(guard.observe(Some(8), Some(&observation)), Verdict::Echo);
+    }
+
+    #[test]
+    fn an_unreadable_observation_without_an_expectation_is_ignored() {
+        let mut guard = EchoGuard::new();
+
+        assert_eq!(guard.observe(Some(8), None), Verdict::Ignored);
+        assert_eq!(guard.observe(None, None), Verdict::Ignored);
     }
 
     #[test]
@@ -320,5 +427,124 @@ mod tests {
         let observation = content(&[(TEXT, Some(b"alpha"))]);
 
         assert_eq!(guard.observe(Some(7), Some(&observation)), Verdict::Accept);
+    }
+
+    #[test]
+    fn repeated_echoes_keep_the_expectation_armed() {
+        let mut guard = EchoGuard::new();
+        guard.arm(Some(7), &written(&[(TEXT, b"written")]));
+        let first = content(&[(TEXT, Some(b"first echo"))]);
+        let second = content(&[(TEXT, Some(b"something else"))]);
+
+        assert_eq!(guard.observe(Some(7), Some(&first)), Verdict::Echo);
+        assert_eq!(guard.observe(Some(7), Some(&second)), Verdict::Echo);
+        assert_eq!(guard.observe(Some(7), Some(&first)), Verdict::Echo);
+    }
+
+    #[test]
+    fn a_different_sequence_clears_the_expectation() {
+        let mut guard = EchoGuard::new();
+        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+        let observation = content(&[(TEXT, Some(b"alpha"))]);
+
+        assert_eq!(guard.observe(Some(8), Some(&observation)), Verdict::Accept);
+        assert_eq!(guard.observe(Some(7), Some(&observation)), Verdict::Accept);
+    }
+
+    #[test]
+    fn a_fallback_match_keeps_the_expectation_armed() {
+        let mut guard = EchoGuard::new();
+        guard.arm(None, &written(&[(TEXT, b"alpha")]));
+        let observation = content(&[(TEXT, Some(b"alpha"))]);
+
+        assert_eq!(guard.observe(None, Some(&observation)), Verdict::Echo);
+        assert_eq!(guard.observe(None, Some(&observation)), Verdict::Echo);
+    }
+
+    #[test]
+    fn a_fallback_mismatch_clears_the_expectation() {
+        let mut guard = EchoGuard::new();
+        guard.arm(None, &written(&[(TEXT, b"alpha")]));
+        let mismatch = content(&[(TEXT, Some(b"beta"))]);
+        let matching = content(&[(TEXT, Some(b"alpha"))]);
+
+        assert_eq!(guard.observe(None, Some(&mismatch)), Verdict::Accept);
+        assert_eq!(guard.observe(None, Some(&matching)), Verdict::Accept);
+    }
+
+    #[test]
+    fn a_probe_match_with_the_armed_sequence_is_an_echo_and_keeps_the_expectation() {
+        let mut guard = EchoGuard::new();
+        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+        let observation = content(&[(TEXT, Some(b"alpha"))]);
+
+        assert_eq!(guard.probe(Some(7)), Probe::Echo);
+        assert_eq!(guard.observe(Some(7), Some(&observation)), Verdict::Echo);
+    }
+
+    #[test]
+    fn a_probe_match_with_the_handled_sequence_skips() {
+        let mut guard = EchoGuard::new();
+        let observation = content(&[(TEXT, Some(b"alpha"))]);
+
+        assert_eq!(guard.observe(Some(5), Some(&observation)), Verdict::Accept);
+        assert_eq!(guard.probe(Some(5)), Probe::Handled);
+    }
+
+    #[test]
+    fn a_probe_for_an_unknown_sequence_reads() {
+        let mut guard = EchoGuard::new();
+
+        assert_eq!(guard.probe(Some(5)), Probe::Read);
+        assert_eq!(guard.probe(Some(6)), Probe::Read);
+        assert_eq!(guard.probe(None), Probe::Read);
+    }
+
+    #[test]
+    fn a_probe_checks_the_armed_expectation_before_the_handled_sequence() {
+        let mut guard = EchoGuard::new();
+
+        assert_eq!(guard.probe(Some(7)), Probe::Read);
+        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+
+        assert_eq!(guard.probe(Some(7)), Probe::Echo);
+    }
+
+    #[test]
+    fn a_probe_echo_records_the_handled_sequence() {
+        let mut guard = EchoGuard::new();
+        guard.arm(Some(7), &written(&[(TEXT, b"alpha")]));
+
+        assert_eq!(guard.probe(Some(7)), Probe::Echo);
+        guard.write_failed();
+
+        assert_eq!(guard.probe(Some(7)), Probe::Handled);
+    }
+
+    #[test]
+    fn an_observation_with_a_known_sequence_records_the_handled_sequence() {
+        let mut guard = EchoGuard::new();
+        let observation = content(&[(TEXT, Some(b"alpha"))]);
+
+        assert_eq!(guard.observe(Some(4), Some(&observation)), Verdict::Accept);
+        assert_eq!(guard.probe(Some(4)), Probe::Handled);
+    }
+
+    #[test]
+    fn an_ignored_observation_with_a_known_sequence_records_the_handled_sequence() {
+        let mut guard = EchoGuard::new();
+
+        assert_eq!(guard.observe(Some(5), None), Verdict::Ignored);
+        assert_eq!(guard.probe(Some(5)), Probe::Handled);
+    }
+
+    #[test]
+    fn a_missing_sequence_records_nothing_as_handled() {
+        let mut guard = EchoGuard::new();
+        let observation = content(&[(TEXT, Some(b"alpha"))]);
+
+        assert_eq!(guard.observe(None, Some(&observation)), Verdict::Accept);
+        assert_eq!(guard.probe(None), Probe::Read);
+        assert_eq!(guard.probe(Some(9)), Probe::Read);
     }
 }
