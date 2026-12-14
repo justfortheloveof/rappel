@@ -404,7 +404,7 @@ fn a_reference_only_fingerprint_keeps_its_bytes() {
 }
 
 #[test]
-fn multiple_reference_only_components_all_stay_in_the_fingerprint() {
+fn multiple_reference_only_components_are_excluded_when_not_sole() {
     let mut first = ContentFingerprint::builder();
     first.block_reference(0xC000, &[1, 2, 3, 4]);
     first.block_reference(0xC001, &[5, 6, 7, 8]);
@@ -413,12 +413,12 @@ fn multiple_reference_only_components_all_stay_in_the_fingerprint() {
     second.block_reference(0xC000, &[1, 2, 3, 4]);
     second.block_reference(0xC001, &[5, 6, 7, 9]);
 
-    let mut missing = ContentFingerprint::builder();
-    missing.block_reference(0xC000, &[1, 2, 3, 4]);
+    let mut single_reference = ContentFingerprint::builder();
+    single_reference.block_reference(0xC000, &[1, 2, 3, 4]);
 
     let first = first.finish();
-    assert_ne!(first, second.finish());
-    assert_ne!(first, missing.finish());
+    assert_eq!(first, second.finish());
+    assert_ne!(first, single_reference.finish());
 }
 
 #[test]

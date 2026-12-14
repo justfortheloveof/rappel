@@ -188,11 +188,25 @@ fn fold(hasher: &mut DefaultHasher, tag: u8, parts: &[&[u8]]) {
     }
 }
 
+/// Whether a folded component is ordinary content or a process-local
+/// reference.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ComponentReference {
+    Ordinary,
+    ProcessLocal,
+}
+
+impl ComponentReference {
+    fn is_process_local(self) -> bool {
+        self == Self::ProcessLocal
+    }
+}
+
 /// One folded component: its format id, whether it is a process-local
 /// reference, and the 64-bit value of its own fold.
 struct FoldedComponent {
     format_id: u32,
-    process_local: bool,
+    reference: ComponentReference,
     fold: u64,
 }
 
@@ -218,7 +232,12 @@ impl FingerprintBuilder {
     /// format id.
     pub fn block(&mut self, format_id: u32, bytes: &[u8]) -> &mut Self {
         let format_id_bytes = format_id.to_le_bytes();
-        self.fold_component(format_id, false, READ_BLOCK_TAG, &[&format_id_bytes, bytes]);
+        self.fold_component(
+            format_id,
+            ComponentReference::Ordinary,
+            READ_BLOCK_TAG,
+            &[&format_id_bytes, bytes],
+        );
         self
     }
 
@@ -226,14 +245,19 @@ impl FingerprintBuilder {
     /// its native format id.
     pub fn block_reference(&mut self, format_id: u32, bytes: &[u8]) -> &mut Self {
         let format_id_bytes = format_id.to_le_bytes();
-        self.fold_component(format_id, true, READ_BLOCK_TAG, &[&format_id_bytes, bytes]);
+        self.fold_component(
+            format_id,
+            ComponentReference::ProcessLocal,
+            READ_BLOCK_TAG,
+            &[&format_id_bytes, bytes],
+        );
         self
     }
 
     /// Folds one ordinary block the capture did not read, represented by its
     /// native format id and the size it reported, when known.
     pub fn unread(&mut self, format_id: u32, size: Option<u64>) -> &mut Self {
-        self.fold_unread(format_id, false, size);
+        self.fold_unread(format_id, ComponentReference::Ordinary, size);
         self
     }
 
@@ -241,11 +265,11 @@ impl FingerprintBuilder {
     /// represented by its native format id and the size it reported, when
     /// known.
     pub fn unread_reference(&mut self, format_id: u32, size: Option<u64>) -> &mut Self {
-        self.fold_unread(format_id, true, size);
+        self.fold_unread(format_id, ComponentReference::ProcessLocal, size);
         self
     }
 
-    fn fold_unread(&mut self, format_id: u32, process_local: bool, size: Option<u64>) {
+    fn fold_unread(&mut self, format_id: u32, reference: ComponentReference, size: Option<u64>) {
         let format_id_bytes = format_id.to_le_bytes();
         let present = [u8::from(size.is_some())];
         match size {
@@ -253,7 +277,7 @@ impl FingerprintBuilder {
                 let size_bytes = size.to_le_bytes();
                 self.fold_component(
                     format_id,
-                    process_local,
+                    reference,
                     UNREAD_BLOCK_TAG,
                     &[&format_id_bytes, &present, &size_bytes],
                 );
@@ -261,7 +285,7 @@ impl FingerprintBuilder {
             None => {
                 self.fold_component(
                     format_id,
-                    process_local,
+                    reference,
                     UNREAD_BLOCK_TAG,
                     &[&format_id_bytes, &present],
                 );
@@ -274,8 +298,9 @@ impl FingerprintBuilder {
         let mut components = self.components;
         // A process-local reference never identifies content, but when it is the
         // copy's only component it is all the identity there is.
-        if components.iter().any(|component| !component.process_local) {
-            components.retain(|component| !component.process_local);
+        let sole_reference = components.len() == 1 && components[0].reference.is_process_local();
+        if !sole_reference {
+            components.retain(|component| !component.reference.is_process_local());
         }
         // Stable, so components sharing a format id keep their recorded order.
         components.sort_by_key(|component| component.format_id);
@@ -288,12 +313,18 @@ impl FingerprintBuilder {
 
     /// Folds one component on its own and keeps the value under its format id,
     /// so a later component cannot change it and no bytes are retained.
-    fn fold_component(&mut self, format_id: u32, process_local: bool, tag: u8, parts: &[&[u8]]) {
+    fn fold_component(
+        &mut self,
+        format_id: u32,
+        reference: ComponentReference,
+        tag: u8,
+        parts: &[&[u8]],
+    ) {
         let mut hasher = DefaultHasher::new();
         fold(&mut hasher, tag, parts);
         self.components.push(FoldedComponent {
             format_id,
-            process_local,
+            reference,
             fold: hasher.finish(),
         });
     }

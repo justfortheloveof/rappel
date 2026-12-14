@@ -78,6 +78,10 @@ pub(crate) const CF_GDIOBJLAST: u32 = 0x03FF;
 /// The plain-text formats, in the order the Display text prefers them.
 const PLAIN_TEXT_FORMATS: [u32; 3] = [CF_UNICODETEXT, CF_TEXT, CF_OEMTEXT];
 
+/// The registered name of the OLE clipboard reference: an eight-byte
+/// process-local handle rather than content, matched ASCII-case-insensitively.
+const DATA_OBJECT: &str = "DataObject";
+
 /// One enumerated clipboard format: its native id, the registered name when the
 /// platform has one, and the reported byte length when the platform has one.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -156,7 +160,23 @@ impl Descriptor {
     pub(crate) fn is_process_local_reference(&self) -> bool {
         self.name
             .as_deref()
-            .is_some_and(|name| name.eq_ignore_ascii_case("DataObject"))
+            .is_some_and(|name| name.eq_ignore_ascii_case(DATA_OBJECT))
+    }
+
+    /// Builds the recorded Representation, carrying this format's role and
+    /// process-local-reference property.
+    fn representation(
+        &self,
+        label: String,
+        size: Option<u64>,
+        bytes: Option<Arc<[u8]>>,
+    ) -> Representation {
+        let representation = Representation::with_role(self.id, label, size, bytes, self.role());
+        if self.is_process_local_reference() {
+            representation.with_process_local_reference()
+        } else {
+            representation
+        }
     }
 
     /// The image encoding this descriptor claims, when it is an image.
@@ -302,25 +322,13 @@ impl<R: FnMut(u32) -> Option<Arc<[u8]>>> Recorder<R> {
             return self.record_unread(descriptor);
         };
         let label = descriptor.label();
-        let process_local_reference = descriptor.is_process_local_reference();
-        if process_local_reference {
+        if descriptor.is_process_local_reference() {
             self.fingerprint.block_reference(descriptor.id, &block);
         } else {
             self.fingerprint.block(descriptor.id, &block);
         }
         let retained = self.retain(block);
-        let representation = Representation::with_role(
-            descriptor.id,
-            label,
-            descriptor.recorded_size(),
-            retained,
-            descriptor.role(),
-        );
-        if process_local_reference {
-            representation.with_process_local_reference()
-        } else {
-            representation
-        }
+        descriptor.representation(label, descriptor.recorded_size(), retained)
     }
 
     /// The fingerprint folded from every block recorded so far.
@@ -332,19 +340,12 @@ impl<R: FnMut(u32) -> Option<Arc<[u8]>>> Recorder<R> {
     fn record_unread(&mut self, descriptor: &Descriptor) -> Representation {
         let label = descriptor.label();
         let size = descriptor.recorded_size();
-        let process_local_reference = descriptor.is_process_local_reference();
-        if process_local_reference {
+        if descriptor.is_process_local_reference() {
             self.fingerprint.unread_reference(descriptor.id, size);
         } else {
             self.fingerprint.unread(descriptor.id, size);
         }
-        let representation =
-            Representation::with_role(descriptor.id, label, size, None, descriptor.role());
-        if process_local_reference {
-            representation.with_process_local_reference()
-        } else {
-            representation
-        }
+        descriptor.representation(label, size, None)
     }
 
     /// Keeps a block only when it fits the caps, charging retained bytes only.
@@ -910,18 +911,7 @@ mod tests {
             name: Some(label.to_owned()),
             size,
         };
-        let representation = Representation::with_role(
-            format_id,
-            label,
-            size,
-            bytes.map(Arc::from),
-            descriptor.role(),
-        );
-        if descriptor.is_process_local_reference() {
-            representation.with_process_local_reference()
-        } else {
-            representation
-        }
+        descriptor.representation(label.to_owned(), size, bytes.map(Arc::from))
     }
 
     fn captured(

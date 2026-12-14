@@ -240,8 +240,7 @@ mod tests {
         }
     }
 
-    /// A Kind Other capture of the given formats, restorable unless the formats
-    /// are only markers or context.
+    /// A Kind Other capture whose formats all carry the Content role.
     fn content(formats: &[(u32, Option<&[u8]>)]) -> CapturedContent {
         let representations = formats
             .iter()
