@@ -7,12 +7,15 @@
 //! write produced until a readable observation of a different state clears
 //! them. Two rules apply in order: an available sequence is authoritative on
 //! its own, and only when a sequence is unavailable on either side does the
-//! guard fall back to comparing the formats it wrote with the formats the
-//! observation carries. Without a sequence, identical external content is
+//! guard fall back to comparing compact per-format identities (format id, byte
+//! length and a 64-bit digest) of the formats it wrote against those of the
+//! observation. The digest is a process-local hash and cannot prove byte
+//! equality; without a sequence, content with matching identities is
 //! indistinguishable from our own write and stays suppressed. Display text and
 //! fingerprints are never compared.
 
-use std::sync::Arc;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::Hasher;
 
 use rappel_core::CapturedContent;
 
@@ -41,11 +44,46 @@ pub(crate) enum Verdict {
     Ignored,
 }
 
+/// A process-local 64-bit digest of one Representation's bytes.
+///
+/// A matching digest is not proof that the bytes are equal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Digest(u64);
+
+impl Digest {
+    fn of(bytes: &[u8]) -> Self {
+        let mut hasher = DefaultHasher::new();
+        hasher.write(bytes);
+        Self(hasher.finish())
+    }
+}
+
+/// The compact identity of one written or observed Representation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct FormatIdentity {
+    format_id: u32,
+    length: usize,
+    digest: Digest,
+}
+
+impl FormatIdentity {
+    fn from_bytes(format_id: u32, bytes: &[u8]) -> Self {
+        Self {
+            format_id,
+            length: bytes.len(),
+            digest: Digest::of(bytes),
+        }
+    }
+}
+
 /// The post-write state one observation is judged against.
+///
+/// Each written Representation is reduced to a compact identity; no payload
+/// bytes or shared pointers are kept.
 #[derive(Debug)]
 struct ExpectedEcho {
     sequence: Sequence,
-    written: Vec<(u32, Arc<[u8]>)>,
+    written: Vec<FormatIdentity>,
 }
 
 /// Sticky expectation of one write's echo and the last handled sequence.
@@ -62,11 +100,11 @@ impl EchoGuard {
 
     /// Records the written subset that may produce the next echo.
     ///
-    /// The written subset is kept as `Arc` clones of the Representation bytes,
-    /// never as copies: the same buffer is shared with the Entry and the write.
-    /// An empty subset leaves the expectation unchanged; a clipboard emptied
+    /// Each written Representation is reduced to its format id, byte length
+    /// and digest when armed; no payload bytes or shared pointers are kept. An
+    /// empty subset leaves the expectation unchanged; a clipboard emptied
     /// without a successful write clears it through [`Self::disarm`].
-    pub(crate) fn arm(&mut self, sequence: Sequence, written: &[(u32, Arc<[u8]>)]) {
+    pub(crate) fn arm(&mut self, sequence: Sequence, written: &[(u32, &[u8])]) {
         if written.is_empty() {
             return;
         }
@@ -74,7 +112,7 @@ impl EchoGuard {
             sequence,
             written: written
                 .iter()
-                .map(|(format_id, bytes)| (*format_id, Arc::clone(bytes)))
+                .map(|&(format_id, bytes)| FormatIdentity::from_bytes(format_id, bytes))
                 .collect(),
         });
     }
@@ -164,14 +202,16 @@ impl EchoGuard {
             };
         }
 
-        // Rule 2: with a sequence unavailable on either side, the written
-        // subset itself has to reappear.
-        let observed = Self::observed(content);
-        let is_echo = expected.written.iter().all(|(format_id, bytes)| {
-            observed.iter().any(|&(observed_id, observed_bytes)| {
-                observed_id == *format_id && observed_bytes == &bytes[..]
-            })
-        });
+        // Rule 2: with a sequence unavailable on either side, every written
+        // format has to reappear with a matching identity.
+        let observed: Vec<FormatIdentity> = Self::observed(content)
+            .into_iter()
+            .map(|(format_id, bytes)| FormatIdentity::from_bytes(format_id, bytes))
+            .collect();
+        let is_echo = expected
+            .written
+            .iter()
+            .all(|written| observed.contains(written));
         if is_echo {
             Verdict::Echo
         } else {
@@ -208,11 +248,8 @@ mod tests {
     /// An image format, to stand in for a format the OS adds on its own.
     const IMAGE: u32 = 8;
 
-    fn written(formats: &[(u32, &[u8])]) -> Vec<(u32, Arc<[u8]>)> {
-        formats
-            .iter()
-            .map(|(id, bytes)| (*id, Arc::from(*bytes)))
-            .collect()
+    fn written<'a>(formats: &[(u32, &'a [u8])]) -> Vec<(u32, &'a [u8])> {
+        formats.iter().map(|&(id, bytes)| (id, bytes)).collect()
     }
 
     fn content(formats: &[(u32, Option<&[u8]>)]) -> CapturedContent {
@@ -232,6 +269,23 @@ mod tests {
             "display",
             Kind::Other,
             Bundle::new(representations),
+            None,
+            ContentFingerprint::of_display_text("display"),
+        )
+    }
+
+    fn content_with_reported_size(size: Option<u64>, bytes: &[u8]) -> CapturedContent {
+        let representation = Representation::with_role(
+            TEXT,
+            "format-13",
+            size,
+            Some(Arc::from(bytes)),
+            FormatRole::Content,
+        );
+        CapturedContent::new(
+            "display",
+            Kind::Other,
+            Bundle::new(vec![representation]),
             None,
             ContentFingerprint::of_display_text("display"),
         )
@@ -309,6 +363,59 @@ mod tests {
         let observation = content(&[(TEXT, Some(b"alpha!")), (IMAGE, Some(b"an image"))]);
 
         assert_eq!(guard.observe(None, Some(&observation)), Verdict::Accept);
+    }
+
+    #[test]
+    fn the_fallback_rejects_different_bytes_of_the_same_length() {
+        let mut guard = EchoGuard::new();
+        guard.arm(None, &written(&[(TEXT, b"alpha")]));
+
+        let observation = content(&[(TEXT, Some(b"alpho"))]);
+
+        assert_eq!(guard.observe(None, Some(&observation)), Verdict::Accept);
+    }
+
+    #[test]
+    fn the_fallback_uses_byte_lengths_not_reported_sizes() {
+        let mut guard = EchoGuard::new();
+        guard.arm(None, &written(&[(TEXT, b"alpha")]));
+
+        for size in [None, Some(2), Some(99)] {
+            let observation = content_with_reported_size(size, b"alpha");
+            assert_eq!(guard.observe(None, Some(&observation)), Verdict::Echo);
+        }
+    }
+
+    #[test]
+    fn the_fallback_matches_repeated_format_ids_against_any_observed_representation() {
+        let mut guard = EchoGuard::new();
+        guard.arm(None, &written(&[(TEXT, b"alpha"), (TEXT, b"beta")]));
+        let observation = content(&[(TEXT, Some(b"beta")), (TEXT, Some(b"alpha"))]);
+        assert_eq!(guard.observe(None, Some(&observation)), Verdict::Echo);
+
+        let mut guard = EchoGuard::new();
+        guard.arm(None, &written(&[(TEXT, b"alpha"), (TEXT, b"beta")]));
+        let incomplete = content(&[(TEXT, Some(b"alpha")), (TEXT, Some(b"alpha"))]);
+        assert_eq!(guard.observe(None, Some(&incomplete)), Verdict::Accept);
+
+        let mut guard = EchoGuard::new();
+        guard.arm(None, &written(&[(TEXT, b"alpha")]));
+        let repeated = content(&[(TEXT, Some(b"beta")), (TEXT, Some(b"alpha"))]);
+        assert_eq!(guard.observe(None, Some(&repeated)), Verdict::Echo);
+    }
+
+    #[test]
+    fn arming_does_not_keep_written_bytes_alive() {
+        let block: Arc<[u8]> = Arc::from(&b"alpha"[..]);
+        let weak = Arc::downgrade(&block);
+        let mut guard = EchoGuard::new();
+
+        guard.arm(None, &[(TEXT, block.as_ref())]);
+
+        drop(block);
+        assert!(weak.upgrade().is_none());
+        let observation = content(&[(TEXT, Some(b"alpha"))]);
+        assert_eq!(guard.observe(None, Some(&observation)), Verdict::Echo);
     }
 
     #[test]

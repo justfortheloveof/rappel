@@ -5,8 +5,6 @@
 //! and updates the echo guard to match exactly what it wrote. It has no
 //! `windows` imports and is unit-tested on Linux.
 
-use std::sync::Arc;
-
 use rappel_core::{CapturedContent, RestoreOutcome};
 
 use super::capture_policy::{WriteOp, restore_plan};
@@ -97,12 +95,12 @@ pub(crate) fn execute(
         return RestoreReport::new(RestoreOutcome::Rejected, failures);
     }
 
-    let mut written: Vec<(u32, Arc<[u8]>)> = Vec::new();
-    for WriteOp::Set { format_id, bytes } in plan {
-        if clipboard.set(format_id, &bytes) {
-            written.push((format_id, Arc::clone(&bytes)));
+    let mut written: Vec<(u32, &[u8])> = Vec::new();
+    for WriteOp::Set { format_id, bytes } in &plan {
+        if clipboard.set(*format_id, bytes.as_ref()) {
+            written.push((*format_id, bytes.as_ref()));
         } else {
-            failures.push(RestoreFailure::Set(format_id));
+            failures.push(RestoreFailure::Set(*format_id));
         }
     }
 
@@ -128,6 +126,8 @@ fn close(clipboard: &mut impl ClipboardWrite, failures: &mut Vec<RestoreFailure>
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use rappel_core::{
         Bundle, ContentFingerprint, FormatRole, Kind, Representation, RestoreOutcome,
     };
@@ -280,11 +280,8 @@ mod tests {
         )
     }
 
-    fn written(formats: &[(u32, &[u8])]) -> Vec<(u32, Arc<[u8]>)> {
-        formats
-            .iter()
-            .map(|(id, bytes)| (*id, Arc::from(*bytes)))
-            .collect()
+    fn written<'a>(formats: &[(u32, &'a [u8])]) -> Vec<(u32, &'a [u8])> {
+        formats.iter().map(|&(id, bytes)| (id, bytes)).collect()
     }
 
     fn execute_onto(
@@ -294,6 +291,13 @@ mod tests {
         let mut guard = EchoGuard::new();
         let report = execute(content, &mut guard, clipboard);
         (report, guard)
+    }
+
+    fn utf16_nul(text: &str) -> Vec<u8> {
+        text.encode_utf16()
+            .flat_map(|unit| unit.to_le_bytes())
+            .chain([0, 0])
+            .collect()
     }
 
     #[test]
@@ -369,6 +373,60 @@ mod tests {
         assert_eq!(guard.observe(None, Some(&restored)), Verdict::Echo);
         let old_only = content(&[(IMAGE, Some(b"old image"))]);
         assert_eq!(guard.observe(None, Some(&old_only)), Verdict::Accept);
+    }
+
+    #[test]
+    fn a_text_capture_without_retained_text_arms_the_synthesized_unicode_write() {
+        let capture = CapturedContent::text("alpha");
+        let restored = utf16_nul("alpha");
+        let mut clipboard = FakeClipboard::new(None);
+
+        let (report, mut guard) = execute_onto(&capture, &mut clipboard);
+
+        assert_eq!(report.outcome(), RestoreOutcome::Accepted);
+        assert!(report.failures().is_empty());
+        assert_eq!(
+            clipboard.calls,
+            vec![
+                Call::Open,
+                Call::Empty,
+                set(TEXT, &restored),
+                Call::Sequence,
+                Call::Close,
+            ]
+        );
+        let matching = content(&[(TEXT, Some(&restored))]);
+        assert_eq!(guard.observe(None, Some(&matching)), Verdict::Echo);
+        let mismatch = content(&[(TEXT, Some(&utf16_nul("beta")))]);
+        assert_eq!(guard.observe(None, Some(&mismatch)), Verdict::Accept);
+    }
+
+    #[test]
+    fn a_successful_restore_does_not_pin_restored_bytes_and_still_suppresses_its_echo() {
+        let block: Arc<[u8]> = Arc::from(&b"alpha"[..]);
+        let capture = CapturedContent::new(
+            "display",
+            Kind::Other,
+            Bundle::new(vec![Representation::with_role(
+                TEXT,
+                "format-13",
+                Some(block.len() as u64),
+                Some(Arc::clone(&block)),
+                FormatRole::Content,
+            )]),
+            None,
+            ContentFingerprint::of_display_text("display"),
+        );
+        assert_eq!(Arc::strong_count(&block), 2);
+        let mut clipboard = FakeClipboard::new(None);
+
+        let (report, mut guard) = execute_onto(&capture, &mut clipboard);
+
+        assert_eq!(report.outcome(), RestoreOutcome::Accepted);
+        drop(capture);
+        assert_eq!(Arc::strong_count(&block), 1);
+        let restored = content(&[(TEXT, Some(b"alpha"))]);
+        assert_eq!(guard.observe(None, Some(&restored)), Verdict::Echo);
     }
 
     #[test]
