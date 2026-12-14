@@ -324,9 +324,9 @@ impl<R: FnMut(&Descriptor) -> Option<Arc<[u8]>>> Recorder<R> {
     /// Reads and hashes one descriptor's block when allowed, then records the
     /// Representation with the bytes that fit.
     ///
-    /// When the block's bytes do not survive retention, `on_dropped` receives
-    /// them while they are still available so any display fact can be derived
-    /// before the block is released.
+    /// When retention keeps no bytes for the block, `on_dropped` receives them
+    /// while they are still available so any display fact can be derived before
+    /// the block is released.
     fn record_with_dropped<F>(&mut self, descriptor: &Descriptor, on_dropped: F) -> Representation
     where
         F: FnOnce(&Descriptor, &[u8]),
@@ -341,7 +341,7 @@ impl<R: FnMut(&Descriptor) -> Option<Arc<[u8]>>> Recorder<R> {
             self.fingerprint.block(descriptor.id, &block);
         }
         let retained = self.retain(&block);
-        if !retained.as_ref().is_some_and(|bytes| !bytes.is_empty()) {
+        if retained.is_none() {
             on_dropped(descriptor, &block);
         }
         descriptor.representation(label, descriptor.recorded_size(), retained)
@@ -364,10 +364,12 @@ impl<R: FnMut(&Descriptor) -> Option<Arc<[u8]>>> Recorder<R> {
         descriptor.representation(label, size, None)
     }
 
-    /// Keeps a block only when it fits the caps, charging retained bytes only.
+    /// Keeps a block only when it is non-empty and fits the caps, charging
+    /// retained bytes only.
     fn retain(&mut self, block: &Arc<[u8]>) -> Option<Arc<[u8]>> {
         let length = block.len() as u64;
-        if length > self.cap || self.retained_bytes.saturating_add(length) > self.cap {
+        if length == 0 || length > self.cap || self.retained_bytes.saturating_add(length) > self.cap
+        {
             return None;
         }
         self.retained_bytes = self.retained_bytes.saturating_add(length);
@@ -375,54 +377,157 @@ impl<R: FnMut(&Descriptor) -> Option<Arc<[u8]>>> Recorder<R> {
     }
 }
 
+/// A display fact derived while reading a block that retention will not keep.
+enum DroppedFact {
+    /// The parsed paths of a file list that held at least one path.
+    FileList(Vec<String>),
+    /// A readable image; `None` means its header did not parse.
+    Image(Option<(u32, u32)>),
+    /// The decoded text of a plain-text block that decoded non-empty.
+    Text { format_id: u32, text: String },
+}
+
 /// Display facts derived while reading blocks that retention will not keep.
 ///
 /// Retained blocks supply their display facts from the bundle when the branch
-/// is chosen; only facts from dropped blocks are stored here.
+/// is chosen; only facts from dropped blocks are stored here. A fact that a
+/// higher-precedence capture or text preference can no longer use is discarded
+/// immediately.
 struct DroppedFacts {
-    /// The parsed paths of each dropped file list that held at least one path.
-    file_lists: Vec<Option<Vec<String>>>,
-    /// The dimensions of each readable dropped image; `Some(None)` means the
-    /// block was readable but its header did not parse.
-    images: Vec<Option<Option<(u32, u32)>>>,
-    /// The decoded text of each dropped plain-text block that decoded non-empty.
-    texts: Vec<Option<String>>,
+    facts: Vec<Option<DroppedFact>>,
+    file_list_found: bool,
+    readable_image_found: bool,
 }
 
 impl DroppedFacts {
     /// Allocates one fact slot per recorded descriptor.
     fn new(len: usize) -> Self {
         Self {
-            file_lists: vec![None; len],
-            images: vec![None; len],
-            texts: vec![None; len],
+            facts: (0..len).map(|_| None).collect(),
+            file_list_found: false,
+            readable_image_found: false,
         }
     }
 
-    /// Derives every display fact this dropped block can supply.
+    /// Derives the display fact this dropped block can supply, if any.
     fn record(&mut self, index: usize, descriptor: &Descriptor, block: &[u8]) {
-        if descriptor.role() != FormatRole::Content {
+        if self.file_list_found {
             return;
         }
-        if descriptor.id == CF_HDROP
-            && let Some(paths) = parse_dropfiles(block)
-        {
-            self.file_lists[index] = Some(paths);
-        }
-        if let Some(format) = descriptor.image_format() {
-            self.images[index] = Some(parse_image_dimensions(format, block));
-        }
-        if is_plain_text_format(descriptor.id) {
-            let text = if descriptor.id == CF_UNICODETEXT {
-                decode_unicode_text(block)
-            } else {
-                decode_ansi_text(block)
-            };
-            if let Some(text) = text {
-                self.texts[index] = Some(text);
+        let Some(fact) = dropped_fact(descriptor, block, self.readable_image_found) else {
+            return;
+        };
+        match fact {
+            DroppedFact::FileList(_) => {
+                for slot in &mut self.facts {
+                    *slot = None;
+                }
+                self.file_list_found = true;
+                self.facts[index] = Some(fact);
+            }
+            DroppedFact::Image(_) => {
+                if !self.readable_image_found {
+                    self.readable_image_found = true;
+                    self.clear_text_facts();
+                }
+                self.facts[index] = Some(fact);
+            }
+            DroppedFact::Text { format_id, .. } => {
+                self.record_text_fact(index, format_id, fact);
             }
         }
     }
+
+    /// Keeps a dropped text fact only when no higher or equal preference is
+    /// already held, dropping any lower-preference candidate it supersedes.
+    fn record_text_fact(&mut self, index: usize, format_id: u32, fact: DroppedFact) {
+        let Some(rank) = plain_text_rank(format_id) else {
+            return;
+        };
+        let mut superseded = false;
+        for slot in &self.facts {
+            let Some(DroppedFact::Text {
+                format_id: existing,
+                ..
+            }) = slot
+            else {
+                continue;
+            };
+            let Some(existing_rank) = plain_text_rank(*existing) else {
+                continue;
+            };
+            if existing_rank <= rank {
+                superseded = true;
+                break;
+            }
+        }
+        if superseded {
+            return;
+        }
+        self.clear_text_facts();
+        self.facts[index] = Some(fact);
+    }
+
+    /// Discards every stored text candidate.
+    fn clear_text_facts(&mut self) {
+        for slot in &mut self.facts {
+            if matches!(slot, Some(DroppedFact::Text { .. })) {
+                *slot = None;
+            }
+        }
+    }
+
+    /// Takes a dropped file list's paths when one is stored for this index.
+    fn take_file_list(&mut self, index: usize) -> Option<Vec<String>> {
+        if let Some(DroppedFact::FileList(paths)) =
+            self.facts.get_mut(index).and_then(Option::as_mut)
+        {
+            return Some(std::mem::take(paths));
+        }
+        None
+    }
+
+    /// Takes a dropped image's dimensions when one is stored for this index.
+    fn take_image(&mut self, index: usize) -> Option<Option<(u32, u32)>> {
+        if let Some(DroppedFact::Image(dimensions)) =
+            self.facts.get_mut(index).and_then(Option::as_mut)
+        {
+            return Some(*dimensions);
+        }
+        None
+    }
+
+    /// Takes a dropped text block's decoded text when one is stored for this
+    /// index.
+    fn take_text(&mut self, index: usize) -> Option<String> {
+        if let Some(DroppedFact::Text { text, .. }) =
+            self.facts.get_mut(index).and_then(Option::as_mut)
+        {
+            return Some(std::mem::take(text));
+        }
+        None
+    }
+}
+
+/// The display fact a dropped content block can still supply, if any.
+fn dropped_fact(descriptor: &Descriptor, block: &[u8], skip_text: bool) -> Option<DroppedFact> {
+    if descriptor.role() != FormatRole::Content {
+        return None;
+    }
+    if descriptor.id == CF_HDROP
+        && let Some(paths) = parse_dropfiles(block)
+    {
+        return Some(DroppedFact::FileList(paths));
+    }
+    if let Some(format) = descriptor.image_format() {
+        return Some(DroppedFact::Image(parse_image_dimensions(format, block)));
+    }
+    if !skip_text && is_plain_text_format(descriptor.id) {
+        let format_id = descriptor.id;
+        return decode_plain_text(format_id, block)
+            .map(|text| DroppedFact::Text { format_id, text });
+    }
+    None
 }
 
 /// The Display text, the branch that produced it, and the parsed file count.
@@ -442,9 +547,9 @@ struct DerivedDisplayText {
 fn derive_display_text(
     descriptors: &[Descriptor],
     bundle: &Bundle,
-    dropped: &DroppedFacts,
+    mut dropped: DroppedFacts,
 ) -> DerivedDisplayText {
-    if let Some(paths) = first_file_list(descriptors, bundle, dropped) {
+    if let Some(paths) = first_file_list(descriptors, bundle, &mut dropped) {
         return DerivedDisplayText {
             display_text: file_list_display_text(&paths),
             kind: rappel_core::Kind::Files,
@@ -452,7 +557,7 @@ fn derive_display_text(
         };
     }
 
-    if let Some((descriptor, dimensions)) = first_image(descriptors, bundle, dropped) {
+    if let Some((descriptor, dimensions)) = first_image(descriptors, bundle, &mut dropped) {
         return DerivedDisplayText {
             display_text: image_display_text(descriptor, dimensions),
             kind: rappel_core::Kind::Image,
@@ -460,7 +565,7 @@ fn derive_display_text(
         };
     }
 
-    if let Some(text) = first_plain_text(descriptors, bundle, dropped) {
+    if let Some(text) = first_plain_text(descriptors, bundle, &mut dropped) {
         return DerivedDisplayText {
             display_text: text,
             kind: rappel_core::Kind::Text,
@@ -505,7 +610,7 @@ pub(crate) fn capture_from(
             .collect();
         (Bundle::new(recorded), recorder.finish())
     };
-    let derived = derive_display_text(recorded_descriptors, &bundle, &dropped);
+    let derived = derive_display_text(recorded_descriptors, &bundle, dropped);
     if bundle.is_empty() && derived.display_text.is_empty() {
         return None;
     }
@@ -564,7 +669,12 @@ pub(crate) fn restore_plan(content: &CapturedContent) -> Vec<WriteOp> {
 
 /// Whether a format id is one of the plain-text formats.
 fn is_plain_text_format(format_id: u32) -> bool {
-    PLAIN_TEXT_FORMATS.contains(&format_id)
+    plain_text_rank(format_id).is_some()
+}
+
+/// The preference position of a plain-text format, lower being preferred.
+fn plain_text_rank(format_id: u32) -> Option<usize> {
+    PLAIN_TEXT_FORMATS.iter().position(|&id| id == format_id)
 }
 
 /// Encodes text as UTF-16LE with a trailing NUL unit, the `CF_UNICODETEXT`
@@ -583,14 +693,14 @@ fn unicode_text_block(text: &str) -> Option<Arc<[u8]>> {
 fn first_file_list(
     descriptors: &[Descriptor],
     bundle: &Bundle,
-    dropped: &DroppedFacts,
+    dropped: &mut DroppedFacts,
 ) -> Option<Vec<String>> {
     for (index, descriptor) in descriptors.iter().enumerate() {
         if descriptor.role() != FormatRole::Content || descriptor.id != CF_HDROP {
             continue;
         }
-        if let Some(paths) = &dropped.file_lists[index] {
-            return Some(paths.clone());
+        if let Some(paths) = dropped.take_file_list(index) {
+            return Some(paths);
         }
         if let Some(block) = bundle.get(index).and_then(Representation::bytes)
             && let Some(paths) = parse_dropfiles(block)
@@ -609,7 +719,7 @@ fn first_file_list(
 fn first_image<'a>(
     descriptors: &'a [Descriptor],
     bundle: &Bundle,
-    dropped: &DroppedFacts,
+    dropped: &mut DroppedFacts,
 ) -> Option<(&'a Descriptor, Option<(u32, u32)>)> {
     let mut first_readable = None;
     for (index, descriptor) in descriptors.iter().enumerate() {
@@ -619,7 +729,7 @@ fn first_image<'a>(
         let Some(format) = descriptor.image_format() else {
             continue;
         };
-        let dimensions = if let Some(dimensions) = dropped.images[index] {
+        let dimensions = if let Some(dimensions) = dropped.take_image(index) {
             dimensions
         } else if let Some(block) = bundle.get(index).and_then(Representation::bytes) {
             parse_image_dimensions(format, block)
@@ -639,25 +749,20 @@ fn first_image<'a>(
 fn first_plain_text(
     descriptors: &[Descriptor],
     bundle: &Bundle,
-    dropped: &DroppedFacts,
+    dropped: &mut DroppedFacts,
 ) -> Option<String> {
     for id in PLAIN_TEXT_FORMATS {
         for (index, descriptor) in descriptors.iter().enumerate() {
             if descriptor.role() != FormatRole::Content || descriptor.id != id {
                 continue;
             }
-            if let Some(text) = &dropped.texts[index] {
-                return Some(text.clone());
+            if let Some(text) = dropped.take_text(index) {
+                return Some(text);
             }
-            if let Some(block) = bundle.get(index).and_then(Representation::bytes) {
-                let text = if id == CF_UNICODETEXT {
-                    decode_unicode_text(block)
-                } else {
-                    decode_ansi_text(block)
-                };
-                if text.is_some() {
-                    return text;
-                }
+            if let Some(block) = bundle.get(index).and_then(Representation::bytes)
+                && let Some(text) = decode_plain_text(id, block)
+            {
+                return Some(text);
             }
         }
     }
@@ -774,6 +879,15 @@ fn ellipsise(text: &str, cap: usize) -> String {
     result.push_str(&text[..end]);
     result.push('…');
     result
+}
+
+/// Decodes a plain-text block by its format's encoding.
+fn decode_plain_text(format_id: u32, bytes: &[u8]) -> Option<String> {
+    if format_id == CF_UNICODETEXT {
+        decode_unicode_text(bytes)
+    } else {
+        decode_ansi_text(bytes)
+    }
 }
 
 /// Decodes UTF-16LE text up to the first NUL unit, ignoring an odd trailing
@@ -959,6 +1073,9 @@ mod tests {
         with_state(id, name, SizeState::Known(size))
     }
 
+    /// Runs the one-pass capture for a display test, inferring a size state for
+    /// descriptors whose test blocks have no explicit size, and returns only the
+    /// derived display result.
     fn derive(recorded: &[Descriptor], blocks: &[(u32, Arc<[u8]>)]) -> DerivedDisplayText {
         let descriptors: Vec<Descriptor> = recorded
             .iter()
