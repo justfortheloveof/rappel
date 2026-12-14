@@ -106,12 +106,16 @@ const DISPLAY_TEXT_TAG: u8 = 2;
 ///
 /// Two fingerprints compare equal when they fold the same components in
 /// canonical order: ascending format id, with components sharing an id keeping
-/// their recorded order. Diagnostic instrumentation prints the digest through
-/// `Debug`; otherwise it stays private, so callers compare identities but never
-/// recombine them. It is an in-memory identity: Rappel never deserializes it or
-/// compares it across runs, so it may change with the Rust version. Being a
-/// 64-bit digest, it cannot prove equality: a collision can in principle make
-/// two different copies look the same.
+/// their recorded order. A process-local reference is classified by its label,
+/// never by format id, because a registered id is assigned per session: it is
+/// ignored unless it is the copy's only component, so a reference does not
+/// distinguish two captures of the same content while a reference-only copy
+/// keeps an identity of its own. Diagnostic instrumentation prints the digest
+/// through `Debug`; otherwise it stays private, so callers compare identities
+/// but never recombine them. It is an in-memory identity: Rappel never
+/// deserializes it or compares it across runs, so it may change with the Rust
+/// version. Being a 64-bit digest, it cannot prove equality: a collision can in
+/// principle make two different copies look the same.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct ContentFingerprint(u64);
 
@@ -151,9 +155,22 @@ fn fold(hasher: &mut DefaultHasher, tag: u8, parts: &[&[u8]]) {
     }
 }
 
-/// One folded component: its format id and the 64-bit value of its own fold.
+/// The `DataObject` label names the OLE clipboard reference: an eight-byte
+/// process-local handle, not content. Its name is matched case-insensitively.
+const DATA_OBJECT: &str = "DataObject";
+
+/// Process-local reference formats, matched by label in ASCII-only case. A
+/// registered format id is assigned per session, so only the name identifies
+/// one.
+fn is_process_local_reference(label: &str) -> bool {
+    label.eq_ignore_ascii_case(DATA_OBJECT)
+}
+
+/// One folded component: its format id, whether it is a process-local
+/// reference, and the 64-bit value of its own fold.
 struct FoldedComponent {
     format_id: u32,
+    process_local: bool,
     fold: u64,
 }
 
@@ -164,34 +181,51 @@ struct FoldedComponent {
 /// values in ascending format id. Two copies compare equal exactly when a
 /// stable sort by format id would leave the same sequence of components, and it
 /// costs one fold per component rather than any payload bytes.
+///
+/// Each call also takes the Representation's label so core can recognise a
+/// process-local reference. The label only classifies the component; it is not
+/// folded, so identity still follows the format id and the block itself.
 pub struct FingerprintBuilder {
     components: Vec<FoldedComponent>,
 }
 
 impl FingerprintBuilder {
-    /// Folds one block the capture read, identified by its native format id.
-    pub fn block(&mut self, format_id: u32, bytes: &[u8]) -> &mut Self {
+    /// Folds one block the capture read, identified by its native format id and
+    /// its label.
+    pub fn block(&mut self, format_id: u32, label: &str, bytes: &[u8]) -> &mut Self {
         let format_id_bytes = format_id.to_le_bytes();
-        self.fold_component(format_id, READ_BLOCK_TAG, &[&format_id_bytes, bytes]);
+        self.fold_component(
+            format_id,
+            is_process_local_reference(label),
+            READ_BLOCK_TAG,
+            &[&format_id_bytes, bytes],
+        );
         self
     }
 
     /// Folds one block the capture did not read, represented by its native
-    /// format id and the size it reported, when known.
-    pub fn unread(&mut self, format_id: u32, size: Option<u64>) -> &mut Self {
+    /// format id, its label and the size it reported, when known.
+    pub fn unread(&mut self, format_id: u32, label: &str, size: Option<u64>) -> &mut Self {
         let format_id_bytes = format_id.to_le_bytes();
+        let process_local = is_process_local_reference(label);
         let present = [u8::from(size.is_some())];
         match size {
             Some(size) => {
                 let size_bytes = size.to_le_bytes();
                 self.fold_component(
                     format_id,
+                    process_local,
                     UNREAD_BLOCK_TAG,
                     &[&format_id_bytes, &present, &size_bytes],
                 );
             }
             None => {
-                self.fold_component(format_id, UNREAD_BLOCK_TAG, &[&format_id_bytes, &present]);
+                self.fold_component(
+                    format_id,
+                    process_local,
+                    UNREAD_BLOCK_TAG,
+                    &[&format_id_bytes, &present],
+                );
             }
         }
         self
@@ -200,6 +234,11 @@ impl FingerprintBuilder {
     /// The identity folded from every component added so far.
     pub fn finish(self) -> ContentFingerprint {
         let mut components = self.components;
+        // A process-local reference never identifies content, but when it is the
+        // copy's only component it is all the identity there is.
+        if components.iter().any(|component| !component.process_local) {
+            components.retain(|component| !component.process_local);
+        }
         // Stable, so components sharing a format id keep their recorded order.
         components.sort_by_key(|component| component.format_id);
         let mut hasher = DefaultHasher::new();
@@ -211,11 +250,12 @@ impl FingerprintBuilder {
 
     /// Folds one component on its own and keeps the value under its format id,
     /// so a later component cannot change it and no bytes are retained.
-    fn fold_component(&mut self, format_id: u32, tag: u8, parts: &[&[u8]]) {
+    fn fold_component(&mut self, format_id: u32, process_local: bool, tag: u8, parts: &[&[u8]]) {
         let mut hasher = DefaultHasher::new();
         fold(&mut hasher, tag, parts);
         self.components.push(FoldedComponent {
             format_id,
+            process_local,
             fold: hasher.finish(),
         });
     }

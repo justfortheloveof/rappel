@@ -868,7 +868,7 @@ fn a_queued_capture_hands_over_its_content_rather_than_its_text() {
     let mut shell = settled_shell();
     let ctx = eframe::egui::Context::default();
     let mut fingerprint = ContentFingerprint::builder();
-    fingerprint.block(49161, b"png bytes");
+    fingerprint.block(49161, "PNG", b"png bytes");
     let content = CapturedContent::new(
         "Image · 4×3 · PNG",
         Kind::Image,
@@ -1463,7 +1463,7 @@ fn with_clear_filter_choice(mut shell: UiShell, choice: ClearFilterField) -> UiS
 /// Representation is a clipboard marker, so nothing can be written back.
 fn view_only_content(text: &str) -> CapturedContent {
     let mut fingerprint = ContentFingerprint::builder();
-    fingerprint.block(16, &[0, 0, 0, 0]);
+    fingerprint.block(16, "CanIncludeInClipboardHistory", &[0, 0, 0, 0]);
     CapturedContent::new(
         text,
         Kind::Other,

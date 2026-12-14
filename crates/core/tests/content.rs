@@ -25,11 +25,12 @@ fn unretained(format_id: u32, label: &str) -> Representation {
     Representation::new(format_id, label, Some(64), None)
 }
 
-/// A fingerprint built from the given read blocks.
+/// A fingerprint built from the given read blocks, none of them a process-local
+/// reference.
 fn fingerprint_of_blocks(blocks: &[(u32, &[u8])]) -> ContentFingerprint {
     let mut builder = ContentFingerprint::builder();
     for (format_id, bytes) in blocks {
-        builder.block(*format_id, bytes);
+        builder.block(*format_id, "", bytes);
     }
     builder.finish()
 }
@@ -37,7 +38,15 @@ fn fingerprint_of_blocks(blocks: &[(u32, &[u8])]) -> ContentFingerprint {
 /// A fingerprint folding one unread block's format id and reported size.
 fn fingerprint_of_unread(format_id: u32, size: Option<u64>) -> ContentFingerprint {
     let mut builder = ContentFingerprint::builder();
-    builder.unread(format_id, size);
+    builder.unread(format_id, "", size);
+    builder.finish()
+}
+
+/// A fingerprint folding one `DataObject` component beside one `PNG` block.
+fn fingerprint_with_data_object(data_object: &[u8], png: &[u8]) -> ContentFingerprint {
+    let mut builder = ContentFingerprint::builder();
+    builder.block(0xC000, "DataObject", data_object);
+    builder.block(49161, "PNG", png);
     builder.finish()
 }
 
@@ -48,10 +57,14 @@ fn fingerprint_of(bundle: &Bundle) -> ContentFingerprint {
     for representation in bundle.iter() {
         match representation.bytes() {
             Some(bytes) => {
-                builder.block(representation.format_id(), bytes);
+                builder.block(representation.format_id(), representation.label(), bytes);
             }
             None => {
-                builder.unread(representation.format_id(), representation.size());
+                builder.unread(
+                    representation.format_id(),
+                    representation.label(),
+                    representation.size(),
+                );
             }
         }
     }
@@ -211,12 +224,12 @@ fn the_bitmap_and_dib_recorded_in_either_order_fingerprint_equally() {
 #[test]
 fn read_and_unread_blocks_recorded_in_either_order_fingerprint_equally() {
     let mut bitmap_first = ContentFingerprint::builder();
-    bitmap_first.unread(2, Some(64));
-    bitmap_first.block(13, &[1, 2, 3]);
+    bitmap_first.unread(2, "CF_BITMAP", Some(64));
+    bitmap_first.block(13, "CF_UNICODETEXT", &[1, 2, 3]);
 
     let mut dib_first = ContentFingerprint::builder();
-    dib_first.block(13, &[1, 2, 3]);
-    dib_first.unread(2, Some(64));
+    dib_first.block(13, "CF_UNICODETEXT", &[1, 2, 3]);
+    dib_first.unread(2, "CF_BITMAP", Some(64));
 
     assert_eq!(bitmap_first.finish(), dib_first.finish());
 }
@@ -299,6 +312,69 @@ fn a_display_text_fingerprint_differs_from_a_block_or_unread_fold() {
         ContentFingerprint::of_display_text("alpha"),
         fingerprint_of_unread(0, None)
     );
+}
+
+#[test]
+fn a_dataobject_block_beside_content_does_not_change_the_fingerprint() {
+    let png = [0x89u8, 0x50, 0x4E, 0x47];
+
+    assert_eq!(
+        fingerprint_with_data_object(&[1, 2, 3, 4, 5, 6, 7, 8], &png),
+        fingerprint_with_data_object(&[8, 7, 6, 5, 4, 3, 2, 1], &png)
+    );
+    assert_ne!(
+        fingerprint_with_data_object(&[1, 2, 3, 4, 5, 6, 7, 8], &png),
+        fingerprint_with_data_object(&[1, 2, 3, 4, 5, 6, 7, 8], &[0x89, 0x50, 0x4E, 0x48])
+    );
+}
+
+#[test]
+fn a_dataobject_only_fingerprint_keeps_its_bytes() {
+    let mut first = ContentFingerprint::builder();
+    first.block(0xC000, "DataObject", &[1, 2, 3, 4, 5, 6, 7, 8]);
+
+    let mut second = ContentFingerprint::builder();
+    second.block(0xC000, "DataObject", &[8, 7, 6, 5, 4, 3, 2, 1]);
+
+    assert_ne!(first.finish(), second.finish());
+}
+
+#[test]
+fn the_dataobject_label_matches_case_insensitively() {
+    let png = [0x89u8, 0x50, 0x4E, 0x47];
+
+    for label in ["dataobject", "DATAOBJECT", "dAtAoBjEcT"] {
+        let mut builder = ContentFingerprint::builder();
+        builder.block(0xC000, label, &[1, 2, 3, 4, 5, 6, 7, 8]);
+        builder.block(49161, "PNG", &png);
+
+        assert_eq!(
+            builder.finish(),
+            fingerprint_with_data_object(&[1, 2, 3, 4, 5, 6, 7, 8], &png),
+            "label {label:?}"
+        );
+    }
+}
+
+#[test]
+fn an_unread_dataobject_beside_content_does_not_change_the_fingerprint() {
+    let png = [0x89u8, 0x50, 0x4E, 0x47];
+
+    let mut sized = ContentFingerprint::builder();
+    sized.unread(0xC000, "DataObject", Some(8));
+    sized.block(49161, "PNG", &png);
+    let sized = sized.finish();
+
+    let mut other_size = ContentFingerprint::builder();
+    other_size.unread(0xC000, "dataobject", Some(16));
+    other_size.block(49161, "PNG", &png);
+
+    let mut unknown_size = ContentFingerprint::builder();
+    unknown_size.unread(0xC000, "DATAOBJECT", None);
+    unknown_size.block(49161, "PNG", &png);
+
+    assert_eq!(sized, other_size.finish());
+    assert_eq!(sized, unknown_size.finish());
 }
 
 #[test]

@@ -307,14 +307,10 @@ impl<R: FnMut(u32) -> Option<Arc<[u8]>>> Recorder<R> {
         let Some(block) = read_block(descriptor, &mut self.read) else {
             return self.record_unread(descriptor);
         };
-        self.fingerprint.block(descriptor.id, &block);
+        let label = descriptor.label();
+        self.fingerprint.block(descriptor.id, &label, &block);
         let retained = self.retain(block);
-        Representation::new(
-            descriptor.id,
-            descriptor.label(),
-            descriptor.recorded_size(),
-            retained,
-        )
+        Representation::new(descriptor.id, label, descriptor.recorded_size(), retained)
     }
 
     /// The fingerprint folded from every block recorded so far.
@@ -324,9 +320,10 @@ impl<R: FnMut(u32) -> Option<Arc<[u8]>>> Recorder<R> {
 
     /// Folds a block the policy did not read and records it without bytes.
     fn record_unread(&mut self, descriptor: &Descriptor) -> Representation {
+        let label = descriptor.label();
         let size = descriptor.recorded_size();
-        self.fingerprint.unread(descriptor.id, size);
-        Representation::new(descriptor.id, descriptor.label(), size, None)
+        self.fingerprint.unread(descriptor.id, &label, size);
+        Representation::new(descriptor.id, label, size, None)
     }
 
     /// Keeps a block only when it fits the caps, charging retained bytes only.
@@ -809,6 +806,10 @@ fn parse_ansi_paths(bytes: &[u8]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use rappel_core::{Capture, Picker, RecencyTime, Settings};
+
     use super::*;
 
     fn descriptor(id: u32) -> Descriptor {
@@ -2445,6 +2446,112 @@ mod tests {
         assert!(
             unchanged.fingerprint() != changed.fingerprint(),
             "a differing block under the same format is a different identity"
+        );
+    }
+
+    /// The eight formats of the screenshot pair from the report, in recorded
+    /// order.
+    fn screenshot_descriptors() -> Vec<Descriptor> {
+        vec![
+            sized(0xC000, "DataObject", 8),
+            named(CF_BITMAP, "CF_BITMAP"),
+            sized(0xC001, "PNG", 959),
+            sized(0xC002, "CanUploadToCloudClipboard", 4),
+            sized(0xC003, "CanIncludeInClipboardHistory", 4),
+            sized(0xC004, "Ole Private Data", 312),
+            sized(CF_DIB, "CF_DIB", 20_380),
+            sized(CF_DIBV5, "CF_DIBV5", 20_464),
+        ]
+    }
+
+    /// One copy of the screenshot pair: every block identical except the
+    /// eight-byte `DataObject` reference.
+    fn screenshot_copy(data_object: [u8; 8]) -> CapturedContent {
+        let blocks = vec![
+            (0xC000, Arc::from(&data_object[..])),
+            (0xC001, Arc::from(vec![0x89u8; 959])),
+            (0xC002, Arc::from(&[0x01, 0x02, 0x03, 0x04][..])),
+            (0xC003, Arc::from(&[0x05, 0x06, 0x07, 0x08][..])),
+            (0xC004, Arc::from(vec![0x11u8; 312])),
+            (CF_DIB, Arc::from(vec![0x21u8; 20_380])),
+            (CF_DIBV5, Arc::from(vec![0x31u8; 20_464])),
+        ];
+        let mut source = fake_source(screenshot_descriptors(), blocks);
+        capture_from(&mut source, SizeBudget::default()).expect("a screenshot capture")
+    }
+
+    #[test]
+    fn the_logged_screenshot_pair_differs_only_in_dataobject_and_fingerprints_equally() {
+        let first = screenshot_copy([0x12, 0x0b, 0x42, 0x60, 0x64, 0xa4, 0x19, 0xdb]);
+        let second = screenshot_copy([0xbd, 0x60, 0xac, 0xb6, 0x58, 0xc7, 0x9e, 0x45]);
+
+        assert_eq!(first.display_text(), second.display_text());
+        assert!(
+            first.fingerprint() == second.fingerprint(),
+            "the process-local DataObject reference does not identify the screenshot"
+        );
+    }
+
+    #[test]
+    fn two_dataobject_only_copies_with_different_bytes_fingerprint_differently() {
+        let capture = |bytes: [u8; 8]| {
+            let mut source = fake_source(
+                vec![sized(0xC000, "DataObject", 8)],
+                vec![(0xC000, Arc::from(&bytes[..]))],
+            );
+            capture_from(&mut source, SizeBudget::default()).expect("a DataObject capture")
+        };
+        let first = capture([1, 2, 3, 4, 5, 6, 7, 8]);
+        let second = capture([8, 7, 6, 5, 4, 3, 2, 1]);
+
+        assert!(
+            first.fingerprint() != second.fingerprint(),
+            "a DataObject-only copy still has a meaningful identity"
+        );
+    }
+
+    #[test]
+    fn a_dataobject_representation_stays_in_the_bundle_and_the_restore_plan() {
+        let data_object = [1u8, 2, 3, 4, 5, 6, 7, 8];
+        let content = captured(
+            "PNG · DataObject",
+            Kind::Image,
+            &[
+                (0xC000, "PNG", Some(&b"png"[..])),
+                (0xC001, "DataObject", Some(&data_object[..])),
+            ],
+        );
+
+        let bundle = content.bundle();
+        let recorded_ids: Vec<u32> = bundle.iter().map(Representation::format_id).collect();
+        assert_eq!(recorded_ids, [0xC000, 0xC001]);
+        assert_eq!(recorded(bundle, 0xC001).label(), "DataObject");
+        assert_eq!(recorded(bundle, 0xC001).size(), Some(8));
+        assert_eq!(
+            restore_plan(&content),
+            vec![set(0xC000, b"png"), set(0xC001, &data_object)]
+        );
+    }
+
+    #[test]
+    fn capturing_the_second_screenshot_copy_drops_it_against_the_head() {
+        let first = screenshot_copy([0x12, 0x0b, 0x42, 0x60, 0x64, 0xa4, 0x19, 0xdb]);
+        let second = screenshot_copy([0xbd, 0x60, 0xac, 0xb6, 0x58, 0xc7, 0x9e, 0x45]);
+        let mut picker = Picker::new(&Settings::default());
+
+        picker.capture(Capture::from_content(
+            first,
+            RecencyTime::new(Duration::from_secs(1)),
+        ));
+        picker.capture(Capture::from_content(
+            second,
+            RecencyTime::new(Duration::from_secs(2)),
+        ));
+
+        assert_eq!(
+            picker.result_count(),
+            1,
+            "History keeps one Entry for the duplicated screenshot"
         );
     }
 

@@ -17,20 +17,25 @@ fn fingerprint_of(bundle: &Bundle) -> ContentFingerprint {
     for representation in bundle.iter() {
         match representation.bytes() {
             Some(bytes) => {
-                builder.block(representation.format_id(), bytes);
+                builder.block(representation.format_id(), representation.label(), bytes);
             }
             None => {
-                builder.unread(representation.format_id(), representation.size());
+                builder.unread(
+                    representation.format_id(),
+                    representation.label(),
+                    representation.size(),
+                );
             }
         }
     }
     builder.finish()
 }
 
-/// The fingerprint folding one read block.
+/// The fingerprint folding one read block with no label, so it is never a
+/// process-local reference.
 fn read_block_fingerprint(format_id: u32, bytes: &[u8]) -> ContentFingerprint {
     let mut builder = ContentFingerprint::builder();
-    builder.block(format_id, bytes);
+    builder.block(format_id, "", bytes);
     builder.finish()
 }
 
