@@ -34,15 +34,6 @@ pub struct Representation {
 }
 
 impl Representation {
-    pub fn new(
-        format_id: u32,
-        label: impl Into<String>,
-        size: Option<u64>,
-        bytes: Option<Arc<[u8]>>,
-    ) -> Self {
-        Self::with_role(format_id, label, size, bytes, FormatRole::Content)
-    }
-
     pub fn with_role(
         format_id: u32,
         label: impl Into<String>,

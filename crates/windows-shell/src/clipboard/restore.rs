@@ -245,11 +245,12 @@ mod tests {
         let representations = formats
             .iter()
             .map(|(id, bytes)| {
-                Representation::new(
+                Representation::with_role(
                     *id,
                     format!("format-{id}"),
                     bytes.map(|bytes| bytes.len() as u64),
                     bytes.map(Arc::from),
+                    FormatRole::Content,
                 )
             })
             .collect();

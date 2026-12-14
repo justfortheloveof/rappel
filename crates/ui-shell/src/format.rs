@@ -762,11 +762,12 @@ mod tests {
         let picker = captured_content(
             "ab\ncd",
             Kind::Text,
-            Bundle::new(vec![Representation::new(
+            Bundle::new(vec![Representation::with_role(
                 13,
                 "CF_UNICODETEXT",
                 Some(5),
                 None,
+                FormatRole::Content,
             )]),
             None,
         );
@@ -814,9 +815,15 @@ mod tests {
             "Image · 32×32 · PNG",
             Kind::Image,
             Bundle::new(vec![
-                Representation::new(49354, "PNG", Some(1536), Some(Arc::from(vec![0u8; 1536]))),
-                Representation::new(8, "CF_DIB", None, None),
-                Representation::new(49355, "image/png", None, None),
+                Representation::with_role(
+                    49354,
+                    "PNG",
+                    Some(1536),
+                    Some(Arc::from(vec![0u8; 1536])),
+                    FormatRole::Content,
+                ),
+                Representation::with_role(8, "CF_DIB", None, None, FormatRole::Content),
+                Representation::with_role(49355, "image/png", None, None, FormatRole::Content),
             ]),
             None,
         );
@@ -835,13 +842,14 @@ mod tests {
             "SomeAppData",
             Kind::Other,
             Bundle::new(vec![
-                Representation::new(
+                Representation::with_role(
                     49152,
                     "SomeAppData",
                     Some(51),
                     Some(Arc::from(vec![0u8; 51])),
+                    FormatRole::Content,
                 ),
-                Representation::new(49153, "AnotherAppData", None, None),
+                Representation::with_role(49153, "AnotherAppData", None, None, FormatRole::Content),
             ]),
             None,
         );
@@ -858,7 +866,13 @@ mod tests {
         let one = captured_content(
             "a",
             Kind::Text,
-            Bundle::new(vec![Representation::new(1, "CF_TEXT", Some(1), None)]),
+            Bundle::new(vec![Representation::with_role(
+                1,
+                "CF_TEXT",
+                Some(1),
+                None,
+                FormatRole::Content,
+            )]),
             None,
         );
         assert_eq!(
@@ -877,8 +891,8 @@ mod tests {
             "a",
             Kind::Text,
             Bundle::new(vec![
-                Representation::new(1, "CF_TEXT", Some(1), None),
-                Representation::new(7, "CF_OEMTEXT", Some(1), None),
+                Representation::with_role(1, "CF_TEXT", Some(1), None, FormatRole::Content),
+                Representation::with_role(7, "CF_OEMTEXT", Some(1), None, FormatRole::Content),
             ]),
             None,
         );
@@ -892,11 +906,12 @@ mod tests {
         let one_file = captured_content(
             "File · /tmp/a.txt",
             Kind::Files,
-            Bundle::new(vec![Representation::new(
+            Bundle::new(vec![Representation::with_role(
                 15,
                 "CF_HDROP",
                 Some(10),
                 Some(Arc::from(vec![0u8; 10])),
+                FormatRole::Content,
             )]),
             Some(1),
         );
@@ -911,11 +926,12 @@ mod tests {
         let two_files = captured_content(
             "Files · /tmp/a.txt\n/tmp/b.txt",
             Kind::Files,
-            Bundle::new(vec![Representation::new(
+            Bundle::new(vec![Representation::with_role(
                 15,
                 "CF_HDROP",
                 Some(24),
                 Some(Arc::from(vec![0u8; 24])),
+                FormatRole::Content,
             )]),
             Some(2),
         );
@@ -934,7 +950,13 @@ mod tests {
         let picker = captured_content(
             "Image · CF_BITMAP",
             Kind::Image,
-            Bundle::new(vec![Representation::new(2, "CF_BITMAP", None, None)]),
+            Bundle::new(vec![Representation::with_role(
+                2,
+                "CF_BITMAP",
+                None,
+                None,
+                FormatRole::Content,
+            )]),
             None,
         );
         let entry = entry_of(&picker);
@@ -958,13 +980,20 @@ mod tests {
             "HTML Format",
             Kind::RichText,
             Bundle::new(vec![
-                Representation::new(
+                Representation::with_role(
                     49328,
                     "HTML Format",
                     Some(1035),
                     Some(Arc::from(vec![0u8; 1024])),
+                    FormatRole::Content,
                 ),
-                Representation::new(49330, "Rich Text Format", Some(32), None),
+                Representation::with_role(
+                    49330,
+                    "Rich Text Format",
+                    Some(32),
+                    None,
+                    FormatRole::Content,
+                ),
             ]),
             None,
         );
@@ -995,11 +1024,12 @@ mod tests {
         let picker = captured_content(
             "File · /tmp/a.txt",
             Kind::Files,
-            Bundle::new(vec![Representation::new(
+            Bundle::new(vec![Representation::with_role(
                 15,
                 "CF_HDROP",
                 Some(10),
                 Some(Arc::from(vec![0u8; 10])),
+                FormatRole::Content,
             )]),
             None,
         );
@@ -1072,9 +1102,21 @@ mod tests {
             "Image · 32×32 · PNG",
             Kind::Image,
             Bundle::new(vec![
-                Representation::new(49354, "PNG", Some(1024), Some(Arc::from(vec![0u8; 1024]))),
-                Representation::new(8, "CF_DIB", Some(45_000), None),
-                Representation::new(2, "CF_BITMAP", Some(1023), Some(Arc::from(vec![0u8; 1023]))),
+                Representation::with_role(
+                    49354,
+                    "PNG",
+                    Some(1024),
+                    Some(Arc::from(vec![0u8; 1024])),
+                    FormatRole::Content,
+                ),
+                Representation::with_role(8, "CF_DIB", Some(45_000), None, FormatRole::Content),
+                Representation::with_role(
+                    2,
+                    "CF_BITMAP",
+                    Some(1023),
+                    Some(Arc::from(vec![0u8; 1023])),
+                    FormatRole::Content,
+                ),
             ]),
             None,
         );
@@ -1097,8 +1139,14 @@ mod tests {
             "Image · CF_BITMAP",
             Kind::Image,
             Bundle::new(vec![
-                Representation::new(2, "CF_BITMAP", None, None),
-                Representation::new(49354, "PNG", Some(1024), Some(Arc::from(vec![0u8; 1024]))),
+                Representation::with_role(2, "CF_BITMAP", None, None, FormatRole::Content),
+                Representation::with_role(
+                    49354,
+                    "PNG",
+                    Some(1024),
+                    Some(Arc::from(vec![0u8; 1024])),
+                    FormatRole::Content,
+                ),
             ]),
             None,
         );
@@ -1130,7 +1178,13 @@ mod tests {
             "PNG · DataObject",
             Kind::Other,
             Bundle::new(vec![
-                Representation::new(0xC000, "PNG", Some(1024), Some(Arc::from(vec![0u8; 1024]))),
+                Representation::with_role(
+                    0xC000,
+                    "PNG",
+                    Some(1024),
+                    Some(Arc::from(vec![0u8; 1024])),
+                    FormatRole::Content,
+                ),
                 Representation::with_role(
                     0xC001,
                     "DataObject",

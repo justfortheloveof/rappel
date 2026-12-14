@@ -1029,12 +1029,19 @@ mod tests {
             "hello",
             Kind::Text,
             vec![
-                Representation::new(CF_TEXT, "CF_TEXT", Some(9 * 1024 * 1024), None),
-                Representation::new(
+                Representation::with_role(
+                    CF_TEXT,
+                    "CF_TEXT",
+                    Some(9 * 1024 * 1024),
+                    None,
+                    FormatRole::Content,
+                ),
+                Representation::with_role(
                     CF_UNICODETEXT,
                     "CF_UNICODETEXT",
                     Some(9 * 1024 * 1024),
                     None,
+                    FormatRole::Content,
                 ),
             ],
         );
@@ -1086,11 +1093,12 @@ mod tests {
         let content = captured_from(
             "display",
             Kind::Other,
-            vec![Representation::new(
+            vec![Representation::with_role(
                 0xC000,
                 "PNG",
                 Some(block.len() as u64),
                 Some(Arc::clone(&block)),
+                FormatRole::Content,
             )],
         );
 

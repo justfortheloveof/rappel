@@ -57,11 +57,12 @@ fn text_content(text: &str, bytes: &[u8]) -> CapturedContent {
 
 /// Non-text content retaining one custom block holding `bytes`.
 fn other_content(display_text: &str, bytes: &[u8]) -> CapturedContent {
-    let bundle = Bundle::new(vec![Representation::new(
+    let bundle = Bundle::new(vec![Representation::with_role(
         0x0110,
         "Custom Format",
         Some(bytes.len() as u64),
         Some(Arc::from(bytes)),
+        FormatRole::Content,
     )]);
     let fingerprint = read_block_fingerprint(0x0110, bytes);
     CapturedContent::new(display_text, Kind::Other, bundle, None, fingerprint)

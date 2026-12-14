@@ -197,7 +197,9 @@ impl EchoGuard {
 mod tests {
     use std::sync::Arc;
 
-    use rappel_core::{Bundle, CapturedContent, ContentFingerprint, Kind, Representation};
+    use rappel_core::{
+        Bundle, CapturedContent, ContentFingerprint, FormatRole, Kind, Representation,
+    };
 
     use super::*;
 
@@ -217,11 +219,12 @@ mod tests {
         let representations = formats
             .iter()
             .map(|(id, bytes)| {
-                Representation::new(
+                Representation::with_role(
                     *id,
                     format!("format-{id}"),
                     bytes.map(|bytes| bytes.len() as u64),
                     bytes.map(Arc::from),
+                    FormatRole::Content,
                 )
             })
             .collect();

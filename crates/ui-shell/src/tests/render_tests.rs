@@ -7,7 +7,9 @@ use eframe::egui::{
     Color32, CornerRadius, Event, FontId, Id, Modifiers, MouseWheelUnit, TextStyle, TouchPhase,
     pos2, vec2,
 };
-use rappel_core::{Bundle, Capture, CapturedContent, ContentFingerprint, Kind, Representation};
+use rappel_core::{
+    Bundle, Capture, CapturedContent, ContentFingerprint, FormatRole, Kind, Representation,
+};
 
 use crate::accent_fill;
 use crate::view::{PANE_INSET, VIEW_ONLY_EXPLANATION};
@@ -1503,7 +1505,13 @@ fn the_band_keeps_one_geometry_and_alpha_for_both_highlight_tones() {
 
     let view_only = image_content(
         "Image · CF_BITMAP",
-        vec![Representation::new(2, "CF_BITMAP", None, None)],
+        vec![Representation::with_role(
+            2,
+            "CF_BITMAP",
+            None,
+            None,
+            FormatRole::Content,
+        )],
     );
     let mut image_shell = shell_with_captured_content(view_only, Settings::default());
     let image_frame = render_frame_shapes(&mut image_shell, &frame_context(), Vec::new());
@@ -2224,11 +2232,12 @@ fn text_with_unicode_inventory(display: &str) -> CapturedContent {
     CapturedContent::new(
         display,
         Kind::Text,
-        Bundle::new(vec![Representation::new(
+        Bundle::new(vec![Representation::with_role(
             13,
             "CF_UNICODETEXT",
             Some(5),
             None,
+            FormatRole::Content,
         )]),
         None,
         ContentFingerprint::of_display_text(display),
@@ -2417,11 +2426,12 @@ fn files_content(display: &str) -> CapturedContent {
     CapturedContent::new(
         display,
         Kind::Files,
-        Bundle::new(vec![Representation::new(
+        Bundle::new(vec![Representation::with_role(
             15,
             "CF_HDROP",
             Some(24),
             Some(block),
+            FormatRole::Content,
         )]),
         Some(2),
         fingerprint.finish(),
@@ -2500,9 +2510,15 @@ fn the_details_pane_lists_the_representations_as_aligned_columns_inside_its_scro
     let content = image_content(
         DISPLAY,
         vec![
-            Representation::new(49354, "PNG", Some(1024), Some(Arc::from(vec![0u8; 1024]))),
-            Representation::new(8, "CF_DIB", Some(45_000), None),
-            Representation::new(2, "CF_BITMAP", None, None),
+            Representation::with_role(
+                49354,
+                "PNG",
+                Some(1024),
+                Some(Arc::from(vec![0u8; 1024])),
+                FormatRole::Content,
+            ),
+            Representation::with_role(8, "CF_DIB", Some(45_000), None, FormatRole::Content),
+            Representation::with_role(2, "CF_BITMAP", None, None, FormatRole::Content),
         ],
     );
     let mut shell = shell_with_inventory_on(content);
@@ -2654,8 +2670,14 @@ fn an_unknown_size_takes_its_place_in_the_size_column() {
     let content = image_content(
         DISPLAY,
         vec![
-            Representation::new(2, "CF_BITMAP", None, None),
-            Representation::new(49354, "PNG", Some(1024), Some(Arc::from(vec![0u8; 1024]))),
+            Representation::with_role(2, "CF_BITMAP", None, None, FormatRole::Content),
+            Representation::with_role(
+                49354,
+                "PNG",
+                Some(1024),
+                Some(Arc::from(vec![0u8; 1024])),
+                FormatRole::Content,
+            ),
         ],
     );
     let mut shell = shell_with_inventory_on(content);
@@ -2706,13 +2728,14 @@ fn an_over_wide_label_wraps_inside_its_column_without_moving_the_other_columns()
     let content = image_content(
         DISPLAY,
         vec![
-            Representation::new(
+            Representation::with_role(
                 49354,
                 long_label.clone(),
                 Some(1024),
                 Some(Arc::from(vec![0u8; 1024])),
+                FormatRole::Content,
             ),
-            Representation::new(8, "CF_DIB", Some(45_000), None),
+            Representation::with_role(8, "CF_DIB", Some(45_000), None, FormatRole::Content),
         ],
     );
     let mut shell = shell_with_inventory_on(content);
@@ -2770,20 +2793,33 @@ fn a_second_entry_aligns_its_own_columns_at_a_different_left_edge() {
     let short = image_content(
         "Image · PNG",
         vec![
-            Representation::new(49354, "PNG", Some(1024), Some(Arc::from(vec![0u8; 1024]))),
-            Representation::new(8, "CF_DIB", Some(45_000), None),
+            Representation::with_role(
+                49354,
+                "PNG",
+                Some(1024),
+                Some(Arc::from(vec![0u8; 1024])),
+                FormatRole::Content,
+            ),
+            Representation::with_role(8, "CF_DIB", Some(45_000), None, FormatRole::Content),
         ],
     );
     let long = image_content(
         "Image · CF_UNICODETEXT",
         vec![
-            Representation::new(
+            Representation::with_role(
                 13,
                 "CF_UNICODETEXT",
                 Some(2048),
                 Some(Arc::from(vec![0u8; 2048])),
+                FormatRole::Content,
             ),
-            Representation::new(49354, "PNG", Some(1024), Some(Arc::from(vec![0u8; 1024]))),
+            Representation::with_role(
+                49354,
+                "PNG",
+                Some(1024),
+                Some(Arc::from(vec![0u8; 1024])),
+                FormatRole::Content,
+            ),
         ],
     );
     let settings = Settings {
@@ -2863,8 +2899,8 @@ fn a_view_only_entry_explains_after_the_inventory_that_it_cannot_be_pasted_back(
     let view_only = image_content(
         DISPLAY,
         vec![
-            Representation::new(2, "CF_BITMAP", None, None),
-            Representation::new(8, "CF_DIB", Some(45_000), None),
+            Representation::with_role(2, "CF_BITMAP", None, None, FormatRole::Content),
+            Representation::with_role(8, "CF_DIB", Some(45_000), None, FormatRole::Content),
         ],
     );
     let mut shell = shell_with_inventory_on(view_only);
@@ -2926,11 +2962,12 @@ fn a_view_only_entry_explains_after_the_inventory_that_it_cannot_be_pasted_back(
 
     let restorable = image_content(
         "Image · 32×32 · PNG",
-        vec![Representation::new(
+        vec![Representation::with_role(
             49354,
             "PNG",
             Some(1024),
             Some(Arc::from(vec![0u8; 1024])),
+            FormatRole::Content,
         )],
     );
     let mut shell = shell_with_captured_content(restorable, Settings::default());
@@ -3008,9 +3045,15 @@ fn the_inventory_setting_hides_and_restores_the_block_without_a_restart() {
     let content = image_content(
         DISPLAY,
         vec![
-            Representation::new(49354, "PNG", Some(1024), Some(Arc::from(vec![0u8; 1024]))),
-            Representation::new(8, "CF_DIB", Some(45_000), None),
-            Representation::new(2, "CF_BITMAP", None, None),
+            Representation::with_role(
+                49354,
+                "PNG",
+                Some(1024),
+                Some(Arc::from(vec![0u8; 1024])),
+                FormatRole::Content,
+            ),
+            Representation::with_role(8, "CF_DIB", Some(45_000), None, FormatRole::Content),
+            Representation::with_role(2, "CF_BITMAP", None, None, FormatRole::Content),
         ],
     );
     let settings = Settings {
@@ -3083,8 +3126,8 @@ fn a_view_only_entry_keeps_its_explanation_and_metadata_with_the_inventory_off()
         image_content(
             DISPLAY,
             vec![
-                Representation::new(2, "CF_BITMAP", None, None),
-                Representation::new(8, "CF_DIB", Some(45_000), None),
+                Representation::with_role(2, "CF_BITMAP", None, None, FormatRole::Content),
+                Representation::with_role(8, "CF_DIB", Some(45_000), None, FormatRole::Content),
             ],
         )
     };
@@ -3151,11 +3194,12 @@ fn the_line_number_gutter_is_absent_for_non_text_entries_and_present_for_text() 
     const DISPLAY: &str = "Image · 32×32 · PNG";
     let content = image_content(
         DISPLAY,
-        vec![Representation::new(
+        vec![Representation::with_role(
             49354,
             "PNG",
             Some(1024),
             Some(Arc::from(vec![0u8; 1024])),
+            FormatRole::Content,
         )],
     );
     let mut image_shell = shell_with_captured_content(content, Settings::default());

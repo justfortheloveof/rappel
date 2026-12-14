@@ -7,22 +7,29 @@ use rappel_core::{
 };
 
 fn plain(format_id: u32, label: &str) -> Representation {
-    Representation::new(format_id, label, Some(3), Some(Arc::from(&[1u8, 2, 3][..])))
+    Representation::with_role(
+        format_id,
+        label,
+        Some(3),
+        Some(Arc::from(&[1u8, 2, 3][..])),
+        FormatRole::Content,
+    )
 }
 
 /// A retained block carrying `bytes`, named by `label`.
 fn retained(format_id: u32, label: &str, bytes: &[u8]) -> Representation {
-    Representation::new(
+    Representation::with_role(
         format_id,
         label,
         Some(bytes.len() as u64),
         Some(Arc::from(bytes)),
+        FormatRole::Content,
     )
 }
 
 /// A format observed on the clipboard whose bytes Rappel did not keep.
 fn unretained(format_id: u32, label: &str) -> Representation {
-    Representation::new(format_id, label, Some(64), None)
+    Representation::with_role(format_id, label, Some(64), None, FormatRole::Content)
 }
 
 /// A retained block carrying `bytes`, named by `label`, with an explicit role.
@@ -114,8 +121,13 @@ fn entry_of(content: CapturedContent) -> Entry {
 #[test]
 fn representation_exposes_its_recorded_format() {
     let bytes: Arc<[u8]> = Arc::from(&[1u8, 2, 3][..]);
-    let representation =
-        Representation::new(13, "CF_UNICODETEXT", Some(3), Some(Arc::clone(&bytes)));
+    let representation = Representation::with_role(
+        13,
+        "CF_UNICODETEXT",
+        Some(3),
+        Some(Arc::clone(&bytes)),
+        FormatRole::Content,
+    );
 
     assert_eq!(representation.format_id(), 13);
     assert_eq!(representation.label(), "CF_UNICODETEXT");
@@ -124,9 +136,9 @@ fn representation_exposes_its_recorded_format() {
 
 #[test]
 fn a_representation_exposes_its_role_and_process_local_property() {
-    let defaulted = retained(13, "CF_UNICODETEXT", &[1u8, 2, 3]);
-    assert_eq!(defaulted.role(), FormatRole::Content);
-    assert!(!defaulted.is_process_local_reference());
+    let content_role = retained(13, "CF_UNICODETEXT", &[1u8, 2, 3]);
+    assert_eq!(content_role.role(), FormatRole::Content);
+    assert!(!content_role.is_process_local_reference());
 
     for role in [
         FormatRole::Content,
@@ -173,8 +185,13 @@ fn with_role_still_drops_an_empty_byte_block() {
 #[test]
 fn a_retained_representation_shares_its_byte_block() {
     let bytes: Arc<[u8]> = Arc::from(&[1u8, 2, 3][..]);
-    let representation =
-        Representation::new(13, "CF_UNICODETEXT", Some(3), Some(Arc::clone(&bytes)));
+    let representation = Representation::with_role(
+        13,
+        "CF_UNICODETEXT",
+        Some(3),
+        Some(Arc::clone(&bytes)),
+        FormatRole::Content,
+    );
 
     assert!(representation.is_retained());
     let retained = representation.bytes().expect("retained bytes");
@@ -183,7 +200,8 @@ fn a_retained_representation_shares_its_byte_block() {
 
 #[test]
 fn a_representation_without_bytes_is_not_retained() {
-    let representation = Representation::new(2, "CF_BITMAP", Some(64), None);
+    let representation =
+        Representation::with_role(2, "CF_BITMAP", Some(64), None, FormatRole::Content);
 
     assert_eq!(representation.size(), Some(64));
     assert!(!representation.is_retained());
@@ -192,7 +210,13 @@ fn a_representation_without_bytes_is_not_retained() {
 
 #[test]
 fn an_empty_byte_block_is_never_stored() {
-    let representation = Representation::new(1, "Empty", Some(0), Some(Arc::from(&[][..])));
+    let representation = Representation::with_role(
+        1,
+        "Empty",
+        Some(0),
+        Some(Arc::from(&[][..])),
+        FormatRole::Content,
+    );
 
     assert!(!representation.is_retained());
     assert!(representation.bytes().is_none());
@@ -200,7 +224,7 @@ fn an_empty_byte_block_is_never_stored() {
 
 #[test]
 fn a_representation_with_an_unknown_size_reports_none() {
-    let representation = Representation::new(15, "CF_HDROP", None, None);
+    let representation = Representation::with_role(15, "CF_HDROP", None, None, FormatRole::Content);
 
     assert_eq!(representation.size(), None);
 }
@@ -208,11 +232,29 @@ fn a_representation_with_an_unknown_size_reports_none() {
 #[test]
 fn representations_compare_by_their_recorded_content() {
     let bytes: Arc<[u8]> = Arc::from(&[1u8, 2, 3][..]);
-    let same = Representation::new(12, "HTML Format", Some(3), Some(Arc::clone(&bytes)));
-    let other_format = Representation::new(3, "HTML Format", Some(3), Some(Arc::clone(&bytes)));
+    let same = Representation::with_role(
+        12,
+        "HTML Format",
+        Some(3),
+        Some(Arc::clone(&bytes)),
+        FormatRole::Content,
+    );
+    let other_format = Representation::with_role(
+        3,
+        "HTML Format",
+        Some(3),
+        Some(Arc::clone(&bytes)),
+        FormatRole::Content,
+    );
 
     assert_eq!(
-        Representation::new(12, "HTML Format", Some(3), Some(Arc::clone(&bytes))),
+        Representation::with_role(
+            12,
+            "HTML Format",
+            Some(3),
+            Some(Arc::clone(&bytes)),
+            FormatRole::Content
+        ),
         same
     );
     assert_ne!(other_format, same);
@@ -571,7 +613,7 @@ fn captured_content_counts_every_recorded_representation() {
         Kind::Image,
         Bundle::new(vec![
             plain(2, "CF_BITMAP"),
-            Representation::new(49161, "PNG", None, None),
+            Representation::with_role(49161, "PNG", None, None, FormatRole::Content),
         ]),
         Some(3),
     );
@@ -607,7 +649,13 @@ fn image_content() -> CapturedContent {
     captured(
         "Image · 4×3 · PNG",
         Kind::Image,
-        Bundle::new(vec![Representation::new(49161, "PNG", None, None)]),
+        Bundle::new(vec![Representation::with_role(
+            49161,
+            "PNG",
+            None,
+            None,
+            FormatRole::Content,
+        )]),
         None,
     )
 }
@@ -732,7 +780,7 @@ fn byte_len_charges_a_files_prefix_and_line_break_to_the_display_text() {
 
 #[test]
 fn a_dropped_representation_contributes_its_label_but_not_its_bytes() {
-    let dropped = Representation::new(49161, "PNG", Some(4_096), None);
+    let dropped = Representation::with_role(49161, "PNG", Some(4_096), None, FormatRole::Content);
     let entry = entry_of(captured(
         "PNG",
         Kind::Image,
@@ -1081,11 +1129,12 @@ fn a_promotion_carries_the_bundle_without_copying_its_bytes() {
     let content = captured(
         "Report",
         Kind::Other,
-        Bundle::new(vec![Representation::new(
+        Bundle::new(vec![Representation::with_role(
             0x0110,
             "Custom Format",
             Some(3),
             Some(Arc::clone(&bytes)),
+            FormatRole::Content,
         )]),
         None,
     );

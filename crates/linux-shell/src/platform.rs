@@ -442,7 +442,9 @@ pub(crate) fn hyprland_active_window_is_app(
 mod tests {
     use std::sync::Arc;
 
-    use rappel_core::{Bundle, CapturedContent, ContentFingerprint, Kind, Representation};
+    use rappel_core::{
+        Bundle, CapturedContent, ContentFingerprint, FormatRole, Kind, Representation,
+    };
 
     use super::{text_capture, write_text};
 
@@ -463,11 +465,12 @@ mod tests {
         let content = CapturedContent::new(
             "display",
             Kind::Image,
-            Bundle::new(vec![Representation::new(
+            Bundle::new(vec![Representation::with_role(
                 1,
                 "PNG",
                 Some(3),
                 Some(Arc::from(vec![9u8, 8, 7])),
+                FormatRole::Content,
             )]),
             None,
             ContentFingerprint::of_display_text("display"),

@@ -1417,11 +1417,12 @@ fn a_queued_capture_hands_over_its_content_rather_than_its_text() {
     let content = CapturedContent::new(
         "Image · 4×3 · PNG",
         Kind::Image,
-        Bundle::new(vec![Representation::new(
+        Bundle::new(vec![Representation::with_role(
             49161,
             "PNG",
             Some(70),
             Some(Arc::from(&b"png bytes"[..])),
+            FormatRole::Content,
         )]),
         None,
         fingerprint.finish(),
