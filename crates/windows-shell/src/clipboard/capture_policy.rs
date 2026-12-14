@@ -160,12 +160,14 @@ pub(crate) enum CodePage {
 ///
 /// The capture policy is platform-neutral and never implements a code-page
 /// conversion itself; the platform adapter supplies the implementation.
+/// Callers pass byte slices already cut at the first NUL.
 pub(crate) trait TextDecoder {
     /// Decodes clipboard bytes in the selected system code page into text.
     fn decode(&self, bytes: &[u8], code_page: CodePage) -> String;
 
-    /// The UTF-8 byte length `decode` will produce, without requiring a
-    /// decoded path string allocation.
+    /// The UTF-8 byte length `decode` will produce for the same bytes,
+    /// measured without building decoded text so an over-cap file path can be
+    /// skipped before a string is allocated.
     fn decoded_len(&self, bytes: &[u8], code_page: CodePage) -> usize;
 }
 
@@ -401,7 +403,7 @@ impl<R: FnMut(&Descriptor) -> Option<Arc<[u8]>>> Recorder<R> {
 
 /// A pre-rendered file-list Display text and the total number of valid paths.
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct FileList {
+struct FileListSummary {
     display_text: String,
     path_count: usize,
 }
@@ -409,7 +411,7 @@ struct FileList {
 /// A display fact derived while reading a block that retention will not keep.
 enum DroppedFact {
     /// A file list that held at least one path.
-    FileList(FileList),
+    FileList(FileListSummary),
     /// A readable image; `None` means its header did not parse.
     Image(Option<(u32, u32)>),
     /// The decoded text of a plain-text block that decoded non-empty.
@@ -513,7 +515,7 @@ impl DroppedFacts {
     }
 
     /// Takes a dropped file list when one is stored for this index.
-    fn take_file_list(&mut self, index: usize) -> Option<FileList> {
+    fn take_file_list(&mut self, index: usize) -> Option<FileListSummary> {
         let taken = self.facts.get_mut(index)?.take()?;
         match taken {
             DroppedFact::FileList(file_list) => Some(file_list),
@@ -739,7 +741,7 @@ fn first_file_list(
     bundle: &Bundle,
     dropped: &mut DroppedFacts,
     decoder: &impl TextDecoder,
-) -> Option<FileList> {
+) -> Option<FileListSummary> {
     for (index, descriptor) in descriptors.iter().enumerate() {
         if descriptor.role() != FormatRole::Content || descriptor.id != CF_HDROP {
             continue;
@@ -845,6 +847,12 @@ fn summarise_labels(descriptors: &[Descriptor]) -> String {
     })
 }
 
+/// Whether a segment of `segment_len` bytes still fits under the cap once
+/// `separator` is appended to `text`.
+fn fits_with_separator(text: &str, separator: &str, segment_len: usize) -> bool {
+    text.len() + separator.len() + segment_len <= DISPLAY_TEXT_CAP
+}
+
 /// Joins segments under the cap, always keeping the first (ellipsised when it
 /// alone overruns), and inserting `separator` between kept segments while
 /// counting it against the cap. When some were dropped the rule's own omission
@@ -867,7 +875,7 @@ fn join_with_cap<'a>(
             shown = 1;
             continue;
         }
-        if text.len() + separator.len() + segment.len() > DISPLAY_TEXT_CAP {
+        if !fits_with_separator(&text, separator, segment.len()) {
             break;
         }
         text.push_str(separator);
@@ -936,14 +944,14 @@ fn decode_unicode_text(bytes: &[u8]) -> Option<String> {
 
 /// The UTF-8 byte length of UTF-16 units decoded with replacement characters
 /// for unpaired surrogates.
-fn decoded_utf16_len(units: impl Iterator<Item = u16>) -> usize {
+pub(crate) fn decoded_utf16_len(units: impl Iterator<Item = u16>) -> usize {
     char::decode_utf16(units)
         .map(|decoded| decoded.unwrap_or(char::REPLACEMENT_CHARACTER).len_utf8())
         .sum()
 }
 
 /// Decodes UTF-16 units into a string pre-sized to their exact UTF-8 length.
-fn decode_utf16_units(units: impl Iterator<Item = u16>, capacity: usize) -> String {
+pub(crate) fn decode_utf16_units(units: impl Iterator<Item = u16>, capacity: usize) -> String {
     let mut text = String::with_capacity(capacity);
     for decoded in char::decode_utf16(units) {
         text.push(decoded.unwrap_or(char::REPLACEMENT_CHARACTER));
@@ -1036,7 +1044,7 @@ fn parse_png_dimensions(block: &[u8]) -> Option<(u32, u32)> {
 /// Returns `None` when the block is too short for the header, the recorded
 /// list offset points inside that header or past the block, or no path
 /// parses; a truncated final string is dropped rather than guessed at.
-fn parse_dropfiles(block: &[u8], decoder: &impl TextDecoder) -> Option<FileList> {
+fn parse_dropfiles(block: &[u8], decoder: &impl TextDecoder) -> Option<FileListSummary> {
     if block.len() < DROPFILES_HEADER_SIZE {
         return None;
     }
@@ -1054,7 +1062,7 @@ fn parse_dropfiles(block: &[u8], decoder: &impl TextDecoder) -> Option<FileList>
 }
 
 /// Streams UTF-16LE, double-NUL-terminated path strings out of a file list.
-fn parse_wide_paths(bytes: &[u8]) -> Option<FileList> {
+fn parse_wide_paths(bytes: &[u8]) -> Option<FileListSummary> {
     let pairs = bytes.as_chunks::<2>().0;
     let mut list = FileListBuilder::new();
     let mut start = 0;
@@ -1072,7 +1080,7 @@ fn parse_wide_paths(bytes: &[u8]) -> Option<FileList> {
 }
 
 /// Streams ANSI, double-NUL-terminated path strings out of a file list.
-fn parse_ansi_paths(bytes: &[u8], decoder: &impl TextDecoder) -> Option<FileList> {
+fn parse_ansi_paths(bytes: &[u8], decoder: &impl TextDecoder) -> Option<FileListSummary> {
     let mut list = FileListBuilder::new();
     let mut start = 0;
     for (index, &byte) in bytes.iter().enumerate() {
@@ -1114,28 +1122,20 @@ impl FileListBuilder {
     fn add_ansi(&mut self, path: &[u8], decoder: &impl TextDecoder) {
         self.add_path(
             || decoder.decoded_len(path, CodePage::Ansi),
-            |_| decoder.decode(path, CodePage::Ansi),
+            || decoder.decode(path, CodePage::Ansi),
         );
     }
 
     fn add_wide(&mut self, units: &[[u8; 2]]) {
-        self.add_path(
-            || wide_utf8_len(units),
-            |length| decode_wide_units(units, length),
-        );
+        self.add_path(|| wide_utf8_len(units), || decode_wide_units(units));
     }
 
-    fn add_path(
-        &mut self,
-        decoded_len: impl FnOnce() -> usize,
-        decode: impl FnOnce(usize) -> String,
-    ) {
+    fn add_path(&mut self, decoded_len: impl FnOnce() -> usize, decode: impl FnOnce() -> String) {
         let is_first = self.path_count == 0;
         self.path_count += 1;
         if is_first {
-            let length = decoded_len();
-            let path = decode(length);
-            if length <= DISPLAY_TEXT_CAP {
+            let path = decode();
+            if path.len() <= DISPLAY_TEXT_CAP {
                 self.body.push_str(&path);
             } else {
                 self.body.push_str(&ellipsise(&path, DISPLAY_TEXT_CAP));
@@ -1146,23 +1146,22 @@ impl FileListBuilder {
         if !self.keep_more {
             return;
         }
-        let line_break_len = DISPLAY_LINE_BREAK.len();
-        if self.body.len() + line_break_len > DISPLAY_TEXT_CAP {
+        if !fits_with_separator(&self.body, DISPLAY_LINE_BREAK, 0) {
             self.keep_more = false;
             return;
         }
         let length = decoded_len();
-        if self.body.len() + line_break_len + length > DISPLAY_TEXT_CAP {
+        if !fits_with_separator(&self.body, DISPLAY_LINE_BREAK, length) {
             self.keep_more = false;
             return;
         }
-        let path = decode(length);
+        let path = decode();
         self.body.push_str(DISPLAY_LINE_BREAK);
         self.body.push_str(&path);
         self.shown += 1;
     }
 
-    fn finish(self) -> Option<FileList> {
+    fn finish(self) -> Option<FileListSummary> {
         if self.path_count == 0 {
             return None;
         }
@@ -1179,7 +1178,7 @@ impl FileListBuilder {
             display_text.push_str(DISPLAY_LINE_BREAK);
             display_text.push_str(&format!("and {omitted} more"));
         }
-        Some(FileList {
+        Some(FileListSummary {
             display_text,
             path_count: self.path_count,
         })
@@ -1190,8 +1189,11 @@ fn wide_utf8_len(units: &[[u8; 2]]) -> usize {
     decoded_utf16_len(units.iter().map(|pair| u16::from_le_bytes(*pair)))
 }
 
-fn decode_wide_units(units: &[[u8; 2]], capacity: usize) -> String {
-    decode_utf16_units(units.iter().map(|pair| u16::from_le_bytes(*pair)), capacity)
+fn decode_wide_units(units: &[[u8; 2]]) -> String {
+    decode_utf16_units(
+        units.iter().map(|pair| u16::from_le_bytes(*pair)),
+        wide_utf8_len(units),
+    )
 }
 
 #[cfg(test)]
@@ -1829,7 +1831,7 @@ mod tests {
     }
 
     #[test]
-    fn a_high_surrogate_followed_by_a_non_low_unit_keeps_both() {
+    fn a_high_surrogate_followed_by_a_non_low_unit_keeps_the_next_unit() {
         let block: Arc<[u8]> = Arc::from(&[0x00, 0xD8, b'A', 0x00][..]);
         let derived = derive(&[descriptor(CF_UNICODETEXT)], &[(CF_UNICODETEXT, block)]);
 
@@ -2262,8 +2264,8 @@ mod tests {
             assert_eq!(call.1, CodePage::Ansi);
         }
         let measured = decoder.measured_calls();
-        assert_eq!(measured.len(), 65);
-        for (call, path) in measured.iter().zip(&paths[..65]) {
+        assert_eq!(measured.len(), 64);
+        for (call, path) in measured.iter().zip(&paths[1..65]) {
             assert_eq!(call.0, path.as_bytes());
             assert_eq!(call.1, CodePage::Ansi);
         }
@@ -2307,13 +2309,9 @@ mod tests {
         assert_eq!(decoded[0].0, first.as_bytes());
         assert_eq!(decoded[0].1, CodePage::Ansi);
         let measured = decoder.measured_calls();
-        assert_eq!(measured.len(), 2);
-        assert_eq!(measured[0].0, first.as_bytes());
-        assert_eq!(measured[1].0, b"bb");
-        assert!(
-            measured.iter().all(|(_, page)| *page == CodePage::Ansi),
-            "every fit check names the ANSI code page"
-        );
+        assert_eq!(measured.len(), 1);
+        assert_eq!(measured[0].0, b"bb");
+        assert_eq!(measured[0].1, CodePage::Ansi);
     }
 
     #[test]
