@@ -301,26 +301,6 @@ fn read_block(
     descriptor.readable_size().and_then(|_| read(descriptor))
 }
 
-/// Retains the blocks that fit the retention caps and fingerprints every block
-/// the policy read.
-///
-/// Retention never changes the fingerprint: a block is read and hashed once,
-/// then kept only when it fits, so the same copy hashes the same under any
-/// budget. Descriptors past [`MAX_REPRESENTATIONS`] are ignored entirely.
-fn retain_and_fingerprint(
-    descriptors: &[Descriptor],
-    read: impl FnMut(&Descriptor) -> Option<Arc<[u8]>>,
-    size_budget: SizeBudget,
-) -> (Bundle, ContentFingerprint) {
-    let mut recorder = Recorder::new(read, size_budget);
-    let recorded: Vec<Representation> = descriptors
-        .iter()
-        .take(MAX_REPRESENTATIONS)
-        .map(|descriptor| recorder.record(descriptor))
-        .collect();
-    (Bundle::new(recorded), recorder.finish())
-}
-
 /// Reads, fingerprints and retains the blocks of one copy.
 struct Recorder<R> {
     read: R,
@@ -343,7 +323,14 @@ impl<R: FnMut(&Descriptor) -> Option<Arc<[u8]>>> Recorder<R> {
 
     /// Reads and hashes one descriptor's block when allowed, then records the
     /// Representation with the bytes that fit.
-    fn record(&mut self, descriptor: &Descriptor) -> Representation {
+    ///
+    /// When the block's bytes do not survive retention, `on_dropped` receives
+    /// them while they are still available so any display fact can be derived
+    /// before the block is released.
+    fn record_with_dropped<F>(&mut self, descriptor: &Descriptor, on_dropped: F) -> Representation
+    where
+        F: FnOnce(&Descriptor, &[u8]),
+    {
         let Some(block) = read_block(descriptor, &mut self.read) else {
             return self.record_unread(descriptor);
         };
@@ -353,7 +340,10 @@ impl<R: FnMut(&Descriptor) -> Option<Arc<[u8]>>> Recorder<R> {
         } else {
             self.fingerprint.block(descriptor.id, &block);
         }
-        let retained = self.retain(block);
+        let retained = self.retain(&block);
+        if !retained.as_ref().is_some_and(|bytes| !bytes.is_empty()) {
+            on_dropped(descriptor, &block);
+        }
         descriptor.representation(label, descriptor.recorded_size(), retained)
     }
 
@@ -375,13 +365,63 @@ impl<R: FnMut(&Descriptor) -> Option<Arc<[u8]>>> Recorder<R> {
     }
 
     /// Keeps a block only when it fits the caps, charging retained bytes only.
-    fn retain(&mut self, block: Arc<[u8]>) -> Option<Arc<[u8]>> {
+    fn retain(&mut self, block: &Arc<[u8]>) -> Option<Arc<[u8]>> {
         let length = block.len() as u64;
         if length > self.cap || self.retained_bytes.saturating_add(length) > self.cap {
             return None;
         }
         self.retained_bytes = self.retained_bytes.saturating_add(length);
-        Some(block)
+        Some(Arc::clone(block))
+    }
+}
+
+/// Display facts derived while reading blocks that retention will not keep.
+///
+/// Retained blocks supply their display facts from the bundle when the branch
+/// is chosen; only facts from dropped blocks are stored here.
+struct DroppedFacts {
+    /// The parsed paths of each dropped file list that held at least one path.
+    file_lists: Vec<Option<Vec<String>>>,
+    /// The dimensions of each readable dropped image; `Some(None)` means the
+    /// block was readable but its header did not parse.
+    images: Vec<Option<Option<(u32, u32)>>>,
+    /// The decoded text of each dropped plain-text block that decoded non-empty.
+    texts: Vec<Option<String>>,
+}
+
+impl DroppedFacts {
+    /// Allocates one fact slot per recorded descriptor.
+    fn new(len: usize) -> Self {
+        Self {
+            file_lists: vec![None; len],
+            images: vec![None; len],
+            texts: vec![None; len],
+        }
+    }
+
+    /// Derives every display fact this dropped block can supply.
+    fn record(&mut self, index: usize, descriptor: &Descriptor, block: &[u8]) {
+        if descriptor.role() != FormatRole::Content {
+            return;
+        }
+        if descriptor.id == CF_HDROP
+            && let Some(paths) = parse_dropfiles(block)
+        {
+            self.file_lists[index] = Some(paths);
+        }
+        if let Some(format) = descriptor.image_format() {
+            self.images[index] = Some(parse_image_dimensions(format, block));
+        }
+        if is_plain_text_format(descriptor.id) {
+            let text = if descriptor.id == CF_UNICODETEXT {
+                decode_unicode_text(block)
+            } else {
+                decode_ansi_text(block)
+            };
+            if let Some(text) = text {
+                self.texts[index] = Some(text);
+            }
+        }
     }
 }
 
@@ -395,12 +435,16 @@ struct DerivedDisplayText {
     file_count: Option<usize>,
 }
 
-/// Derives the Display text from the recorded descriptors.
+/// Derives the Display text from the recorded descriptors and their blocks.
+///
+/// Retained blocks are read from the bundle only after the branch is chosen, so
+/// a file-list branch never decodes retained text formats.
 fn derive_display_text(
     descriptors: &[Descriptor],
-    mut read: impl FnMut(&Descriptor) -> Option<Arc<[u8]>>,
+    bundle: &Bundle,
+    dropped: &DroppedFacts,
 ) -> DerivedDisplayText {
-    if let Some(paths) = first_file_list(descriptors, &mut read) {
+    if let Some(paths) = first_file_list(descriptors, bundle, dropped) {
         return DerivedDisplayText {
             display_text: file_list_display_text(&paths),
             kind: rappel_core::Kind::Files,
@@ -408,7 +452,7 @@ fn derive_display_text(
         };
     }
 
-    if let Some((descriptor, dimensions)) = first_image(descriptors, &mut read) {
+    if let Some((descriptor, dimensions)) = first_image(descriptors, bundle, dropped) {
         return DerivedDisplayText {
             display_text: image_display_text(descriptor, dimensions),
             kind: rappel_core::Kind::Image,
@@ -416,7 +460,7 @@ fn derive_display_text(
         };
     }
 
-    if let Some(text) = first_plain_text(descriptors, &mut read) {
+    if let Some(text) = first_plain_text(descriptors, bundle, dropped) {
         return DerivedDisplayText {
             display_text: text,
             kind: rappel_core::Kind::Text,
@@ -447,15 +491,21 @@ pub(crate) fn capture_from(
 ) -> Option<CapturedContent> {
     let descriptors = source.descriptors();
     let recorded_descriptors = &descriptors[..descriptors.len().min(MAX_REPRESENTATIONS)];
-    let (bundle, fingerprint) = retain_and_fingerprint(
-        recorded_descriptors,
-        |descriptor| source.read(descriptor),
-        size_budget,
-    );
-    let mut read = |descriptor: &Descriptor| source.read(descriptor);
-    let derived = derive_display_text(recorded_descriptors, |descriptor| {
-        read_block(descriptor, &mut read)
-    });
+    let mut dropped = DroppedFacts::new(recorded_descriptors.len());
+    let (bundle, fingerprint) = {
+        let mut recorder = Recorder::new(|descriptor| source.read(descriptor), size_budget);
+        let recorded: Vec<Representation> = recorded_descriptors
+            .iter()
+            .enumerate()
+            .map(|(index, descriptor)| {
+                recorder.record_with_dropped(descriptor, |descriptor, block| {
+                    dropped.record(index, descriptor, block);
+                })
+            })
+            .collect();
+        (Bundle::new(recorded), recorder.finish())
+    };
+    let derived = derive_display_text(recorded_descriptors, &bundle, &dropped);
     if bundle.is_empty() && derived.display_text.is_empty() {
         return None;
     }
@@ -532,12 +582,23 @@ fn unicode_text_block(text: &str) -> Option<Arc<[u8]>> {
 /// The first readable `CF_HDROP` block whose list holds at least one path.
 fn first_file_list(
     descriptors: &[Descriptor],
-    read: &mut impl FnMut(&Descriptor) -> Option<Arc<[u8]>>,
+    bundle: &Bundle,
+    dropped: &DroppedFacts,
 ) -> Option<Vec<String>> {
-    descriptors
-        .iter()
-        .filter(|descriptor| descriptor.role() == FormatRole::Content && descriptor.id == CF_HDROP)
-        .find_map(|descriptor| read(descriptor).and_then(|block| parse_dropfiles(&block)))
+    for (index, descriptor) in descriptors.iter().enumerate() {
+        if descriptor.role() != FormatRole::Content || descriptor.id != CF_HDROP {
+            continue;
+        }
+        if let Some(paths) = &dropped.file_lists[index] {
+            return Some(paths.clone());
+        }
+        if let Some(block) = bundle.get(index).and_then(Representation::bytes)
+            && let Some(paths) = parse_dropfiles(block)
+        {
+            return Some(paths);
+        }
+    }
+    None
 }
 
 /// The first image whose header parses, else the first image whose block was
@@ -547,20 +608,25 @@ fn first_file_list(
 /// rule instead of naming an image Rappel could not inspect.
 fn first_image<'a>(
     descriptors: &'a [Descriptor],
-    read: &mut impl FnMut(&Descriptor) -> Option<Arc<[u8]>>,
+    bundle: &Bundle,
+    dropped: &DroppedFacts,
 ) -> Option<(&'a Descriptor, Option<(u32, u32)>)> {
     let mut first_readable = None;
-    for descriptor in descriptors {
+    for (index, descriptor) in descriptors.iter().enumerate() {
         if descriptor.role() != FormatRole::Content {
             continue;
         }
         let Some(format) = descriptor.image_format() else {
             continue;
         };
-        let Some(block) = read(descriptor) else {
+        let dimensions = if let Some(dimensions) = dropped.images[index] {
+            dimensions
+        } else if let Some(block) = bundle.get(index).and_then(Representation::bytes) {
+            parse_image_dimensions(format, block)
+        } else {
             continue;
         };
-        if let Some(dimensions) = parse_image_dimensions(format, &block) {
+        if let Some(dimensions) = dimensions {
             return Some((descriptor, Some(dimensions)));
         }
         first_readable.get_or_insert(descriptor);
@@ -572,23 +638,26 @@ fn first_image<'a>(
 /// ANSI, so an available `CF_UNICODETEXT` wins wherever it sits.
 fn first_plain_text(
     descriptors: &[Descriptor],
-    read: &mut impl FnMut(&Descriptor) -> Option<Arc<[u8]>>,
+    bundle: &Bundle,
+    dropped: &DroppedFacts,
 ) -> Option<String> {
     for id in PLAIN_TEXT_FORMATS {
-        for descriptor in descriptors {
+        for (index, descriptor) in descriptors.iter().enumerate() {
             if descriptor.role() != FormatRole::Content || descriptor.id != id {
                 continue;
             }
-            let Some(block) = read(descriptor) else {
-                continue;
-            };
-            let text = if id == CF_UNICODETEXT {
-                decode_unicode_text(&block)
-            } else {
-                decode_ansi_text(&block)
-            };
-            if text.is_some() {
-                return text;
+            if let Some(text) = &dropped.texts[index] {
+                return Some(text.clone());
+            }
+            if let Some(block) = bundle.get(index).and_then(Representation::bytes) {
+                let text = if id == CF_UNICODETEXT {
+                    decode_unicode_text(block)
+                } else {
+                    decode_ansi_text(block)
+                };
+                if text.is_some() {
+                    return text;
+                }
             }
         }
     }
@@ -855,6 +924,7 @@ fn parse_ansi_paths(bytes: &[u8]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::time::Duration;
 
     use rappel_core::{Capture, Picker, RecencyTime, Settings};
@@ -890,9 +960,39 @@ mod tests {
     }
 
     fn derive(recorded: &[Descriptor], blocks: &[(u32, Arc<[u8]>)]) -> DerivedDisplayText {
-        let mut source = fake_source(recorded.to_vec(), blocks.to_vec());
-        let descriptors = source.descriptors();
-        derive_display_text(&descriptors, |descriptor| source.read(descriptor))
+        let descriptors: Vec<Descriptor> = recorded
+            .iter()
+            .map(|descriptor| {
+                if descriptor.size != SizeState::Unknown {
+                    return descriptor.clone();
+                }
+                let Some((_, block)) = blocks.iter().find(|(id, _)| *id == descriptor.id) else {
+                    return descriptor.clone();
+                };
+                let size = if block.is_empty() {
+                    SizeState::Zero
+                } else {
+                    SizeState::Known(block.len() as u64)
+                };
+                Descriptor {
+                    size,
+                    ..descriptor.clone()
+                }
+            })
+            .collect();
+        let mut source = fake_source(descriptors, blocks.to_vec());
+        match capture_from(&mut source, SizeBudget::default()) {
+            Some(captured) => DerivedDisplayText {
+                display_text: captured.display_text().to_owned(),
+                kind: captured.kind(),
+                file_count: captured.file_count(),
+            },
+            None => DerivedDisplayText {
+                display_text: String::new(),
+                kind: rappel_core::Kind::Other,
+                file_count: None,
+            },
+        }
     }
 
     fn dropfiles(list: &[u8], wide: bool) -> Arc<[u8]> {
@@ -1918,6 +2018,7 @@ mod tests {
         blocks: Vec<(u32, Arc<[u8]>)>,
         refused: Vec<u32>,
         read_ids: Vec<u32>,
+        read_descriptors: Vec<Descriptor>,
         sequence: Option<u32>,
     }
 
@@ -1929,6 +2030,7 @@ mod tests {
         fn read(&mut self, descriptor: &Descriptor) -> Option<Arc<[u8]>> {
             let id = descriptor.id;
             self.read_ids.push(id);
+            self.read_descriptors.push(descriptor.clone());
             if self.refused.contains(&id) {
                 return None;
             }
@@ -1949,7 +2051,36 @@ mod tests {
             blocks,
             refused: Vec::new(),
             read_ids: Vec::new(),
+            read_descriptors: Vec::new(),
             sequence: None,
+        }
+    }
+
+    struct ReleasingSource {
+        descriptors: Vec<Descriptor>,
+        blocks: BTreeMap<u32, Arc<[u8]>>,
+        watched: Option<std::sync::Weak<[u8]>>,
+        watched_alive_on_second_read: Option<bool>,
+        read_ids: Vec<u32>,
+    }
+
+    impl ClipboardSource for ReleasingSource {
+        fn descriptors(&mut self) -> Vec<Descriptor> {
+            self.descriptors.clone()
+        }
+
+        fn read(&mut self, descriptor: &Descriptor) -> Option<Arc<[u8]>> {
+            self.read_ids.push(descriptor.id);
+            if self.read_ids.len() == 2
+                && let Some(watched) = &self.watched
+            {
+                self.watched_alive_on_second_read = Some(watched.upgrade().is_some());
+            }
+            self.blocks.remove(&descriptor.id)
+        }
+
+        fn sequence(&mut self) -> Option<u32> {
+            None
         }
     }
 
@@ -1994,17 +2125,9 @@ mod tests {
         source: &mut FakeSource,
         budget_bytes: u64,
     ) -> (Bundle, ContentFingerprint, Vec<u32>) {
-        let descriptors = source.descriptors();
-        let mut read_ids = Vec::new();
-        let (bundle, fingerprint) = retain_and_fingerprint(
-            &descriptors,
-            |descriptor| {
-                read_ids.push(descriptor.id);
-                source.read(descriptor)
-            },
-            SizeBudget::new(budget_bytes),
-        );
-        (bundle, fingerprint, read_ids)
+        let captured = capture_from(source, SizeBudget::new(budget_bytes)).expect("a capture");
+        let read_ids = std::mem::take(&mut source.read_ids);
+        (captured.bundle().clone(), captured.fingerprint(), read_ids)
     }
 
     fn recorded(bundle: &Bundle, id: u32) -> &Representation {
@@ -2305,22 +2428,18 @@ mod tests {
     #[test]
     fn read_receives_the_probed_descriptor() {
         let probed = with_state(0xC000, "PNG", SizeState::Known(4));
-        let mut observed = Vec::new();
-        let (bundle, _) = retain_and_fingerprint(
-            std::slice::from_ref(&probed),
-            |read_descriptor| {
-                observed.push(read_descriptor.clone());
-                Some(Arc::from(&b"\x89PNG"[..]))
-            },
-            SizeBudget::default(),
+        let mut source = fake_source(
+            vec![probed.clone()],
+            vec![(0xC000, Arc::from(&b"\x89PNG"[..]))],
         );
+        let captured = capture_from(&mut source, SizeBudget::default()).expect("a capture");
 
         assert_eq!(
-            observed,
+            source.read_descriptors,
             vec![probed],
             "the read receives the already-probed descriptor"
         );
-        assert_eq!(kept_block(&bundle, 0xC000), Some(&b"\x89PNG"[..]));
+        assert_eq!(kept_block(captured.bundle(), 0xC000), Some(&b"\x89PNG"[..]));
     }
 
     #[test]
@@ -2507,6 +2626,172 @@ mod tests {
             recorded(&bundle, id).size(),
             Some(4),
             "a refused read keeps its reported size"
+        );
+    }
+
+    #[test]
+    fn capture_reads_each_allowed_block_once_in_recorded_order() {
+        let file_block = wide_dropfiles(&["C:\\one.txt"]);
+        let image_block = png(16, 9);
+        let text_block = utf16("hello");
+        let ansi_block: Arc<[u8]> = Arc::from(&b"ansi"[..]);
+        let oem_block: Arc<[u8]> = Arc::from(&b"oem"[..]);
+        let html_block: Arc<[u8]> = Arc::from(&b"<p>hi</p>"[..]);
+        let marker_block: Arc<[u8]> = Arc::from(&b"marker"[..]);
+        let denied_block: Arc<[u8]> = Arc::from(&b"denied"[..]);
+        let unknown_block: Arc<[u8]> = Arc::from(&b"unknown"[..]);
+        let zero_block: Arc<[u8]> = Arc::from(&b"zero"[..]);
+        let over_ceiling_block: Arc<[u8]> = Arc::from(&b"over ceiling"[..]);
+        let descriptors = vec![
+            sized(CF_HDROP, "CF_HDROP", file_block.len() as u64),
+            sized(0xC000, "PNG", image_block.len() as u64),
+            sized(CF_UNICODETEXT, "CF_UNICODETEXT", text_block.len() as u64),
+            sized(CF_TEXT, "CF_TEXT", ansi_block.len() as u64),
+            sized(CF_OEMTEXT, "CF_OEMTEXT", oem_block.len() as u64),
+            sized(0xC001, "HTML Format", html_block.len() as u64),
+            sized(0xC002, "Clipboard Viewer Ignore", marker_block.len() as u64),
+            Descriptor {
+                id: CF_BITMAP,
+                name: Some("CF_BITMAP".to_owned()),
+                size: SizeState::Known(denied_block.len() as u64),
+            },
+            with_state(0xC003, "PNG", SizeState::Unknown),
+            with_state(CF_LOCALE, "CF_LOCALE", SizeState::Zero),
+            sized(0xC004, "PNG", READ_CEILING + 1),
+        ];
+        let blocks = vec![
+            (CF_HDROP, Arc::clone(&file_block)),
+            (0xC000, Arc::clone(&image_block)),
+            (CF_UNICODETEXT, Arc::clone(&text_block)),
+            (CF_TEXT, Arc::clone(&ansi_block)),
+            (CF_OEMTEXT, Arc::clone(&oem_block)),
+            (0xC001, Arc::clone(&html_block)),
+            (0xC002, Arc::clone(&marker_block)),
+            (CF_BITMAP, Arc::clone(&denied_block)),
+            (0xC003, Arc::clone(&unknown_block)),
+            (CF_LOCALE, Arc::clone(&zero_block)),
+            (0xC004, Arc::clone(&over_ceiling_block)),
+        ];
+        let mut source = fake_source(descriptors, blocks);
+
+        let captured = capture_from(&mut source, SizeBudget::default()).expect("a file capture");
+
+        assert_eq!(
+            source.read_ids,
+            [
+                CF_HDROP,
+                0xC000,
+                CF_UNICODETEXT,
+                CF_TEXT,
+                CF_OEMTEXT,
+                0xC001,
+                0xC002
+            ],
+            "every allowed block is read once in recorded order, and unreadable blocks are never read"
+        );
+        assert_eq!(captured.display_text(), "File · C:\\one.txt");
+        assert_eq!(captured.kind(), rappel_core::Kind::Files);
+        assert_eq!(captured.file_count(), Some(1));
+    }
+
+    #[test]
+    fn capture_preserves_recorded_retention_order_and_display_precedence() {
+        let text_block = utf16("ab");
+        let image_block = dib(10, 20);
+        let file_block = ansi_dropfiles(&["C:\\a"]);
+        let block_len = |block: &Arc<[u8]>| block.len() as u64;
+        let descriptors = vec![
+            sized(CF_UNICODETEXT, "CF_UNICODETEXT", block_len(&text_block)),
+            sized(CF_DIB, "CF_DIB", block_len(&image_block)),
+            sized(CF_HDROP, "CF_HDROP", block_len(&file_block)),
+        ];
+        let blocks = vec![
+            (CF_UNICODETEXT, Arc::clone(&text_block)),
+            (CF_DIB, Arc::clone(&image_block)),
+            (CF_HDROP, Arc::clone(&file_block)),
+        ];
+        let mut source = fake_source(descriptors, blocks);
+
+        let captured = capture_from(&mut source, SizeBudget::new(30)).expect("a file capture");
+
+        let recorded_ids: Vec<u32> = captured
+            .bundle()
+            .iter()
+            .map(Representation::format_id)
+            .collect();
+        assert_eq!(
+            recorded_ids,
+            [CF_UNICODETEXT, CF_DIB, CF_HDROP],
+            "the bundle keeps recorded enumeration order"
+        );
+        assert!(
+            recorded(captured.bundle(), CF_UNICODETEXT).is_retained(),
+            "the first block fits the budget"
+        );
+        assert!(
+            recorded(captured.bundle(), CF_DIB).is_retained(),
+            "the second block fits the remaining budget"
+        );
+        assert!(
+            !recorded(captured.bundle(), CF_HDROP).is_retained(),
+            "the third block is dropped by the cap in recorded order"
+        );
+        assert_eq!(
+            captured.display_text(),
+            "File · C:\\a",
+            "the dropped file list still wins the file-list branch"
+        );
+        assert_eq!(captured.kind(), rappel_core::Kind::Files);
+        assert_eq!(captured.file_count(), Some(1));
+    }
+
+    #[test]
+    fn an_unretained_display_block_is_dropped_before_the_next_read() {
+        let dropped_text = "dropped display text";
+        let dropped_block = utf16(dropped_text);
+        let retained_block: Arc<[u8]> = Arc::from(&b"kept"[..]);
+        let watched = Arc::downgrade(&dropped_block);
+        let dropped_len = dropped_block.len() as u64;
+        let retained_len = retained_block.len() as u64;
+        let mut blocks = BTreeMap::new();
+        blocks.insert(CF_UNICODETEXT, dropped_block);
+        blocks.insert(CF_TEXT, Arc::clone(&retained_block));
+        let mut source = ReleasingSource {
+            descriptors: vec![
+                sized(CF_UNICODETEXT, "CF_UNICODETEXT", dropped_len),
+                sized(CF_TEXT, "CF_TEXT", retained_len),
+            ],
+            blocks,
+            watched: Some(watched),
+            watched_alive_on_second_read: None,
+            read_ids: Vec::new(),
+        };
+
+        let captured = capture_from(&mut source, SizeBudget::new(8)).expect("a text capture");
+
+        assert_eq!(
+            source.read_ids,
+            [CF_UNICODETEXT, CF_TEXT],
+            "both text blocks are read once in recorded order"
+        );
+        assert_eq!(
+            source.watched_alive_on_second_read,
+            Some(false),
+            "the dropped block is released before the next block is read"
+        );
+        assert_eq!(
+            captured.display_text(),
+            dropped_text,
+            "the dropped block still supplies its display fact"
+        );
+        assert_eq!(captured.kind(), rappel_core::Kind::Text);
+        assert!(
+            !recorded(captured.bundle(), CF_UNICODETEXT).is_retained(),
+            "the dropped text block is not retained"
+        );
+        assert!(
+            recorded(captured.bundle(), CF_TEXT).is_retained(),
+            "the later block fits the budget once the dropped block is released"
         );
     }
 
