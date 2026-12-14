@@ -4,16 +4,20 @@
 //! clipboard changes in the log. It is deleted when that investigation closes.
 
 use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use std::hash::Hasher;
 
-/// A short content digest of exactly these bytes, as sixteen lowercase hex
-/// characters.
+/// A short digest of one retained block, as sixteen lowercase hex characters.
 ///
-/// The digest names bytes without exposing them: a caller may log the result,
-/// never the input.
+/// The digest does not show the block, but it is no secrecy guarantee: a short
+/// block can be guessed and confirmed against it, which is why a log carrying
+/// these lines is discarded once it has been read.
+///
+/// `DefaultHasher` folds the same bytes the same way every time it is created, so
+/// two digests in one log compare, while its algorithm is unspecified and may
+/// change with the Rust version.
 pub(crate) fn digest_of(bytes: &[u8]) -> String {
     let mut hasher = DefaultHasher::new();
-    bytes.hash(&mut hasher);
+    hasher.write(bytes);
 
     format!("{:016x}", hasher.finish())
 }
@@ -35,15 +39,15 @@ mod tests {
         let bytes = b"the same retained block, read twice\x00\xff";
         let copy: Vec<u8> = bytes.to_vec();
 
-        assert_eq!(digest_of(bytes), digest_of(bytes));
-        assert_eq!(digest_of(&copy), digest_of(bytes));
+        assert_eq!(digest_of(bytes), digest_of(&copy));
     }
 
     #[test]
-    fn different_bytes_give_different_digests() {
-        assert_ne!(digest_of(b""), digest_of(b"\x00"));
+    fn every_byte_of_the_block_counts() {
+        assert_ne!(digest_of(b"Xab"), digest_of(b"Yab"));
+        assert_ne!(digest_of(b"Xab"), digest_of(b"Xba"));
         assert_ne!(digest_of(b"CF_DIB"), digest_of(b"CF_DIBV5"));
-        assert_ne!(digest_of(b"ab"), digest_of(b"ba"));
+        assert_ne!(digest_of(b""), digest_of(b"\x00"));
     }
 
     #[test]

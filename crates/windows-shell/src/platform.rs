@@ -321,7 +321,8 @@ struct RepresentationSnapshot {
     label: String,
     size: Option<u64>,
     retained: bool,
-    /// The digest of the retained block; `None` when no block was retained.
+    /// The digest of the retained block, present exactly when `retained` is
+    /// true; `None` when no block was retained.
     digest: Option<String>,
 }
 
