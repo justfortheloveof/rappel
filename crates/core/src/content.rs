@@ -155,9 +155,9 @@ fn fold(hasher: &mut DefaultHasher, tag: u8, parts: &[&[u8]]) {
 /// process-local handle, not content. Its name is matched case-insensitively.
 const DATA_OBJECT: &str = "DataObject";
 
-/// Process-local reference formats, matched by label in ASCII-only case. A
+/// The process-local reference format, matched by label in ASCII-only case. A
 /// registered format id is assigned per session, so only the name identifies
-/// one.
+/// it.
 fn is_process_local_reference(label: &str) -> bool {
     label.eq_ignore_ascii_case(DATA_OBJECT)
 }
@@ -190,12 +190,7 @@ impl FingerprintBuilder {
     /// its label.
     pub fn block(&mut self, format_id: u32, label: &str, bytes: &[u8]) -> &mut Self {
         let format_id_bytes = format_id.to_le_bytes();
-        self.fold_component(
-            format_id,
-            is_process_local_reference(label),
-            READ_BLOCK_TAG,
-            &[&format_id_bytes, bytes],
-        );
+        self.fold_component(format_id, label, READ_BLOCK_TAG, &[&format_id_bytes, bytes]);
         self
     }
 
@@ -203,14 +198,13 @@ impl FingerprintBuilder {
     /// format id, its label and the size it reported, when known.
     pub fn unread(&mut self, format_id: u32, label: &str, size: Option<u64>) -> &mut Self {
         let format_id_bytes = format_id.to_le_bytes();
-        let process_local = is_process_local_reference(label);
         let present = [u8::from(size.is_some())];
         match size {
             Some(size) => {
                 let size_bytes = size.to_le_bytes();
                 self.fold_component(
                     format_id,
-                    process_local,
+                    label,
                     UNREAD_BLOCK_TAG,
                     &[&format_id_bytes, &present, &size_bytes],
                 );
@@ -218,7 +212,7 @@ impl FingerprintBuilder {
             None => {
                 self.fold_component(
                     format_id,
-                    process_local,
+                    label,
                     UNREAD_BLOCK_TAG,
                     &[&format_id_bytes, &present],
                 );
@@ -246,12 +240,12 @@ impl FingerprintBuilder {
 
     /// Folds one component on its own and keeps the value under its format id,
     /// so a later component cannot change it and no bytes are retained.
-    fn fold_component(&mut self, format_id: u32, process_local: bool, tag: u8, parts: &[&[u8]]) {
+    fn fold_component(&mut self, format_id: u32, label: &str, tag: u8, parts: &[&[u8]]) {
         let mut hasher = DefaultHasher::new();
         fold(&mut hasher, tag, parts);
         self.components.push(FoldedComponent {
             format_id,
-            process_local,
+            process_local: is_process_local_reference(label),
             fold: hasher.finish(),
         });
     }
