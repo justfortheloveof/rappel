@@ -5,11 +5,14 @@
 //! This is not a test: it measures allocations with a counting global
 //! allocator, which needs its own process and a release build to mean
 //! anything. It reports the bytes the Filter retains, the `set_query` plus
-//! one-painted-viewport cost of the measured cases, and a query that matches
-//! nothing. Timings are printed against a frame target but are machine-
-//! dependent evidence, so they never change the exit code. Pass `--check` to
-//! make a failed budget or range gate exit nonzero; without it the probe always
-//! exits 0 after printing, so a casual invocation never fails a shell script.
+//! one-painted-viewport cost of the measured cases, a query that matches
+//! nothing, and a rejected empty or repeated Capture over a full History,
+//! which should allocate nothing and leave the results and highlight as they
+//! were. Timings are printed against a frame target but are machine-dependent
+//! evidence, so they never change the exit code. Pass `--check` to make a
+//! failed budget, range or rejected-capture gate exit nonzero; without it the
+//! probe always exits 0 after printing, so a casual invocation never fails a
+//! shell script.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
@@ -330,7 +333,7 @@ fn probe_many_small_entries() -> Picker {
     picker
 }
 
-/// Scenario (d): a query that matches none of the same History.
+/// Scenario (e): a query that matches none of the same History.
 ///
 /// Nothing matches, so no rows are painted; only the query run is timed.
 fn probe_non_matching_query(picker: &mut Picker) {
@@ -342,7 +345,7 @@ fn probe_non_matching_query(picker: &mut Picker) {
     let results = picker.result_count();
 
     println!();
-    println!("(d) {ENTRY_COUNT} unique {ENTRY_BYTES} B Entries, query matching nothing");
+    println!("(e) {ENTRY_COUNT} unique {ENTRY_BYTES} B Entries, query matching nothing");
     print_time("set_query", query);
     print_time("paint viewport", Duration::ZERO);
     print_time("set_query + viewport", query);
@@ -351,7 +354,7 @@ fn probe_non_matching_query(picker: &mut Picker) {
     print_frame(query <= FRAME_TARGET);
 }
 
-/// Scenario (e): one 10 MiB Entry made entirely of "a" under fuzzy ranking.
+/// Scenario (f): one 10 MiB Entry made entirely of "a" under fuzzy ranking.
 ///
 /// The row earns one position pass, so it must still show a Match, and its
 /// passes must fit a frame instead of the whole row being decorated up front.
@@ -378,7 +381,7 @@ fn probe_one_huge_fuzzy_entry() -> bool {
     let exact = results == 1 && ranges == 1;
 
     println!();
-    println!("(e) one 10 MiB all-match Entry, fuzzy query \"a\"");
+    println!("(f) one 10 MiB all-match Entry, fuzzy query \"a\"");
     print_time("capture", capture);
     print_time("set_query", query);
     print_time("paint viewport", paint);
@@ -392,6 +395,74 @@ fn probe_one_huge_fuzzy_entry() -> bool {
     print_frame(query + paint <= FRAME_TARGET);
 
     exact
+}
+
+/// Scenario (d): an empty Capture and a repeat of the newest Entry over the
+/// full History of 1000 Entries.
+///
+/// The History rejects both, so neither may allocate or change the result
+/// count, the display order or the Highlighted rank. The highlight is moved
+/// off the first rank before measuring, so a refilter that reset it would show.
+/// Both facts are deterministic and gate `--check`; the timings only report.
+fn probe_rejected_captures(picker: &mut Picker) -> bool {
+    let duplicate = Capture::new(filler_entry(ENTRY_COUNT - 1), at(ENTRY_COUNT as u64 + 1));
+    let empty = Capture::new("", at(ENTRY_COUNT as u64 + 2));
+
+    picker.highlight_rank(VIEWPORT_ROWS);
+    let before_count = picker.result_count();
+    let before_ids: Vec<_> = picker.results().map(|result| result.id()).collect();
+    let before_highlight = picker.highlight();
+
+    begin_scenario();
+    let baseline = live();
+
+    let started = Instant::now();
+    picker.capture(duplicate);
+    let duplicate_time = started.elapsed();
+
+    let started = Instant::now();
+    picker.capture(empty);
+    let empty_time = started.elapsed();
+
+    let allocated = peak().saturating_sub(baseline);
+
+    let after_count = picker.result_count();
+    let after_ids: Vec<_> = picker.results().map(|result| result.id()).collect();
+    let after_highlight = picker.highlight();
+
+    let no_allocation = allocated == 0;
+    let unchanged = before_count == after_count
+        && before_ids == after_ids
+        && before_highlight == after_highlight;
+
+    println!();
+    println!(
+        "(d) {ENTRY_COUNT} unique {ENTRY_BYTES} B Entries, one repeated and one empty Capture"
+    );
+    print_time("capture duplicate", duplicate_time);
+    print_time("capture empty", empty_time);
+    print_time("both captures", duplicate_time + empty_time);
+    print_bytes("allocated", allocated);
+    println!("  results before        {before_count:>10}");
+    println!("  results after         {after_count:>10}");
+    println!(
+        "  rejected captures allocate nothing: {}",
+        if no_allocation { "PASS" } else { "FAIL" }
+    );
+    println!(
+        "  results, order and highlight unchanged: {}",
+        if unchanged { "PASS" } else { "FAIL" }
+    );
+    println!(
+        "  both captures <= 16 ms: {}",
+        if duplicate_time + empty_time <= FRAME_TARGET {
+            "PASS"
+        } else {
+            "FAIL"
+        }
+    );
+
+    no_allocation && unchanged
 }
 
 /// Prints whether a measured filter frame fits the frame target. This never
@@ -417,17 +488,19 @@ fn main() -> ExitCode {
     );
 
     // Only deterministic facts gate `--check`: the Filter's retained share for
-    // one Entry, and the ranges a huge fuzzy row keeps. Timings are printed
+    // one Entry, the ranges a huge fuzzy row keeps, and the rejected captures
+    // leaving no allocation and no observable change. Timings are printed
     // against the frame target but are machine-dependent, so they never change
     // the exit code. (b) only reports.
     let inside_memory_budget = probe_one_huge_matching_entry();
     probe_one_huge_prose_entry();
     let mut many_small = probe_many_small_entries();
+    let rejected_captures = probe_rejected_captures(&mut many_small);
     probe_non_matching_query(&mut many_small);
     let huge_fuzzy_ranges = probe_one_huge_fuzzy_entry();
 
     println!();
-    if check && !(inside_memory_budget && huge_fuzzy_ranges) {
+    if check && !(inside_memory_budget && huge_fuzzy_ranges && rejected_captures) {
         println!("--check: FAIL");
         ExitCode::FAILURE
     } else if check {
