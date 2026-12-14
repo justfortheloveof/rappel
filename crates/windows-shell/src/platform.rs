@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use clipboard_win::monitor::{Monitor, Shutdown};
 use clipboard_win::raw;
-use rappel_core::CapturedContent;
+use rappel_core::{CapturedContent, RestoreOutcome};
 
 use crate::budget::SharedSizeBudget;
 use crate::capture_policy::{ClipboardSource, capture_from};
@@ -35,6 +35,7 @@ enum ClipboardCommand {
 pub(crate) struct ClipboardAdapter {
     commands: Sender<ClipboardCommand>,
     captures: Receiver<CapturedContent>,
+    outcomes: Receiver<RestoreOutcome>,
     shutdown: Option<Shutdown>,
     monitor: Option<JoinHandle<()>>,
     owner: Option<JoinHandle<()>>,
@@ -60,6 +61,7 @@ impl ClipboardAdapter {
     ) -> Result<Self, ClipboardError> {
         let (commands, command_rx) = mpsc::channel();
         let (capture_tx, captures) = mpsc::channel();
+        let (outcome_tx, outcomes) = mpsc::channel();
 
         let (monitor_ready_tx, monitor_ready_rx) = mpsc::sync_channel(1);
         let monitor_commands = commands.clone();
@@ -76,7 +78,16 @@ impl ClipboardAdapter {
         let (owner_ready_tx, owner_ready_rx) = mpsc::sync_channel(1);
         let owner = thread::Builder::new()
             .name("rappel-clipboard-owner".to_owned())
-            .spawn(move || run_owner(command_rx, capture_tx, budget, wake, owner_ready_tx))
+            .spawn(move || {
+                run_owner(
+                    command_rx,
+                    capture_tx,
+                    outcome_tx,
+                    budget,
+                    wake,
+                    owner_ready_tx,
+                )
+            })
             .map_err(|err| ClipboardError::Clipboard(err.to_string()))?;
 
         match await_ready(&owner_ready_rx, ClipboardError::Clipboard)? {
@@ -87,6 +98,7 @@ impl ClipboardAdapter {
         Ok(Self {
             commands,
             captures,
+            outcomes,
             shutdown: Some(shutdown),
             monitor: Some(monitor),
             owner: Some(owner),
@@ -101,6 +113,10 @@ impl ClipboardAdapter {
 
     pub(crate) fn try_take_capture(&mut self) -> Option<CapturedContent> {
         self.captures.try_recv().ok()
+    }
+
+    pub(crate) fn try_take_restore_outcome(&mut self) -> Option<RestoreOutcome> {
+        self.outcomes.try_recv().ok()
     }
 }
 
@@ -149,6 +165,7 @@ fn run_monitor(commands: Sender<ClipboardCommand>, ready: SyncSender<Result<Shut
 fn run_owner(
     commands: Receiver<ClipboardCommand>,
     captures: Sender<CapturedContent>,
+    outcomes: Sender<RestoreOutcome>,
     budget: SharedSizeBudget,
     wake: WakeSignal,
     ready: SyncSender<Result<(), String>>,
@@ -160,7 +177,7 @@ fn run_owner(
     let mut guard = EchoGuard::new();
     while let Ok(command) = commands.recv() {
         match command {
-            ClipboardCommand::Write(content) => restore(&mut guard, content),
+            ClipboardCommand::Write(content) => restore(&mut guard, content, &outcomes, &wake),
             ClipboardCommand::Changed => observe(&wake, &captures, &budget, &mut guard),
             ClipboardCommand::Stop => break,
         }
@@ -169,11 +186,17 @@ fn run_owner(
 
 /// Replaces the clipboard with one capture's retained Representations.
 ///
-/// The executor reports each failed clipboard call, and every failure becomes
-/// one content-free ERROR here: a restore that half-succeeded is not surfaced to
-/// the user, so the log is the only trace it leaves.
-fn restore(guard: &mut EchoGuard, content: CapturedContent) {
-    for failure in execute(&content, guard, &mut RawClipboard) {
+/// Every failed clipboard call becomes one content-free ERROR here. After the
+/// logging, the outcome is queued for the UI and only then is the UI woken, so
+/// a poll triggered by the wake already finds the outcome available.
+fn restore(
+    guard: &mut EchoGuard,
+    content: CapturedContent,
+    outcomes: &Sender<RestoreOutcome>,
+    wake: &WakeSignal,
+) {
+    let report = execute(&content, guard, &mut RawClipboard);
+    for &failure in report.failures() {
         match failure {
             RestoreFailure::Open => {
                 tracing::error!("clipboard restore could not open the clipboard");
@@ -192,6 +215,9 @@ fn restore(guard: &mut EchoGuard, content: CapturedContent) {
                 tracing::error!("clipboard restore could not close the clipboard");
             }
         }
+    }
+    if outcomes.send(report.outcome()).is_ok() {
+        wake();
     }
 }
 

@@ -13,6 +13,7 @@ mod history;
 mod keybind;
 mod picker;
 mod placement;
+mod restore;
 mod settings;
 mod settings_keeper;
 mod settings_store;
@@ -28,6 +29,7 @@ pub use history::{Capture, Entry, EntryId, Promotion, RecencyTime};
 pub use keybind::{Keybind, KeybindKey, KeybindModifiers, KeybindParseError, KeybindRegistration};
 pub use picker::{Picker, PickerResult};
 pub use placement::{CursorMonitor, Point, Size, WorkArea, placement};
+pub use restore::RestoreOutcome;
 pub use settings::{
     AGE_WINDOW_DAYS_RANGE, ClearFilterField, FilterMode, HIDDEN_PERCENT, LEFT_PANE_PERCENT_RANGE,
     MAX_ENTRIES_RANGE, SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError, SizeBudget,

@@ -6,12 +6,12 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rappel_core::CapturedContent;
+use rappel_core::{CapturedContent, RestoreOutcome};
 use wl_clipboard_rs::copy::{self, MimeType, Source};
 use wl_clipboard_rs::paste::{self, Seat};
 use wl_clipboard_rs::watch::{self, CancelHandle, ClipboardEvent, Watcher};
@@ -28,11 +28,9 @@ pub(crate) const INITIAL_BACKOFF: Duration = Duration::from_millis(100);
 pub(crate) const MAX_BACKOFF: Duration = Duration::from_secs(30);
 const STOP_POLL: Duration = Duration::from_millis(50);
 
-type Reply = SyncSender<Result<(), ShellError>>;
-
 /// Commands from the UI to the clipboard owner.
 enum Command {
-    Write { text: String, reply: Reply },
+    Write { text: String },
     Stop,
 }
 
@@ -40,6 +38,7 @@ enum Command {
 pub(crate) struct ClipboardAdapter {
     commands: Sender<Command>,
     captures: Receiver<CapturedContent>,
+    outcomes: Receiver<RestoreOutcome>,
     guard: Arc<Mutex<EchoGuard>>,
     stopping: Arc<AtomicBool>,
     cancel: Arc<Mutex<Option<CancelHandle>>>,
@@ -63,10 +62,15 @@ impl ClipboardAdapter {
         let stopping = Arc::new(AtomicBool::new(false));
         let (commands, command_rx) = mpsc::channel();
         let (capture_tx, captures) = mpsc::channel();
+        let (outcome_tx, outcomes) = mpsc::channel();
 
         let owner = thread::Builder::new()
             .name("rappel-clipboard-owner".to_owned())
-            .spawn(move || run_owner(command_rx))
+            .spawn({
+                let wake = Arc::clone(&wake);
+                let guard = Arc::clone(&guard);
+                move || run_owner(command_rx, guard, outcome_tx, wake)
+            })
             .map_err(|error| ShellError::Write(error.to_string()))?;
 
         let watcher_thread = thread::Builder::new()
@@ -83,6 +87,7 @@ impl ClipboardAdapter {
         Ok(Self {
             commands,
             captures,
+            outcomes,
             guard,
             stopping,
             cancel,
@@ -91,36 +96,37 @@ impl ClipboardAdapter {
         })
     }
 
-    /// Arms the echo expectation first, then waits for the owner's reply so a
-    /// failed write is an error the app logs rather than a silent drop. Only
-    /// the Display text reaches the clipboard: this shell records no formats.
+    /// Arms the echo expectation, then queues the write for the owner without
+    /// waiting: the render loop must never block on the clipboard. A write
+    /// that cannot be queued is an immediate error and disarms its expectation;
+    /// a queued write reports its outcome later through
+    /// [`Self::try_take_restore_outcome`]. Only the Display text reaches the
+    /// clipboard: this shell records no formats.
     pub(crate) fn write(&self, content: CapturedContent) -> Result<(), ShellError> {
         let text = write_text(&content);
-        let (reply, response) = mpsc::sync_channel(1);
         lock(&self.guard).write(&text, Instant::now());
 
-        let result = match self.commands.send(Command::Write {
-            text: text.clone(),
-            reply,
-        }) {
-            Ok(()) => match response.recv() {
-                Ok(result) => result,
-                Err(_) => Err(ShellError::Write("clipboard owner stopped".to_owned())),
-            },
-            Err(_) => Err(ShellError::Write(
-                "clipboard adapter is not running".to_owned(),
-            )),
-        };
-        if result.is_err() {
+        if self
+            .commands
+            .send(Command::Write { text: text.clone() })
+            .is_err()
+        {
             // A write that never reached the clipboard must not leave an
             // expectation that could swallow a later capture.
             lock(&self.guard).write_failed(&text);
+            return Err(ShellError::Write(
+                "clipboard adapter is not running".to_owned(),
+            ));
         }
-        result
+        Ok(())
     }
 
     pub(crate) fn try_take_capture(&mut self) -> Option<CapturedContent> {
         self.captures.try_recv().ok()
+    }
+
+    pub(crate) fn try_take_restore_outcome(&mut self) -> Option<RestoreOutcome> {
+        self.outcomes.try_recv().ok()
     }
 
     /// Cancel-then-join; repeated calls do nothing. Setting the flag before
@@ -155,17 +161,37 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Only this thread calls into `copy`; its serve thread outlives the call.
-fn run_owner(commands: Receiver<Command>) {
+/// Each write reports its outcome asynchronously, sending before waking so a
+/// frame that wakes can drain the outcome immediately.
+fn run_owner(
+    commands: Receiver<Command>,
+    guard: Arc<Mutex<EchoGuard>>,
+    outcomes: Sender<RestoreOutcome>,
+    wake: WakeSignal,
+) {
     while let Ok(command) = commands.recv() {
         match command {
-            Command::Write { text, reply } => {
+            Command::Write { text } => {
                 // Non-foreground copy serves requests on a background thread
                 // and returns. Written content dies with this process; no
                 // in-process owner can outlive it.
-                let result = copy::Options::new()
-                    .copy(Source::Bytes(text.into_bytes().into()), MimeType::Text)
-                    .map_err(|error| ShellError::Write(error.to_string()));
-                let _ = reply.send(result);
+                let outcome = match copy::Options::new().copy(
+                    Source::Bytes(text.clone().into_bytes().into()),
+                    MimeType::Text,
+                ) {
+                    Ok(()) => RestoreOutcome::Accepted,
+                    Err(error) => {
+                        tracing::error!("clipboard write failed: {error}");
+                        // A write that never reached the clipboard must not
+                        // leave an expectation that could swallow a later
+                        // capture.
+                        lock(&guard).write_failed(&text);
+                        RestoreOutcome::Rejected
+                    }
+                };
+                if outcomes.send(outcome).is_ok() {
+                    wake();
+                }
             }
             Command::Stop => break,
         }

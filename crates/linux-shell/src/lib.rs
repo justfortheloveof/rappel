@@ -216,9 +216,10 @@ impl LinuxShell {
         }
     }
 
-    /// Sends the captured content's Display text to the clipboard owner and
-    /// waits for its result. Writes on an unstarted or stopped shell are
-    /// errors, never silent no-ops.
+    /// Queues the captured content's Display text for the clipboard owner
+    /// without blocking. Writes on an unstarted or stopped shell are errors,
+    /// never silent no-ops; a queued write reports its result later through
+    /// [`Self::try_take_restore_outcome`].
     pub fn write(&self, content: CapturedContent) -> Result<(), ShellError> {
         match &self.adapter {
             Some(adapter) => adapter.write(content),
@@ -231,6 +232,11 @@ impl LinuxShell {
     /// Takes one capture queued by the clipboard watcher, if any.
     pub fn try_take_capture(&mut self) -> Option<CapturedContent> {
         self.adapter.as_mut()?.try_take_capture()
+    }
+
+    /// Takes one clipboard-write outcome reported by the owner, if any.
+    pub fn try_take_restore_outcome(&mut self) -> Option<rappel_core::RestoreOutcome> {
+        self.adapter.as_mut()?.try_take_restore_outcome()
     }
 
     /// Registers the saved combo and waits for the compositor's first

@@ -55,11 +55,17 @@ struct App {
 impl App {
     fn flush_writes(&mut self) {
         while let Some(content) = self.shell.take_pending_write() {
-            let result = self.native.write(content);
-            if let Err(error) = result {
+            if let Err(error) = self.native.write(content) {
                 tracing::error!("clipboard write failed: {error}");
             }
         }
+    }
+
+    /// Drains clipboard writes' asynchronous outcomes each frame. Selection
+    /// still promotes, hides and writes immediately, so the outcomes are
+    /// observed and dropped until the UI consumes them.
+    fn flush_restore_outcomes(&mut self) {
+        while self.native.try_take_restore_outcome().is_some() {}
     }
 
     /// A reported registration repaints, so a result landing after `ui`
@@ -138,6 +144,7 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.flush_restore_outcomes();
         // Both shells hand over the whole capture they observed.
         let mut captures: Vec<CapturedContent> = Vec::new();
         while let Some(content) = self.native.try_take_capture() {

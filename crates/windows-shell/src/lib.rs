@@ -118,6 +118,11 @@ impl WindowsShell {
         self.adapter.as_mut()?.try_take_capture()
     }
 
+    /// Takes one restore outcome queued by the clipboard owner, if any.
+    pub fn try_take_restore_outcome(&mut self) -> Option<rappel_core::RestoreOutcome> {
+        self.adapter.as_mut()?.try_take_restore_outcome()
+    }
+
     /// Creates the keybind manager on this thread and registers the saved combo.
     ///
     /// Call from the UI thread that pumps the win32 message loop: `global-hotkey`
