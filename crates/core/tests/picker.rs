@@ -1,3 +1,4 @@
+use std::hint::black_box;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -1092,18 +1093,266 @@ fn a_large_history_filters_within_a_generous_frame_budget() {
 
     let started = Instant::now();
     picker.set_query("alpha gamma");
+    let mut painted = 0usize;
+    for offset in 0..40 {
+        let result = picker
+            .result_at(400 + offset)
+            .expect("a result inside the painted viewport");
+        painted = painted.wrapping_add(result.ranges().len());
+    }
+    black_box(painted);
     let elapsed = started.elapsed();
 
-    assert_eq!(picker.results().count(), 1_000);
+    assert_eq!(picker.result_count(), 1_000);
     // `match_list` blocks the calling thread, so its cost must stay small
     // enough for a typical history to fit a frame. This budget test runs
     // 1,000 entries — ten times the default cap — with a generous 500 ms
-    // ceiling (0.5 ms per entry at the ceiling). The bound is loose because
-    // debug builds and CI vary, but it still catches an accidental quadratic
-    // or alloc-per-entry regression.
+    // ceiling (0.5 ms per entry at the ceiling). The measurement now includes
+    // painting one 40-row viewport starting at rank 400, so it covers the
+    // ranges a frame renders as well as the query run. The bound is loose
+    // because debug builds and CI vary, but it still catches an accidental
+    // quadratic or alloc-per-entry regression.
     assert!(
         elapsed < Duration::from_millis(500),
-        "matching 1,000 entries took {elapsed:?}"
+        "matching and painting 1,000 entries took {elapsed:?}"
+    );
+}
+
+#[test]
+fn a_result_beyond_the_first_viewport_exposes_its_match_ranges() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
+    for index in 0..120 {
+        picker.capture(Capture::new(
+            format!("entry {index:03} alpha"),
+            at(index + 1),
+        ));
+    }
+    picker.set_query("alpha");
+
+    assert_eq!(picker.result_count(), 120);
+    let expected = [MatchRange { start: 10, end: 15 }];
+    let far = picker
+        .result_at(90)
+        .expect("a result beyond the first viewport");
+    assert_eq!(far.display_text(), "entry 029 alpha");
+    assert_eq!(far.ranges(), expected);
+
+    let walked = picker.results().nth(90).expect("the same result in a walk");
+    assert_eq!(walked.id(), far.id());
+    assert_eq!(walked.display_text(), far.display_text());
+    assert_eq!(walked.ranges(), far.ranges());
+
+    let far_id = far.id();
+    picker.highlight_rank(90);
+    let highlighted = picker.highlighted().expect("the highlighted result");
+    assert_eq!(highlighted.id(), far_id);
+    assert_eq!(highlighted.ranges(), expected);
+}
+
+#[test]
+fn ranges_requested_after_the_first_viewport_match_a_full_walk() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
+    for index in 0..60 {
+        picker.capture(Capture::new(
+            format!("entry {index:03} alpha"),
+            at(index + 1),
+        ));
+    }
+    picker.set_query("alpha");
+
+    let requested = [0, 1, 2, 3, 45]
+        .into_iter()
+        .map(|rank| {
+            let result = picker.result_at(rank).expect("a requested result");
+            (
+                rank,
+                result.id(),
+                result.display_text().to_owned(),
+                result.ranges().to_vec(),
+            )
+        })
+        .collect::<Vec<_>>();
+
+    let walked = result_snapshot(&picker);
+    for (rank, id, text, ranges) in requested {
+        let (walked_id, walked_text, walked_ranges) = &walked[rank];
+        assert_eq!(id, *walked_id, "rank {rank}");
+        assert_eq!(text, *walked_text, "rank {rank}");
+        assert_eq!(ranges, *walked_ranges, "rank {rank}");
+    }
+}
+
+#[test]
+fn cached_ranges_follow_a_query_change() {
+    let texts = ["ab ab", "zzab", "a b", "alpha beta", "cab"];
+    let rows = |picker: &Picker| {
+        picker
+            .results()
+            .map(|result| (result.display_text().to_owned(), result.ranges().to_vec()))
+            .collect::<Vec<_>>()
+    };
+    let fresh = |query: &str| {
+        let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
+        for (index, text) in texts.iter().enumerate() {
+            picker.capture(Capture::new(*text, at(index as u64 + 1)));
+        }
+        picker.set_query(query);
+        rows(&picker)
+    };
+    let expected_ab = fresh("ab");
+    let expected_a = fresh("a");
+    assert_ne!(
+        expected_ab, expected_a,
+        "the two queries must expose different results and ranges"
+    );
+
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
+    for (index, text) in texts.iter().enumerate() {
+        picker.capture(Capture::new(*text, at(index as u64 + 1)));
+    }
+    picker.set_query("ab");
+    assert_eq!(result_ranges(&picker).len(), picker.result_count());
+    assert_eq!(rows(&picker), expected_ab);
+    let ab_ids = picker
+        .results()
+        .map(|result| result.id())
+        .collect::<Vec<_>>();
+
+    picker.set_query("a");
+    assert_eq!(rows(&picker), expected_a);
+
+    picker.set_query("ab");
+    assert_eq!(rows(&picker), expected_ab);
+    assert_eq!(
+        picker
+            .results()
+            .map(|result| result.id())
+            .collect::<Vec<_>>(),
+        ab_ids,
+        "a query round trip keeps the same results"
+    );
+}
+
+#[test]
+fn cached_ranges_follow_a_mode_change() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
+    picker.capture(Capture::new("ab a-b", at(1)));
+    picker.set_query("ab");
+
+    let substring = picker.result_at(0).expect("the only result");
+    assert_eq!(substring.ranges(), &[MatchRange { start: 0, end: 2 }]);
+    drop(substring);
+
+    assert_eq!(picker.toggle_mode(), FilterMode::Fuzzy);
+    let fuzzy = picker.result_at(0).expect("the only result");
+    assert_eq!(
+        fuzzy.ranges(),
+        &[
+            MatchRange { start: 0, end: 2 },
+            MatchRange { start: 3, end: 4 },
+            MatchRange { start: 5, end: 6 },
+        ]
+    );
+}
+
+#[test]
+fn cached_ranges_follow_a_history_change() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
+    picker.capture(Capture::new("zzab", at(1)));
+    picker.set_query("ab");
+
+    let before = picker.result_at(0).expect("the only result");
+    assert_eq!(before.display_text(), "zzab");
+    assert_eq!(before.ranges(), &[MatchRange { start: 2, end: 4 }]);
+    drop(before);
+
+    picker.capture(Capture::new("ab", at(2)));
+
+    let newest = picker.result_at(0).expect("the newest result");
+    assert_eq!(newest.display_text(), "ab");
+    assert_eq!(newest.ranges(), &[MatchRange { start: 0, end: 2 }]);
+
+    let older = picker.result_at(1).expect("the older result");
+    assert_eq!(older.display_text(), "zzab");
+    assert_eq!(older.ranges(), &[MatchRange { start: 2, end: 4 }]);
+}
+
+#[test]
+fn a_huge_entry_exposes_matches_bounded_by_its_byte_budget() {
+    // Each haystack is one separated single-character match per two bytes, so
+    // every pass records a separate Match instead of one long run. The counts
+    // follow the per-row byte budget: a row up to 64 KiB keeps 32 Matches, and
+    // a bigger row keeps as many as 2 MiB divided by its bytes allows, never
+    // fewer than one.
+    let settings = Settings {
+        max_entries: 10,
+        ..Settings::default()
+    };
+    for (bytes, expected) in [
+        (65_536, 32),
+        (65_538, 31),
+        (1_048_576, 2),
+        (1_048_578, 1),
+        (2_097_152, 1),
+        (10_485_760, 1),
+    ] {
+        let mut picker = Picker::new(&settings);
+        picker.capture(Capture::new("a ".repeat(bytes / 2), at(1)));
+        picker.set_query("a");
+
+        assert_eq!(picker.result_count(), 1, "{bytes} B row");
+        assert_eq!(picker.highlight(), Some(0), "{bytes} B row");
+        let result = picker.result_at(0).expect("the only result matches");
+        let highlighted = picker.highlighted().expect("the highlighted result");
+        assert_eq!(highlighted.ranges(), result.ranges(), "{bytes} B row");
+        assert_eq!(result.ranges().len(), expected, "{bytes} B row");
+    }
+}
+
+#[test]
+fn result_count_order_and_highlight_ignore_which_rows_were_requested() {
+    let texts = (0..80)
+        .map(|index| format!("entry {index:03} alpha"))
+        .chain(["unrelated", "also unrelated", "still unrelated"].map(str::to_owned))
+        .collect::<Vec<_>>();
+    let build = || {
+        let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
+        for (index, text) in texts.iter().enumerate() {
+            picker.capture(Capture::new(text.as_str(), at(index as u64 + 1)));
+        }
+        picker.set_query("alpha");
+        picker
+    };
+
+    let requested = build();
+
+    // Requesting every row, back to front, must leave the count, the order and
+    // the Highlighted entry exactly as they were before any row was asked for.
+    let before = result_snapshot(&requested);
+    let before_highlight = requested.highlight();
+    for rank in (0..requested.result_count()).rev() {
+        let result = requested.result_at(rank).expect("a result");
+        black_box(result.ranges().len());
+    }
+    assert_eq!(requested.result_count(), before.len());
+    assert_eq!(result_snapshot(&requested), before);
+    assert_eq!(requested.highlight(), before_highlight);
+    assert_eq!(requested.highlight(), Some(0));
+
+    // A second Picker over the same History, which only reads the count and the
+    // highlight, agrees on both.
+    let untouched = build();
+    assert_eq!(untouched.result_count(), before.len());
+    assert_eq!(untouched.highlight(), before_highlight);
+    assert_eq!(
+        requested
+            .highlighted()
+            .expect("a highlighted result")
+            .display_text(),
+        untouched
+            .highlighted()
+            .expect("a highlighted result")
+            .display_text()
     );
 }
 

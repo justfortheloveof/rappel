@@ -1,11 +1,14 @@
-//! A manually-run release probe of the filter's memory footprint.
+//! A manually-run release probe of the filter's retained memory and the
+//! timings of setting a query plus painting one viewport.
 //!
 //! Run it with `cargo run -p rappel-core --release --example filter_probe`.
 //! This is not a test: it measures allocations with a counting global
 //! allocator, which needs its own process and a release build to mean
-//! anything. Pass `--check` to make a failed budget exit nonzero; without it
-//! the probe always exits 0 after printing, so a casual invocation never
-//! fails a shell script.
+//! anything. It reports the bytes the Filter retains, the `set_query` plus
+//! one-painted-viewport cost of the measured cases, and a query that matches
+//! nothing. Pass `--check` to make a failed gate exit nonzero; without it the
+//! probe always exits 0 after printing, so a casual invocation never fails a
+//! shell script.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
@@ -19,6 +22,12 @@ const MIB: usize = 1024 * 1024;
 const TEN_MIB: usize = 10 * MIB;
 const ENTRY_BYTES: usize = 10 * 1024;
 const ENTRY_COUNT: usize = 1_000;
+const VIEWPORT_ROWS: usize = 40;
+
+/// The frame budget a `set_query` plus one painted viewport must fit: one
+/// 60 Hz frame. The probe is manual evidence, not a CI gate, so a machine that
+/// misses the target reports a FAIL instead of breaking a build.
+const FRAME_TARGET: Duration = Duration::from_millis(16);
 
 /// Bytes allocated by the whole process and not yet freed.
 static LIVE: AtomicUsize = AtomicUsize::new(0);
@@ -117,6 +126,22 @@ fn print_bytes(label: &str, bytes: usize) {
     println!("  {label:<22} {bytes:>12} B  {mib:>8.2} MiB");
 }
 
+/// Times requesting the ranges of one painted viewport, starting at `start`
+/// and covering up to `rows` results that exist. Returns the elapsed time and
+/// the number of Match ranges the painted results expose.
+fn paint_viewport(picker: &Picker, start: usize, rows: usize) -> (Duration, usize) {
+    let started = Instant::now();
+    let mut painted = 0usize;
+    for offset in 0..rows {
+        let Some(result) = picker.result_at(start + offset) else {
+            break;
+        };
+        painted = painted.wrapping_add(result.ranges().len());
+    }
+    black_box(painted);
+    (started.elapsed(), painted)
+}
+
 /// A prose Entry of exactly `bytes` ASCII bytes, built once with a known
 /// capacity and shrunk so the Entry holds no spare capacity.
 fn prose_of(bytes: usize) -> String {
@@ -166,27 +191,19 @@ fn probe_one_huge_matching_entry() -> bool {
     let query = started.elapsed();
     let after_query_live = live();
 
-    let started = Instant::now();
-    let mut visited = 0usize;
-    for result in picker.results() {
-        for range in result.ranges() {
-            visited = visited.wrapping_add(range.start ^ range.end);
-        }
-    }
-    black_box(visited);
-    let walk = started.elapsed();
-    let after_walk_live = live();
+    let (paint, ranges) = paint_viewport(&picker, 0, VIEWPORT_ROWS);
+    let after_paint_live = live();
     let scenario_peak = peak();
     let results = picker.result_count();
 
     // The Empty Picker baseline excludes both shares below. `entry_share` is
     // the prepared text the Filter retains per Entry while that Entry stays in
     // the History. `query_growth` is the scratch the run grew, which is
-    // Filter-wide, plus the owned range list each result keeps, so it is not
-    // charged to one Entry. For an ASCII Entry the scratch adds almost
+    // Filter-wide, plus the owned range list each painted result keeps, so it
+    // is not charged to one Entry. For an ASCII Entry the scratch adds almost
     // nothing, because matching reads the prepared text in place.
     let entry_share_bytes = after_capture_live.saturating_sub(empty_live + text_bytes);
-    let query_growth_bytes = after_walk_live.saturating_sub(after_capture_live);
+    let query_growth_bytes = after_paint_live.saturating_sub(after_capture_live);
     let filter_total_bytes = entry_share_bytes + query_growth_bytes;
     let entry_ratio = entry_share_bytes as f64 / text_bytes as f64;
     let total_ratio = filter_total_bytes as f64 / text_bytes as f64;
@@ -196,11 +213,11 @@ fn probe_one_huge_matching_entry() -> bool {
     println!("(a) one 10 MiB fully matching Entry, query \"a\"");
     print_time("capture", capture);
     print_time("query", query);
-    print_time("walk ranges", walk);
+    print_time("paint viewport", paint);
     print_bytes("live empty picker", empty_live);
     print_bytes("live after capture", after_capture_live);
     print_bytes("live after query", after_query_live);
-    print_bytes("live after walk", after_walk_live);
+    print_bytes("live after paint", after_paint_live);
     print_bytes("peak", scenario_peak);
     print_bytes("text_bytes", text_bytes);
     print_bytes("entry share", entry_share_bytes);
@@ -209,6 +226,7 @@ fn probe_one_huge_matching_entry() -> bool {
     println!("  entry ratio            {entry_ratio:>10.2}x");
     println!("  total ratio            {total_ratio:>10.2}x");
     println!("  results               {results:>10}");
+    println!("  ranges found          {ranges:>10}");
     println!(
         "  filter total <= 2 * text_bytes: {}",
         if inside_budget { "PASS" } else { "FAIL" }
@@ -234,25 +252,31 @@ fn probe_one_huge_prose_entry() {
     picker.set_query("the");
     let query = started.elapsed();
     let after_query_live = live();
+
+    let (paint, ranges) = paint_viewport(&picker, 0, VIEWPORT_ROWS);
+    let frame = query + paint;
     let scenario_peak = peak();
     let results = picker.result_count();
-    let ranges: usize = picker.results().map(|result| result.ranges().len()).sum();
 
     println!();
     println!("(b) one 10 MiB English prose Entry, query \"the\"");
     print_time("capture", capture);
-    print_time("query", query);
+    print_time("set_query", query);
+    print_time("paint viewport", paint);
+    print_time("set_query + viewport", frame);
     print_bytes("live empty picker", empty_live);
     print_bytes("live after capture", after_capture_live);
     print_bytes("live after query", after_query_live);
     print_bytes("peak", scenario_peak);
     print_bytes("text_bytes", TEN_MIB);
     println!("  results               {results:>10}");
-    println!("  ranges kept           {ranges:>10}");
+    println!("  ranges found          {ranges:>10}");
 }
 
 /// Scenario (c): a full default History of 1000 unique ~10 KiB Entries.
-fn probe_many_small_entries() {
+/// Returns whether `set_query` plus one painted viewport fit a frame, together
+/// with the Picker so scenario (d) can reuse the same History.
+fn probe_many_small_entries() -> (bool, Picker) {
     let settings = substring_settings();
     begin_scenario();
 
@@ -270,6 +294,10 @@ fn probe_many_small_entries() {
     picker.set_query("alpha gamma");
     let query = started.elapsed();
     let after_query_live = live();
+
+    let (paint, ranges) = paint_viewport(&picker, 400, VIEWPORT_ROWS);
+    let frame = query + paint;
+    let within_frame = frame <= FRAME_TARGET;
     let scenario_peak = peak();
     let results = picker.result_count();
     let text_bytes = ENTRY_COUNT * ENTRY_BYTES;
@@ -278,7 +306,9 @@ fn probe_many_small_entries() {
     println!();
     println!("(c) {ENTRY_COUNT} unique {ENTRY_BYTES} B Entries, query \"alpha gamma\"");
     print_time("capture all", capture);
-    print_time("query", query);
+    print_time("set_query", query);
+    print_time("paint viewport", paint);
+    print_time("set_query + viewport", frame);
     print_bytes("live empty picker", empty_live);
     print_bytes("live after captures", after_capture_live);
     print_bytes("live after query", after_query_live);
@@ -290,6 +320,82 @@ fn probe_many_small_entries() {
         filter_total_bytes / ENTRY_COUNT
     );
     println!("  results               {results:>10}");
+    println!("  ranges found          {ranges:>10}");
+    println!(
+        "  set_query + viewport <= 16 ms: {}",
+        if within_frame { "PASS" } else { "FAIL" }
+    );
+
+    (within_frame, picker)
+}
+
+/// Scenario (d): a query that matches none of the same History. Returns
+/// whether `set_query` plus the (empty) painted viewport fit a frame.
+fn probe_non_matching_query(picker: &mut Picker) -> bool {
+    begin_scenario();
+
+    let started = Instant::now();
+    picker.set_query("none of these words");
+    let query = started.elapsed();
+
+    let (paint, ranges) = paint_viewport(picker, 0, 0);
+    let frame = query + paint;
+    let within_frame = frame <= FRAME_TARGET;
+    let results = picker.result_count();
+
+    println!();
+    println!("(d) {ENTRY_COUNT} unique {ENTRY_BYTES} B Entries, query matching nothing");
+    print_time("set_query", query);
+    print_time("paint viewport", paint);
+    print_time("set_query + viewport", frame);
+    println!("  results               {results:>10}");
+    println!("  ranges found          {ranges:>10}");
+    println!(
+        "  set_query + viewport <= 16 ms: {}",
+        if within_frame { "PASS" } else { "FAIL" }
+    );
+
+    within_frame
+}
+
+/// Scenario (e): one 10 MiB Entry made entirely of "a" under fuzzy ranking.
+///
+/// Report-only on time: ranking a single 10 MiB token remains the matcher's own
+/// cost, so no frame gate is applied. The range count is still checked, because
+/// it is what bounds the decoration of a row that large.
+fn probe_one_huge_fuzzy_entry() -> bool {
+    let settings = Settings {
+        filter_mode: FilterMode::Fuzzy,
+        ..Settings::default()
+    };
+    begin_scenario();
+
+    let mut picker = Picker::new(&settings);
+    let started = Instant::now();
+    picker.capture(Capture::new("a".repeat(TEN_MIB), at(1)));
+    let capture = started.elapsed();
+
+    let started = Instant::now();
+    picker.set_query("a");
+    let query = started.elapsed();
+
+    let (paint, ranges) = paint_viewport(&picker, 0, 1);
+    let results = picker.result_count();
+    let exact = results == 1 && ranges == 1;
+
+    println!();
+    println!("(e) one 10 MiB all-match Entry, fuzzy query \"a\"");
+    print_time("capture", capture);
+    print_time("set_query", query);
+    print_time("paint viewport", paint);
+    println!("  results               {results:>10}");
+    println!("  ranges found          {ranges:>10}");
+    println!(
+        "  one result with one range: {}",
+        if exact { "PASS" } else { "FAIL" }
+    );
+
+    exact
 }
 
 fn main() -> ExitCode {
@@ -305,22 +411,26 @@ fn main() -> ExitCode {
         }
     );
 
-    // Only (a) is gated: it measures the Filter's representation budget for
-    // one Entry. (b) and (c) add timing and memory evidence, so they only
-    // report.
-    let inside_budget = probe_one_huge_matching_entry();
+    // Only (a) gates memory: it measures the Filter's representation budget
+    // for one Entry. (c) and (d) gate the query-plus-viewport timings, (e)
+    // gates the ranges a huge fuzzy row keeps, and (b) only reports.
+    let inside_memory_budget = probe_one_huge_matching_entry();
     probe_one_huge_prose_entry();
-    probe_many_small_entries();
+    let (many_small_frame, mut many_small) = probe_many_small_entries();
+    let non_matching_frame = probe_non_matching_query(&mut many_small);
+    let huge_fuzzy_ranges = probe_one_huge_fuzzy_entry();
 
     println!();
-    if check && !inside_budget {
+    if check
+        && !(inside_memory_budget && many_small_frame && non_matching_frame && huge_fuzzy_ranges)
+    {
         println!("--check: FAIL");
         ExitCode::FAILURE
     } else if check {
         println!("--check: PASS");
         ExitCode::SUCCESS
     } else {
-        println!("probe finished (pass --check to fail on an over-budget Filter)");
+        println!("probe finished (pass --check to fail on a failed gate)");
         ExitCode::SUCCESS
     }
 }

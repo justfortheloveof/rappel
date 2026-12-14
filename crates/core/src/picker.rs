@@ -14,6 +14,9 @@ use crate::settings::{ClearFilterField, FilterMode, Settings};
 /// Capture or Selection can leave it pointing at another Entry. It owns the
 /// Matches it exposes, so cloning it keeps them; it is not Copy.
 ///
+/// The Matches are computed when the result is first read rather than when the
+/// query runs, and are then cached until the query, mode or History changes.
+///
 /// ```compile_fail,E0502
 /// use rappel_core::{Picker, Settings};
 /// let mut picker = Picker::new(&Settings::default());
@@ -194,6 +197,9 @@ impl Picker {
     }
 
     /// All results in display order, newest first for an empty query.
+    ///
+    /// Each result's Matches are computed as it is read, so the cost follows
+    /// what the caller actually looks at.
     pub fn results(&self) -> impl Iterator<Item = PickerResult<'_>> {
         self.filter.results().map(|view| self.result_of(view))
     }
