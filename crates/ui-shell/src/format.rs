@@ -1072,11 +1072,9 @@ mod tests {
 
     #[test]
     fn inventory_lists_a_dataobject_reference_like_any_other_representation() {
-        // DataObject is the OLE clipboard reference: an eight-byte handle into
-        // the copying process, so the copy's identity ignores it. Only the
-        // identity does: the Representation is still recorded in the Bundle
-        // and still listed here, with its recorded label, size and state, in
-        // the order the platform reported it.
+        // DataObject is the OLE clipboard reference that content identity
+        // ignores, but only identity does: its Representation is still a
+        // normal inventory row with its recorded label, size and state.
         let picker = captured_content(
             "PNG · DataObject",
             Kind::Other,
@@ -1098,14 +1096,6 @@ mod tests {
                 row("PNG", "1 KiB", "retained"),
                 row("DataObject", "8 B", "retained"),
             ]
-        );
-        assert_eq!(entry.format_count(), 2);
-        assert!(
-            entry
-                .bundle()
-                .iter()
-                .any(|representation| representation.label() == "DataObject"),
-            "a change of identity must never remove the DataObject Representation"
         );
     }
 

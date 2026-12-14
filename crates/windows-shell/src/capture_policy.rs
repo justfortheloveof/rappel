@@ -2449,8 +2449,7 @@ mod tests {
         );
     }
 
-    /// The eight formats of the screenshot pair from the report, in recorded
-    /// order.
+    /// The eight formats of the screenshot pair, in recorded order.
     fn screenshot_descriptors() -> Vec<Descriptor> {
         vec![
             sized(0xC000, "DataObject", 8),
@@ -2481,13 +2480,14 @@ mod tests {
     }
 
     #[test]
-    fn the_logged_screenshot_pair_differs_only_in_dataobject_and_fingerprints_equally() {
+    fn the_screenshot_pair_differs_only_in_dataobject_and_fingerprints_equally() {
         let first = screenshot_copy([0x12, 0x0b, 0x42, 0x60, 0x64, 0xa4, 0x19, 0xdb]);
         let second = screenshot_copy([0xbd, 0x60, 0xac, 0xb6, 0x58, 0xc7, 0x9e, 0x45]);
 
         assert_eq!(first.display_text(), second.display_text());
-        assert!(
-            first.fingerprint() == second.fingerprint(),
+        assert_eq!(
+            first.fingerprint(),
+            second.fingerprint(),
             "the process-local DataObject reference does not identify the screenshot"
         );
     }
@@ -2504,8 +2504,9 @@ mod tests {
         let first = capture([1, 2, 3, 4, 5, 6, 7, 8]);
         let second = capture([8, 7, 6, 5, 4, 3, 2, 1]);
 
-        assert!(
-            first.fingerprint() != second.fingerprint(),
+        assert_ne!(
+            first.fingerprint(),
+            second.fingerprint(),
             "a DataObject-only copy still has a meaningful identity"
         );
     }

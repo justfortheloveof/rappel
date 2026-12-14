@@ -357,6 +357,32 @@ fn the_dataobject_label_matches_case_insensitively() {
 }
 
 #[test]
+fn the_dataobject_reference_is_matched_by_label_not_format_id() {
+    let png = [0x89u8, 0x50, 0x4E, 0x47];
+
+    // The same DataObject label is ignored under whatever registered id the
+    // source session assigned it.
+    let mut unusual_id = ContentFingerprint::builder();
+    unusual_id.block(0x1234, "DataObject", &[1, 2, 3, 4, 5, 6, 7, 8]);
+    unusual_id.block(49161, "PNG", &png);
+    assert_eq!(
+        unusual_id.finish(),
+        fingerprint_with_data_object(&[1, 2, 3, 4, 5, 6, 7, 8], &png)
+    );
+
+    // A non-reference label under the id the other fixtures use is content, so
+    // its bytes still count.
+    let mut at_the_fixture_id = ContentFingerprint::builder();
+    at_the_fixture_id.block(0xC000, "PNG", &[1, 2, 3, 4]);
+    at_the_fixture_id.block(49161, "PNG", &png);
+    let mut changed = ContentFingerprint::builder();
+    changed.block(0xC000, "PNG", &[8, 7, 6, 5]);
+    changed.block(49161, "PNG", &png);
+
+    assert_ne!(at_the_fixture_id.finish(), changed.finish());
+}
+
+#[test]
 fn an_unread_dataobject_beside_content_does_not_change_the_fingerprint() {
     let png = [0x89u8, 0x50, 0x4E, 0x47];
 
