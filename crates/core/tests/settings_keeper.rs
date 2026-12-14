@@ -116,6 +116,16 @@ fn a_right_pane_line_numbers_change_survives_a_store_round_trip() {
 fn a_right_pane_inventory_change_survives_a_store_round_trip() {
     let dir = tempdir().expect("temporary directory");
     let mut keeper = SettingsKeeper::load(Some(store_in(dir.path())));
+    assert!(!keeper.values().right_pane_inventory);
+
+    let effects = keeper
+        .apply(SettingChange::RightPaneInventory(true))
+        .expect("valid change");
+
+    assert!(effects.save_error.is_none());
+    assert!(keeper.values().right_pane_inventory);
+    let reloaded = SettingsKeeper::load(Some(store_in(dir.path())));
+    assert!(reloaded.values().right_pane_inventory);
 
     let effects = keeper
         .apply(SettingChange::RightPaneInventory(false))
@@ -195,7 +205,7 @@ fn an_unchanged_value_writes_no_file() {
     assert!(!store.path().exists());
 
     let effects = keeper
-        .apply(SettingChange::RightPaneInventory(true))
+        .apply(SettingChange::RightPaneInventory(false))
         .expect("valid change");
 
     assert!(effects.save_error.is_none());

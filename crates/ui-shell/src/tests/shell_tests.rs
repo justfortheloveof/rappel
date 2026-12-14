@@ -1902,12 +1902,13 @@ fn the_format_inventory_toggle_stores_and_applies_its_value() {
     let mut shell = shell_with_two_entries();
     let ctx = eframe::egui::Context::default();
     shell.open_settings();
-
-    shell.handle_settings_event(&ctx, SettingsEvent::RightPaneInventory(false), PANES_WIDTH);
     assert!(!shell.settings().right_pane_inventory);
 
     shell.handle_settings_event(&ctx, SettingsEvent::RightPaneInventory(true), PANES_WIDTH);
     assert!(shell.settings().right_pane_inventory);
+
+    shell.handle_settings_event(&ctx, SettingsEvent::RightPaneInventory(false), PANES_WIDTH);
+    assert!(!shell.settings().right_pane_inventory);
 }
 
 #[test]
@@ -1950,6 +1951,7 @@ fn the_settings_screen_shows_the_shipped_defaults_on_a_fresh_start() {
         shell.settings().clear_filter_field,
         ClearFilterField::Always
     );
+    assert!(!shell.settings().right_pane_inventory);
 }
 
 #[test]

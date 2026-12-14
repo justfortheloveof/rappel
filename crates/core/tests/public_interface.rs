@@ -15,7 +15,7 @@ fn settings_ship_the_shipped_defaults() {
     assert_eq!(settings.clear_filter_field, ClearFilterField::Always);
     assert_eq!(settings.left_pane_percent, 35);
     assert!(settings.right_pane_line_numbers);
-    assert!(settings.right_pane_inventory);
+    assert!(!settings.right_pane_inventory);
     assert!(!settings.left_pane_metadata);
     assert_eq!(settings.window_width, 800);
     assert_eq!(settings.window_height, 600);

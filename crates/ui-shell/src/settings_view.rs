@@ -115,14 +115,14 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     );
                     ui.end_row();
 
-                    ui.label("Right-Pane Visibility");
+                    ui.label("Right-Pane Format Inventory");
                     if let Some(visible) = segmented_selector(
                         ui,
-                        Id::unique("rappel_settings_right_pane"),
+                        Id::unique("rappel_settings_right_pane_inventory"),
                         &[(true, "Show"), (false, "Hide")],
-                        view.right_visible,
+                        view.settings.right_pane_inventory,
                     ) {
-                        events.push(SettingsEvent::RightPane(visible));
+                        events.push(SettingsEvent::RightPaneInventory(visible));
                     }
                     ui.end_row();
 
@@ -137,18 +137,18 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     }
                     ui.end_row();
 
-                    ui.label("Right-Pane Format Inventory");
+                    ui.label("Right-Pane Visibility");
                     if let Some(visible) = segmented_selector(
                         ui,
-                        Id::unique("rappel_settings_right_pane_inventory"),
+                        Id::unique("rappel_settings_right_pane"),
                         &[(true, "Show"), (false, "Hide")],
-                        view.settings.right_pane_inventory,
+                        view.right_visible,
                     ) {
-                        events.push(SettingsEvent::RightPaneInventory(visible));
+                        events.push(SettingsEvent::RightPane(visible));
                     }
                     ui.end_row();
 
-                    ui.label("White-space hints");
+                    ui.label("White-Space Hints");
                     if let Some(hints) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_white_space_hints"),
@@ -159,9 +159,9 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     }
                     ui.end_row();
 
-                    number(ui, view.form, NumberField::WindowWidth, "px", &mut events);
-                    ui.end_row();
                     number(ui, view.form, NumberField::WindowHeight, "px", &mut events);
+                    ui.end_row();
+                    number(ui, view.form, NumberField::WindowWidth, "px", &mut events);
                     ui.end_row();
 
                     section_header(ui, "Filtering", |ui| {
@@ -194,6 +194,14 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
 
                     section_header(ui, "History Limits", |_| {});
 
+                    number(
+                        ui,
+                        view.form,
+                        NumberField::AgeWindowDays,
+                        "days",
+                        &mut events,
+                    );
+                    ui.end_row();
                     number(ui, view.form, NumberField::MaxEntries, "", &mut events);
                     ui.end_row();
                     number(
@@ -201,14 +209,6 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                         view.form,
                         NumberField::SizeBudgetMib,
                         "MiB",
-                        &mut events,
-                    );
-                    ui.end_row();
-                    number(
-                        ui,
-                        view.form,
-                        NumberField::AgeWindowDays,
-                        "days",
                         &mut events,
                     );
                     ui.end_row();

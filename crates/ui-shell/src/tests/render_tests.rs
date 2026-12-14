@@ -27,9 +27,10 @@ fn the_settings_title_is_painted_in_the_accent() {
     );
 }
 
-/// The form reads top to bottom in one fixed order, and White-space hints
-/// sits in Display where it falls alphabetically. Every label in `order`
-/// is painted exactly once on the settings screen.
+/// The form reads top to bottom in one fixed order: Global Keybind first,
+/// section headers in their fixed order, rows alphabetically by label inside
+/// each section, and Restore defaults last. Every label in `order` is painted
+/// exactly once on the settings screen.
 #[test]
 fn the_settings_rows_run_in_the_display_filtering_history_order() {
     let mut shell = settled_shell();
@@ -45,18 +46,18 @@ fn the_settings_rows_run_in_the_display_filtering_history_order() {
         "Display",
         "Left-Pane Metadata",
         "Left-Pane Width",
-        "Right-Pane Visibility",
-        "Right-Pane Line Numbers",
         "Right-Pane Format Inventory",
-        "White-space hints",
-        "Window Width",
+        "Right-Pane Line Numbers",
+        "Right-Pane Visibility",
+        "White-Space Hints",
         "Window Height",
+        "Window Width",
         "Filtering",
         "Clear Filter Field",
         "History Limits",
+        "Age Window",
         "Maximum Entry Count",
         "Total History Size Budget",
-        "Age Window",
         "Restore defaults",
     ];
     for pair in order.windows(2) {
@@ -201,7 +202,7 @@ fn every_on_off_row_paints_show_and_hide() {
         "Right-Pane Visibility",
         "Right-Pane Line Numbers",
         "Right-Pane Format Inventory",
-        "White-space hints",
+        "White-Space Hints",
     ] {
         let row = find_text(&frame.texts, row_label);
         let row_texts = texts_in_band(&frame.texts, row_band(row));
@@ -223,8 +224,8 @@ fn every_on_off_row_paints_show_and_hide() {
 fn the_white_space_hints_row_paints_one_rounded_container_across_both_choices() {
     let (_, _, frame) = settled_settings_frame();
 
-    let container = settings_container(&frame, "White-space hints");
-    let label = find_text(&frame.texts, "White-space hints");
+    let container = settings_container(&frame, "White-Space Hints");
+    let label = find_text(&frame.texts, "White-Space Hints");
 
     assert_eq!(
         container.corner_radius, PILL_CORNER_RADIUS,
@@ -275,12 +276,12 @@ fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain(
         "the shipped white-space hints setting is not true"
     );
 
-    let container = settings_container(&frame, "White-space hints");
-    let label = find_text(&frame.texts, "White-space hints");
+    let container = settings_container(&frame, "White-Space Hints");
+    let label = find_text(&frame.texts, "White-Space Hints");
 
     // The active choice: white text on an accent fill inset inside the
     // container, over the Show cell.
-    let show = choice_text(&frame, "White-space hints", "Show");
+    let show = choice_text(&frame, "White-Space Hints", "Show");
     assert_eq!(
         show.colour,
         Color32::WHITE,
@@ -313,7 +314,7 @@ fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain(
     );
 
     // The other choice: accent text, and no filled rect over its cell.
-    let hide = choice_text(&frame, "White-space hints", "Hide");
+    let hide = choice_text(&frame, "White-Space Hints", "Hide");
     assert_eq!(hide.colour, ACCENT, "the other choice is not in the accent");
     let hide_cell = Rect::from_x_y_ranges(
         (container.rect.left() + CHOICE_WIDTH)..=container.rect.right(),
@@ -340,7 +341,7 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
     // One context for the whole workflow: egui hit-tests a frame's clicks
     // against the widgets the previous frame painted.
     let (mut shell, ctx, frame) = settled_settings_frame();
-    let container = settings_container(&frame, "White-space hints");
+    let container = settings_container(&frame, "White-Space Hints");
 
     // The Hide segment's centre: the cell right of the Show choice's.
     let hide_centre = pos2(
@@ -356,10 +357,10 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
         "a click on Hide did not store false"
     );
 
-    let container = settings_container(&frame, "White-space hints");
-    let label = find_text(&frame.texts, "White-space hints");
-    let show = choice_text(&frame, "White-space hints", "Show");
-    let hide = choice_text(&frame, "White-space hints", "Hide");
+    let container = settings_container(&frame, "White-Space Hints");
+    let label = find_text(&frame.texts, "White-Space Hints");
+    let show = choice_text(&frame, "White-Space Hints", "Show");
+    let hide = choice_text(&frame, "White-Space Hints", "Hide");
     assert_eq!(
         hide.colour,
         Color32::WHITE,
@@ -398,7 +399,7 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
         "a click on Show did not restore true"
     );
     assert_eq!(
-        choice_text(&frame, "White-space hints", "Show").colour,
+        choice_text(&frame, "White-Space Hints", "Show").colour,
         Color32::WHITE,
         "the re-chosen Show choice is not painted in white"
     );
@@ -414,7 +415,7 @@ fn hovering_a_white_space_choice_fills_its_segment_and_leaving_clears_the_fill()
     // moves against the widgets the previous frame painted. The settled
     // frame's cell geometry is what the assertions read.
     let (mut shell, ctx, settled) = settled_settings_frame();
-    let container = settings_container(&settled, "White-space hints");
+    let container = settings_container(&settled, "White-Space Hints");
 
     // The Hide segment's cell: right of the Show choice's width.
     let hide_centre = pos2(
@@ -430,7 +431,7 @@ fn hovering_a_white_space_choice_fills_its_segment_and_leaving_clears_the_fill()
     // translucent accent, and no translucent fill reaches over the Show
     // cell (whose solid chip is a different colour).
     let frame = render_frame_shapes(&mut shell, &ctx, move_to(hide_centre));
-    let fills = accent_fill_rects(&frame, "White-space hints");
+    let fills = accent_fill_rects(&frame, "White-Space Hints");
     assert_eq!(
         fills.len(),
         1,
@@ -447,7 +448,7 @@ fn hovering_a_white_space_choice_fills_its_segment_and_leaving_clears_the_fill()
     // translucent accent fill over either cell.
     let away = pos2(container.rect.center().x, container.rect.top() - 20.0);
     let frame = render_frame_shapes(&mut shell, &ctx, move_to(away));
-    let fills = accent_fill_rects(&frame, "White-space hints");
+    let fills = accent_fill_rects(&frame, "White-Space Hints");
     assert!(
         fills.is_empty(),
         "the hover fill {:?} survives the pointer leaving the row",
@@ -465,14 +466,14 @@ fn hovering_a_white_space_choice_fills_its_segment_and_leaving_clears_the_fill()
 #[test]
 fn the_focused_white_space_choice_shows_a_thicker_outline_while_the_container_stays_thin() {
     let (mut shell, ctx, settled) = settled_settings_frame();
-    let container = settings_container(&settled, "White-space hints");
+    let container = settings_container(&settled, "White-Space Hints");
 
     // Give the Hide segment keyboard focus — the state Tab leaves behind.
     let hide_id = Id::unique("rappel_settings_white_space_hints").with("Hide");
     ctx.memory_mut(|m| m.request_focus(hide_id));
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
 
-    let label = find_text(&frame.texts, "White-space hints");
+    let label = find_text(&frame.texts, "White-Space Hints");
     let row_rects = rects_in_band(&frame.rects, row_band(label));
 
     // Exactly one 2 px accent outline: the focused Hide segment's ring.
@@ -496,7 +497,7 @@ fn the_focused_white_space_choice_shows_a_thicker_outline_while_the_container_st
 
     // The container keeps its thin 1 px accent outline, unmoved: the focus
     // ring thickened the segment, it did not replace the container.
-    let container_after = settings_container(&frame, "White-space hints");
+    let container_after = settings_container(&frame, "White-Space Hints");
     assert_eq!(
         container_after.rect, container.rect,
         "the container's outline moved when a segment was focused"
@@ -1155,15 +1156,19 @@ fn clicks_on_the_entry_metadata_row_pick_show_and_hide() {
     assert_metadata_answer(&frame, false);
 }
 
-/// The right-pane rows still report the same choice through their segments: a
-/// click on Hide flips the line-number flag off, hides the right pane and hides
-/// the format inventory, and a click on Show restores all three settings.
+/// The right-pane rows report their choices through their segments: Hide flips
+/// the line-number flag off and hides the right pane, while the format
+/// inventory ships on Hide so Show turns it on and Hide turns it off again.
 #[test]
 fn clicks_on_the_right_pane_rows_pick_show_and_hide() {
     // One context for the whole workflow: egui hit-tests a frame's clicks
     // against the widgets the previous frame painted.
     let (mut shell, ctx, frame) = settled_settings_frame();
     let shown_percent = shell.settings().left_pane_percent;
+    assert!(
+        !shell.settings().right_pane_inventory,
+        "the shipped format inventory choice is not Hide"
+    );
 
     // Right-Pane Line Numbers: Show is the shipped choice, so Hide turns it off.
     let container = settings_container(&frame, "Right-Pane Line Numbers");
@@ -1205,24 +1210,24 @@ fn clicks_on_the_right_pane_rows_pick_show_and_hide() {
         "a click on Show did not restore the right pane"
     );
 
-    // Right-Pane Format Inventory: Show is the shipped choice, so Hide turns
-    // it off and Show restores it.
+    // Right-Pane Format Inventory: Hide is the shipped choice, so Show turns
+    // it on and Hide turns it off again.
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    let container = settings_container(&frame, "Right-Pane Format Inventory");
-    let (_, hide_cell) = choice_cells(container);
-    render_frame_shapes(&mut shell, &ctx, click_at(hide_cell.center()));
-    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    assert!(
-        !shell.settings().right_pane_inventory,
-        "a click on Hide did not store false"
-    );
-
     let container = settings_container(&frame, "Right-Pane Format Inventory");
     let (show_cell, _) = choice_cells(container);
     render_frame_shapes(&mut shell, &ctx, click_at(show_cell.center()));
+    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
     assert!(
         shell.settings().right_pane_inventory,
         "a click on Show did not store true"
+    );
+
+    let container = settings_container(&frame, "Right-Pane Format Inventory");
+    let (_, hide_cell) = choice_cells(container);
+    render_frame_shapes(&mut shell, &ctx, click_at(hide_cell.center()));
+    assert!(
+        !shell.settings().right_pane_inventory,
+        "a click on Hide did not store false"
     );
 }
 
@@ -1270,7 +1275,7 @@ fn the_metadata_setting_hides_only_the_history_rows_metadata_line() {
     }
 }
 
-/// White-space hints keep the old shown/hidden rendering: the true setting
+/// White-Space Hints keep the old shown/hidden rendering: the true setting
 /// marks hintable whitespace in both panes, and the false setting paints no
 /// mark glyphs.
 #[test]
@@ -2226,8 +2231,11 @@ fn text_with_unicode_inventory(display: &str) -> CapturedContent {
 #[test]
 fn a_numbered_entrys_inventory_follows_its_whole_text() {
     const DISPLAY: &str = "line one\nline two\nline three";
-    let mut shell =
-        shell_with_captured_content(text_with_unicode_inventory(DISPLAY), Settings::default());
+    let settings = Settings {
+        right_pane_inventory: true,
+        ..Settings::default()
+    };
+    let mut shell = shell_with_captured_content(text_with_unicode_inventory(DISPLAY), settings);
     let texts = render_frame(&mut shell, &frame_context(), Vec::new());
 
     let first = find_details_text(&texts, &shell, "line one");
@@ -2346,8 +2354,11 @@ fn scrolling_the_numbered_details_text_paints_later_lines_with_their_numbers() {
 fn the_numbered_details_scroll_reaches_the_last_line_and_inventory() {
     const LINES: usize = 2_000;
     let text = flat_lines(LINES);
-    let mut shell =
-        shell_with_captured_content(text_with_unicode_inventory(&text), Settings::default());
+    let settings = Settings {
+        right_pane_inventory: true,
+        ..Settings::default()
+    };
+    let mut shell = shell_with_captured_content(text_with_unicode_inventory(&text), settings);
     let ctx = frame_context();
     let split_x = panes_split_x(&shell);
     render_frame(&mut shell, &ctx, Vec::new());
@@ -2492,7 +2503,11 @@ fn the_details_pane_lists_the_representations_as_aligned_columns_inside_its_scro
             Representation::new(2, "CF_BITMAP", None, None),
         ],
     );
-    let mut shell = shell_with_captured_content(content, Settings::default());
+    let settings = Settings {
+        right_pane_inventory: true,
+        ..Settings::default()
+    };
+    let mut shell = shell_with_captured_content(content, settings);
     let ctx = frame_context();
     let texts = render_frame(&mut shell, &ctx, Vec::new());
     let split_x = panes_split_x(&shell);
@@ -2645,7 +2660,11 @@ fn an_unknown_size_takes_its_place_in_the_size_column() {
             Representation::new(49354, "PNG", Some(1024), Some(Arc::from(vec![0u8; 1024]))),
         ],
     );
-    let mut shell = shell_with_captured_content(content, Settings::default());
+    let settings = Settings {
+        right_pane_inventory: true,
+        ..Settings::default()
+    };
+    let mut shell = shell_with_captured_content(content, settings);
     let ctx = frame_context();
     let texts = render_frame(&mut shell, &ctx, Vec::new());
     let display = find_details_text(&texts, &shell, DISPLAY);
@@ -2702,7 +2721,11 @@ fn an_over_wide_label_wraps_inside_its_column_without_moving_the_other_columns()
             Representation::new(8, "CF_DIB", Some(45_000), None),
         ],
     );
-    let mut shell = shell_with_captured_content(content, Settings::default());
+    let settings = Settings {
+        right_pane_inventory: true,
+        ..Settings::default()
+    };
+    let mut shell = shell_with_captured_content(content, settings);
     let ctx = frame_context();
     let texts = render_frame(&mut shell, &ctx, Vec::new());
     let display = find_details_text(&texts, &shell, DISPLAY);
@@ -2773,7 +2796,11 @@ fn a_second_entry_aligns_its_own_columns_at_a_different_left_edge() {
             Representation::new(49354, "PNG", Some(1024), Some(Arc::from(vec![0u8; 1024]))),
         ],
     );
-    let mut shell = UiShell::new(SettingsKeeper::new(Settings::default(), None));
+    let settings = Settings {
+        right_pane_inventory: true,
+        ..Settings::default()
+    };
+    let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
     shell.first_frame = false;
     for content in [short, long] {
         shell.picker.capture(Capture::from_content(
@@ -2850,7 +2877,11 @@ fn a_view_only_entry_explains_after_the_inventory_that_it_cannot_be_pasted_back(
             Representation::new(8, "CF_DIB", Some(45_000), None),
         ],
     );
-    let mut shell = shell_with_captured_content(view_only, Settings::default());
+    let settings = Settings {
+        right_pane_inventory: true,
+        ..Settings::default()
+    };
+    let mut shell = shell_with_captured_content(view_only, settings);
     let ctx = frame_context();
     let texts = render_frame(&mut shell, &ctx, Vec::new());
 
@@ -2941,7 +2972,11 @@ fn an_entry_without_an_inventory_gets_no_inventory_gap() {
         None,
         ContentFingerprint::of_display_text(DISPLAY),
     );
-    let mut shell = shell_with_captured_content(no_inventory, Settings::default());
+    let settings = Settings {
+        right_pane_inventory: true,
+        ..Settings::default()
+    };
+    let mut shell = shell_with_captured_content(no_inventory, settings);
     let ctx = frame_context();
     let texts = render_frame(&mut shell, &ctx, Vec::new());
     let split_x = panes_split_x(&shell);
@@ -3058,7 +3093,7 @@ fn the_inventory_setting_hides_and_restores_the_block_without_a_restart() {
 /// With the inventory off, a View-only Entry still explains itself inside the
 /// scroll area, one pane inset below the content because no inventory gap is
 /// reserved, and its Details metadata line keeps the text and position it has
-/// under the shipped settings.
+/// with the inventory on.
 #[test]
 fn a_view_only_entry_keeps_its_explanation_and_metadata_with_the_inventory_off() {
     const DISPLAY: &str = "Image · CF_BITMAP";
@@ -3073,13 +3108,17 @@ fn a_view_only_entry_keeps_its_explanation_and_metadata_with_the_inventory_off()
     };
     let ctx = frame_context();
 
-    let mut default_shell = shell_with_captured_content(content(), Settings::default());
+    let inventory_on = Settings {
+        right_pane_inventory: true,
+        ..Settings::default()
+    };
+    let mut default_shell = shell_with_captured_content(content(), inventory_on);
     let default_texts = render_frame(&mut default_shell, &ctx, Vec::new());
     let default_split_x = panes_split_x(&default_shell);
     let default_metadata = default_texts
         .iter()
         .find(|text| is_metadata_line(text) && text.centre.x >= default_split_x)
-        .expect("the Details pane paints no metadata line under the default settings");
+        .expect("the Details pane paints no metadata line with the inventory on");
 
     let mut shell = shell_with_captured_content(
         content(),

@@ -81,7 +81,7 @@ impl Default for Settings {
             left_pane_metadata: false,
             left_pane_percent: 35,
             right_pane_line_numbers: true,
-            right_pane_inventory: true,
+            right_pane_inventory: false,
             window_width: 800,
             window_height: 600,
             max_entries: 1000,

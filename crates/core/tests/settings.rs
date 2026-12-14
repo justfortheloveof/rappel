@@ -46,7 +46,7 @@ fn missing_settings_file_loads_shipped_defaults() {
 }
 
 #[test]
-fn a_fresh_store_loads_the_shipped_left_pane_and_clear_filter_defaults() {
+fn a_fresh_store_loads_the_shipped_left_pane_clear_filter_and_inventory_defaults() {
     let dir = tempdir().expect("temporary directory");
     let store = SettingsStore::at(dir.path().join("not-created-yet/settings.toml"));
 
@@ -54,6 +54,7 @@ fn a_fresh_store_loads_the_shipped_left_pane_and_clear_filter_defaults() {
     // The shipped values, pinned independently of `Settings::default()`.
     assert_eq!(loaded.left_pane_percent, 35);
     assert_eq!(loaded.clear_filter_field, ClearFilterField::Always);
+    assert!(!loaded.right_pane_inventory);
 }
 
 #[test]
@@ -393,7 +394,7 @@ fn right_pane_inventory_round_trips_both_values() {
 }
 
 #[test]
-fn unreadable_right_pane_inventory_falls_back_to_visible() {
+fn unreadable_right_pane_inventory_falls_back_to_hidden() {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());
     let others = "max_entries = 12\nleft_pane_metadata = true\nwindow_width = 640\n";
@@ -402,7 +403,7 @@ fn unreadable_right_pane_inventory_falls_back_to_visible() {
         left_pane_metadata: true,
         window_width: 640,
         // The shipped value, pinned independently of `Settings::default()`.
-        right_pane_inventory: true,
+        right_pane_inventory: false,
         ..Settings::default()
     };
 
