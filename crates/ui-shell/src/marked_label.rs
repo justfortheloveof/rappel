@@ -14,12 +14,15 @@ use crate::format::{HintMark, TAB_HINT_GLYPH, marks_within};
 /// The text colour follows the clickable label's rule, as in `egui::Label`. It reaches only the
 /// underline, because every marked section carries its own colour. The elided-text tooltip is
 /// not drawn, so `show_tooltip_when_elided` has no effect here. The History row, the one marked
-/// label that truncates, still sets it to false. Re-check this against `egui::Label::ui` when
-/// egui is upgraded.
+/// label that truncates, still sets it to false. When `selectable`, label text selection is
+/// handled exactly as in `egui::Label`; otherwise the text paints directly without selection,
+/// regardless of the global label-selectable style. Re-check this against `egui::Label::ui`
+/// when egui is upgraded.
 pub(crate) fn clickable_label_with_marks(
     ui: &mut egui::Ui,
     label: egui::Label,
     marks: &[HintMark],
+    selectable: bool,
 ) {
     let (galley_pos, galley, response) = label.layout_in_ui(ui);
     response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), galley.text()));
@@ -30,7 +33,7 @@ pub(crate) fn clickable_label_with_marks(
         } else {
             Stroke::NONE
         };
-        if ui.style().interaction.selectable_labels {
+        if selectable {
             LabelSelectionState::label_text_selection(
                 ui,
                 &response,

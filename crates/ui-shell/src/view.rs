@@ -328,10 +328,9 @@ pub(crate) fn left_pane(
                             bottom: ROW_PADDING as i8,
                         })
                         .show(ui, |ui| {
-                            // Centered, not justified: a justified layout
-                            // pushes leading/trailing whitespace outside the
-                            // label's selectable rect, where no drag can
-                            // reach it. The row only needs vertical centering.
+                            // Left-aligned, not justified: the row only
+                            // needs vertical centering, and a justified
+                            // layout would stretch the galley across the row.
                             ui.allocate_ui_with_layout(
                                 Vec2::new(ui.available_width(), content_height),
                                 egui::Layout::from_main_dir_and_cross_align(
@@ -340,6 +339,8 @@ pub(crate) fn left_pane(
                                 ),
                                 |ui| {
                                     ui.spacing_mut().item_spacing.y = 0.0;
+                                    // Not selectable: a drag over History rows
+                                    // selects and copies nothing.
                                     clickable_label_with_marks(
                                         ui,
                                         egui::Label::new(content)
@@ -348,6 +349,7 @@ pub(crate) fn left_pane(
                                             .halign(Align::LEFT)
                                             .show_tooltip_when_elided(false),
                                         marks,
+                                        false,
                                     );
                                     if let Some(details) = details {
                                         // Not selectable: a drag across the row
@@ -699,7 +701,7 @@ fn paint_unnumbered_lines(
     if geometry.first_line(viewport.min.y) == 0 && geometry.total() <= viewport.max.y {
         let rendered = highlighted.rendered();
         let (text, marks) = rich_text(ui, &rendered);
-        clickable_label_with_marks(ui, egui::Label::new(text).wrap(), marks);
+        clickable_label_with_marks(ui, egui::Label::new(text).wrap(), marks, true);
         return;
     }
     paint_line_window(ui, highlighted, geometry, viewport, |ui, _, line| {
@@ -830,7 +832,7 @@ fn numbered_line(
 fn unnumbered_line(ui: &mut egui::Ui, line: &RenderedLine<'_>) {
     let color = ui.visuals().widgets.inactive.fg_stroke.color;
     let text = WidgetText::LayoutJob(content_job(line.segments(), ui, color).into());
-    clickable_label_with_marks(ui, egui::Label::new(text).wrap(), line.marks());
+    clickable_label_with_marks(ui, egui::Label::new(text).wrap(), line.marks(), true);
 }
 
 /// Paints one gutter number right-aligned in its cell, as a galley laid out

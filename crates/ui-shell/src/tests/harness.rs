@@ -32,12 +32,21 @@ pub(super) struct PaintedText {
     /// The clip rect the shape was painted under: a scroll area's viewport
     /// narrows it, so shapes inside one share it.
     pub(super) clip_rect: Rect,
+    /// Whether any row mesh carried egui's label-selection background rect.
+    /// Label text selection paints its highlight into the row's mesh; this
+    /// reads the rendered output rather than the selection state.
+    pub(super) selection_highlight: bool,
+    /// The number of visual rows the galley laid out.
+    pub(super) rows: usize,
+    /// Whether the galley elided its text at its layout width.
+    pub(super) elided: bool,
 }
 
 /// Every text shape the frame painted. The root ui paints into the
 /// background layer, so this sees all panel content.
 fn painted_texts(ui: &mut eframe::egui::Ui) -> Vec<PaintedText> {
     let mut texts = Vec::new();
+    let selection_fill = ui.visuals().selection.bg_fill;
     ui.painter().for_each_shape(|clipped| {
         if let Shape::Text(shape) = &clipped.shape {
             // A colour-less RichText paints in the style colour, which the
@@ -55,6 +64,17 @@ fn painted_texts(ui: &mut eframe::egui::Ui) -> Vec<PaintedText> {
                     }
                 })
                 .unwrap_or(Color32::PLACEHOLDER);
+            // egui's label selection inserts a background rectangle into the
+            // selected row's mesh, coloured with the visuals' selection fill.
+            let selection_highlight = shape.galley.rows.iter().any(|placed| {
+                placed
+                    .row
+                    .visuals
+                    .mesh
+                    .vertices
+                    .iter()
+                    .any(|vertex| vertex.color == selection_fill)
+            });
             // The galley rect is shape-local, so the pos translates it.
             let centre = shape.galley.rect.center();
             texts.push(PaintedText {
@@ -65,6 +85,9 @@ fn painted_texts(ui: &mut eframe::egui::Ui) -> Vec<PaintedText> {
                 width: shape.galley.size().x,
                 colour,
                 clip_rect: clipped.clip_rect,
+                selection_highlight,
+                rows: shape.galley.rows.len(),
+                elided: shape.galley.elided,
             });
         }
     });
