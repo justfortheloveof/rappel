@@ -1454,7 +1454,7 @@ fn a_queued_capture_hands_over_its_content_rather_than_its_text() {
     let mut fingerprint = ContentFingerprint::builder();
     fingerprint.block(49161, b"png bytes");
     let content = CapturedContent::new(
-        "Image · 4×3 · PNG",
+        "Image: 4×3, PNG",
         Kind::Image,
         Bundle::new(vec![Representation::with_role(
             49161,
@@ -1483,7 +1483,7 @@ fn a_queued_capture_hands_over_its_content_rather_than_its_text() {
         .entry()
         .clone();
     assert_eq!(shell.picker.results().count(), 1, "one capture, one entry");
-    assert_eq!(entry.display_text(), "Image · 4×3 · PNG");
+    assert_eq!(entry.display_text(), "Image: 4×3, PNG");
     assert_eq!(entry.kind(), Kind::Image);
     assert_eq!(entry.bundle().len(), 1);
     let representation = entry.bundle().get(0).expect("the recorded representation");

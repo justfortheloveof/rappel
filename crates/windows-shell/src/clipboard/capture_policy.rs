@@ -24,13 +24,13 @@ pub(crate) const MAX_REPRESENTATIONS: usize = 256;
 const DISPLAY_TEXT_CAP: usize = 64 * 1024;
 
 /// The separator between labels.
-const DISPLAY_SEPARATOR: &str = " · ";
+const DISPLAY_SEPARATOR: &str = ", ";
 
 /// The prefix that opens a single-path File list Display text.
-const FILE_DISPLAY_PREFIX: &str = "File · ";
+const FILE_DISPLAY_PREFIX: &str = "File:\n";
 
 /// The prefix that opens a multi-path Files list Display text.
-const FILES_DISPLAY_PREFIX: &str = "Files · ";
+const FILES_DISPLAY_PREFIX: &str = "Files:\n";
 
 /// The line break between the paths of a file list.
 const DISPLAY_LINE_BREAK: &str = "\n";
@@ -986,9 +986,9 @@ fn image_display_text(descriptor: &Descriptor, dimensions: Option<(u32, u32)>) -
     let label = capped_label(&label);
     match dimensions {
         Some((width, height)) if width != 0 && height != 0 => {
-            format!("Image · {width}×{height} · {label}")
+            format!("Image: {width}×{height}, {label}")
         }
-        _ => format!("Image · {label}"),
+        _ => format!("Image: {label}"),
     }
 }
 
@@ -1672,7 +1672,7 @@ mod tests {
         assert_eq!(
             derived,
             DerivedDisplayText {
-                display_text: "File · C:\\Users\\ana\\report.txt".to_owned(),
+                display_text: "File:\nC:\\Users\\ana\\report.txt".to_owned(),
                 kind: rappel_core::Kind::Files,
                 file_count: Some(1),
             }
@@ -1688,7 +1688,7 @@ mod tests {
             &decoder,
         );
 
-        assert_eq!(derived.display_text, "File · C:\\café");
+        assert_eq!(derived.display_text, "File:\nC:\\café");
         assert_eq!(derived.file_count, Some(1));
         assert_eq!(
             decoder.decoded_calls(),
@@ -1705,7 +1705,7 @@ mod tests {
             &decoder,
         );
 
-        assert_eq!(derived.display_text, "File · C:\\one.txt");
+        assert_eq!(derived.display_text, "File:\nC:\\one.txt");
         assert_eq!(derived.file_count, Some(1));
         assert!(decoder.decoded_calls().is_empty());
         assert!(decoder.measured_calls().is_empty());
@@ -1721,7 +1721,7 @@ mod tests {
         assert_eq!(
             derived,
             DerivedDisplayText {
-                display_text: "Files · C:\\one.txt\nD:\\two.txt".to_owned(),
+                display_text: "Files:\nC:\\one.txt\nD:\\two.txt".to_owned(),
                 kind: rappel_core::Kind::Files,
                 file_count: Some(2),
             }
@@ -1741,7 +1741,7 @@ mod tests {
         assert_eq!(
             derived,
             DerivedDisplayText {
-                display_text: "Files · C:\\one.txt\nD:\\two.txt\nE:\\three.txt".to_owned(),
+                display_text: "Files:\nC:\\one.txt\nD:\\two.txt\nE:\\three.txt".to_owned(),
                 kind: rappel_core::Kind::Files,
                 file_count: Some(3),
             }
@@ -1754,7 +1754,7 @@ mod tests {
         block[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
         let derived = derive(&[descriptor(CF_HDROP)], &[(CF_HDROP, Arc::from(block))]);
 
-        assert_eq!(derived.display_text, "File · C:\\one.txt");
+        assert_eq!(derived.display_text, "File:\nC:\\one.txt");
         assert_eq!(derived.file_count, Some(1));
     }
 
@@ -1940,17 +1940,17 @@ mod tests {
         assert_eq!(
             derived,
             DerivedDisplayText {
-                display_text: "Image · 800×600 · CF_DIB".to_owned(),
+                display_text: "Image: 800×600, CF_DIB".to_owned(),
                 kind: rappel_core::Kind::Image,
                 file_count: None,
             }
         );
 
         let core = derive(&[descriptor(CF_DIB)], &[(CF_DIB, core_dib(32, 24))]);
-        assert_eq!(core.display_text, "Image · 32×24 · CF_DIB");
+        assert_eq!(core.display_text, "Image: 32×24, CF_DIB");
 
         let v5 = derive(&[descriptor(CF_DIBV5)], &[(CF_DIBV5, dib(1024, 768))]);
-        assert_eq!(v5.display_text, "Image · 1024×768 · CF_DIBV5");
+        assert_eq!(v5.display_text, "Image: 1024×768, CF_DIBV5");
     }
 
     #[test]
@@ -1960,7 +1960,7 @@ mod tests {
         assert_eq!(
             derived,
             DerivedDisplayText {
-                display_text: "Image · 1280×720 · PNG".to_owned(),
+                display_text: "Image: 1280×720, PNG".to_owned(),
                 kind: rappel_core::Kind::Image,
                 file_count: None,
             }
@@ -1971,14 +1971,14 @@ mod tests {
     fn a_top_down_dib_height_is_made_absolute() {
         let derived = derive(&[descriptor(CF_DIB)], &[(CF_DIB, dib(800, -600))]);
 
-        assert_eq!(derived.display_text, "Image · 800×600 · CF_DIB");
+        assert_eq!(derived.display_text, "Image: 800×600, CF_DIB");
     }
 
     #[test]
     fn a_zero_dimension_drops_the_size_segment() {
         let derived = derive(&[descriptor(CF_DIB)], &[(CF_DIB, dib(0, 600))]);
 
-        assert_eq!(derived.display_text, "Image · CF_DIB");
+        assert_eq!(derived.display_text, "Image: CF_DIB");
         assert_eq!(derived.kind, rappel_core::Kind::Image);
     }
 
@@ -1989,10 +1989,21 @@ mod tests {
     }
 
     #[test]
+    fn an_unparsable_png_uses_the_label_only_image_shape() {
+        let derived = derive(
+            &[named(0xC000, "PNG")],
+            &[(0xC000, Arc::from(&b"not a png"[..]))],
+        );
+
+        assert_eq!(derived.display_text, "Image: PNG");
+        assert_eq!(derived.kind, rappel_core::Kind::Image);
+    }
+
+    #[test]
     fn a_bad_image_header_drops_the_size_segment() {
         let derived = derive(&[descriptor(CF_DIB)], &[(CF_DIB, unsupported_dib())]);
 
-        assert_eq!(derived.display_text, "Image · CF_DIB");
+        assert_eq!(derived.display_text, "Image: CF_DIB");
     }
 
     #[test]
@@ -2002,7 +2013,7 @@ mod tests {
             &[(CF_DIB, unsupported_dib()), (0xC000, png(16, 9))],
         );
 
-        assert_eq!(derived.display_text, "Image · 16×9 · PNG");
+        assert_eq!(derived.display_text, "Image: 16×9, PNG");
     }
 
     #[test]
@@ -2012,7 +2023,7 @@ mod tests {
             &[(CF_DIB, unsupported_dib()), (CF_DIBV5, unsupported_dib())],
         );
 
-        assert_eq!(derived.display_text, "Image · CF_DIB");
+        assert_eq!(derived.display_text, "Image: CF_DIB");
     }
 
     #[test]
@@ -2022,7 +2033,7 @@ mod tests {
             &[(CF_UNICODETEXT, utf16("alt text")), (CF_DIB, dib(10, 20))],
         );
 
-        assert_eq!(derived.display_text, "Image · 10×20 · CF_DIB");
+        assert_eq!(derived.display_text, "Image: 10×20, CF_DIB");
         assert_eq!(derived.kind, rappel_core::Kind::Image);
     }
 
@@ -2092,7 +2103,7 @@ mod tests {
         assert_eq!(
             derived,
             DerivedDisplayText {
-                display_text: "Zeta · Alpha · Clipboard Viewer Ignore · CF_LOCALE".to_owned(),
+                display_text: "Zeta, Alpha, Clipboard Viewer Ignore, CF_LOCALE".to_owned(),
                 kind: rappel_core::Kind::Other,
                 file_count: None,
             }
@@ -2169,7 +2180,7 @@ mod tests {
             )],
         );
 
-        assert_eq!(derived.display_text, format!("Files · {first}\nand 2 more"));
+        assert_eq!(derived.display_text, format!("Files:\n{first}\nand 2 more"));
         assert_eq!(derived.kind, rappel_core::Kind::Files);
         assert_eq!(derived.file_count, Some(3));
     }
@@ -2188,8 +2199,25 @@ mod tests {
             .expect("an omission suffix");
         assert_eq!(
             body,
-            format!("Files · {}…", "a".repeat(DISPLAY_TEXT_CAP - '…'.len_utf8()))
+            format!("Files:\n{}…", "a".repeat(DISPLAY_TEXT_CAP - '…'.len_utf8()))
         );
+        assert_eq!(derived.file_count, Some(2));
+    }
+
+    #[test]
+    fn an_oversized_first_file_path_is_ellipsised_on_a_char_boundary() {
+        let first = "é".repeat(40 * 1024);
+        let derived = derive(
+            &[descriptor(CF_HDROP)],
+            &[(CF_HDROP, wide_dropfiles(&[first.as_str(), "second"]))],
+        );
+
+        let kept = (DISPLAY_TEXT_CAP - '…'.len_utf8()) / 2;
+        let body = derived
+            .display_text
+            .strip_suffix("\nand 1 more")
+            .expect("an omission suffix");
+        assert_eq!(body, format!("Files:\n{}…", "é".repeat(kept)));
         assert_eq!(derived.file_count, Some(2));
     }
 
@@ -2201,7 +2229,7 @@ mod tests {
             &[(CF_HDROP, ansi_dropfiles(&[first.as_str(), "b"]))],
         );
 
-        assert_eq!(fitting.display_text, format!("Files · {first}\nb"));
+        assert_eq!(fitting.display_text, format!("Files:\n{first}\nb"));
         assert_eq!(fitting.file_count, Some(2));
 
         let over_cap = derive(
@@ -2211,7 +2239,7 @@ mod tests {
 
         assert_eq!(
             over_cap.display_text,
-            format!("Files · {first}\nand 1 more")
+            format!("Files:\n{first}\nand 1 more")
         );
         assert_eq!(over_cap.file_count, Some(2));
     }
@@ -2231,7 +2259,7 @@ mod tests {
 
         assert_eq!(
             derived.display_text,
-            format!("Files · {first}\n{second}\nand 2 more")
+            format!("Files:\n{first}\n{second}\nand 2 more")
         );
         assert_eq!(derived.kind, rappel_core::Kind::Files);
         assert_eq!(derived.file_count, Some(4));
@@ -2252,7 +2280,7 @@ mod tests {
         let expected_body = paths[..64].join("\n");
         assert_eq!(
             derived.display_text,
-            format!("Files · {expected_body}\nand 436 more")
+            format!("Files:\n{expected_body}\nand 436 more")
         );
         assert_eq!(derived.kind, rappel_core::Kind::Files);
         assert_eq!(derived.file_count, Some(TOTAL));
@@ -2285,7 +2313,7 @@ mod tests {
         let expected_body = paths[..64].join("\n");
         assert_eq!(
             derived.display_text,
-            format!("Files · {expected_body}\nand 436 more")
+            format!("Files:\n{expected_body}\nand 436 more")
         );
         assert_eq!(derived.kind, rappel_core::Kind::Files);
         assert_eq!(derived.file_count, Some(TOTAL));
@@ -2301,7 +2329,7 @@ mod tests {
             &decoder,
         );
 
-        assert_eq!(derived.display_text, format!("Files · {first}\nand 2 more"));
+        assert_eq!(derived.display_text, format!("Files:\n{first}\nand 2 more"));
         assert_eq!(derived.file_count, Some(3));
 
         let decoded = decoder.decoded_calls();
@@ -2324,7 +2352,7 @@ mod tests {
                 ansi_dropfiles_bytes(&[first.as_bytes(), &[0x80][..]]),
             )],
         );
-        assert_eq!(fitting.display_text, format!("Files · {first}\n€"));
+        assert_eq!(fitting.display_text, format!("Files:\n{first}\n€"));
         assert_eq!(fitting.file_count, Some(2));
 
         let first = "a".repeat(DISPLAY_TEXT_CAP - 2);
@@ -2337,7 +2365,7 @@ mod tests {
         );
         assert_eq!(
             over_cap.display_text,
-            format!("Files · {first}\nand 2 more")
+            format!("Files:\n{first}\nand 2 more")
         );
         assert_eq!(over_cap.file_count, Some(3));
     }
@@ -2348,7 +2376,7 @@ mod tests {
             &[descriptor(CF_HDROP)],
             &[(CF_HDROP, dropfiles(b"good\0cut", false))],
         );
-        assert_eq!(ansi.display_text, "File · good");
+        assert_eq!(ansi.display_text, "File:\ngood");
         assert_eq!(ansi.file_count, Some(1));
 
         let only_ansi = derive(
@@ -2366,7 +2394,7 @@ mod tests {
             &[descriptor(CF_HDROP)],
             &[(CF_HDROP, dropfiles(&wide_list, true))],
         );
-        assert_eq!(wide.display_text, "File · good");
+        assert_eq!(wide.display_text, "File:\ngood");
         assert_eq!(wide.file_count, Some(1));
 
         let only_wide_list: Vec<u8> = "cut".encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -2391,7 +2419,7 @@ mod tests {
             &[(CF_HDROP, dropfiles(&list, true))],
         );
 
-        assert_eq!(derived.display_text, "File · C:\\one.txt");
+        assert_eq!(derived.display_text, "File:\nC:\\one.txt");
         assert_eq!(derived.file_count, Some(1));
     }
 
@@ -2431,7 +2459,7 @@ mod tests {
             &[descriptor(CF_HDROP)],
             &[(CF_HDROP, dropfiles(b"first\0\0second\0", false))],
         );
-        assert_eq!(ansi.display_text, "File · first");
+        assert_eq!(ansi.display_text, "File:\nfirst");
         assert_eq!(ansi.file_count, Some(1));
 
         let mut wide_list = Vec::new();
@@ -2443,7 +2471,7 @@ mod tests {
             &[descriptor(CF_HDROP)],
             &[(CF_HDROP, dropfiles(&wide_list, true))],
         );
-        assert_eq!(wide.display_text, "File · first");
+        assert_eq!(wide.display_text, "File:\nfirst");
         assert_eq!(wide.file_count, Some(1));
     }
 
@@ -2462,7 +2490,7 @@ mod tests {
         let captured =
             capture_from(&mut source, &decoder, SizeBudget::default()).expect("a file capture");
 
-        assert_eq!(captured.display_text(), "File · C:\\one.txt");
+        assert_eq!(captured.display_text(), "File:\nC:\\one.txt");
         assert_eq!(captured.file_count(), Some(1));
         assert!(decoder.decoded_calls().is_empty());
         assert!(decoder.measured_calls().is_empty());
@@ -2481,7 +2509,19 @@ mod tests {
             &[],
         );
 
-        assert_eq!(derived.display_text, format!("{first} · …"));
+        assert_eq!(derived.display_text, format!("{first}, …"));
+        assert_eq!(derived.kind, rappel_core::Kind::Other);
+    }
+
+    #[test]
+    fn an_oversized_first_label_before_omitted_labels_is_ellipsised_and_marked() {
+        let first = "a".repeat(DISPLAY_TEXT_CAP + 10);
+        let derived = derive(&[named(0xC000, &first), named(0xC001, "later")], &[]);
+
+        assert_eq!(
+            derived.display_text,
+            format!("{}…, …", "a".repeat(DISPLAY_TEXT_CAP - '…'.len_utf8()))
+        );
         assert_eq!(derived.kind, rappel_core::Kind::Other);
     }
 
@@ -2508,13 +2548,13 @@ mod tests {
     #[test]
     fn a_size_or_format_count_never_enters_the_display_text() {
         let image = derive(&[sized(0xC000, "PNG", 12_345_678)], &[(0xC000, png(3, 4))]);
-        assert_eq!(image.display_text, "Image · 3×4 · PNG");
+        assert_eq!(image.display_text, "Image: 3×4, PNG");
 
         let labels = derive(
             &[sized(0xC000, "Zeta", 999), sized(0xC001, "Alpha", 4_096)],
             &[],
         );
-        assert_eq!(labels.display_text, "Zeta · Alpha");
+        assert_eq!(labels.display_text, "Zeta, Alpha");
 
         let file = derive(
             &[Descriptor {
@@ -2524,7 +2564,7 @@ mod tests {
             }],
             &[(CF_HDROP, ansi_dropfiles(&["C:\\a"]))],
         );
-        assert_eq!(file.display_text, "File · C:\\a");
+        assert_eq!(file.display_text, "File:\nC:\\a");
         assert_eq!(file.file_count, Some(1));
 
         let text = derive(
@@ -3396,7 +3436,7 @@ mod tests {
             ],
             "every allowed block is read once in recorded order, and unreadable blocks are never read"
         );
-        assert_eq!(captured.display_text(), "File · C:\\one.txt");
+        assert_eq!(captured.display_text(), "File:\nC:\\one.txt");
         assert_eq!(captured.kind(), rappel_core::Kind::Files);
         assert_eq!(captured.file_count(), Some(1));
     }
@@ -3446,7 +3486,7 @@ mod tests {
         );
         assert_eq!(
             captured.display_text(),
-            "File · C:\\a",
+            "File:\nC:\\a",
             "the dropped file list still wins the file-list branch"
         );
         assert_eq!(captured.kind(), rappel_core::Kind::Files);
@@ -3559,7 +3599,7 @@ mod tests {
         let captured =
             capture_from(&mut source, &FakeDecoder, SizeBudget::default()).expect("a file capture");
 
-        assert_eq!(captured.display_text(), "Files · C:\\one.txt\nD:\\two.txt");
+        assert_eq!(captured.display_text(), "Files:\nC:\\one.txt\nD:\\two.txt");
         assert_eq!(captured.kind(), rappel_core::Kind::Files);
         assert_eq!(captured.file_count(), Some(2));
         assert_eq!(
@@ -3580,7 +3620,7 @@ mod tests {
         let captured = capture_from(&mut source, &FakeDecoder, SizeBudget::default())
             .expect("an image capture");
 
-        assert_eq!(captured.display_text(), "Image · 1280×720 · PNG");
+        assert_eq!(captured.display_text(), "Image: 1280×720, PNG");
         assert_eq!(captured.kind(), rappel_core::Kind::Image);
         assert_eq!(
             kept_block(captured.bundle(), 0xC000),
@@ -3728,7 +3768,7 @@ mod tests {
     fn a_dataobject_representation_stays_in_the_bundle_and_the_restore_plan() {
         let data_object = [1u8, 2, 3, 4, 5, 6, 7, 8];
         let content = captured(
-            "PNG · DataObject",
+            "PNG, DataObject",
             Kind::Image,
             &[
                 (0xC000, "PNG", Some(&b"png"[..])),
@@ -3964,7 +4004,7 @@ mod tests {
             Some(block_len),
             "the dropped file list keeps its reported size"
         );
-        assert_eq!(captured.display_text(), "Files · C:\\one.txt\nD:\\two.txt");
+        assert_eq!(captured.display_text(), "Files:\nC:\\one.txt\nD:\\two.txt");
         assert_eq!(captured.kind(), rappel_core::Kind::Files);
         assert_eq!(captured.file_count(), Some(2));
     }

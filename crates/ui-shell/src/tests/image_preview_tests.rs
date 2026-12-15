@@ -20,7 +20,7 @@ use crate::view::{PANE_INSET, VIEW_ONLY_EXPLANATION};
 use super::harness::*;
 use super::window_rect;
 
-const IMAGE_DISPLAY: &str = "Image · 2×2 · PNG";
+const IMAGE_DISPLAY: &str = "Image: 2×2, PNG";
 const PLACEHOLDERS: [(UnavailableReason, &str); 2] = [
     (UnavailableReason::DecodeFailed, "Image preview unavailable"),
     (
@@ -310,7 +310,7 @@ fn the_preview_sits_between_display_text_and_inventory_with_pane_inset_gaps() {
 fn a_small_image_keeps_its_native_size_without_upscaling() {
     let dib = dib_stub();
     let (mut shell, _) = shell_with_preview(
-        "Image · CF_DIB",
+        "Image: CF_DIB",
         vec![content_representation("CF_DIB", &dib)],
         Settings::default(),
         Ok([24, 16]),
@@ -534,7 +534,7 @@ fn an_image_entry_without_candidates_paints_no_preview_and_no_extra_gap() {
 
 #[test]
 fn a_view_only_image_entry_keeps_its_metadata_inventory_and_explanation_without_a_preview() {
-    const DISPLAY: &str = "Image · CF_BITMAP";
+    const DISPLAY: &str = "Image: CF_BITMAP";
     let content = image_content(DISPLAY, vec![unretained_representation("CF_BITMAP")]);
     let (mut shell, calls) =
         shell_with_preview_content(content, inventory_settings(), Ok([24, 16]));

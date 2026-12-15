@@ -285,7 +285,7 @@ fn a_non_text_pair_is_not_line_ending_folded() {
 fn an_oversized_non_text_entry_is_kept_as_the_only_entry_and_a_later_capture_evicts_it() {
     let mut picker = Picker::new(&settings_with_limits(10, 10, 1));
     picker.capture(Capture::from_content(
-        other_content("Image · 4×3 · PNG", &[9u8; 32]),
+        other_content("Image: 4×3, PNG", &[9u8; 32]),
         at(1),
     ));
     assert_eq!(entries(&picker).len(), 1);

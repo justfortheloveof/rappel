@@ -1504,7 +1504,7 @@ fn the_band_keeps_one_geometry_and_alpha_for_both_highlight_tones() {
     let text_frame = render_frame_shapes(&mut text_shell, &frame_context(), Vec::new());
 
     let view_only = image_content(
-        "Image · CF_BITMAP",
+        "Image: CF_BITMAP",
         vec![Representation::with_role(
             2,
             "CF_BITMAP",
@@ -2506,7 +2506,7 @@ fn inventory_states<'a>(
 /// the Display text copies that text alone.
 #[test]
 fn the_details_pane_lists_the_representations_as_aligned_columns_inside_its_scroll_area() {
-    const DISPLAY: &str = "Image · 32×32 · PNG";
+    const DISPLAY: &str = "Image: 32×32, PNG";
     let content = image_content(
         DISPLAY,
         vec![
@@ -2666,7 +2666,7 @@ fn the_details_pane_lists_the_representations_as_aligned_columns_inside_its_scro
 /// there like any other size string.
 #[test]
 fn an_unknown_size_takes_its_place_in_the_size_column() {
-    const DISPLAY: &str = "Image · CF_BITMAP";
+    const DISPLAY: &str = "Image: CF_BITMAP";
     let content = image_content(
         DISPLAY,
         vec![
@@ -2721,7 +2721,7 @@ fn an_unknown_size_takes_its_place_in_the_size_column() {
 /// first line, and its right edge never crosses into the size column.
 #[test]
 fn an_over_wide_label_wraps_inside_its_column_without_moving_the_other_columns() {
-    const DISPLAY: &str = "Image · PNG";
+    const DISPLAY: &str = "Image: PNG";
     // One unbroken run: the label has no space to break at, so only an
     // anywhere-wrap keeps it inside its column.
     let long_label = "W".repeat(200);
@@ -2791,7 +2791,7 @@ fn an_over_wide_label_wraps_inside_its_column_without_moving_the_other_columns()
 #[test]
 fn a_second_entry_aligns_its_own_columns_at_a_different_left_edge() {
     let short = image_content(
-        "Image · PNG",
+        "Image: PNG",
         vec![
             Representation::with_role(
                 49354,
@@ -2804,7 +2804,7 @@ fn a_second_entry_aligns_its_own_columns_at_a_different_left_edge() {
         ],
     );
     let long = image_content(
-        "Image · CF_UNICODETEXT",
+        "Image: CF_UNICODETEXT",
         vec![
             Representation::with_role(
                 13,
@@ -2840,7 +2840,7 @@ fn a_second_entry_aligns_its_own_columns_at_a_different_left_edge() {
         shell.picker.highlight_rank(1);
         render_frame(&mut shell, &ctx, Vec::new())
     };
-    let short_display = find_details_text(&short_texts, &shell, "Image · PNG");
+    let short_display = find_details_text(&short_texts, &shell, "Image: PNG");
     let short_sizes = [
         one_inventory_text(&short_texts, &shell, "1 KiB", short_display),
         one_inventory_text(&short_texts, &shell, "43.9 KiB", short_display),
@@ -2856,7 +2856,7 @@ fn a_second_entry_aligns_its_own_columns_at_a_different_left_edge() {
         shell.picker.highlight_rank(0);
         render_frame(&mut shell, &ctx, Vec::new())
     };
-    let long_display = find_details_text(&long_texts, &shell, "Image · CF_UNICODETEXT");
+    let long_display = find_details_text(&long_texts, &shell, "Image: CF_UNICODETEXT");
     let long_sizes = [
         one_inventory_text(&long_texts, &shell, "2 KiB", long_display),
         one_inventory_text(&long_texts, &shell, "1 KiB", long_display),
@@ -2895,7 +2895,7 @@ fn a_second_entry_aligns_its_own_columns_at_a_different_left_edge() {
 
 #[test]
 fn a_view_only_entry_explains_after_the_inventory_that_it_cannot_be_pasted_back() {
-    const DISPLAY: &str = "Image · CF_BITMAP";
+    const DISPLAY: &str = "Image: CF_BITMAP";
     let view_only = image_content(
         DISPLAY,
         vec![
@@ -2961,7 +2961,7 @@ fn a_view_only_entry_explains_after_the_inventory_that_it_cannot_be_pasted_back(
     );
 
     let restorable = image_content(
-        "Image · 32×32 · PNG",
+        "Image: 32×32, PNG",
         vec![Representation::with_role(
             49354,
             "PNG",
@@ -2987,7 +2987,7 @@ fn a_view_only_entry_explains_after_the_inventory_that_it_cannot_be_pasted_back(
 /// one.
 #[test]
 fn an_entry_without_an_inventory_gets_no_inventory_gap() {
-    const DISPLAY: &str = "Other · Format 0x1234";
+    const DISPLAY: &str = "Other, Format 0x1234";
     let no_inventory = CapturedContent::new(
         DISPLAY,
         Kind::Other,
@@ -3041,7 +3041,7 @@ fn an_entry_without_an_inventory_gets_no_inventory_gap() {
 /// proven where a follower can see it, in the View-only test below.
 #[test]
 fn the_inventory_setting_hides_and_restores_the_block_without_a_restart() {
-    const DISPLAY: &str = "Image · 32×32 · PNG";
+    const DISPLAY: &str = "Image: 32×32, PNG";
     let content = image_content(
         DISPLAY,
         vec![
@@ -3121,7 +3121,7 @@ fn the_inventory_setting_hides_and_restores_the_block_without_a_restart() {
 /// with the inventory on.
 #[test]
 fn a_view_only_entry_keeps_its_explanation_and_metadata_with_the_inventory_off() {
-    const DISPLAY: &str = "Image · CF_BITMAP";
+    const DISPLAY: &str = "Image: CF_BITMAP";
     let content = || {
         image_content(
             DISPLAY,
@@ -3191,7 +3191,7 @@ fn a_view_only_entry_keeps_its_explanation_and_metadata_with_the_inventory_off()
 /// on, including a multi-line Files copy; a text Entry still paints its numbers.
 #[test]
 fn the_line_number_gutter_is_absent_for_non_text_entries_and_present_for_text() {
-    const DISPLAY: &str = "Image · 32×32 · PNG";
+    const DISPLAY: &str = "Image: 32×32, PNG";
     let content = image_content(
         DISPLAY,
         vec![Representation::with_role(
@@ -3215,7 +3215,7 @@ fn the_line_number_gutter_is_absent_for_non_text_entries_and_present_for_text() 
         "an Image Entry paints a line-number gutter"
     );
 
-    const FILES: &str = "Files · C:\\a.txt\nC:\\b.txt";
+    const FILES: &str = "Files:\nC:\\a.txt\nC:\\b.txt";
     let mut files_shell = shell_with_captured_content(files_content(FILES), Settings::default());
     let texts = render_frame(&mut files_shell, &frame_context(), Vec::new());
     let split_x = panes_split_x(&files_shell);
@@ -3243,8 +3243,8 @@ fn the_line_number_gutter_is_absent_for_non_text_entries_and_present_for_text() 
 /// left of the panes' split.
 #[test]
 fn the_history_row_paints_a_files_entrys_line_breaks_as_spaces() {
-    const DISPLAY: &str = "Files · C:\\a.txt\nC:\\b.txt";
-    const FLAT: &str = "Files · C:\\a.txt C:\\b.txt";
+    const DISPLAY: &str = "Files:\nC:\\a.txt\nC:\\b.txt";
+    const FLAT: &str = "Files: C:\\a.txt C:\\b.txt";
     let mut shell = shell_with_captured_content(files_content(DISPLAY), Settings::default());
     let texts = render_frame(&mut shell, &frame_context(), Vec::new());
     let split_x = panes_split_x(&shell);

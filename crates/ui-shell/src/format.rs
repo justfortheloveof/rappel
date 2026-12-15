@@ -799,14 +799,14 @@ mod tests {
 
     #[test]
     fn metadata_composes_an_image_entrys_format_count_and_size() {
-        // "Image · 32×32 · PNG" is 22 bytes: 5 (Image) + 1 + 2 (·) + 1 + 2
-        // (32) + 2 (×) + 2 (32) + 1 + 2 (·) + 1 + 3 (PNG). The first format
+        // "Image: 32×32, PNG" is 18 bytes: 6 (Image:) + 1 (space) + 2 (32) +
+        // 2 (×) + 2 (32) + 1 (,) + 1 (space) + 3 (PNG). The first format
         // takes its 3-byte "PNG" label plus 1536 retained bytes; the other two
         // take their 6-byte and 9-byte labels only:
-        // 22 + 1539 + 6 + 9 = 1576, which one decimal place reports as
+        // 18 + 1539 + 6 + 9 = 1572, which one decimal place reports as
         // "1.5 KiB".
         let picker = captured_content(
-            "Image · 32×32 · PNG",
+            "Image: 32×32, PNG",
             Kind::Image,
             Bundle::new(vec![
                 Representation::with_role(
@@ -894,11 +894,11 @@ mod tests {
             metadata(entry_of(&two_formats), at(121)),
             "2m ago · 1 line · 1 char · 2 formats · 18 B"
         );
-        // One file: "File · /tmp/a.txt" is 18 bytes ("File · " 8, path 10),
-        // and its 8-byte label with the same 10 retained bytes follows:
-        // 18 + 8 + 10 = 36.
+        // One file: "File:\n/tmp/a.txt" is 16 bytes ("File:" 5, break 1,
+        // path 10), and its 8-byte label with the same 10 retained bytes
+        // follows: 16 + 8 + 10 = 34.
         let one_file = captured_content(
-            "File · /tmp/a.txt",
+            "File:\n/tmp/a.txt",
             Kind::Files,
             Bundle::new(vec![Representation::with_role(
                 15,
@@ -911,14 +911,14 @@ mod tests {
         );
         assert_eq!(
             metadata(entry_of(&one_file), at(121)),
-            "2m ago · 1 file · 1 format · 36 B"
+            "2m ago · 1 file · 1 format · 34 B"
         );
-        // Two files: "Files · /tmp/a.txt\n/tmp/b.txt" is 30 bytes ("Files · "
-        // 9, the first path 10, the break 1 and the second path 10), and its
+        // Two files: "Files:\n/tmp/a.txt\n/tmp/b.txt" is 28 bytes ("Files:" 6,
+        // break 1, the first path 10, break 1 and the second path 10), and its
         // 8-byte label with the same 24 retained bytes follows:
-        // 30 + 8 + 24 = 62.
+        // 28 + 8 + 24 = 60.
         let two_files = captured_content(
-            "Files · /tmp/a.txt\n/tmp/b.txt",
+            "Files:\n/tmp/a.txt\n/tmp/b.txt",
             Kind::Files,
             Bundle::new(vec![Representation::with_role(
                 15,
@@ -931,18 +931,18 @@ mod tests {
         );
         assert_eq!(
             metadata(entry_of(&two_files), at(121)),
-            "2m ago · 2 files · 1 format · 62 B"
+            "2m ago · 2 files · 1 format · 60 B"
         );
     }
 
     #[test]
     fn metadata_is_composed_beside_the_display_text_not_inside_it() {
-        // A View-only Image: "Image · CF_BITMAP" is 5 + 4 + 9 = 18 bytes, and
-        // the 9-byte label is charged, so the line reports 27. The Display text
+        // A View-only Image: "Image: CF_BITMAP" is 6 + 1 + 9 = 16 bytes, and
+        // the 9-byte label is charged, so the line reports 25. The Display text
         // stays the identity a filter searches and a copy takes: no size, no
         // count and no View-only marker enters it.
         let picker = captured_content(
-            "Image · CF_BITMAP",
+            "Image: CF_BITMAP",
             Kind::Image,
             Bundle::new(vec![Representation::with_role(
                 2,
@@ -954,13 +954,13 @@ mod tests {
             None,
         );
         let entry = entry_of(&picker);
-        assert_eq!(entry.display_text(), "Image · CF_BITMAP");
-        assert!(!entry.display_text().contains("27 B"));
+        assert_eq!(entry.display_text(), "Image: CF_BITMAP");
+        assert!(!entry.display_text().contains("25 B"));
         assert!(!entry.display_text().contains("format"));
         assert!(!entry.display_text().contains("view only"));
         assert_eq!(
             metadata(entry, at(121)),
-            "2m ago · 1 format · 27 B · view only"
+            "2m ago · 1 format · 25 B · view only"
         );
     }
 
@@ -1011,12 +1011,12 @@ mod tests {
 
     #[test]
     fn metadata_omits_the_file_count_when_the_adapter_parsed_no_list() {
-        // "File · /tmp/a.txt" is 18 bytes ("File · " 8, path 10), and its
-        // format is charged an 8-byte "CF_HDROP" label plus the same 10
-        // retained bytes: 18 + 8 + 10 = 36. No File count was recorded, so
+        // "File:\n/tmp/a.txt" is 16 bytes ("File:" 5, break 1, path 10), and
+        // its format is charged an 8-byte "CF_HDROP" label plus the same 10
+        // retained bytes: 16 + 8 + 10 = 34. No File count was recorded, so
         // the line has no file segment.
         let picker = captured_content(
-            "File · /tmp/a.txt",
+            "File:\n/tmp/a.txt",
             Kind::Files,
             Bundle::new(vec![Representation::with_role(
                 15,
@@ -1029,7 +1029,7 @@ mod tests {
         );
         assert_eq!(
             metadata(entry_of(&picker), at(121)),
-            "2m ago · 1 format · 36 B"
+            "2m ago · 1 format · 34 B"
         );
     }
 
@@ -1093,7 +1093,7 @@ mod tests {
         // formatter the metadata line uses: 1024 is one KiB, 45 000 bytes is
         // 43.9 KiB at one decimal place and 1023 below one KiB stays plain.
         let picker = captured_content(
-            "Image · 32×32 · PNG",
+            "Image: 32×32, PNG",
             Kind::Image,
             Bundle::new(vec![
                 Representation::with_role(
@@ -1130,7 +1130,7 @@ mod tests {
         // column says so rather than guessing from anything else. The second
         // retains its block and reports the size the platform recorded for it.
         let picker = captured_content(
-            "Image · CF_BITMAP",
+            "Image: CF_BITMAP",
             Kind::Image,
             Bundle::new(vec![
                 Representation::with_role(2, "CF_BITMAP", None, None, FormatRole::Content),
@@ -1169,7 +1169,7 @@ mod tests {
         // ignores, but only identity does: its Representation is still a
         // normal inventory row with its recorded label, size and state.
         let picker = captured_content(
-            "PNG · DataObject",
+            "PNG, DataObject",
             Kind::Other,
             Bundle::new(vec![
                 Representation::with_role(
@@ -1376,7 +1376,7 @@ mod tests {
             );
         }
         let files = captured_content(
-            "Files · a.txt\nb.txt",
+            "Files:\na.txt\nb.txt",
             Kind::Files,
             Bundle::default(),
             Some(2),

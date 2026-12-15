@@ -609,7 +609,7 @@ fn text_content_holds_plain_text_with_no_bundle() {
 #[test]
 fn captured_content_counts_every_recorded_representation() {
     let content = captured(
-        "CF_BITMAP · PNG",
+        "Image: CF_BITMAP",
         Kind::Image,
         Bundle::new(vec![
             plain(2, "CF_BITMAP"),
@@ -647,7 +647,7 @@ fn at(seconds: u64) -> RecencyTime {
 
 fn image_content() -> CapturedContent {
     captured(
-        "Image · 4×3 · PNG",
+        "Image: 4×3, PNG",
         Kind::Image,
         Bundle::new(vec![Representation::with_role(
             49161,
@@ -684,7 +684,7 @@ fn a_capture_carries_content_and_gives_it_up_on_request() {
 #[test]
 fn an_entry_delegates_its_content_accessors_to_the_capture() {
     let content = captured(
-        "Files · a.txt\nb.txt",
+        "Files:\na.txt\nb.txt",
         Kind::Files,
         Bundle::new(vec![plain(15, "CF_HDROP"), plain(1, "CF_TEXT")]),
         Some(2),
@@ -693,17 +693,17 @@ fn an_entry_delegates_its_content_accessors_to_the_capture() {
     picker.capture(Capture::from_content(content.clone(), at(1)));
 
     let entry = picker.results().next().expect("the captured entry").entry();
-    assert_eq!(entry.display_text(), "Files · a.txt\nb.txt");
+    assert_eq!(entry.display_text(), "Files:\na.txt\nb.txt");
     assert_eq!(entry.kind(), Kind::Files);
     assert_eq!(entry.bundle(), content.bundle());
     assert_eq!(entry.file_count(), Some(2));
     assert_eq!(entry.format_count(), 2);
     assert_eq!(entry.fingerprint(), content.fingerprint());
-    assert_eq!(entry.line_count(), 2);
-    // 20 bytes of Display text ("Files · " 9 + "a.txt" 5 + the break 1 +
-    // "b.txt" 5), a CF_HDROP label (8) with its 3 retained bytes, and a
-    // CF_TEXT label (7) with its 3 retained bytes: 20 + 11 + 10 = 41.
-    assert_eq!(entry.byte_len(), 41);
+    assert_eq!(entry.line_count(), 3);
+    // 18 bytes of Display text ("Files:" 6 + the break 1 + "a.txt" 5 + the
+    // break 1 + "b.txt" 5), a CF_HDROP label (8) with its 3 retained bytes,
+    // and a CF_TEXT label (7) with its 3 retained bytes: 18 + 11 + 10 = 39.
+    assert_eq!(entry.byte_len(), 39);
 }
 
 #[test]
@@ -721,13 +721,13 @@ fn an_entry_keeps_its_char_and_line_counts_from_the_display_text() {
 #[test]
 fn a_files_entry_is_found_by_a_path_and_by_its_singular_or_plural_prefix() {
     let single = captured(
-        "File · C:\\single.txt",
+        "File:\nC:\\single.txt",
         Kind::Files,
         Bundle::new(vec![plain(15, "CF_HDROP")]),
         Some(1),
     );
     let multiple = captured(
-        "Files · C:\\a.txt\nC:\\b.txt",
+        "Files:\nC:\\a.txt\nC:\\b.txt",
         Kind::Files,
         Bundle::new(vec![plain(15, "CF_HDROP")]),
         Some(2),
@@ -759,70 +759,70 @@ fn byte_len_counts_display_text_retained_bytes_and_every_label() {
         retained(49161, "PNG", &[9u8, 8, 7]),
         unretained(2, "CF_BITMAP"),
     ]);
-    let entry = entry_of(captured("PNG · CF_BITMAP", Kind::Image, bundle, None));
+    let entry = entry_of(captured("Image: PNG", Kind::Image, bundle, None));
 
-    assert_eq!(entry.byte_len(), 31);
+    assert_eq!(entry.byte_len(), 25);
 }
 
 #[test]
 fn held_size_of_a_restorable_entry_counts_retained_content_and_marker_bytes() {
-    // "PNG · Marker" is 13 bytes. "PNG" takes its 3-byte label plus 3 retained
+    // "Image: PNG" is 10 bytes. "PNG" takes its 3-byte label plus 3 retained
     // bytes, and "Marker" takes its 6-byte label plus its 4 retained bytes.
     // The Entry is restorable because PNG is Content with bytes, so Held size
-    // matches eviction bytes: 13 + (3 + 3) + (6 + 4) = 29.
+    // matches eviction bytes: 10 + (3 + 3) + (6 + 4) = 26.
     let bundle = Bundle::new(vec![
         retained_as(49161, "PNG", &[9u8, 8, 7], FormatRole::Content),
         retained_as(0xC0DE, "Marker", &[0u8, 0, 0, 0], FormatRole::Marker),
     ]);
-    let entry = entry_of(captured("PNG · Marker", Kind::Image, bundle, None));
+    let entry = entry_of(captured("Image: PNG", Kind::Image, bundle, None));
 
     assert!(entry.is_restorable());
-    assert_eq!(entry.held_size(), 29);
-    assert_eq!(entry.byte_len(), 29);
-}
-
-#[test]
-fn held_size_of_a_view_only_entry_counts_text_and_labels_but_not_retained_bytes() {
-    // "Marker · PNG" is 13 bytes. Every recorded label is charged: "Marker"
-    // 6 and "PNG" 3. The Content format has no bytes, so the Entry stays
-    // View-only and its retained 4-byte marker block is excluded: 13 + 6 + 3
-    // = 22 held, while eviction charges 22 + 4 = 26.
-    let bundle = Bundle::new(vec![
-        retained_as(0xC0DE, "Marker", &[0u8, 0, 0, 0], FormatRole::Marker),
-        unretained(49161, "PNG"),
-    ]);
-    let entry = entry_of(captured("Marker · PNG", Kind::Other, bundle, None));
-
-    assert!(!entry.is_restorable());
-    assert_eq!(entry.held_size(), 22);
+    assert_eq!(entry.held_size(), 26);
     assert_eq!(entry.byte_len(), 26);
 }
 
 #[test]
+fn held_size_of_a_view_only_entry_counts_text_and_labels_but_not_retained_bytes() {
+    // "Marker, PNG" is 11 bytes. Every recorded label is charged: "Marker"
+    // 6 and "PNG" 3. The Content format has no bytes, so the Entry stays
+    // View-only and its retained 4-byte marker block is excluded: 11 + 6 + 3
+    // = 20 held, while eviction charges 20 + 4 = 24.
+    let bundle = Bundle::new(vec![
+        retained_as(0xC0DE, "Marker", &[0u8, 0, 0, 0], FormatRole::Marker),
+        unretained(49161, "PNG"),
+    ]);
+    let entry = entry_of(captured("Marker, PNG", Kind::Other, bundle, None));
+
+    assert!(!entry.is_restorable());
+    assert_eq!(entry.held_size(), 20);
+    assert_eq!(entry.byte_len(), 24);
+}
+
+#[test]
 fn byte_len_charges_a_files_prefix_and_line_break_to_the_display_text() {
-    const DISPLAY: &str = "Files · /tmp/a.txt\n/tmp/b.txt";
-    // The literal is 30 bytes: "Files · " 9 ("Files" 5, space 1, "·" 2,
-    // space 1), the first path 10, the break 1 and the second path 10.
-    assert_eq!(DISPLAY.len(), 30);
+    const DISPLAY: &str = "Files:\n/tmp/a.txt\n/tmp/b.txt";
+    // The literal is 28 bytes: "Files:" 6, the break 1, the first path 10,
+    // the break 1 and the second path 10.
+    assert_eq!(DISPLAY.len(), 28);
     let bundle = Bundle::new(vec![retained(15, "CF_HDROP", &[0u8; 24])]);
     let entry = entry_of(captured(DISPLAY, Kind::Files, bundle, Some(2)));
 
-    // 30 bytes of Display text, then the CF_HDROP label (8) and its 24
-    // retained bytes: 30 + 8 + 24 = 62.
-    assert_eq!(entry.byte_len(), 62);
+    // 28 bytes of Display text, then the CF_HDROP label (8) and its 24
+    // retained bytes: 28 + 8 + 24 = 60.
+    assert_eq!(entry.byte_len(), 60);
 }
 
 #[test]
 fn a_dropped_representation_contributes_its_label_but_not_its_bytes() {
     let dropped = Representation::with_role(49161, "PNG", Some(4_096), None, FormatRole::Content);
     let entry = entry_of(captured(
-        "PNG",
+        "Image: PNG",
         Kind::Image,
         Bundle::new(vec![dropped]),
         None,
     ));
 
-    assert_eq!(entry.byte_len(), 6);
+    assert_eq!(entry.byte_len(), 13);
 }
 
 #[test]
@@ -830,17 +830,17 @@ fn a_matching_fingerprint_collapses_the_head() {
     let bundle = Bundle::new(vec![retained(49161, "PNG", &[9u8, 8, 7])]);
     let mut picker = Picker::new(&Settings::default());
     picker.capture(Capture::from_content(
-        captured("Image · 4×3 · PNG", Kind::Image, bundle.clone(), None),
+        captured("Image: 4×3, PNG", Kind::Image, bundle.clone(), None),
         at(1),
     ));
     picker.capture(Capture::from_content(
-        captured("Image · 4×3 · PNG (again)", Kind::Image, bundle, None),
+        captured("Image: 4×3, PNG (again)", Kind::Image, bundle, None),
         at(2),
     ));
 
     assert_eq!(picker.results().count(), 1);
     let entry = picker.results().next().expect("the captured entry").entry();
-    assert_eq!(entry.display_text(), "Image · 4×3 · PNG");
+    assert_eq!(entry.display_text(), "Image: 4×3, PNG");
     assert_eq!(entry.recency(), at(1));
 }
 
@@ -849,7 +849,7 @@ fn the_same_display_text_with_a_different_bundle_does_not_collapse() {
     let mut picker = Picker::new(&Settings::default());
     picker.capture(Capture::from_content(
         captured(
-            "Image · 4×3 · PNG",
+            "Image: 4×3, PNG",
             Kind::Image,
             Bundle::new(vec![retained(49161, "PNG", &[9u8, 8, 7])]),
             None,
@@ -858,7 +858,7 @@ fn the_same_display_text_with_a_different_bundle_does_not_collapse() {
     ));
     picker.capture(Capture::from_content(
         captured(
-            "Image · 4×3 · PNG",
+            "Image: 4×3, PNG",
             Kind::Image,
             Bundle::new(vec![retained(49161, "PNG", &[1u8, 2, 3])]),
             None,
@@ -871,7 +871,7 @@ fn the_same_display_text_with_a_different_bundle_does_not_collapse() {
         .results()
         .map(|result| result.display_text())
         .collect();
-    assert_eq!(texts, ["Image · 4×3 · PNG", "Image · 4×3 · PNG"]);
+    assert_eq!(texts, ["Image: 4×3, PNG", "Image: 4×3, PNG"]);
 }
 
 #[test]
@@ -881,7 +881,7 @@ fn a_head_duplicate_whose_representations_arrive_reordered_collapses() {
     let mut picker = Picker::new(&Settings::default());
     picker.capture(Capture::from_content(
         captured(
-            "Image · CF_DIB · CF_BITMAP",
+            "Image: CF_DIB",
             Kind::Image,
             Bundle::new(vec![bitmap.clone(), dib.clone()]),
             None,
@@ -890,7 +890,7 @@ fn a_head_duplicate_whose_representations_arrive_reordered_collapses() {
     ));
     picker.capture(Capture::from_content(
         captured(
-            "Image · CF_DIB · CF_BITMAP",
+            "Image: CF_DIB",
             Kind::Image,
             Bundle::new(vec![dib, bitmap]),
             None,
@@ -906,7 +906,7 @@ fn a_head_duplicate_whose_representations_arrive_reordered_collapses() {
 #[test]
 fn a_content_role_representation_with_bytes_is_restorable() {
     let content = captured(
-        "PNG",
+        "Image: PNG",
         Kind::Image,
         Bundle::new(vec![retained_as(
             49161,
@@ -924,7 +924,7 @@ fn a_content_role_representation_with_bytes_is_restorable() {
 #[test]
 fn a_content_role_representation_with_bytes_is_restorable_even_when_process_local() {
     let content = captured(
-        "PNG",
+        "Image: PNG",
         Kind::Image,
         Bundle::new(vec![
             retained_as(49161, "PNG", &[9u8, 8, 7], FormatRole::Content)
@@ -959,7 +959,7 @@ fn each_non_content_role_alone_is_view_only() {
 fn content_mixed_with_each_non_content_role_is_restorable() {
     for role in [FormatRole::Marker, FormatRole::Context, FormatRole::Denied] {
         let content = captured(
-            "PNG · Non-content",
+            "Image: PNG",
             Kind::Image,
             Bundle::new(vec![
                 retained_as(49161, "PNG", &[9u8, 8, 7], FormatRole::Content),
@@ -1077,7 +1077,7 @@ fn entry_and_content_restorability_agree_for_the_same_content() {
         (
             "restorable content role",
             captured(
-                "PNG",
+                "Image: PNG",
                 Kind::Image,
                 Bundle::new(vec![retained_as(
                     49161,
