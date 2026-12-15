@@ -1295,6 +1295,8 @@ fn typing_a_on_the_gear_moves_focus_to_filter_and_types_into_the_query() {
     let mut shell = shell_with_two_entries();
     let ctx = super::harness::frame_context();
     super::harness::render_frame_with_logic(&mut shell, &ctx, Vec::new());
+    ctx.memory_mut(|memory| memory.surrender_focus(shell.filter_id));
+    assert!(!ctx.memory(|memory| memory.has_focus(shell.filter_id)));
     focus_gear(&mut shell);
 
     super::harness::render_frame_with_logic(
@@ -1315,6 +1317,40 @@ fn typing_a_on_the_gear_moves_focus_to_filter_and_types_into_the_query() {
     assert_eq!(shell.keyboard.focus(), Focus::Filter);
     assert_eq!(shell.query, "a");
     assert!(ctx.memory(|memory| memory.has_focus(shell.filter_id)));
+}
+
+#[test]
+fn a_character_on_the_gear_lands_at_the_filters_existing_caret() {
+    let mut shell = shell_filtered_by_a();
+    let ctx = super::harness::frame_context();
+    super::harness::render_frame_with_logic(&mut shell, &ctx, Vec::new());
+    let mut state = eframe::egui::text_edit::TextEditState::load(&ctx, shell.filter_id)
+        .expect("the filter field has text edit state after a frame");
+    state
+        .cursor
+        .set_char_range(Some(eframe::egui::text::CCursorRange::one(
+            eframe::egui::text::CCursor::new(0),
+        )));
+    state.store(&ctx, shell.filter_id);
+    focus_gear(&mut shell);
+
+    super::harness::render_frame_with_logic(
+        &mut shell,
+        &ctx,
+        vec![
+            Event::Key {
+                key: eframe::egui::Key::B,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+            Event::Text("b".to_owned()),
+        ],
+    );
+
+    assert_eq!(shell.keyboard.focus(), Focus::Filter);
+    assert_eq!(shell.query, "ba");
 }
 
 #[test]
