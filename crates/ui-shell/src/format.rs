@@ -252,6 +252,12 @@ fn prepared_segments<'a>(text: &'a str, ranges: &[MatchRange]) -> Vec<PreparedSe
     segments
 }
 
+/// Whether White-space hint marks paint for `entry`: only while the
+/// White-space Hints setting is on and the Entry's Kind is Text.
+fn whitespace_hints_enabled(entry: &Entry, hints_setting: bool) -> bool {
+    hints_setting && entry.kind() == Kind::Text
+}
+
 /// The White-space hint marks over the whole text, counted in characters.
 /// Line breaks are never hinted but still take an index, so a mark's index
 /// matches the galley that lays out the same text.
@@ -383,9 +389,10 @@ impl<'a> HighlightedEntry<'a> {
     /// list and one whole-text mark list. The Details pane uses it only when
     /// it paints the text as one label, with the Line-number gutter off.
     pub(crate) fn rendered(&self) -> RenderedEntry<'a> {
+        let show_hints = whitespace_hints_enabled(self.result.entry(), self.hints);
         RenderedEntry {
             segments: prepared_segments(self.result.display_text(), self.result.ranges()),
-            marks: prepared_marks(self.result.display_text(), self.hints),
+            marks: prepared_marks(self.result.display_text(), show_hints),
         }
     }
 
@@ -407,9 +414,10 @@ impl<'a> HighlightedEntry<'a> {
                 marks: Vec::new(),
             };
         }
+        let show_hints = whitespace_hints_enabled(self.result.entry(), self.hints);
         RenderedLine {
             segments: prepared_segments(line_text, &ranges_on_line(self.result.ranges(), span)),
-            marks: prepared_marks(line_text, self.hints),
+            marks: prepared_marks(line_text, show_hints),
         }
     }
 
@@ -469,11 +477,12 @@ impl<'a> HistoryRow<'a> {
     /// Prepares one result for the History pane, over the first `window_chars`
     /// characters of its text. The segments and marks are built once, here.
     pub(crate) fn new(result: PickerResult<'a>, hints: bool, window_chars: usize) -> Self {
+        let show_hints = whitespace_hints_enabled(result.entry(), hints);
         let window = char_window(result.display_text(), window_chars);
         Self {
             entry: result.entry(),
             segments: prepared_segments(window, result.ranges()),
-            marks: prepared_marks(window, hints),
+            marks: prepared_marks(window, show_hints),
         }
     }
 
@@ -1385,6 +1394,130 @@ mod tests {
             !highlighted_of(&files, false).numbers_lines(),
             "a multi-line Files Entry is numbered like a text Entry"
         );
+    }
+
+    fn assert_no_formatting_hint_marks(picker: &Picker, hints: bool, label: &str) {
+        let rendered = rendered_of(picker, hints);
+        assert!(
+            rendered.marks().is_empty(),
+            "{label}: rendered Details entry produced {:?}",
+            rendered.marks()
+        );
+        let lines = rendered_lines_of(picker, hints);
+        for (index, line) in lines.iter().enumerate() {
+            assert!(
+                line.marks().is_empty(),
+                "{label}: rendered Details line {index} produced {:?}",
+                line.marks()
+            );
+        }
+        let row = history_row_of(picker, hints, history_window_chars(1024.0, 7.8));
+        assert!(
+            row.marks().is_empty(),
+            "{label}: History row produced {:?}",
+            row.marks()
+        );
+    }
+
+    #[test]
+    fn whitespace_hints_mark_text_entries_with_spaces_tabs_and_edges() {
+        let picker = captured(" a  \tb ");
+        let expected = [
+            mark(0, HINT_GLYPH),
+            mark(2, HINT_GLYPH),
+            mark(3, HINT_GLYPH),
+            mark(4, TAB_HINT_GLYPH),
+            mark(6, HINT_GLYPH),
+        ];
+        let rendered = rendered_of(&picker, true);
+        assert_eq!(rendered.marks(), &expected);
+        let lines = rendered_lines_of(&picker, true);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].marks(), &expected);
+        let row = history_row_of(&picker, true, history_window_chars(1024.0, 7.8));
+        assert_eq!(row.marks(), &expected);
+    }
+
+    #[test]
+    fn whitespace_hints_mark_whitespace_only_text_entries() {
+        let picker = captured(" \t ");
+        let expected = [
+            mark(0, HINT_GLYPH),
+            mark(1, TAB_HINT_GLYPH),
+            mark(2, HINT_GLYPH),
+        ];
+        let rendered = rendered_of(&picker, true);
+        assert_eq!(rendered.marks(), &expected);
+        let lines = rendered_lines_of(&picker, true);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].marks(), &expected);
+        let row = history_row_of(&picker, true, history_window_chars(1024.0, 7.8));
+        assert_eq!(row.marks(), &expected);
+    }
+
+    #[test]
+    fn whitespace_hints_mark_text_line_content_but_not_line_breaks() {
+        let picker = captured("a \nb ");
+        let expected = [mark(1, HINT_GLYPH), mark(4, HINT_GLYPH)];
+        let rendered = rendered_of(&picker, true);
+        assert_eq!(rendered.marks(), &expected);
+        let lines = rendered_lines_of(&picker, true);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].marks(), &[mark(1, HINT_GLYPH)]);
+        assert_eq!(lines[1].marks(), &[mark(1, HINT_GLYPH)]);
+        let row = history_row_of(&picker, true, history_window_chars(1024.0, 7.8));
+        assert_eq!(row.marks(), &expected);
+    }
+
+    #[test]
+    fn whitespace_hints_do_not_mark_non_text_entries() {
+        let rich_text = captured_content("HTML Format", Kind::RichText, Bundle::default(), None);
+        assert_no_formatting_hint_marks(&rich_text, true, "RichText");
+
+        let image = captured_content("Image: 800×600, PNG", Kind::Image, Bundle::default(), None);
+        assert_no_formatting_hint_marks(&image, true, "Image");
+
+        let files = captured_content(
+            "Files:\na.txt\nb.txt",
+            Kind::Files,
+            Bundle::default(),
+            Some(2),
+        );
+        assert_no_formatting_hint_marks(&files, true, "Files");
+
+        let other = captured_content("Some App Data", Kind::Other, Bundle::default(), None);
+        assert_no_formatting_hint_marks(&other, true, "Other");
+    }
+
+    #[test]
+    fn disabled_whitespace_hints_leave_every_kind_unmarked() {
+        let fixtures = [
+            ("Text", captured(" a\tb\n ")),
+            (
+                "RichText",
+                captured_content("HTML Format", Kind::RichText, Bundle::default(), None),
+            ),
+            (
+                "Image",
+                captured_content("Image: 800×600, PNG", Kind::Image, Bundle::default(), None),
+            ),
+            (
+                "Files",
+                captured_content(
+                    "Files:\na.txt\nb.txt",
+                    Kind::Files,
+                    Bundle::default(),
+                    Some(2),
+                ),
+            ),
+            (
+                "Other",
+                captured_content("Some App Data", Kind::Other, Bundle::default(), None),
+            ),
+        ];
+        for (label, picker) in &fixtures {
+            assert_no_formatting_hint_marks(picker, false, label);
+        }
     }
 
     #[test]

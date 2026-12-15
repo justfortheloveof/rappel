@@ -1324,6 +1324,175 @@ fn the_white_space_hints_setting_marks_both_panes_only_when_true() {
     }
 }
 
+/// The hint-mark shapes painted in one pane: marks are separate text shapes
+/// whose whole text is one of the two hint glyphs.
+fn hint_marks_in_pane(texts: &[PaintedText], split_x: f32, history: bool) -> Vec<&PaintedText> {
+    texts
+        .iter()
+        .filter(|text| {
+            let in_pane = if history {
+                text.centre.x < split_x
+            } else {
+                text.centre.x >= split_x
+            };
+            in_pane
+                && (text.text == HINT_GLYPH.to_string() || text.text == TAB_HINT_GLYPH.to_string())
+        })
+        .collect()
+}
+
+/// Asserts neither pane paints any hint-mark shape for `entry`.
+fn assert_no_hint_marks_in_either_pane(texts: &[PaintedText], split_x: f32, entry: &str) {
+    for (pane, history) in [("History", true), ("Details", false)] {
+        let marks = hint_marks_in_pane(texts, split_x, history);
+        assert!(
+            marks.is_empty(),
+            "the {pane} pane painted hint marks {:?} for {entry:?}",
+            marks
+                .iter()
+                .map(|mark| mark.text.as_str())
+                .collect::<Vec<_>>(),
+        );
+    }
+}
+
+/// Asserts the selected pane paints both the space and tab hint marks.
+fn assert_pane_paints_both_hint_marks(
+    texts: &[PaintedText],
+    split_x: f32,
+    history: bool,
+    entry: &str,
+) {
+    let pane = if history { "History" } else { "Details" };
+    let marks = hint_marks_in_pane(texts, split_x, history);
+    for glyph in [HINT_GLYPH, TAB_HINT_GLYPH] {
+        assert!(
+            marks.iter().any(|mark| mark.text == glyph.to_string()),
+            "the {pane} pane painted no {glyph:?} mark for {entry:?}",
+        );
+    }
+}
+
+/// One non-text CapturedContent with no retained representations, identified
+/// by its Display text.
+fn non_text_content(display: &str, kind: Kind) -> CapturedContent {
+    CapturedContent::new(
+        display,
+        kind,
+        Bundle::default(),
+        None,
+        ContentFingerprint::of_display_text(display),
+    )
+}
+
+/// One realistic entry for each non-text Kind, every Display text carrying
+/// hintable whitespace in its icon/header prefix or label separators.
+fn non_text_entries() -> Vec<(&'static str, CapturedContent)> {
+    vec![
+        ("RichText", non_text_content("HTML Format", Kind::RichText)),
+        (
+            "Image",
+            image_content("\u{f4e5} Image: 800×600, PNG", Vec::new()),
+        ),
+        ("Files", files_content("\u{f4a5} Files:\na.txt\nb.txt")),
+        ("Other", non_text_content("PNG, DataObject", Kind::Other)),
+    ]
+}
+
+/// While White-Space Hints are on, every non-text Kind paints no space or tab
+/// mark in either pane even though its Display text carries hintable whitespace.
+#[test]
+fn non_text_entries_paint_no_white_space_hints_in_either_pane() {
+    let settings = Settings {
+        white_space_hints: true,
+        ..Settings::default()
+    };
+    for (label, content) in non_text_entries() {
+        let mut shell = shell_with_captured_content(content, settings.clone());
+        let texts = render_frame(&mut shell, &frame_context(), Vec::new());
+        let split_x = panes_split_x(&shell);
+        assert_no_hint_marks_in_either_pane(&texts, split_x, label);
+    }
+}
+
+/// Kind Text marks survive turning Right-Pane Line Numbers off: both panes
+/// still paint both marks, and the Details pane paints the whole entry through
+/// its single-label path.
+#[test]
+fn kind_text_hints_survive_turning_line_numbers_off() {
+    const ENTRY: &str = "  alpha\tbeta\n gamma  ";
+    let settings = Settings {
+        white_space_hints: true,
+        right_pane_line_numbers: false,
+        ..Settings::default()
+    };
+    let mut shell = shell_with_marked_entry_and_settings(ENTRY, settings);
+    let texts = render_frame(&mut shell, &frame_context(), Vec::new());
+    let split_x = panes_split_x(&shell);
+
+    find_details_text(&texts, &shell, ENTRY);
+    for (pane, history) in [("History", true), ("Details", false)] {
+        let marks = hint_marks_in_pane(&texts, split_x, history);
+        for glyph in [HINT_GLYPH, TAB_HINT_GLYPH] {
+            assert!(
+                marks.iter().any(|mark| mark.text == glyph.to_string()),
+                "the {pane} pane painted no {glyph:?} mark for {ENTRY:?}"
+            );
+        }
+    }
+}
+
+/// Kind Text marks survive hiding the right pane: the History pane still
+/// paints both marks, and the hidden Details pane paints no content.
+#[test]
+fn kind_text_hints_survive_hiding_the_right_pane() {
+    const ENTRY: &str = "  alpha\tbeta  ";
+    let settings = Settings {
+        white_space_hints: true,
+        left_pane_percent: 100,
+        ..Settings::default()
+    };
+    let mut shell = shell_with_marked_entry_and_settings(ENTRY, settings);
+    let texts = render_frame(&mut shell, &frame_context(), Vec::new());
+    let split_x = panes_split_x(&shell);
+
+    let details_texts: Vec<&str> = texts
+        .iter()
+        .filter(|text| text.centre.x >= split_x)
+        .map(|text| text.text.as_str())
+        .collect();
+    assert!(
+        details_texts.is_empty(),
+        "the hidden Details pane painted {details_texts:?}"
+    );
+    assert_pane_paints_both_hint_marks(&texts, split_x, true, ENTRY);
+}
+
+/// With the right pane hidden, non-text entries still paint no hint marks in
+/// the visible History pane.
+#[test]
+fn non_text_entries_paint_no_hints_when_the_right_pane_is_hidden() {
+    let settings = Settings {
+        white_space_hints: true,
+        left_pane_percent: 100,
+        ..Settings::default()
+    };
+    for (label, content) in non_text_entries() {
+        let mut shell = shell_with_captured_content(content, settings.clone());
+        let texts = render_frame(&mut shell, &frame_context(), Vec::new());
+        let split_x = panes_split_x(&shell);
+        let marks = hint_marks_in_pane(&texts, split_x, true);
+        assert!(
+            marks.is_empty(),
+            "the visible History pane painted hint marks {:?} for {label}",
+            marks
+                .iter()
+                .map(|mark| mark.text.as_str())
+                .collect::<Vec<_>>(),
+        );
+    }
+}
+
 #[test]
 fn a_click_on_the_gear_opens_settings_and_on_done_closes_it() {
     let mut shell = settled_shell();
