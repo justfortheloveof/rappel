@@ -2205,7 +2205,7 @@ mod tests {
     }
 
     #[test]
-    fn an_oversized_first_file_path_is_ellipsised_on_a_char_boundary() {
+    fn an_oversized_first_path_is_ellipsised_on_a_char_boundary() {
         let first = "é".repeat(40 * 1024);
         let derived = derive(
             &[descriptor(CF_HDROP)],
@@ -2514,7 +2514,7 @@ mod tests {
     }
 
     #[test]
-    fn an_oversized_first_label_before_omitted_labels_is_ellipsised_and_marked() {
+    fn an_oversized_first_label_is_ellipsised_and_reports_omitted_labels() {
         let first = "a".repeat(DISPLAY_TEXT_CAP + 10);
         let derived = derive(&[named(0xC000, &first), named(0xC001, "later")], &[]);
 
@@ -3768,7 +3768,7 @@ mod tests {
     fn a_dataobject_representation_stays_in_the_bundle_and_the_restore_plan() {
         let data_object = [1u8, 2, 3, 4, 5, 6, 7, 8];
         let content = captured(
-            "PNG, DataObject",
+            "Image: PNG",
             Kind::Image,
             &[
                 (0xC000, "PNG", Some(&b"png"[..])),

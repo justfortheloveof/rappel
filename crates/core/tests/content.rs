@@ -754,6 +754,55 @@ fn a_files_entry_is_found_by_a_path_and_by_its_singular_or_plural_prefix() {
 }
 
 #[test]
+fn an_image_entry_is_found_by_its_header_dimensions_and_format_label() {
+    let image = captured(
+        "Image: 800×600, PNG",
+        Kind::Image,
+        Bundle::new(vec![retained(49161, "PNG", &[9u8, 8, 7])]),
+        None,
+    );
+
+    for query in ["Image", "800×600", "PNG"] {
+        let mut picker = Picker::new(&Settings::default());
+        picker.capture(Capture::from_content(image.clone(), at(1)));
+        picker.set_query(query);
+
+        assert_eq!(
+            picker.results().count(),
+            1,
+            "the image entry is not found by {query:?}"
+        );
+    }
+}
+
+#[test]
+fn an_other_entry_is_found_by_every_recorded_format_label() {
+    let other = captured(
+        "Zeta, Alpha, Clipboard Viewer Ignore, CF_LOCALE",
+        Kind::Other,
+        Bundle::new(vec![
+            plain(0xC000, "Zeta"),
+            plain(0xC001, "Alpha"),
+            plain(0xC002, "Clipboard Viewer Ignore"),
+            plain(0xC003, "CF_LOCALE"),
+        ]),
+        None,
+    );
+
+    for label in ["Zeta", "Alpha", "Clipboard Viewer Ignore", "CF_LOCALE"] {
+        let mut picker = Picker::new(&Settings::default());
+        picker.capture(Capture::from_content(other.clone(), at(1)));
+        picker.set_query(label);
+
+        assert_eq!(
+            picker.results().count(),
+            1,
+            "the Other entry is not found by {label:?}"
+        );
+    }
+}
+
+#[test]
 fn byte_len_counts_display_text_retained_bytes_and_every_label() {
     let bundle = Bundle::new(vec![
         retained(49161, "PNG", &[9u8, 8, 7]),
