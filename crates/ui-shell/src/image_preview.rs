@@ -54,9 +54,9 @@ struct PreviewSlot {
     outcome: PreviewOutcome,
 }
 
-#[allow(dead_code)]
 pub(crate) enum PreviewDisplay<'a> {
     Image(&'a egui::TextureHandle),
+    #[allow(dead_code)]
     Placeholder(UnavailableReason),
 }
 
@@ -248,7 +248,6 @@ impl ImagePreview {
         self.slot = None;
     }
 
-    #[allow(dead_code)]
     pub(crate) fn display(&self) -> Option<PreviewDisplay<'_>> {
         self.slot.as_ref().map(|slot| match &slot.outcome {
             PreviewOutcome::Ready(texture) => PreviewDisplay::Image(texture),

@@ -10,6 +10,7 @@ use crate::format::{
     HighlightedEntry, HintMark, HistoryRow, InventoryRow, PreparedSegment, RenderedEntry,
     RenderedLine, gutter_digit_count, history_window_chars,
 };
+use crate::image_preview::PreviewDisplay;
 use crate::layout::{PaneLayout, RowMeasure};
 use crate::line_window::{LineGeometry, LineMetrics};
 use crate::marked_label::clickable_label_with_marks;
@@ -492,6 +493,7 @@ pub(crate) fn right_pane(
     now: RecencyTime,
     view: RightPaneView,
     highlighted: Option<&HighlightedEntry<'_>>,
+    preview: Option<PreviewDisplay<'_>>,
     line_geometry: &mut Option<LineGeometry>,
 ) -> Option<PaneEvent> {
     let RightPaneView {
@@ -536,6 +538,16 @@ pub(crate) fn right_pane(
                 paint_numbered_lines(ui, highlighted, line_geometry, viewport);
             } else {
                 paint_unnumbered_lines(ui, highlighted, line_geometry, viewport);
+            }
+            if let Some(PreviewDisplay::Image(texture)) = preview {
+                ui.add_space(PANE_INSET);
+                let ppp = ui.ctx().pixels_per_point();
+                let max_size = egui::Vec2::new(ui.available_width(), ui.available_height());
+                ui.add(
+                    egui::Image::from_texture(texture)
+                        .fit_to_original_size(1.0 / ppp)
+                        .max_size(max_size),
+                );
             }
             // The inventory sits inside the same scroll area, after the
             // Display text. Not selectable: a drag across it copies no

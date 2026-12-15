@@ -918,6 +918,7 @@ impl UiShell {
                                             scroll_to_top: self.scroll_right_top,
                                         },
                                         highlighted.as_ref(),
+                                        self.image_preview.display(),
                                         &mut self.line_geometry,
                                     ) {
                                         events.push(event);

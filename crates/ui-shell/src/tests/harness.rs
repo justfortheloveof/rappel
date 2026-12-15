@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use eframe::egui::{
     Color32, CornerRadius, Event, Modifiers, OutputCommand, PointerButton, Pos2, RawInput, Rect,
-    Shape, pos2,
+    Shape, TextureId, pos2,
 };
 
 use rappel_core::{Capture, CapturedContent, RecencyTime, Settings, SettingsKeeper};
@@ -71,6 +71,13 @@ fn painted_texts(ui: &mut eframe::egui::Ui) -> Vec<PaintedText> {
     texts
 }
 
+/// The texture brush a painted rect carries, if any.
+#[derive(Clone, Debug)]
+pub(super) struct PaintedBrush {
+    pub(super) texture_id: TextureId,
+    pub(super) uv: Rect,
+}
+
 /// One painted rect shape: its geometry, corner rounding, fill and outline,
 /// for geometry and colour assertions. Unlike the text's galley, a rect
 /// shape's rect needs no translation: the app's widgets paint with no
@@ -82,6 +89,8 @@ pub(super) struct PaintedRect {
     pub(super) fill: Color32,
     pub(super) stroke_width: f32,
     pub(super) stroke_color: Color32,
+    pub(super) clip_rect: Rect,
+    pub(super) brush: Option<PaintedBrush>,
 }
 
 /// Every rect shape the frame painted, in paint order.
@@ -95,6 +104,11 @@ fn painted_rects(ui: &mut eframe::egui::Ui) -> Vec<PaintedRect> {
                 fill: shape.fill,
                 stroke_width: shape.stroke.width,
                 stroke_color: shape.stroke.color,
+                clip_rect: clipped.clip_rect,
+                brush: shape.brush.as_ref().map(|brush| PaintedBrush {
+                    texture_id: brush.fill_texture_id,
+                    uv: brush.uv,
+                }),
             });
         }
     });
@@ -135,7 +149,30 @@ pub(super) fn render_frame_shapes(
     ctx: &eframe::egui::Context,
     events: Vec<Event>,
 ) -> PaintedFrame {
-    render_frame_shapes_at_time(shell, ctx, events, None)
+    render_frame_shapes_in_window(window_rect(), shell, ctx, events)
+}
+
+/// Renders one frame in a window of the given size and reports its painted
+/// shapes.
+pub(super) fn render_frame_shapes_in_window(
+    window: Rect,
+    shell: &mut UiShell,
+    ctx: &eframe::egui::Context,
+    events: Vec<Event>,
+) -> PaintedFrame {
+    render_frame_shapes_in_window_at_time(window, shell, ctx, events, None, None)
+}
+
+/// Renders one frame at a given device pixel ratio, supplied through the
+/// viewport info, and reports its painted shapes.
+pub(super) fn render_frame_shapes_in_window_with_pixels_per_point(
+    window: Rect,
+    pixels_per_point: f32,
+    shell: &mut UiShell,
+    ctx: &eframe::egui::Context,
+    events: Vec<Event>,
+) -> PaintedFrame {
+    render_frame_shapes_in_window_at_time(window, shell, ctx, events, None, Some(pixels_per_point))
 }
 
 /// Renders one frame at the given clock instant, so a press's hold is
@@ -156,12 +193,28 @@ fn render_frame_shapes_at_time(
     events: Vec<Event>,
     time: Option<f64>,
 ) -> PaintedFrame {
-    let raw = RawInput {
-        screen_rect: Some(window_rect()),
+    render_frame_shapes_in_window_at_time(window_rect(), shell, ctx, events, time, None)
+}
+
+fn render_frame_shapes_in_window_at_time(
+    window: Rect,
+    shell: &mut UiShell,
+    ctx: &eframe::egui::Context,
+    events: Vec<Event>,
+    time: Option<f64>,
+    pixels_per_point: Option<f32>,
+) -> PaintedFrame {
+    let mut raw = RawInput {
+        screen_rect: Some(window),
         events,
         time,
         ..Default::default()
     };
+    if let Some(pixels_per_point) = pixels_per_point
+        && let Some(info) = raw.viewports.get_mut(&eframe::egui::ViewportId::ROOT)
+    {
+        info.native_pixels_per_point = Some(pixels_per_point);
+    }
     let mut frame = PaintedFrame::default();
     let output = ctx.run_ui(raw, |ui| {
         shell.ui(ui);
@@ -344,15 +397,21 @@ pub(super) fn copied_texts(
     copied
 }
 
-/// The x where the left pane ends, from the shell's own pane geometry, so
-/// tests can tell the two panes' painted text apart.
-pub(super) fn panes_split_x(shell: &UiShell) -> f32 {
+/// The x where the left pane ends in `window`, from the shell's own pane
+/// geometry, so tests can tell the two panes' painted text apart.
+pub(super) fn panes_split_x_in_window(shell: &UiShell, window: Rect) -> f32 {
     PANEL_MARGIN
         + pane_layout(
-            panes_width(window_rect().width()),
+            panes_width(window.width()),
             shell.keeper.values().left_pane_percent,
         )
         .left
+}
+
+/// The x where the left pane ends, from the shell's own pane geometry, so
+/// tests can tell the two panes' painted text apart.
+pub(super) fn panes_split_x(shell: &UiShell) -> f32 {
+    panes_split_x_in_window(shell, window_rect())
 }
 
 /// A shell with the one given entry captured and highlighted, under the
