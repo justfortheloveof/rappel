@@ -4,6 +4,7 @@
 //! `rappel-core`. The shell owns no clipboard or keybind handles.
 
 mod format;
+mod image_preview;
 mod input;
 mod layout;
 mod line_window;

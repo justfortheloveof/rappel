@@ -18,4 +18,5 @@ eframe = { version = "0.37.0", default-features = false, features = [
     "wayland",
 ] }
 egui_extras = { version = "0.37.0", default-features = false }
+image = { version = "0.25.10", default-features = false, features = ["png", "bmp"] }
 tracing = "=0.1.44"
