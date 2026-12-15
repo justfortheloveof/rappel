@@ -1324,18 +1324,35 @@ fn the_white_space_hints_setting_marks_both_panes_only_when_true() {
     }
 }
 
+#[derive(Clone, Copy)]
+enum PaintedPane {
+    History,
+    Details,
+}
+
+impl PaintedPane {
+    fn contains(self, split_x: f32, centre_x: f32) -> bool {
+        match self {
+            Self::History => centre_x < split_x,
+            Self::Details => centre_x >= split_x,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::History => "History",
+            Self::Details => "Details",
+        }
+    }
+}
+
 /// The hint-mark shapes painted in one pane: marks are separate text shapes
 /// whose whole text is one of the two hint glyphs.
-fn hint_marks_in_pane(texts: &[PaintedText], split_x: f32, history: bool) -> Vec<&PaintedText> {
+fn hint_marks_in_pane(texts: &[PaintedText], split_x: f32, pane: PaintedPane) -> Vec<&PaintedText> {
     texts
         .iter()
         .filter(|text| {
-            let in_pane = if history {
-                text.centre.x < split_x
-            } else {
-                text.centre.x >= split_x
-            };
-            in_pane
+            pane.contains(split_x, text.centre.x)
                 && (text.text == HINT_GLYPH.to_string() || text.text == TAB_HINT_GLYPH.to_string())
         })
         .collect()
@@ -1343,11 +1360,12 @@ fn hint_marks_in_pane(texts: &[PaintedText], split_x: f32, history: bool) -> Vec
 
 /// Asserts neither pane paints any hint-mark shape for `entry`.
 fn assert_no_hint_marks_in_either_pane(texts: &[PaintedText], split_x: f32, entry: &str) {
-    for (pane, history) in [("History", true), ("Details", false)] {
-        let marks = hint_marks_in_pane(texts, split_x, history);
+    for pane in [PaintedPane::History, PaintedPane::Details] {
+        let marks = hint_marks_in_pane(texts, split_x, pane);
         assert!(
             marks.is_empty(),
-            "the {pane} pane painted hint marks {:?} for {entry:?}",
+            "the {} pane painted hint marks {:?} for {entry:?}",
+            pane.label(),
             marks
                 .iter()
                 .map(|mark| mark.text.as_str())
@@ -1360,15 +1378,15 @@ fn assert_no_hint_marks_in_either_pane(texts: &[PaintedText], split_x: f32, entr
 fn assert_pane_paints_both_hint_marks(
     texts: &[PaintedText],
     split_x: f32,
-    history: bool,
+    pane: PaintedPane,
     entry: &str,
 ) {
-    let pane = if history { "History" } else { "Details" };
-    let marks = hint_marks_in_pane(texts, split_x, history);
+    let marks = hint_marks_in_pane(texts, split_x, pane);
     for glyph in [HINT_GLYPH, TAB_HINT_GLYPH] {
         assert!(
             marks.iter().any(|mark| mark.text == glyph.to_string()),
-            "the {pane} pane painted no {glyph:?} mark for {entry:?}",
+            "the {} pane painted no {glyph:?} mark for {entry:?}",
+            pane.label(),
         );
     }
 }
@@ -1431,14 +1449,8 @@ fn kind_text_hints_survive_turning_line_numbers_off() {
     let split_x = panes_split_x(&shell);
 
     find_details_text(&texts, &shell, ENTRY);
-    for (pane, history) in [("History", true), ("Details", false)] {
-        let marks = hint_marks_in_pane(&texts, split_x, history);
-        for glyph in [HINT_GLYPH, TAB_HINT_GLYPH] {
-            assert!(
-                marks.iter().any(|mark| mark.text == glyph.to_string()),
-                "the {pane} pane painted no {glyph:?} mark for {ENTRY:?}"
-            );
-        }
+    for pane in [PaintedPane::History, PaintedPane::Details] {
+        assert_pane_paints_both_hint_marks(&texts, split_x, pane, ENTRY);
     }
 }
 
@@ -1465,7 +1477,7 @@ fn kind_text_hints_survive_hiding_the_right_pane() {
         details_texts.is_empty(),
         "the hidden Details pane painted {details_texts:?}"
     );
-    assert_pane_paints_both_hint_marks(&texts, split_x, true, ENTRY);
+    assert_pane_paints_both_hint_marks(&texts, split_x, PaintedPane::History, ENTRY);
 }
 
 /// With the right pane hidden, non-text entries still paint no hint marks in
@@ -1481,15 +1493,7 @@ fn non_text_entries_paint_no_hints_when_the_right_pane_is_hidden() {
         let mut shell = shell_with_captured_content(content, settings.clone());
         let texts = render_frame(&mut shell, &frame_context(), Vec::new());
         let split_x = panes_split_x(&shell);
-        let marks = hint_marks_in_pane(&texts, split_x, true);
-        assert!(
-            marks.is_empty(),
-            "the visible History pane painted hint marks {:?} for {label}",
-            marks
-                .iter()
-                .map(|mark| mark.text.as_str())
-                .collect::<Vec<_>>(),
-        );
+        assert_no_hint_marks_in_either_pane(&texts, split_x, label);
     }
 }
 
