@@ -65,6 +65,11 @@ const GEAR_FONT_SIZE: f32 = 18.0;
 // the advance centre that Align2::CENTER_CENTER uses. Paint that much left.
 const GEAR_X_OFFSET: f32 = 2.15;
 
+/// The egui zoom factor for a whole-percent Interface Scale.
+fn zoom_factor(percent: u16) -> f32 {
+    f32::from(percent) / 100.0
+}
+
 /// Named family holding the bundled ExtraBold face used for matched characters.
 pub const BOLD_FONT_NAME: &str = "rappel-bold";
 
@@ -310,9 +315,11 @@ impl UiShell {
         self.keeper.values()
     }
 
-    /// Applies the stored interface scale to the egui context.
+    /// Applies the stored interface scale to the egui context. The zoom factor
+    /// becomes active at the start of the next pass, so startup applies it
+    /// before the first pass begins.
     pub fn apply_interface_scale(&self, ctx: &egui::Context) {
-        ctx.set_zoom_factor(f32::from(self.keeper.values().interface_scale_percent) / 100.0);
+        ctx.set_zoom_factor(zoom_factor(self.keeper.values().interface_scale_percent));
     }
 
     /// The selected entry's content, staged by Enter or a double click for the
@@ -564,7 +571,7 @@ impl UiShell {
             self.pending_keybind_change = Some(change);
         }
         if let Some(percent) = effects.interface_scale_percent {
-            ctx.set_zoom_factor(f32::from(percent) / 100.0);
+            ctx.set_zoom_factor(zoom_factor(percent));
         }
         if let Some(error) = effects.save_error {
             tracing::error!("could not persist settings: {error}");

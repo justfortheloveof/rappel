@@ -40,12 +40,12 @@ fn the_settings_title_is_painted_in_the_accent() {
 }
 
 /// The form reads top to bottom in one fixed order: Global Keybind first,
-/// section headers in their fixed order, rows mostly alphabetically by label
-/// inside each section with Interface Scale following White-Space Hints, and
-/// Restore defaults last. Every label in `order` is painted exactly once on
-/// the settings screen.
+/// section headers in their fixed order, rows in their fixed order inside
+/// each section with Interface Scale following White-Space Hints, and Restore
+/// defaults last. Every label in `order` is painted exactly once on the
+/// settings screen.
 #[test]
-fn the_settings_rows_run_in_section_order_with_alphabetical_rows() {
+fn the_settings_rows_run_in_section_order() {
     let mut shell = settled_shell();
     shell.open_settings();
     let ctx = frame_context();
