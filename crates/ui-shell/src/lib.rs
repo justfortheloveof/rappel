@@ -640,6 +640,7 @@ impl UiShell {
             AppAction::Select => self.begin_selection(None),
             AppAction::Close => self.hide(ctx),
             AppAction::OpenSettings => self.open_settings(),
+            AppAction::Zoom(step) => self.apply_interface_scale_shortcut(ctx, step),
             // Focus is already moved by the core classifier and applied below.
             _ => {}
         }
@@ -727,8 +728,8 @@ impl UiShell {
             .show_left_pane_percent(self.keeper.values().left_pane_percent);
     }
 
-    /// Applies a settings-screen zoom shortcut through the same keeper path as
-    /// the field, then shows the stored scale in the form.
+    /// Applies a zoom shortcut on either screen through the same keeper path
+    /// as the field, then shows the stored scale in the form.
     fn apply_interface_scale_shortcut(&mut self, ctx: &egui::Context, step: InterfaceScaleStep) {
         let percent = self.keeper.values().next_interface_scale_percent(step);
         self.apply_setting(ctx, SettingChange::InterfaceScalePercent(percent));

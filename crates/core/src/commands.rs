@@ -1,5 +1,7 @@
 //! Keyboard command classification, expressed without any GUI event type.
 
+use crate::settings::InterfaceScaleStep;
+
 /// A key press reduced to the information policy needs to classify it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Key {
@@ -60,6 +62,7 @@ pub enum AppAction {
     CycleFocus(FocusDirection),
     OpenSettings,
     ReturnFocusToFilter,
+    Zoom(InterfaceScaleStep),
 }
 
 /// The three-way outcome of classifying a key.
@@ -146,6 +149,9 @@ impl Keyboard {
     }
 
     fn handle_gear(&mut self, key: Key, modifiers: Modifiers) -> KeyCommand {
+        if let Some(step) = zoom_step(key, modifiers) {
+            return KeyCommand::Action(AppAction::Zoom(step));
+        }
         if modifiers.ctrl || modifiers.alt {
             return KeyCommand::Ignored;
         }
@@ -192,7 +198,7 @@ fn classify(key: Key, modifiers: Modifiers) -> KeyCommand {
 }
 
 /// Shift and Alt do not change the action keys; Ctrl reserves them for native
-/// filter edits, except F.
+/// filter edits, except F and the exact zoom shortcuts.
 fn app_action(key: Key, modifiers: Modifiers) -> Option<AppAction> {
     if !modifiers.ctrl {
         return match key {
@@ -207,8 +213,25 @@ fn app_action(key: Key, modifiers: Modifiers) -> Option<AppAction> {
         };
     }
 
+    if let Some(step) = zoom_step(key, modifiers) {
+        return Some(AppAction::Zoom(step));
+    }
+
     match key {
         Key::Char(c) if c.eq_ignore_ascii_case(&'f') => Some(AppAction::ToggleFilterMode),
+        _ => None,
+    }
+}
+
+/// Zoom shortcuts require Ctrl alone so modified variants stay inert.
+fn zoom_step(key: Key, modifiers: Modifiers) -> Option<InterfaceScaleStep> {
+    if !modifiers.ctrl || modifiers.shift || modifiers.alt {
+        return None;
+    }
+    match key {
+        Key::Char('=') => Some(InterfaceScaleStep::In),
+        Key::Char('-') => Some(InterfaceScaleStep::Out),
+        Key::Char('0') => Some(InterfaceScaleStep::Reset),
         _ => None,
     }
 }

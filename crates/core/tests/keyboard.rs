@@ -1,5 +1,6 @@
 use rappel_core::{
-    AppAction, Focus, FocusDirection, Key, KeyCommand, KeyContext, Keyboard, Modifiers, Navigation,
+    AppAction, Focus, FocusDirection, InterfaceScaleStep, Key, KeyCommand, KeyContext, Keyboard,
+    Modifiers, Navigation,
 };
 
 fn no_modifiers() -> Modifiers {
@@ -451,6 +452,115 @@ fn ignored_keys_leave_the_query_results_highlight_and_focus_untouched() {
     }
 
     assert_eq!(keyboard.focus(), Focus::Filter);
+}
+
+fn ctrl_only() -> Modifiers {
+    Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    }
+}
+
+fn zoom_shortcuts() -> [(Key, InterfaceScaleStep); 3] {
+    [
+        (Key::Char('='), InterfaceScaleStep::In),
+        (Key::Char('-'), InterfaceScaleStep::Out),
+        (Key::Char('0'), InterfaceScaleStep::Reset),
+    ]
+}
+
+#[test]
+fn filter_focus_zoom_shortcuts_are_actions_and_keep_focus() {
+    let mut keyboard = Keyboard::new();
+
+    for (key, step) in zoom_shortcuts() {
+        assert_eq!(
+            keyboard.handle(key, ctrl_only(), context(true)),
+            KeyCommand::Action(AppAction::Zoom(step)),
+            "{key:?} with Ctrl must zoom"
+        );
+        assert_eq!(keyboard.focus(), Focus::Filter);
+    }
+}
+
+#[test]
+fn gear_focus_zoom_shortcuts_are_actions_and_keep_focus() {
+    let mut keyboard = Keyboard::new();
+    keyboard.handle(Key::Tab, no_modifiers(), context(true));
+    assert_eq!(keyboard.focus(), Focus::Gear);
+
+    for (key, step) in zoom_shortcuts() {
+        assert_eq!(
+            keyboard.handle(key, ctrl_only(), context(true)),
+            KeyCommand::Action(AppAction::Zoom(step)),
+            "{key:?} with Ctrl must zoom"
+        );
+        assert_eq!(keyboard.focus(), Focus::Gear);
+    }
+}
+
+fn rejected_zoom_gestures() -> [(Key, Modifiers); 13] {
+    let none = no_modifiers();
+    let shift = Modifiers {
+        shift: true,
+        ..none
+    };
+    let ctrl = ctrl_only();
+    let ctrl_shift = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..none
+    };
+    let ctrl_alt = Modifiers {
+        ctrl: true,
+        alt: true,
+        ..none
+    };
+    [
+        (Key::Char('='), ctrl_shift),
+        (Key::Char('+'), ctrl),
+        (Key::Char('+'), ctrl_shift),
+        (Key::Char('-'), ctrl_shift),
+        (Key::Char('='), ctrl_alt),
+        (Key::Char('-'), ctrl_alt),
+        (Key::Char('0'), ctrl_alt),
+        (Key::Char('0'), ctrl_shift),
+        (Key::Char('='), none),
+        (Key::Char('-'), none),
+        (Key::Char('0'), none),
+        (Key::Char('='), shift),
+        (Key::Char('0'), shift),
+    ]
+}
+
+#[test]
+fn rejected_zoom_variants_do_not_zoom_in_filter_focus() {
+    let mut keyboard = Keyboard::new();
+
+    for (key, modifiers) in rejected_zoom_gestures() {
+        let command = keyboard.handle(key, modifiers, context(true));
+        assert!(
+            !matches!(command, KeyCommand::Action(AppAction::Zoom(_))),
+            "{key:?} {modifiers:?} must not zoom"
+        );
+        assert_eq!(keyboard.focus(), Focus::Filter);
+    }
+}
+
+#[test]
+fn rejected_zoom_variants_do_not_zoom_in_gear_focus() {
+    let mut keyboard = Keyboard::new();
+    keyboard.handle(Key::Tab, no_modifiers(), context(true));
+    assert_eq!(keyboard.focus(), Focus::Gear);
+
+    for (key, modifiers) in rejected_zoom_gestures() {
+        let command = keyboard.handle(key, modifiers, context(true));
+        assert!(
+            !matches!(command, KeyCommand::Action(AppAction::Zoom(_))),
+            "{key:?} {modifiers:?} must not zoom"
+        );
+        assert_eq!(keyboard.focus(), Focus::Gear);
+    }
 }
 
 #[test]

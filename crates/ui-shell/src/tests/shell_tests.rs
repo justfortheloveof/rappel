@@ -176,6 +176,29 @@ fn push_key_event(
     });
 }
 
+/// Pushes one exact Ctrl-only zoom key press and its companion text into `ctx`.
+fn push_zoom_key(ctx: &eframe::egui::Context, key: eframe::egui::Key) {
+    let companion = match key {
+        eframe::egui::Key::Equals => "=",
+        eframe::egui::Key::Minus => "-",
+        eframe::egui::Key::Num0 => "0",
+        other => panic!("not a zoom key: {other:?}"),
+    };
+    push_key_event(ctx, key, None, Modifiers::CTRL, Some(companion));
+}
+
+/// Moves core focus to the gear through the same Tab press the window uses.
+fn focus_gear(shell: &mut UiShell) {
+    shell.keyboard.handle(
+        rappel_core::Key::Tab,
+        rappel_core::Modifiers::default(),
+        rappel_core::KeyContext {
+            has_highlight: true,
+        },
+    );
+    assert_eq!(shell.keyboard.focus(), Focus::Gear);
+}
+
 /// Feeds one Enter press into the next `logic` pass, as the window receives it.
 fn press_enter(shell: &mut UiShell) {
     press_key(shell, eframe::egui::Key::Enter);
@@ -2685,6 +2708,314 @@ fn modified_settings_zoom_combos_leave_the_scale_untouched() {
     }
     super::harness::render_frame(&mut shell, &ctx, Vec::new());
     assert_eq!(ctx.zoom_factor(), 1.5);
+}
+
+#[test]
+fn normal_screen_zoom_shortcuts_step_and_reset_from_both_focus_states() {
+    for focus in [Focus::Filter, Focus::Gear] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+        let ctx = super::harness::frame_context();
+        shell.logic(&ctx, FrameEvents::default());
+        super::harness::render_frame(&mut shell, &ctx, Vec::new());
+        if focus == Focus::Gear {
+            focus_gear(&mut shell);
+        }
+
+        push_zoom_key(&ctx, eframe::egui::Key::Equals);
+        shell.logic(&ctx, FrameEvents::default());
+        assert_eq!(shell.settings().interface_scale_percent, 110, "{focus:?}");
+        assert_eq!(store.load().interface_scale_percent, 110, "{focus:?}");
+        super::harness::render_frame(&mut shell, &ctx, Vec::new());
+        assert_eq!(ctx.zoom_factor(), 1.1, "{focus:?}");
+
+        push_zoom_key(&ctx, eframe::egui::Key::Minus);
+        shell.logic(&ctx, FrameEvents::default());
+        assert_eq!(shell.settings().interface_scale_percent, 100, "{focus:?}");
+        assert_eq!(store.load().interface_scale_percent, 100, "{focus:?}");
+        super::harness::render_frame(&mut shell, &ctx, Vec::new());
+        assert_eq!(ctx.zoom_factor(), 1.0, "{focus:?}");
+
+        push_zoom_key(&ctx, eframe::egui::Key::Minus);
+        shell.logic(&ctx, FrameEvents::default());
+        assert_eq!(shell.settings().interface_scale_percent, 90, "{focus:?}");
+        assert_eq!(store.load().interface_scale_percent, 90, "{focus:?}");
+        super::harness::render_frame(&mut shell, &ctx, Vec::new());
+        assert_eq!(ctx.zoom_factor(), 0.9, "{focus:?}");
+
+        let reset_dir = tempfile::tempdir().unwrap();
+        let reset_store = SettingsStore::at(reset_dir.path().join("settings.toml"));
+        reset_store
+            .save(&Settings {
+                interface_scale_percent: 150,
+                ..Settings::default()
+            })
+            .unwrap();
+        let mut reset_shell = UiShell::new(SettingsKeeper::load(Some(reset_store.clone())));
+        let reset_ctx = super::harness::frame_context();
+        reset_shell.logic(&reset_ctx, FrameEvents::default());
+        super::harness::render_frame(&mut reset_shell, &reset_ctx, Vec::new());
+        assert_eq!(reset_ctx.zoom_factor(), 1.5, "{focus:?}");
+        if focus == Focus::Gear {
+            focus_gear(&mut reset_shell);
+        }
+
+        push_zoom_key(&reset_ctx, eframe::egui::Key::Num0);
+        reset_shell.logic(&reset_ctx, FrameEvents::default());
+        assert_eq!(
+            reset_shell.settings().interface_scale_percent,
+            100,
+            "{focus:?}"
+        );
+        assert_eq!(reset_store.load().interface_scale_percent, 100, "{focus:?}");
+        super::harness::render_frame(&mut reset_shell, &reset_ctx, Vec::new());
+        assert_eq!(reset_ctx.zoom_factor(), 1.0, "{focus:?}");
+    }
+}
+
+#[test]
+fn exact_zoom_shortcuts_while_the_gear_is_focused_leave_focus_on_the_gear() {
+    let mut shell = shell_with_two_entries();
+    let ctx = super::harness::frame_context();
+    shell.logic(&ctx, FrameEvents::default());
+    focus_gear(&mut shell);
+
+    for key in [
+        eframe::egui::Key::Equals,
+        eframe::egui::Key::Minus,
+        eframe::egui::Key::Num0,
+    ] {
+        push_zoom_key(&ctx, key);
+        shell.logic(&ctx, FrameEvents::default());
+
+        assert_eq!(shell.keyboard.focus(), Focus::Gear, "{key:?}");
+    }
+}
+
+#[test]
+fn normal_screen_zoom_shortcuts_clamp_and_do_not_rewrite_unchanged_scale() {
+    for (percent, key, zoom) in [
+        (20, eframe::egui::Key::Minus, 0.2),
+        (500, eframe::egui::Key::Equals, 5.0),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        let store = SettingsStore::at(path.clone());
+        store
+            .save(&Settings {
+                interface_scale_percent: percent,
+                ..Settings::default()
+            })
+            .unwrap();
+        let mut shell = UiShell::new(SettingsKeeper::load(Some(store)));
+        let ctx = super::harness::frame_context();
+        shell.logic(&ctx, FrameEvents::default());
+        super::harness::render_frame(&mut shell, &ctx, Vec::new());
+        assert_eq!(ctx.zoom_factor(), zoom, "{percent}");
+        std::fs::write(&path, "# untouched\n").unwrap();
+
+        push_zoom_key(&ctx, key);
+        shell.logic(&ctx, FrameEvents::default());
+
+        assert_eq!(shell.settings().interface_scale_percent, percent);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# untouched\n");
+        super::harness::render_frame(&mut shell, &ctx, Vec::new());
+        assert_eq!(ctx.zoom_factor(), zoom, "{percent}");
+    }
+}
+
+#[test]
+fn modified_normal_screen_zoom_combos_leave_the_scale_untouched() {
+    let rejected = [
+        (
+            eframe::egui::Key::Equals,
+            Modifiers::CTRL | Modifiers::SHIFT,
+            "=",
+        ),
+        (eframe::egui::Key::Plus, Modifiers::CTRL, "+"),
+        (
+            eframe::egui::Key::Plus,
+            Modifiers::CTRL | Modifiers::SHIFT,
+            "+",
+        ),
+        (
+            eframe::egui::Key::Minus,
+            Modifiers::CTRL | Modifiers::SHIFT,
+            "-",
+        ),
+        (
+            eframe::egui::Key::Equals,
+            Modifiers::CTRL | Modifiers::ALT,
+            "=",
+        ),
+        (
+            eframe::egui::Key::Minus,
+            Modifiers::CTRL | Modifiers::ALT,
+            "-",
+        ),
+        (
+            eframe::egui::Key::Num0,
+            Modifiers::CTRL | Modifiers::SHIFT,
+            "0",
+        ),
+        (
+            eframe::egui::Key::Num0,
+            Modifiers::CTRL | Modifiers::ALT,
+            "0",
+        ),
+    ];
+    for focus in [Focus::Filter, Focus::Gear] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        store
+            .save(&Settings {
+                interface_scale_percent: 150,
+                ..Settings::default()
+            })
+            .unwrap();
+        let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+        let ctx = super::harness::frame_context();
+        shell.logic(&ctx, FrameEvents::default());
+        super::harness::render_frame(&mut shell, &ctx, Vec::new());
+        assert_eq!(ctx.zoom_factor(), 1.5, "{focus:?}");
+        if focus == Focus::Gear {
+            focus_gear(&mut shell);
+        }
+
+        for (key, modifiers, companion) in rejected {
+            push_key_event(&ctx, key, None, modifiers, Some(companion));
+            shell.logic(&ctx, FrameEvents::default());
+
+            assert_eq!(
+                shell.settings().interface_scale_percent,
+                150,
+                "{focus:?}: {key:?} with {modifiers:?}"
+            );
+            assert_eq!(
+                store.load().interface_scale_percent,
+                150,
+                "{focus:?}: {key:?} with {modifiers:?}"
+            );
+            super::harness::render_frame(&mut shell, &ctx, Vec::new());
+            assert_eq!(
+                ctx.zoom_factor(),
+                1.5,
+                "{focus:?}: {key:?} with {modifiers:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_single_normal_screen_zoom_key_press_zooms_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path().join("settings.toml"));
+    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    let ctx = super::harness::frame_context();
+    shell.logic(&ctx, FrameEvents::default());
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
+
+    push_zoom_key(&ctx, eframe::egui::Key::Equals);
+    shell.logic(&ctx, FrameEvents::default());
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
+
+    assert_eq!(shell.settings().interface_scale_percent, 110);
+    assert_eq!(store.load().interface_scale_percent, 110);
+    assert_eq!(ctx.zoom_factor(), 1.1);
+    assert!(!ctx.options(|options| options.zoom_with_keyboard));
+}
+
+#[test]
+fn normal_screen_zoom_shortcuts_leave_the_search_and_visibility_untouched() {
+    for focus in [Focus::Filter, Focus::Gear] {
+        let mut shell = shell_filtered_by_a();
+        let ctx = super::harness::frame_context();
+        shell.apply_action(&ctx, AppAction::ToggleFilterMode);
+        shell.picker.highlight_rank(1);
+        let highlighted = shell.picker.highlighted().unwrap().id();
+        if focus == Focus::Gear {
+            focus_gear(&mut shell);
+        }
+        assert_eq!(shell.picker.mode(), FilterMode::Substring);
+        assert_eq!(shell.picker.highlight(), Some(1));
+        assert_eq!(shell.picker.highlighted().unwrap().display_text(), "alpha");
+
+        for key in [
+            eframe::egui::Key::Equals,
+            eframe::egui::Key::Minus,
+            eframe::egui::Key::Num0,
+        ] {
+            push_zoom_key(&ctx, key);
+            shell.logic(&ctx, FrameEvents::default());
+
+            assert_eq!(shell.query, "a", "{focus:?}: {key:?}");
+            assert_eq!(
+                result_texts(&shell),
+                ["beta", "alpha"],
+                "{focus:?}: {key:?}"
+            );
+            assert_eq!(shell.picker.highlight(), Some(1), "{focus:?}: {key:?}");
+            assert_eq!(
+                shell.picker.highlighted().unwrap().id(),
+                highlighted,
+                "{focus:?}: {key:?}"
+            );
+            assert_eq!(
+                shell.picker.mode(),
+                FilterMode::Substring,
+                "{focus:?}: {key:?}"
+            );
+            assert_eq!(shell.keyboard.focus(), focus, "{focus:?}: {key:?}");
+            assert!(!shell.settings_open(), "{focus:?}: {key:?}");
+            assert!(!shell.is_hidden(), "{focus:?}: {key:?}");
+            assert_eq!(hidden_commands(&ctx), 0, "{focus:?}: {key:?}");
+            assert_eq!(shell.take_pending_visibility(), None, "{focus:?}: {key:?}");
+        }
+    }
+}
+
+#[test]
+fn normal_screen_zoom_shortcut_continues_from_a_scale_edited_in_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path().join("settings.toml"));
+    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    let ctx = super::harness::frame_context();
+    shell.logic(&ctx, FrameEvents::default());
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
+    shell.open_settings();
+    shell
+        .settings_form
+        .set_draft(NumberField::InterfaceScalePercent, 150);
+    shell.handle_settings_event(
+        &ctx,
+        SettingsEvent::Number(NumberField::InterfaceScalePercent),
+        PANES_WIDTH,
+    );
+    assert_eq!(shell.settings().interface_scale_percent, 150);
+    assert_eq!(store.load().interface_scale_percent, 150);
+
+    shell.close_settings();
+    push_zoom_key(&ctx, eframe::egui::Key::Equals);
+    shell.logic(&ctx, FrameEvents::default());
+    assert_eq!(shell.settings().interface_scale_percent, 160);
+    assert_eq!(store.load().interface_scale_percent, 160);
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
+    assert_eq!(ctx.zoom_factor(), 1.6);
+
+    shell.open_settings();
+    push_zoom_key(&ctx, eframe::egui::Key::Equals);
+    shell.logic(&ctx, FrameEvents::default());
+    assert_eq!(shell.settings().interface_scale_percent, 170);
+    assert_eq!(store.load().interface_scale_percent, 170);
+    assert_eq!(
+        shell
+            .settings_form
+            .draft(NumberField::InterfaceScalePercent),
+        170.0
+    );
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
+    assert_eq!(ctx.zoom_factor(), 1.7);
 }
 
 #[test]
