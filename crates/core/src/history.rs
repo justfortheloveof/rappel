@@ -45,13 +45,27 @@ impl From<&Settings> for HistoryLimits {
 
 /// One stored Captured content together with the time that determines its
 /// position and age.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Entry {
+    id: EntryId,
     content: CapturedContent,
     recency: RecencyTime,
     char_count: usize,
     line_count: usize,
 }
+
+/// Two entries compare equal when they hold the same content, recency and
+/// cached counts; the identity assigned at capture does not count.
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        self.content == other.content
+            && self.recency == other.recency
+            && self.char_count == other.char_count
+            && self.line_count == other.line_count
+    }
+}
+
+impl Eq for Entry {}
 
 impl Entry {
     pub fn new(text: impl Into<String>, recency: RecencyTime) -> Self {
@@ -59,13 +73,27 @@ impl Entry {
     }
 
     pub(crate) fn from_content(content: CapturedContent, recency: RecencyTime) -> Self {
+        Self::from_content_with_id(content, recency, EntryId::next())
+    }
+
+    pub(crate) fn from_content_with_id(
+        content: CapturedContent,
+        recency: RecencyTime,
+        id: EntryId,
+    ) -> Self {
         let display_text = content.display_text();
         Self {
+            id,
             char_count: char_count_of(display_text),
             line_count: line_count_of(display_text),
             content,
             recency,
         }
+    }
+
+    /// The identity the core assigned to this Entry when it was captured.
+    pub const fn id(&self) -> EntryId {
+        self.id
     }
 
     pub fn display_text(&self) -> &str {
@@ -275,8 +303,6 @@ impl Iterator for NormalisedLineEndings<'_> {
 #[derive(Clone, Debug)]
 pub(crate) struct History {
     entries: Vec<Entry>,
-    /// The identity of each Entry, at the same position as in `entries`.
-    ids: Vec<EntryId>,
     limits: HistoryLimits,
 }
 
@@ -284,7 +310,6 @@ impl History {
     pub fn with_limits(limits: HistoryLimits) -> Self {
         Self {
             entries: Vec::new(),
-            ids: Vec::new(),
             limits,
         }
     }
@@ -299,7 +324,6 @@ impl History {
         }
         self.entries
             .insert(0, Entry::from_content(content, recency));
-        self.ids.insert(0, EntryId::next());
         self.enforce(recency);
         true
     }
@@ -324,7 +348,6 @@ impl History {
         while let Some(index) = self.eviction_index(now, bytes) {
             bytes -= self.entries[index].byte_len();
             self.entries.remove(index);
-            self.ids.remove(index);
         }
     }
 
@@ -356,19 +379,14 @@ impl History {
         content: CapturedContent,
         recency: RecencyTime,
     ) -> Promotion {
-        let existing = self.ids.iter().position(|&candidate| candidate == id);
+        let existing = self.entries.iter().position(|entry| entry.id() == id);
         let entry = match existing {
             Some(index) => {
                 let mut entry = self.entries.remove(index);
                 entry.recency = recency;
-                let promoted_id = self.ids.remove(index);
-                self.ids.insert(0, promoted_id);
                 entry
             }
-            None => {
-                self.ids.insert(0, id);
-                Entry::from_content(content, recency)
-            }
+            None => Entry::from_content_with_id(content, recency, id),
         };
         let promotion = Promotion {
             content: entry.content.clone(),
@@ -384,11 +402,6 @@ impl History {
     /// Entries in recency order, newest first.
     pub fn entries(&self) -> &[Entry] {
         &self.entries
-    }
-
-    /// The identity of each Entry, in the same order as `entries`.
-    pub(crate) fn ids(&self) -> &[EntryId] {
-        &self.ids
     }
 
     /// Whether `content` repeats the newest entry.

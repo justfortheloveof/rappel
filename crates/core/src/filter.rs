@@ -455,17 +455,12 @@ impl Filter {
             .drain(..)
             .map(|prepared| (prepared.id, prepared))
             .collect();
-        self.prepared.extend(
-            history
-                .entries()
-                .iter()
-                .zip(history.ids())
-                .map(|(entry, &id)| {
-                    previous
-                        .remove(&id)
-                        .unwrap_or_else(|| PreparedEntry::new(id, entry.display_text()))
-                }),
-        );
+        self.prepared.extend(history.entries().iter().map(|entry| {
+            let id = entry.id();
+            previous
+                .remove(&id)
+                .unwrap_or_else(|| PreparedEntry::new(id, entry.display_text()))
+        }));
         self.run();
     }
 

@@ -5,42 +5,59 @@ use std::io::Cursor;
 use eframe::egui;
 use image::codecs::bmp::BmpDecoder;
 use image::{ImageDecoder, ImageError, ImageFormat, ImageReader};
-use rappel_core::{Entry, FormatRole, Kind};
+use rappel_core::{Entry, EntryId, FormatRole, Kind};
 
 /// The transient cap on a decoded preview's RGBA bytes.
-#[allow(dead_code)]
 pub(crate) const MAX_PREVIEW_BYTES: u64 = 64 * 1024 * 1024;
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 const DIB_HEADER_SIZES: [u32; 6] = [12, 40, 52, 56, 108, 124];
 const DIBV5_HEADER_SIZE: u32 = 124;
 
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ImageEncoding {
     Png,
     Dib,
 }
 
-#[allow(dead_code)]
 pub(crate) struct ImageCandidate<'a> {
     pub(crate) representation_index: usize,
     pub(crate) bytes: &'a [u8],
     pub(crate) encoding: ImageEncoding,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct DecodeLimits {
     pub(crate) max_texture_side: usize,
     pub(crate) max_decoded_bytes: u64,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum UnavailableReason {
     DecodeFailed,
     LimitRejected,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(crate) struct PreviewKey {
+    pub(crate) entry_id: EntryId,
+    pub(crate) representation_index: usize,
+}
+
+pub(crate) enum PreviewOutcome {
+    Ready(egui::TextureHandle),
+    Unavailable(UnavailableReason),
+}
+
+struct PreviewSlot {
+    key: PreviewKey,
+    outcome: PreviewOutcome,
+}
+
+#[allow(dead_code)]
+pub(crate) enum PreviewDisplay<'a> {
+    Image(&'a egui::TextureHandle),
+    Placeholder(UnavailableReason),
 }
 
 fn image_limits(limits: DecodeLimits) -> image::Limits {
@@ -83,7 +100,6 @@ fn decode_dib(
     image::DynamicImage::from_decoder(decoder).map_err(map_image_error)
 }
 
-#[allow(dead_code)]
 pub(crate) fn decode_candidate(
     candidate: &ImageCandidate<'_>,
     limits: DecodeLimits,
@@ -118,7 +134,6 @@ pub(crate) fn decode_candidate(
     ))
 }
 
-#[allow(dead_code)]
 pub(crate) trait PreviewDecoder {
     fn decode(
         &mut self,
@@ -127,7 +142,6 @@ pub(crate) trait PreviewDecoder {
     ) -> Result<egui::ColorImage, UnavailableReason>;
 }
 
-#[allow(dead_code)]
 pub(crate) struct ImageDecoderBackend;
 
 impl PreviewDecoder for ImageDecoderBackend {
@@ -137,6 +151,109 @@ impl PreviewDecoder for ImageDecoderBackend {
         limits: DecodeLimits,
     ) -> Result<egui::ColorImage, UnavailableReason> {
         decode_candidate(candidate, limits)
+    }
+}
+
+pub(crate) struct ImagePreview {
+    slot: Option<PreviewSlot>,
+    decoder: Box<dyn PreviewDecoder>,
+}
+
+impl Default for ImagePreview {
+    fn default() -> Self {
+        Self {
+            slot: None,
+            decoder: Box::new(ImageDecoderBackend),
+        }
+    }
+}
+
+#[cfg(test)]
+impl ImagePreview {
+    pub(crate) fn with_decoder(decoder: Box<dyn PreviewDecoder>) -> Self {
+        Self {
+            slot: None,
+            decoder,
+        }
+    }
+}
+
+impl ImagePreview {
+    pub(crate) fn sync(&mut self, entry: Option<&Entry>, ctx: &egui::Context) {
+        let limits = DecodeLimits {
+            max_texture_side: ctx.input(|input| input.max_texture_side),
+            max_decoded_bytes: MAX_PREVIEW_BYTES,
+        };
+        let Some(entry) = entry else {
+            self.clear();
+            return;
+        };
+        let entry_id = entry.id();
+        if self
+            .slot
+            .as_ref()
+            .is_some_and(|slot| slot.key.entry_id == entry_id)
+        {
+            return;
+        }
+        self.slot = None;
+
+        let candidates = image_candidates(entry);
+        if candidates.is_empty() {
+            return;
+        }
+        self.slot = Some(self.decode_first(entry_id, &candidates, limits, ctx));
+    }
+
+    fn decode_first(
+        &mut self,
+        entry_id: EntryId,
+        candidates: &[ImageCandidate<'_>],
+        limits: DecodeLimits,
+        ctx: &egui::Context,
+    ) -> PreviewSlot {
+        let mut decode_failed = false;
+        for candidate in candidates {
+            match self.decoder.decode(candidate, limits) {
+                Ok(image) => {
+                    let texture =
+                        ctx.load_texture("image preview", image, egui::TextureOptions::LINEAR);
+                    return PreviewSlot {
+                        key: PreviewKey {
+                            entry_id,
+                            representation_index: candidate.representation_index,
+                        },
+                        outcome: PreviewOutcome::Ready(texture),
+                    };
+                }
+                Err(UnavailableReason::DecodeFailed) => decode_failed = true,
+                Err(UnavailableReason::LimitRejected) => {}
+            }
+        }
+        let reason = if decode_failed {
+            UnavailableReason::DecodeFailed
+        } else {
+            UnavailableReason::LimitRejected
+        };
+        PreviewSlot {
+            key: PreviewKey {
+                entry_id,
+                representation_index: candidates[0].representation_index,
+            },
+            outcome: PreviewOutcome::Unavailable(reason),
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.slot = None;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn display(&self) -> Option<PreviewDisplay<'_>> {
+        self.slot.as_ref().map(|slot| match &slot.outcome {
+            PreviewOutcome::Ready(texture) => PreviewDisplay::Image(texture),
+            PreviewOutcome::Unavailable(reason) => PreviewDisplay::Placeholder(*reason),
+        })
     }
 }
 
@@ -167,7 +284,6 @@ fn be_u32(bytes: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_be_bytes(raw))
 }
 
-#[allow(dead_code)]
 pub(crate) fn header_dimensions(encoding: ImageEncoding, bytes: &[u8]) -> Option<(u32, u32)> {
     match encoding {
         ImageEncoding::Png => {
@@ -205,7 +321,6 @@ pub(crate) fn header_dimensions(encoding: ImageEncoding, bytes: &[u8]) -> Option
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn image_candidates(entry: &Entry) -> Vec<ImageCandidate<'_>> {
     if entry.kind() != Kind::Image {
         return Vec::new();
@@ -238,8 +353,9 @@ pub(crate) fn image_candidates(entry: &Entry) -> Vec<ImageCandidate<'_>> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, Weak};
     use std::time::Duration;
+    use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
     use eframe::egui;
     use image::{ExtendedColorType, ImageEncoder};
@@ -249,8 +365,9 @@ mod tests {
     };
 
     use super::{
-        DIB_HEADER_SIZES, DecodeLimits, ImageCandidate, ImageEncoding, MAX_PREVIEW_BYTES,
-        PNG_SIGNATURE, UnavailableReason, decode_candidate, header_dimensions, image_candidates,
+        DIB_HEADER_SIZES, DecodeLimits, ImageCandidate, ImageEncoding, ImagePreview,
+        MAX_PREVIEW_BYTES, PNG_SIGNATURE, PreviewDecoder, PreviewDisplay, UnavailableReason,
+        decode_candidate, header_dimensions, image_candidates,
     };
 
     fn representative(role: FormatRole, label: &str, bytes: Option<&[u8]>) -> Representation {
@@ -869,5 +986,325 @@ mod tests {
         let reason = failure(decode_candidate(&candidate, limits(16, 4)));
         assert_eq!(reason, UnavailableReason::LimitRejected);
         assert!(decode_candidate(&candidate, limits(16, MAX_PREVIEW_BYTES)).is_ok());
+    }
+
+    #[derive(Default)]
+    struct FakeState {
+        calls: Vec<(usize, DecodeLimits)>,
+        failures: HashMap<usize, UnavailableReason>,
+    }
+
+    struct FakeDecoder {
+        state: Rc<RefCell<FakeState>>,
+    }
+
+    impl PreviewDecoder for FakeDecoder {
+        fn decode(
+            &mut self,
+            candidate: &ImageCandidate<'_>,
+            limits: DecodeLimits,
+        ) -> Result<egui::ColorImage, UnavailableReason> {
+            let mut state = self.state.borrow_mut();
+            state.calls.push((candidate.representation_index, limits));
+            match state.failures.get(&candidate.representation_index) {
+                Some(&reason) => Err(reason),
+                None => Ok(egui::ColorImage::new(
+                    [1, 1],
+                    vec![egui::Color32::from_rgb(10, 20, 30)],
+                )),
+            }
+        }
+    }
+
+    fn preview_with(
+        failures: impl IntoIterator<Item = (usize, UnavailableReason)>,
+    ) -> (ImagePreview, Rc<RefCell<FakeState>>) {
+        let state = Rc::new(RefCell::new(FakeState {
+            calls: Vec::new(),
+            failures: failures.into_iter().collect(),
+        }));
+        let decoder = FakeDecoder {
+            state: Rc::clone(&state),
+        };
+        (ImagePreview::with_decoder(Box::new(decoder)), state)
+    }
+
+    fn called_indices(state: &Rc<RefCell<FakeState>>) -> Vec<usize> {
+        state
+            .borrow()
+            .calls
+            .iter()
+            .map(|(index, _)| *index)
+            .collect()
+    }
+
+    fn two_candidate_picker(display: &str) -> Picker {
+        image_picker(
+            display,
+            vec![content("png-a", &png_stub()), content("png-b", &png_stub())],
+        )
+    }
+
+    #[test]
+    fn sync_decodes_once_per_entry_across_frames() {
+        let picker = image_picker("once", vec![content("PNG", &png_stub())]);
+        let entry = picker
+            .highlighted()
+            .expect("a captured entry is highlighted")
+            .entry();
+        let (mut preview, state) = preview_with([]);
+        let ctx = egui::Context::default();
+
+        preview.sync(Some(entry), &ctx);
+        let first_id = match preview.display() {
+            Some(PreviewDisplay::Image(texture)) => texture.id(),
+            _ => panic!("a successful decode shows an image"),
+        };
+        preview.sync(Some(entry), &ctx);
+        preview.sync(Some(entry), &ctx);
+
+        assert_eq!(called_indices(&state), [0]);
+        let initial_side = ctx.input(|input| input.max_texture_side);
+        let (_, recorded_limits) = state.borrow().calls[0];
+        assert_eq!(
+            recorded_limits,
+            DecodeLimits {
+                max_texture_side: initial_side,
+                max_decoded_bytes: MAX_PREVIEW_BYTES,
+            }
+        );
+        match preview.display() {
+            Some(PreviewDisplay::Image(texture)) => assert_eq!(texture.id(), first_id),
+            _ => panic!("the cached slot keeps showing its image"),
+        }
+
+        let changed_side = initial_side + 1;
+        ctx.input_mut(|input| input.max_texture_side = changed_side);
+        preview.sync(Some(entry), &ctx);
+        assert_eq!(called_indices(&state), [0]);
+        match preview.display() {
+            Some(PreviewDisplay::Image(texture)) => assert_eq!(texture.id(), first_id),
+            _ => panic!("a changed texture side does not invalidate the cached image"),
+        }
+
+        preview.clear();
+        preview.sync(Some(entry), &ctx);
+        assert_eq!(called_indices(&state), [0, 0]);
+        assert_eq!(
+            state.borrow().calls[1].1,
+            DecodeLimits {
+                max_texture_side: changed_side,
+                max_decoded_bytes: MAX_PREVIEW_BYTES,
+            }
+        );
+    }
+
+    #[test]
+    fn sync_caches_all_limit_rejected_versus_mixed_decode_failure() {
+        let ctx = egui::Context::default();
+
+        let all_limit_rejected = two_candidate_picker("limit-rejected");
+        let entry = all_limit_rejected
+            .highlighted()
+            .expect("a captured entry is highlighted")
+            .entry();
+        let (mut preview, state) = preview_with([
+            (0, UnavailableReason::LimitRejected),
+            (1, UnavailableReason::LimitRejected),
+        ]);
+        preview.sync(Some(entry), &ctx);
+        assert!(matches!(
+            preview.display(),
+            Some(PreviewDisplay::Placeholder(
+                UnavailableReason::LimitRejected
+            ))
+        ));
+        assert_eq!(called_indices(&state), [0, 1]);
+        assert_eq!(
+            preview
+                .slot
+                .as_ref()
+                .expect("a slot")
+                .key
+                .representation_index,
+            0
+        );
+        preview.sync(Some(entry), &ctx);
+        assert_eq!(called_indices(&state), [0, 1]);
+
+        let mixed = two_candidate_picker("mixed");
+        let entry = mixed
+            .highlighted()
+            .expect("a captured entry is highlighted")
+            .entry();
+        let (mut preview, state) = preview_with([
+            (0, UnavailableReason::LimitRejected),
+            (1, UnavailableReason::DecodeFailed),
+        ]);
+        preview.sync(Some(entry), &ctx);
+        assert!(matches!(
+            preview.display(),
+            Some(PreviewDisplay::Placeholder(UnavailableReason::DecodeFailed))
+        ));
+        assert_eq!(called_indices(&state), [0, 1]);
+        assert_eq!(
+            preview
+                .slot
+                .as_ref()
+                .expect("a slot")
+                .key
+                .representation_index,
+            0
+        );
+
+        let fallback = two_candidate_picker("fallback");
+        let entry = fallback
+            .highlighted()
+            .expect("a captured entry is highlighted")
+            .entry();
+        let (mut preview, state) = preview_with([(0, UnavailableReason::LimitRejected)]);
+        preview.sync(Some(entry), &ctx);
+        assert!(matches!(preview.display(), Some(PreviewDisplay::Image(_))));
+        assert_eq!(called_indices(&state), [0, 1]);
+        assert_eq!(
+            preview
+                .slot
+                .as_ref()
+                .expect("a slot")
+                .key
+                .representation_index,
+            1
+        );
+    }
+
+    #[test]
+    fn sync_clears_slot_on_none_or_entry_change() {
+        let first_picker = image_picker("first", vec![content("PNG", &png_stub())]);
+        let second_picker = image_picker("second", vec![content("PNG", &png_stub())]);
+        let first = first_picker
+            .highlighted()
+            .expect("a captured entry is highlighted")
+            .entry();
+        let second = second_picker
+            .highlighted()
+            .expect("a captured entry is highlighted")
+            .entry();
+        let (mut preview, state) = preview_with([]);
+        let ctx = egui::Context::default();
+
+        preview.sync(Some(first), &ctx);
+        assert!(matches!(preview.display(), Some(PreviewDisplay::Image(_))));
+        assert_eq!(called_indices(&state), [0]);
+
+        preview.sync(None, &ctx);
+        assert!(preview.display().is_none());
+        assert_eq!(called_indices(&state), [0]);
+
+        preview.sync(Some(first), &ctx);
+        assert_eq!(called_indices(&state), [0, 0]);
+        preview.sync(Some(first), &ctx);
+        assert_eq!(called_indices(&state), [0, 0]);
+
+        preview.sync(Some(second), &ctx);
+        assert!(matches!(preview.display(), Some(PreviewDisplay::Image(_))));
+        assert_eq!(called_indices(&state), [0, 0, 0]);
+
+        preview.sync(Some(first), &ctx);
+        assert_eq!(called_indices(&state), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn clear_drops_outcome_and_return_redecodes() {
+        let picker = image_picker("clear", vec![content("PNG", &png_stub())]);
+        let entry = picker
+            .highlighted()
+            .expect("a captured entry is highlighted")
+            .entry();
+        let (mut preview, state) = preview_with([]);
+        let ctx = egui::Context::default();
+
+        preview.sync(Some(entry), &ctx);
+        assert!(matches!(preview.display(), Some(PreviewDisplay::Image(_))));
+        preview.clear();
+        assert!(preview.display().is_none());
+
+        preview.sync(Some(entry), &ctx);
+        assert!(matches!(preview.display(), Some(PreviewDisplay::Image(_))));
+        assert_eq!(called_indices(&state), [0, 0]);
+    }
+
+    #[test]
+    fn cached_failure_is_not_retried_without_clear() {
+        let picker = image_picker("cached-failure", vec![content("PNG", &png_stub())]);
+        let entry = picker
+            .highlighted()
+            .expect("a captured entry is highlighted")
+            .entry();
+        let (mut preview, state) = preview_with([(0, UnavailableReason::DecodeFailed)]);
+        let ctx = egui::Context::default();
+
+        preview.sync(Some(entry), &ctx);
+        assert!(matches!(
+            preview.display(),
+            Some(PreviewDisplay::Placeholder(UnavailableReason::DecodeFailed))
+        ));
+        preview.sync(Some(entry), &ctx);
+        preview.sync(Some(entry), &ctx);
+        assert_eq!(called_indices(&state), [0]);
+
+        preview.clear();
+        preview.sync(Some(entry), &ctx);
+        assert_eq!(called_indices(&state), [0, 0]);
+    }
+
+    #[test]
+    fn no_candidates_leave_slot_empty_without_calling_decoder() {
+        let picker = image_picker("no-candidates", vec![content("Text", b"ordinary text")]);
+        let entry = picker
+            .highlighted()
+            .expect("a captured entry is highlighted")
+            .entry();
+        let (mut preview, state) = preview_with([]);
+        let ctx = egui::Context::default();
+
+        preview.sync(Some(entry), &ctx);
+        preview.sync(Some(entry), &ctx);
+
+        assert!(preview.display().is_none());
+        assert!(preview.slot.is_none());
+        assert!(called_indices(&state).is_empty());
+    }
+
+    #[test]
+    fn preview_state_retains_no_clipboard_bytes() {
+        let png = png_stub();
+        let (mut preview, _state) = preview_with([]);
+        let ctx = egui::Context::default();
+
+        let weak: Weak<[u8]> = {
+            let picker = image_picker("retained-bytes", vec![content("PNG", &png)]);
+            let entry = picker
+                .highlighted()
+                .expect("a captured entry is highlighted")
+                .entry();
+            let bytes = entry
+                .bundle()
+                .get(0)
+                .and_then(|representation| representation.bytes())
+                .expect("the candidate retains its bytes");
+            let weak = Arc::downgrade(bytes);
+            assert!(weak.upgrade().is_some());
+
+            preview.sync(Some(entry), &ctx);
+            assert!(matches!(preview.display(), Some(PreviewDisplay::Image(_))));
+            drop(picker);
+            weak
+        };
+
+        assert!(
+            weak.upgrade().is_none(),
+            "the preview state retained the entry's bytes"
+        );
+        assert!(matches!(preview.display(), Some(PreviewDisplay::Image(_))));
     }
 }

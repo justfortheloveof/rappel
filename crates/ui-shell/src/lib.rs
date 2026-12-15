@@ -27,6 +27,7 @@ use rappel_core::{
 };
 
 use crate::format::HighlightedEntry;
+use crate::image_preview::ImagePreview;
 use crate::input::{CaptureOutcome, take_capture_key};
 use crate::layout::{PaneSplit, RowMeasure};
 use crate::line_window::LineGeometry;
@@ -234,6 +235,9 @@ pub struct UiShell {
     /// rest keep their character-count estimate. Dropped when the pane hides
     /// or shows no highlighted Entry.
     line_geometry: Option<LineGeometry>,
+    /// The one-slot image preview for the highlighted Entry, dropped when the
+    /// pane hides, the highlight leaves its entry or Settings opens.
+    image_preview: ImagePreview,
     previous_highlight: HighlightSnapshot,
     scroll_left: bool,
     scroll_right_top: bool,
@@ -287,6 +291,7 @@ impl UiShell {
             pane_split: PaneSplit::default(),
             row_measure: None,
             line_geometry: None,
+            image_preview: ImagePreview::default(),
             previous_highlight: HighlightSnapshot::default(),
             scroll_left: false,
             scroll_right_top: false,
@@ -419,6 +424,7 @@ impl UiShell {
         }
         self.screen = Screen::Settings;
         self.capturing_keybind = false;
+        self.image_preview.clear();
         self.settings_form = SettingsForm::from_settings(self.keeper.values());
     }
 
@@ -853,6 +859,8 @@ impl UiShell {
         if highlighted.is_none() {
             self.line_geometry = None;
         }
+        self.image_preview
+            .sync(highlighted.as_ref().map(|h| h.entry()), ui.ctx());
 
         let panel = egui::CentralPanel::default().frame(panel_frame(ui));
         panel.show(ui, |ui| {

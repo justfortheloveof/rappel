@@ -910,6 +910,45 @@ fn a_focus_loss_hides_with_one_command_and_later_hides_send_nothing() {
 }
 
 #[test]
+fn open_settings_clears_preview() {
+    use image::{ExtendedColorType, ImageEncoder};
+
+    let mut shell = settled_shell();
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&[255, 0, 0, 255], 1, 1, ExtendedColorType::Rgba8)
+        .expect("PNG fixture encodes");
+    let content = CapturedContent::new(
+        "Image",
+        Kind::Image,
+        Bundle::new(vec![Representation::with_role(
+            0,
+            "PNG",
+            Some(png.len() as u64),
+            Some(Arc::from(png)),
+            FormatRole::Content,
+        )]),
+        None,
+        ContentFingerprint::of_display_text("Image"),
+    );
+    shell.picker.capture(Capture::from_content(
+        content,
+        RecencyTime::new(Duration::from_secs(1)),
+    ));
+    let ctx = super::harness::frame_context();
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
+
+    assert!(matches!(
+        shell.image_preview.display(),
+        Some(crate::image_preview::PreviewDisplay::Image(_))
+    ));
+
+    shell.open_settings();
+
+    assert!(shell.image_preview.display().is_none());
+}
+
+#[test]
 fn a_focus_loss_while_settings_is_open_hides_and_leaves_settings_open() {
     let mut shell = shell_with_two_entries();
     let ctx = eframe::egui::Context::default();

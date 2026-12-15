@@ -291,7 +291,7 @@ impl Picker {
     }
 
     fn id_at(&self, index: usize) -> EntryId {
-        self.history.ids()[index]
+        self.history.entries()[index].id()
     }
 
     fn result_of<'a>(&'a self, view: ResultView<'a>) -> PickerResult<'a> {

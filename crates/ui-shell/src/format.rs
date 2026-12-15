@@ -363,6 +363,11 @@ impl<'a> HighlightedEntry<'a> {
         self.result.id()
     }
 
+    /// The borrowed Entry.
+    pub(crate) fn entry(&self) -> &'a Entry {
+        self.result.entry()
+    }
+
     /// The Entry's CRLF-normalised Display text.
     pub(crate) fn text(&self) -> &'a str {
         self.result.display_text()
