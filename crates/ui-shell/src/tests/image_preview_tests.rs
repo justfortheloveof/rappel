@@ -1,6 +1,6 @@
 //! Render tests for the Details pane's image preview.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -21,6 +21,13 @@ use super::harness::*;
 use super::window_rect;
 
 const IMAGE_DISPLAY: &str = "Image · 2×2 · PNG";
+const PLACEHOLDERS: [(UnavailableReason, &str); 2] = [
+    (UnavailableReason::DecodeFailed, "Image preview unavailable"),
+    (
+        UnavailableReason::LimitRejected,
+        "Image too large to preview",
+    ),
+];
 
 fn content_representation(label: &str, bytes: &[u8]) -> Representation {
     Representation::with_role(
@@ -70,6 +77,10 @@ fn dib_stub() -> Vec<u8> {
     bytes
 }
 
+fn canned_image(size: [usize; 2]) -> egui::ColorImage {
+    egui::ColorImage::filled(size, Color32::from_rgb(10, 20, 30))
+}
+
 struct CannedDecoder {
     outcome: Result<[usize; 2], UnavailableReason>,
     calls: Rc<Cell<usize>>,
@@ -82,8 +93,7 @@ impl PreviewDecoder for CannedDecoder {
         _limits: DecodeLimits,
     ) -> Result<egui::ColorImage, UnavailableReason> {
         self.calls.set(self.calls.get() + 1);
-        self.outcome
-            .map(|size| egui::ColorImage::filled(size, Color32::from_rgb(10, 20, 30)))
+        self.outcome.map(canned_image)
     }
 }
 
@@ -94,6 +104,27 @@ fn preview_with(outcome: Result<[usize; 2], UnavailableReason>) -> (ImagePreview
         calls: Rc::clone(&calls),
     };
     (ImagePreview::with_decoder(Box::new(decoder)), calls)
+}
+
+struct ScriptedDecoder {
+    outcomes: Vec<Result<[usize; 2], UnavailableReason>>,
+    calls: Rc<RefCell<Vec<usize>>>,
+}
+
+impl PreviewDecoder for ScriptedDecoder {
+    fn decode(
+        &mut self,
+        candidate: &ImageCandidate<'_>,
+        _limits: DecodeLimits,
+    ) -> Result<egui::ColorImage, UnavailableReason> {
+        let mut calls = self.calls.borrow_mut();
+        let outcome = *self
+            .outcomes
+            .get(calls.len())
+            .expect("the decoder is called once per scripted candidate");
+        calls.push(candidate.representation_index);
+        outcome.map(canned_image)
+    }
 }
 
 fn shell_with_preview_content(
@@ -116,6 +147,21 @@ fn shell_with_preview(
     shell_with_preview_content(image_content(display, representations), settings, outcome)
 }
 
+fn shell_with_scripted_decoder(
+    content: CapturedContent,
+    settings: Settings,
+    outcomes: Vec<Result<[usize; 2], UnavailableReason>>,
+) -> (UiShell, Rc<RefCell<Vec<usize>>>) {
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let decoder = ScriptedDecoder {
+        outcomes,
+        calls: Rc::clone(&calls),
+    };
+    let mut shell = shell_with_captured_content(content, settings);
+    shell.image_preview = ImagePreview::with_decoder(Box::new(decoder));
+    (shell, calls)
+}
+
 fn inventory_settings() -> Settings {
     Settings {
         right_pane_inventory: true,
@@ -129,6 +175,10 @@ fn textured_rects(frame: &PaintedFrame) -> Vec<&PaintedRect> {
         .iter()
         .filter(|rect| rect.brush.is_some())
         .collect()
+}
+
+fn paints_text(frame: &PaintedFrame, content: &str) -> bool {
+    frame.texts.iter().any(|text| text.text == content)
 }
 
 fn the_painted_image(frame: &PaintedFrame) -> &PaintedRect {
@@ -168,6 +218,15 @@ fn details_text_in_window<'a>(
         .iter()
         .find(|text| text.text == content && text.centre.x > split_x)
         .unwrap_or_else(|| panic!("the Details pane paints no text named {content:?}"))
+}
+
+fn details_metadata<'a>(frame: &'a PaintedFrame, shell: &UiShell) -> &'a PaintedText {
+    let split_x = panes_split_x(shell);
+    frame
+        .texts
+        .iter()
+        .find(|text| text.centre.x > split_x && text.text.contains(" ago · "))
+        .unwrap_or_else(|| panic!("the Details pane paints no metadata line"))
 }
 
 #[test]
@@ -426,6 +485,27 @@ fn non_image_entries_paint_no_preview_and_no_extra_gap() {
 }
 
 #[test]
+fn no_highlighted_entry_paints_no_preview_or_placeholder() {
+    let png = png_stub();
+    let (mut shell, calls) = shell_with_preview(
+        IMAGE_DISPLAY,
+        vec![content_representation("PNG", &png)],
+        inventory_settings(),
+        Ok([24, 16]),
+    );
+    shell.picker.set_query("no matching entry");
+    let ctx = frame_context();
+    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+
+    assert!(shell.picker.highlighted().is_none());
+    assert_eq!(calls.get(), 0);
+    assert!(shell.image_preview.display().is_none());
+    assert!(textured_rects(&frame).is_empty());
+    assert!(!paints_text(&frame, "Image preview unavailable"));
+    assert!(!paints_text(&frame, "Image too large to preview"));
+}
+
+#[test]
 fn an_image_entry_without_candidates_paints_no_preview_and_no_extra_gap() {
     let zero_bytes = vec![0u8; 1024];
     let content = image_content(
@@ -440,6 +520,8 @@ fn an_image_entry_without_candidates_paints_no_preview_and_no_extra_gap() {
     assert!(textured_rects(&frame).is_empty());
     assert_eq!(calls.get(), 0);
     assert!(shell.image_preview.display().is_none());
+    assert!(!paints_text(&frame, "Image preview unavailable"));
+    assert!(!paints_text(&frame, "Image too large to preview"));
     let display = find_details_text(&frame.texts, &shell, IMAGE_DISPLAY);
     let inventory = find_details_text(&frame.texts, &shell, "PNG");
     assert!(
@@ -451,7 +533,7 @@ fn an_image_entry_without_candidates_paints_no_preview_and_no_extra_gap() {
 }
 
 #[test]
-fn a_view_only_image_entry_keeps_its_explanation_without_a_preview() {
+fn a_view_only_image_entry_keeps_its_metadata_inventory_and_explanation_without_a_preview() {
     const DISPLAY: &str = "Image · CF_BITMAP";
     let content = image_content(DISPLAY, vec![unretained_representation("CF_BITMAP")]);
     let (mut shell, calls) =
@@ -461,9 +543,34 @@ fn a_view_only_image_entry_keeps_its_explanation_without_a_preview() {
 
     assert!(textured_rects(&frame).is_empty());
     assert_eq!(calls.get(), 0);
+    assert!(shell.image_preview.display().is_none());
+    assert!(!paints_text(&frame, "Image preview unavailable"));
+    assert!(!paints_text(&frame, "Image too large to preview"));
+
+    let metadata = details_metadata(&frame, &shell);
+    assert!(
+        metadata.text.ends_with("view only"),
+        "the Details metadata line {:?} is not marked view only",
+        metadata.text
+    );
     let display = find_details_text(&frame.texts, &shell, DISPLAY);
     let inventory = find_details_text(&frame.texts, &shell, "CF_BITMAP");
+    let size = find_details_text(&frame.texts, &shell, "size unknown");
+    let state = find_details_text(&frame.texts, &shell, "not retained");
     let explanation = find_details_text(&frame.texts, &shell, VIEW_ONLY_EXPLANATION);
+
+    assert!(
+        metadata.top < display.top,
+        "the metadata line at {} is not above the Display text at {}",
+        metadata.top,
+        display.top,
+    );
+    assert!(
+        (inventory.top - size.top).abs() <= 0.5
+            && (inventory.top - state.top).abs() <= 0.5
+            && inventory.top > display.top,
+        "the inventory columns are not aligned below the Display text"
+    );
     assert_eq!(explanation.clip_rect, display.clip_rect);
     assert!(
         (inventory.top - text_bottom(display) - PANE_INSET).abs() <= 0.5,
@@ -480,12 +587,21 @@ fn a_view_only_image_entry_keeps_its_explanation_without_a_preview() {
 }
 
 #[test]
-fn an_unavailable_preview_paints_no_block_and_no_gap() {
+fn an_unavailable_preview_paints_its_exact_quiet_placeholder_with_gaps() {
     let png = png_stub();
-    for reason in [
-        UnavailableReason::DecodeFailed,
-        UnavailableReason::LimitRejected,
-    ] {
+    let cases = [
+        (
+            UnavailableReason::DecodeFailed,
+            "Image preview unavailable",
+            "Image too large to preview",
+        ),
+        (
+            UnavailableReason::LimitRejected,
+            "Image too large to preview",
+            "Image preview unavailable",
+        ),
+    ];
+    for (reason, expected, unexpected) in cases {
         let (mut shell, calls) = shell_with_preview(
             IMAGE_DISPLAY,
             vec![content_representation("PNG", &png)],
@@ -500,13 +616,114 @@ fn an_unavailable_preview_paints_no_block_and_no_gap() {
             shell.image_preview.display(),
             Some(PreviewDisplay::Placeholder(stored)) if stored == reason
         ));
-        assert!(textured_rects(&frame).is_empty());
-        let display = find_details_text(&frame.texts, &shell, IMAGE_DISPLAY);
-        let inventory = find_details_text(&frame.texts, &shell, "PNG");
         assert!(
-            (inventory.top - text_bottom(display) - PANE_INSET).abs() <= 0.5,
-            "an unavailable preview left a gap between the Display text and the inventory"
+            textured_rects(&frame).is_empty(),
+            "an unavailable preview painted a textured rect"
         );
+        assert!(!paints_text(&frame, unexpected));
+
+        let display = find_details_text(&frame.texts, &shell, IMAGE_DISPLAY);
+        let placeholder = find_details_text(&frame.texts, &shell, expected);
+        let inventory = find_details_text(&frame.texts, &shell, "PNG");
+        assert_eq!(
+            placeholder.clip_rect, display.clip_rect,
+            "the placeholder does not share the scroll area's clip"
+        );
+        assert_eq!(
+            inventory.clip_rect, display.clip_rect,
+            "the inventory is not in the Display text's scroll area"
+        );
+        assert!(
+            (placeholder.top - text_bottom(display) - PANE_INSET).abs() <= 0.5,
+            "the placeholder at {} is not one pane inset below the Display text ending at {}",
+            placeholder.top,
+            text_bottom(display),
+        );
+        assert!(
+            (inventory.top - text_bottom(placeholder) - PANE_INSET).abs() <= 0.5,
+            "the inventory at {} is not one pane inset below the placeholder ending at {}",
+            inventory.top,
+            text_bottom(placeholder),
+        );
+        assert_eq!(
+            placeholder.colour, inventory.colour,
+            "the placeholder is not painted in the quiet text colour"
+        );
+        assert!(
+            (galley_height(placeholder) - galley_height(inventory)).abs() <= 0.5,
+            "the placeholder is not painted in the quiet text face"
+        );
+
+        let placeholder_rect = Rect::from_min_size(
+            pos2(placeholder.left, placeholder.top),
+            vec2(placeholder.width, galley_height(placeholder)),
+        );
+        let start = pos2(placeholder_rect.left() + 2.0, placeholder_rect.center().y);
+        let end = pos2(placeholder_rect.right() - 2.0, placeholder_rect.center().y);
+        copied_texts(&mut shell, &ctx, press_at(start));
+        copied_texts(&mut shell, &ctx, vec![Event::PointerMoved(end)]);
+        copied_texts(&mut shell, &ctx, release_at(end));
+        let copied = copied_texts(&mut shell, &ctx, vec![Event::Copy]);
+        assert!(
+            copied.is_empty(),
+            "dragging over the placeholder copied {copied:?}"
+        );
+
+        shell.picker.set_query(expected);
+        let filtered = render_frame_shapes(&mut shell, &ctx, Vec::new());
+        assert!(
+            !paints_text(&filtered, expected),
+            "the placeholder text was searchable"
+        );
+        assert!(
+            paints_text(&filtered, "No matches"),
+            "a query matching only the placeholder did not filter the entry out"
+        );
+    }
+}
+
+#[test]
+fn mixed_decode_and_limit_failures_paint_only_the_unavailable_placeholder() {
+    let png = png_stub();
+    let dib = dib_stub();
+    let cases = [
+        [
+            Err(UnavailableReason::LimitRejected),
+            Err(UnavailableReason::DecodeFailed),
+        ],
+        [
+            Err(UnavailableReason::DecodeFailed),
+            Err(UnavailableReason::LimitRejected),
+        ],
+    ];
+    for outcomes in cases {
+        let content = image_content(
+            IMAGE_DISPLAY,
+            vec![
+                content_representation("PNG", &png),
+                content_representation("CF_DIB", &dib),
+            ],
+        );
+        let (mut shell, calls) =
+            shell_with_scripted_decoder(content, inventory_settings(), outcomes.to_vec());
+        let ctx = frame_context();
+        let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+
+        assert_eq!(
+            *calls.borrow(),
+            vec![0, 1],
+            "both candidates were not attempted in rank order"
+        );
+        assert!(matches!(
+            shell.image_preview.display(),
+            Some(PreviewDisplay::Placeholder(UnavailableReason::DecodeFailed))
+        ));
+        assert!(paints_text(&frame, "Image preview unavailable"));
+        assert!(
+            !paints_text(&frame, "Image too large to preview"),
+            "mixed outcomes painted the too-large placeholder"
+        );
+        assert!(textured_rects(&frame).is_empty());
     }
 }
 
@@ -580,4 +797,78 @@ fn opening_settings_resets_the_preview_and_returning_repaints_it() {
     ));
     assert_eq!(textured_rects(&frame).len(), 1);
     assert_eq!(calls.get(), initial_calls + 1);
+}
+
+fn assert_placeholder_reset_and_redecode(
+    reason: UnavailableReason,
+    expected: &str,
+    mut reset: impl FnMut(&mut UiShell, &egui::Context),
+    mut restore: impl FnMut(&mut UiShell, &egui::Context),
+) {
+    let png = png_stub();
+    let (mut shell, calls) = shell_with_preview(
+        IMAGE_DISPLAY,
+        vec![content_representation("PNG", &png)],
+        Settings::default(),
+        Err(reason),
+    );
+    let ctx = frame_context();
+    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    assert!(matches!(
+        shell.image_preview.display(),
+        Some(PreviewDisplay::Placeholder(stored)) if stored == reason
+    ));
+    assert!(paints_text(&frame, expected));
+    assert_eq!(calls.get(), 1);
+
+    reset(&mut shell, &ctx);
+    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    assert!(shell.image_preview.display().is_none());
+    assert!(!paints_text(&frame, expected));
+    assert_eq!(calls.get(), 1);
+
+    restore(&mut shell, &ctx);
+    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    assert!(matches!(
+        shell.image_preview.display(),
+        Some(PreviewDisplay::Placeholder(stored)) if stored == reason
+    ));
+    assert!(paints_text(&frame, expected));
+    assert_eq!(calls.get(), 2);
+}
+
+#[test]
+fn hiding_the_right_pane_resets_a_placeholder_and_redecodes_on_return() {
+    for (reason, expected) in PLACEHOLDERS {
+        assert_placeholder_reset_and_redecode(
+            reason,
+            expected,
+            |shell, ctx| {
+                shell.handle_settings_event(
+                    ctx,
+                    SettingsEvent::RightPane(false),
+                    panes_width(window_rect().width()),
+                );
+            },
+            |shell, ctx| {
+                shell.handle_settings_event(
+                    ctx,
+                    SettingsEvent::RightPane(true),
+                    panes_width(window_rect().width()),
+                );
+            },
+        );
+    }
+}
+
+#[test]
+fn opening_settings_resets_a_placeholder_and_returning_redecodes_it() {
+    for (reason, expected) in PLACEHOLDERS {
+        assert_placeholder_reset_and_redecode(
+            reason,
+            expected,
+            |shell, _ctx| shell.open_settings(),
+            |shell, _ctx| shell.close_settings(),
+        );
+    }
 }

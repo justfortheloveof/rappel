@@ -10,7 +10,7 @@ use crate::format::{
     HighlightedEntry, HintMark, HistoryRow, InventoryRow, PreparedSegment, RenderedEntry,
     RenderedLine, gutter_digit_count, history_window_chars,
 };
-use crate::image_preview::PreviewDisplay;
+use crate::image_preview::{PreviewDisplay, UnavailableReason};
 use crate::layout::{PaneLayout, RowMeasure};
 use crate::line_window::{LineGeometry, LineMetrics};
 use crate::marked_label::clickable_label_with_marks;
@@ -39,6 +39,11 @@ const GUTTER_GAP: f32 = PANE_INSET / 2.0;
 /// The Details pane's explanation for a View-only Entry: it is listed, but the
 /// copy cannot be pasted back.
 pub(crate) const VIEW_ONLY_EXPLANATION: &str = "View only: the copy cannot be pasted back.";
+/// The Details pane's placeholder when a candidate image cannot be decoded.
+pub(crate) const IMAGE_PREVIEW_UNAVAILABLE: &str = "Image preview unavailable";
+/// The Details pane's placeholder when every candidate image exceeds the
+/// preview limits.
+pub(crate) const IMAGE_TOO_LARGE_TO_PREVIEW: &str = "Image too large to preview";
 
 /// The colours a highlighted row paints: the Highlight band's translucent
 /// wash, the Highlight bar's solid fill, and the ink its text takes.
@@ -539,15 +544,8 @@ pub(crate) fn right_pane(
             } else {
                 paint_unnumbered_lines(ui, highlighted, line_geometry, viewport);
             }
-            if let Some(PreviewDisplay::Image(texture)) = preview {
-                ui.add_space(PANE_INSET);
-                let ppp = ui.ctx().pixels_per_point();
-                let max_size = egui::Vec2::new(ui.available_width(), ui.available_height());
-                ui.add(
-                    egui::Image::from_texture(texture)
-                        .fit_to_original_size(1.0 / ppp)
-                        .max_size(max_size),
-                );
+            if let Some(preview) = preview {
+                paint_preview(ui, preview);
             }
             // The inventory sits inside the same scroll area, after the
             // Display text. Not selectable: a drag across it copies no
@@ -577,6 +575,30 @@ pub(crate) fn right_pane(
         });
     });
     pressed_inside(ui.ctx(), drawn.response.rect).then_some(PaneEvent::PanePressed)
+}
+
+/// Paints the image slot below the Display text: either the fitted image or
+/// the quiet placeholder explaining why none could be shown.
+fn paint_preview(ui: &mut egui::Ui, preview: PreviewDisplay<'_>) {
+    ui.add_space(PANE_INSET);
+    match preview {
+        PreviewDisplay::Image(texture) => {
+            let ppp = ui.ctx().pixels_per_point();
+            let max_size = egui::Vec2::new(ui.available_width(), ui.available_height());
+            ui.add(
+                egui::Image::from_texture(texture)
+                    .fit_to_original_size(1.0 / ppp)
+                    .max_size(max_size),
+            );
+        }
+        PreviewDisplay::Placeholder(reason) => {
+            let message = match reason {
+                UnavailableReason::DecodeFailed => IMAGE_PREVIEW_UNAVAILABLE,
+                UnavailableReason::LimitRejected => IMAGE_TOO_LARGE_TO_PREVIEW,
+            };
+            ui.add(egui::Label::new(quiet_text(message.to_owned(), ui)).selectable(false));
+        }
+    }
 }
 
 /// The text geometry shared by both text modes: the Line model at the width

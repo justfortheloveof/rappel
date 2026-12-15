@@ -56,7 +56,6 @@ struct PreviewSlot {
 
 pub(crate) enum PreviewDisplay<'a> {
     Image(&'a egui::TextureHandle),
-    #[allow(dead_code)]
     Placeholder(UnavailableReason),
 }
 
@@ -1305,5 +1304,77 @@ mod tests {
             "the preview state retained the entry's bytes"
         );
         assert!(matches!(preview.display(), Some(PreviewDisplay::Image(_))));
+    }
+
+    #[test]
+    fn failure_previews_retain_no_clipboard_bytes() {
+        let ctx = egui::Context::default();
+        let cases = [
+            (
+                vec![(0, UnavailableReason::DecodeFailed)],
+                vec![png_stub()],
+                UnavailableReason::DecodeFailed,
+            ),
+            (
+                vec![(0, UnavailableReason::LimitRejected)],
+                vec![png_stub()],
+                UnavailableReason::LimitRejected,
+            ),
+            (
+                vec![
+                    (0, UnavailableReason::LimitRejected),
+                    (1, UnavailableReason::DecodeFailed),
+                ],
+                vec![png_stub(), dib_stub(40)],
+                UnavailableReason::DecodeFailed,
+            ),
+        ];
+
+        for (failures, candidates, expected) in cases {
+            let (mut preview, _state) = preview_with(failures);
+            let weaks: Vec<Weak<[u8]>> = {
+                let picker = image_picker(
+                    "retained-failure-bytes",
+                    candidates
+                        .iter()
+                        .map(|bytes| content("candidate", bytes))
+                        .collect(),
+                );
+                let entry = picker
+                    .highlighted()
+                    .expect("a captured entry is highlighted")
+                    .entry();
+                let weaks: Vec<Weak<[u8]>> = (0..candidates.len())
+                    .map(|index| {
+                        let bytes = entry
+                            .bundle()
+                            .get(index)
+                            .and_then(|representation| representation.bytes())
+                            .expect("the candidate retains its bytes");
+                        Arc::downgrade(bytes)
+                    })
+                    .collect();
+                assert!(weaks.iter().all(|weak| weak.upgrade().is_some()));
+
+                preview.sync(Some(entry), &ctx);
+                assert!(matches!(
+                    preview.display(),
+                    Some(PreviewDisplay::Placeholder(reason)) if reason == expected
+                ));
+                drop(picker);
+                weaks
+            };
+
+            for weak in weaks {
+                assert!(
+                    weak.upgrade().is_none(),
+                    "the failed preview retained a candidate's bytes"
+                );
+            }
+            assert!(matches!(
+                preview.display(),
+                Some(PreviewDisplay::Placeholder(reason)) if reason == expected
+            ));
+        }
     }
 }
