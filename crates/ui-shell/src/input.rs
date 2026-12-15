@@ -188,6 +188,52 @@ fn discard_companion_text(events: &mut Vec<Event>, index: usize, companion: Opti
     }
 }
 
+/// An exact Ctrl-only zoom shortcut on the settings screen.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ZoomShortcut {
+    In,
+    Out,
+    Reset,
+}
+
+/// Takes the first exact Ctrl-only zoom key press and its companion text.
+/// Modified variants and unrelated events stay in the frame untouched.
+pub(crate) fn take_zoom_shortcut(input: &mut InputState) -> Option<ZoomShortcut> {
+    let mut index = 0;
+    while index < input.events.len() {
+        let key = match &input.events[index] {
+            Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } if modifiers.matches_exact(EguiModifiers::CTRL) => *key,
+            _ => {
+                index += 1;
+                continue;
+            }
+        };
+        let Some(shortcut) = zoom_shortcut(key) else {
+            index += 1;
+            continue;
+        };
+        let companion = typed_char(key);
+        input.events.remove(index);
+        discard_companion_text(&mut input.events, index, companion);
+        return Some(shortcut);
+    }
+    None
+}
+
+fn zoom_shortcut(key: EguiKey) -> Option<ZoomShortcut> {
+    match key {
+        EguiKey::Equals => Some(ZoomShortcut::In),
+        EguiKey::Minus => Some(ZoomShortcut::Out),
+        EguiKey::Num0 => Some(ZoomShortcut::Reset),
+        _ => None,
+    }
+}
+
 // This file has two jobs: frame routing goes through core's classifier, while
 // keybind capture reads the physical press directly because the settings screen
 // sits outside core's keyboard policy.
@@ -398,7 +444,9 @@ mod tests {
         Navigation,
     };
 
-    use super::{CaptureOutcome, keybind_from, route, take_capture_key};
+    use super::{
+        CaptureOutcome, ZoomShortcut, keybind_from, route, take_capture_key, take_zoom_shortcut,
+    };
 
     fn press(key: EguiKey, modifiers: EguiModifiers) -> Event {
         Event::Key {
@@ -552,6 +600,95 @@ mod tests {
         assert!(
             !route(&mut events, &mut Keyboard::new(), KeyContext::default()).clear_label_selection
         );
+    }
+
+    #[test]
+    fn exact_ctrl_zoom_combos_are_taken_with_their_companion_text() {
+        for (key, text, expected) in [
+            (EguiKey::Equals, "=", ZoomShortcut::In),
+            (EguiKey::Minus, "-", ZoomShortcut::Out),
+            (EguiKey::Num0, "0", ZoomShortcut::Reset),
+        ] {
+            let mut input = InputState::default();
+            input.events.push(Event::PointerMoved(pos2(1.0, 2.0)));
+            input.events.push(press(key, EguiModifiers::CTRL));
+            input.events.push(Event::Text(text.to_owned()));
+            input.events.push(Event::PointerMoved(pos2(3.0, 4.0)));
+
+            assert_eq!(
+                take_zoom_shortcut(&mut input),
+                Some(expected),
+                "{key:?} was not a zoom shortcut"
+            );
+            assert_eq!(
+                input.events,
+                vec![
+                    Event::PointerMoved(pos2(1.0, 2.0)),
+                    Event::PointerMoved(pos2(3.0, 4.0)),
+                ],
+                "{key:?} did not consume only its own key and companion text"
+            );
+        }
+    }
+
+    #[test]
+    fn ctrl_command_is_accepted_but_mac_command_alone_is_not() {
+        let mut input = InputState::default();
+        input.events.push(press(
+            EguiKey::Equals,
+            EguiModifiers::CTRL | EguiModifiers::COMMAND,
+        ));
+        assert_eq!(take_zoom_shortcut(&mut input), Some(ZoomShortcut::In));
+        assert!(input.events.is_empty());
+
+        let mut input = InputState::default();
+        input
+            .events
+            .push(press(EguiKey::Equals, EguiModifiers::COMMAND));
+        let expected = input.events.clone();
+        assert_eq!(take_zoom_shortcut(&mut input), None);
+        assert_eq!(input.events, expected);
+    }
+
+    #[test]
+    fn modified_or_non_ctrl_zoom_combos_stay_unconsumed() {
+        let rejected = [
+            (EguiKey::Equals, EguiModifiers::CTRL | EguiModifiers::SHIFT),
+            (EguiKey::Plus, EguiModifiers::CTRL),
+            (EguiKey::Plus, EguiModifiers::CTRL | EguiModifiers::SHIFT),
+            (EguiKey::Minus, EguiModifiers::CTRL | EguiModifiers::SHIFT),
+            (EguiKey::Equals, EguiModifiers::CTRL | EguiModifiers::ALT),
+            (EguiKey::Num0, EguiModifiers::CTRL | EguiModifiers::ALT),
+            (EguiKey::Equals, EguiModifiers::NONE),
+        ];
+        for (key, modifiers) in rejected {
+            let mut input = InputState::default();
+            input.events.push(press(key, modifiers));
+            input.events.push(Event::Text("=".to_owned()));
+            let expected = input.events.clone();
+
+            assert_eq!(
+                take_zoom_shortcut(&mut input),
+                None,
+                "{key:?} with {modifiers:?} zoomed"
+            );
+            assert_eq!(
+                input.events, expected,
+                "{key:?} with {modifiers:?} was consumed"
+            );
+        }
+
+        let mut input = InputState::default();
+        input.events.push(Event::Key {
+            key: EguiKey::Equals,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: EguiModifiers::CTRL,
+        });
+        let expected = input.events.clone();
+        assert_eq!(take_zoom_shortcut(&mut input), None);
+        assert_eq!(input.events, expected);
     }
 
     #[test]

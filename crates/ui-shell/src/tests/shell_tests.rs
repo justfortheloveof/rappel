@@ -151,14 +151,28 @@ fn a_double_click_selection_hides_only_after_an_accepted_restore() {
 
 /// Pushes one key press into `ctx`, as the window receives it.
 fn press_key_in(ctx: &eframe::egui::Context, key: eframe::egui::Key) {
+    push_key_event(ctx, key, None, Modifiers::NONE, None);
+}
+
+/// Pushes one key press and optional companion text into `ctx`.
+fn push_key_event(
+    ctx: &eframe::egui::Context,
+    key: eframe::egui::Key,
+    physical_key: Option<eframe::egui::Key>,
+    modifiers: Modifiers,
+    companion: Option<&str>,
+) {
     ctx.input_mut(|input| {
         input.events.push(Event::Key {
             key,
-            physical_key: None,
+            physical_key,
             pressed: true,
             repeat: false,
-            modifiers: Modifiers::NONE,
+            modifiers,
         });
+        if let Some(text) = companion {
+            input.events.push(Event::Text(text.to_owned()));
+        }
     });
 }
 
@@ -2379,6 +2393,13 @@ fn a_failed_registration_requires_a_rebind_without_deleting_the_saved_combo() {
 }
 
 #[test]
+fn egui_builtin_keyboard_zoom_is_disabled() {
+    let ctx = super::harness::frame_context();
+
+    assert!(!ctx.options(|options| options.zoom_with_keyboard));
+}
+
+#[test]
 fn a_saved_interface_scale_is_applied_before_the_first_rendered_frame() {
     let dir = tempfile::tempdir().unwrap();
     let store = SettingsStore::at(dir.path().join("settings.toml"));
@@ -2419,6 +2440,241 @@ fn editing_interface_scale_applies_and_saves_immediately() {
     assert_eq!(store.load().interface_scale_percent, 150);
     super::harness::render_frame(&mut shell, &ctx, Vec::new());
     assert_eq!(ctx.zoom_factor(), 1.5);
+}
+
+#[test]
+fn settings_zoom_shortcuts_apply_save_and_refresh_the_form_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path().join("settings.toml"));
+    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    let ctx = super::harness::frame_context();
+    shell.logic(&ctx, FrameEvents::default());
+    shell.open_settings();
+
+    push_key_event(
+        &ctx,
+        eframe::egui::Key::Equals,
+        None,
+        Modifiers::CTRL,
+        Some("="),
+    );
+    shell.logic(&ctx, FrameEvents::default());
+    assert_eq!(shell.settings().interface_scale_percent, 110);
+    assert_eq!(store.load().interface_scale_percent, 110);
+    assert_eq!(
+        shell
+            .settings_form
+            .draft(NumberField::InterfaceScalePercent),
+        110.0
+    );
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
+    assert_eq!(ctx.zoom_factor(), 1.1);
+
+    push_key_event(
+        &ctx,
+        eframe::egui::Key::Minus,
+        None,
+        Modifiers::CTRL,
+        Some("-"),
+    );
+    shell.logic(&ctx, FrameEvents::default());
+    assert_eq!(shell.settings().interface_scale_percent, 100);
+    assert_eq!(store.load().interface_scale_percent, 100);
+    assert_eq!(
+        shell
+            .settings_form
+            .draft(NumberField::InterfaceScalePercent),
+        100.0
+    );
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
+    assert_eq!(ctx.zoom_factor(), 1.0);
+
+    push_key_event(
+        &ctx,
+        eframe::egui::Key::Equals,
+        None,
+        Modifiers::CTRL,
+        Some("="),
+    );
+    shell.logic(&ctx, FrameEvents::default());
+    assert_eq!(shell.settings().interface_scale_percent, 110);
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
+    assert_eq!(ctx.zoom_factor(), 1.1);
+    push_key_event(
+        &ctx,
+        eframe::egui::Key::Num0,
+        None,
+        Modifiers::CTRL,
+        Some("0"),
+    );
+    shell.logic(&ctx, FrameEvents::default());
+    assert_eq!(shell.settings().interface_scale_percent, 100);
+    assert_eq!(store.load().interface_scale_percent, 100);
+    assert_eq!(
+        shell
+            .settings_form
+            .draft(NumberField::InterfaceScalePercent),
+        100.0
+    );
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
+    assert_eq!(ctx.zoom_factor(), 1.0);
+}
+
+#[test]
+fn settings_zoom_shortcuts_clamp_and_do_not_rewrite_unchanged_scale() {
+    for (settings, key, expected, zoom) in [
+        (
+            Settings {
+                interface_scale_percent: 20,
+                ..Settings::default()
+            },
+            eframe::egui::Key::Minus,
+            20,
+            0.2,
+        ),
+        (
+            Settings {
+                interface_scale_percent: 500,
+                ..Settings::default()
+            },
+            eframe::egui::Key::Equals,
+            500,
+            5.0,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        let store = SettingsStore::at(path.clone());
+        store.save(&settings).unwrap();
+        let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+        let ctx = super::harness::frame_context();
+        shell.logic(&ctx, FrameEvents::default());
+        shell.open_settings();
+        std::fs::write(&path, "# untouched\n").unwrap();
+
+        push_key_event(&ctx, key, None, Modifiers::CTRL, None);
+        shell.logic(&ctx, FrameEvents::default());
+
+        assert_eq!(shell.settings().interface_scale_percent, expected);
+        assert_eq!(
+            shell
+                .settings_form
+                .draft(NumberField::InterfaceScalePercent),
+            f64::from(expected)
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# untouched\n");
+        super::harness::render_frame(&mut shell, &ctx, Vec::new());
+        assert_eq!(ctx.zoom_factor(), zoom);
+    }
+}
+
+#[test]
+fn modified_settings_zoom_combos_leave_the_scale_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path().join("settings.toml"));
+    store
+        .save(&Settings {
+            interface_scale_percent: 150,
+            ..Settings::default()
+        })
+        .unwrap();
+    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    let ctx = super::harness::frame_context();
+    shell.logic(&ctx, FrameEvents::default());
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
+    assert_eq!(ctx.zoom_factor(), 1.5);
+    shell.open_settings();
+
+    let rejected = [
+        (
+            eframe::egui::Key::Equals,
+            Modifiers::CTRL | Modifiers::SHIFT,
+            "=",
+        ),
+        (eframe::egui::Key::Plus, Modifiers::CTRL, "+"),
+        (
+            eframe::egui::Key::Plus,
+            Modifiers::CTRL | Modifiers::SHIFT,
+            "+",
+        ),
+        (
+            eframe::egui::Key::Minus,
+            Modifiers::CTRL | Modifiers::SHIFT,
+            "-",
+        ),
+        (
+            eframe::egui::Key::Equals,
+            Modifiers::CTRL | Modifiers::ALT,
+            "=",
+        ),
+    ];
+    for (key, modifiers, companion) in rejected {
+        push_key_event(&ctx, key, None, modifiers, Some(companion));
+        shell.logic(&ctx, FrameEvents::default());
+
+        assert_eq!(
+            shell.settings().interface_scale_percent,
+            150,
+            "{key:?} with {modifiers:?}"
+        );
+        assert_eq!(
+            store.load().interface_scale_percent,
+            150,
+            "{key:?} with {modifiers:?}"
+        );
+        assert_eq!(
+            shell
+                .settings_form
+                .draft(NumberField::InterfaceScalePercent),
+            150.0,
+            "{key:?} with {modifiers:?}"
+        );
+    }
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
+    assert_eq!(ctx.zoom_factor(), 1.5);
+}
+
+#[test]
+fn keybind_capture_wins_over_ctrl_equals_on_the_settings_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path().join("settings.toml"));
+    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    let ctx = super::harness::frame_context();
+    shell.logic(&ctx, FrameEvents::default());
+    shell.open_settings();
+    shell.start_capture();
+    assert!(shell.capturing_keybind);
+
+    push_key_event(
+        &ctx,
+        eframe::egui::Key::Equals,
+        Some(eframe::egui::Key::Equals),
+        Modifiers::CTRL,
+        Some("="),
+    );
+    shell.logic(&ctx, FrameEvents::default());
+
+    assert_eq!(
+        shell.settings().keybind,
+        Keybind::new(
+            KeybindModifiers {
+                ctrl: true,
+                ..KeybindModifiers::default()
+            },
+            KeybindKey::Equal,
+        )
+    );
+    assert!(!shell.capturing_keybind);
+    assert_eq!(shell.settings().interface_scale_percent, 100);
+    assert_eq!(store.load().interface_scale_percent, 100);
+    assert_eq!(
+        shell
+            .settings_form
+            .draft(NumberField::InterfaceScalePercent),
+        100.0
+    );
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
+    assert_eq!(ctx.zoom_factor(), 1.0);
 }
 
 #[test]

@@ -20,15 +20,15 @@ use std::time::Instant;
 use eframe::egui;
 use egui_extras::{Size, StripBuilder};
 use rappel_core::{
-    AppAction, Capture, CapturedContent, CursorMonitor, EntryId, Focus, KeyContext, Keybind,
-    KeybindChange, KeybindRegistration, Keyboard, Picker, RecencyTime, RestoreOutcome,
-    SelectionRequest, SettingChange, Settings, SettingsEffects, SettingsKeeper, WindowSize,
-    placement,
+    AppAction, Capture, CapturedContent, CursorMonitor, EntryId, Focus,
+    INTERFACE_SCALE_PERCENT_RANGE, KeyContext, Keybind, KeybindChange, KeybindRegistration,
+    Keyboard, Picker, RecencyTime, RestoreOutcome, SelectionRequest, SettingChange, Settings,
+    SettingsEffects, SettingsKeeper, WindowSize, placement,
 };
 
 use crate::format::HighlightedEntry;
 use crate::image_preview::ImagePreview;
-use crate::input::{CaptureOutcome, take_capture_key};
+use crate::input::{CaptureOutcome, ZoomShortcut, take_capture_key, take_zoom_shortcut};
 use crate::layout::{PaneSplit, RowMeasure};
 use crate::line_window::LineGeometry;
 use crate::settings_form::SettingsForm;
@@ -68,6 +68,25 @@ const GEAR_X_OFFSET: f32 = 2.15;
 /// The egui zoom factor for a whole-percent Interface Scale.
 fn zoom_factor(percent: u16) -> f32 {
     f32::from(percent) / 100.0
+}
+
+const INTERFACE_SCALE_STEP_PERCENT: u16 = 10;
+const INTERFACE_SCALE_RESET_PERCENT: u16 = 100;
+
+/// The next Interface Scale percentage for one zoom shortcut, clamped to the
+/// setting's accepted range.
+fn next_interface_scale_percent(current: u16, shortcut: ZoomShortcut) -> u16 {
+    let min = *INTERFACE_SCALE_PERCENT_RANGE.start();
+    let max = *INTERFACE_SCALE_PERCENT_RANGE.end();
+    match shortcut {
+        ZoomShortcut::In => current
+            .saturating_add(INTERFACE_SCALE_STEP_PERCENT)
+            .clamp(min, max),
+        ZoomShortcut::Out => current
+            .saturating_sub(INTERFACE_SCALE_STEP_PERCENT)
+            .clamp(min, max),
+        ZoomShortcut::Reset => INTERFACE_SCALE_RESET_PERCENT,
+    }
 }
 
 /// Named family holding the bundled ExtraBold face used for matched characters.
@@ -134,11 +153,13 @@ const MAX_CLICK_DURATION_SECONDS: f64 = 2.0;
 
 /// Installs the application's egui input options: the click-duration limit
 /// raised from the framework default, so a click held for over a second still
-/// counts. The click-distance limit stays at the framework default: raising it
-/// would delay the pane divider's drag decision.
+/// counts, and the built-in keyboard zoom disabled so the persisted interface
+/// scale is the only keyboard zoom path. The click-distance limit stays at the
+/// framework default: raising it would delay the pane divider's drag decision.
 pub fn install_input_options(ctx: &egui::Context) {
     ctx.options_mut(|options| {
         options.input_options.max_click_duration = MAX_CLICK_DURATION_SECONDS;
+        options.zoom_with_keyboard = false;
     });
 }
 
@@ -484,6 +505,10 @@ impl UiShell {
         }
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.handle_escape(ctx);
+            return;
+        }
+        if let Some(shortcut) = ctx.input_mut(take_zoom_shortcut) {
+            self.apply_interface_scale_shortcut(ctx, shortcut);
         }
     }
 
@@ -719,6 +744,16 @@ impl UiShell {
         self.apply_setting(ctx, SettingChange::LeftPanePercent(percent));
         self.settings_form
             .show_left_pane_percent(self.keeper.values().left_pane_percent);
+    }
+
+    /// Applies a settings-screen zoom shortcut through the same keeper path as
+    /// the field, then shows the stored scale in the form.
+    fn apply_interface_scale_shortcut(&mut self, ctx: &egui::Context, shortcut: ZoomShortcut) {
+        let current = self.keeper.values().interface_scale_percent;
+        let percent = next_interface_scale_percent(current, shortcut);
+        self.apply_setting(ctx, SettingChange::InterfaceScalePercent(percent));
+        self.settings_form
+            .show_interface_scale_percent(self.keeper.values().interface_scale_percent);
     }
 
     fn handle_gesture(

@@ -180,6 +180,12 @@ impl SettingsForm {
     pub(crate) fn show_left_pane_percent(&mut self, percent: u8) {
         self.left_pane_percent = i64::from(percent);
     }
+
+    /// Shows an interface scale that was changed without this form, such as
+    /// by a keyboard zoom shortcut.
+    pub(crate) fn show_interface_scale_percent(&mut self, percent: u16) {
+        self.interface_scale_percent = i64::from(percent);
+    }
 }
 
 fn whole_range<T: Copy + Into<f64>>(range: &RangeInclusive<T>) -> RangeInclusive<f64> {
@@ -225,6 +231,19 @@ mod tests {
         };
         let form = SettingsForm::from_settings(&settings);
         assert_eq!(form.draft(NumberField::InterfaceScalePercent), 150.0);
+    }
+
+    #[test]
+    fn a_live_interface_scale_change_refreshes_the_form_draft() {
+        let mut form = SettingsForm::from_settings(&Settings::default());
+
+        form.show_interface_scale_percent(140);
+
+        assert_eq!(form.draft(NumberField::InterfaceScalePercent), 140.0);
+        assert_eq!(
+            form.change(NumberField::InterfaceScalePercent),
+            Some(SettingChange::InterfaceScalePercent(140))
+        );
     }
 
     #[test]
