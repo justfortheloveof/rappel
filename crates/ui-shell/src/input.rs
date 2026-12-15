@@ -11,8 +11,8 @@
 
 use eframe::egui::{Event, InputState, Key as EguiKey, Modifiers as EguiModifiers};
 use rappel_core::{
-    AppAction, Key as CoreKey, KeyCommand, KeyContext, Keybind, KeybindKey, KeybindModifiers,
-    Keyboard, Modifiers as CoreModifiers,
+    AppAction, InterfaceScaleStep, Key as CoreKey, KeyCommand, KeyContext, Keybind, KeybindKey,
+    KeybindModifiers, Keyboard, Modifiers as CoreModifiers,
 };
 
 /// What core claimed from this frame's keyboard events.
@@ -188,17 +188,13 @@ fn discard_companion_text(events: &mut Vec<Event>, index: usize, companion: Opti
     }
 }
 
-/// An exact Ctrl-only zoom shortcut on the settings screen.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ZoomShortcut {
-    In,
-    Out,
-    Reset,
-}
-
 /// Takes the first exact Ctrl-only zoom key press and its companion text.
-/// Modified variants and unrelated events stay in the frame untouched.
-pub(crate) fn take_zoom_shortcut(input: &mut InputState) -> Option<ZoomShortcut> {
+/// Modified variants, extra held modifiers and unrelated events stay in the
+/// frame untouched.
+pub(crate) fn take_zoom_shortcut(input: &mut InputState) -> Option<InterfaceScaleStep> {
+    if input.key_down(EguiKey::SuperLeft) || input.key_down(EguiKey::SuperRight) {
+        return None;
+    }
     let mut index = 0;
     while index < input.events.len() {
         let key = match &input.events[index] {
@@ -207,7 +203,7 @@ pub(crate) fn take_zoom_shortcut(input: &mut InputState) -> Option<ZoomShortcut>
                 pressed: true,
                 modifiers,
                 ..
-            } if modifiers.matches_exact(EguiModifiers::CTRL) => *key,
+            } if !modifiers.mac_cmd && modifiers.matches_exact(EguiModifiers::CTRL) => *key,
             _ => {
                 index += 1;
                 continue;
@@ -225,11 +221,11 @@ pub(crate) fn take_zoom_shortcut(input: &mut InputState) -> Option<ZoomShortcut>
     None
 }
 
-fn zoom_shortcut(key: EguiKey) -> Option<ZoomShortcut> {
+fn zoom_shortcut(key: EguiKey) -> Option<InterfaceScaleStep> {
     match key {
-        EguiKey::Equals => Some(ZoomShortcut::In),
-        EguiKey::Minus => Some(ZoomShortcut::Out),
-        EguiKey::Num0 => Some(ZoomShortcut::Reset),
+        EguiKey::Equals => Some(InterfaceScaleStep::In),
+        EguiKey::Minus => Some(InterfaceScaleStep::Out),
+        EguiKey::Num0 => Some(InterfaceScaleStep::Reset),
         _ => None,
     }
 }
@@ -440,13 +436,11 @@ mod tests {
         Event, ImeEvent, InputState, Key as EguiKey, Modifiers as EguiModifiers, pos2,
     };
     use rappel_core::{
-        AppAction, KeyContext, Keybind, KeybindKey, KeybindModifiers, Keyboard, Modifiers,
-        Navigation,
+        AppAction, InterfaceScaleStep, KeyContext, Keybind, KeybindKey, KeybindModifiers, Keyboard,
+        Modifiers, Navigation,
     };
 
-    use super::{
-        CaptureOutcome, ZoomShortcut, keybind_from, route, take_capture_key, take_zoom_shortcut,
-    };
+    use super::{CaptureOutcome, keybind_from, route, take_capture_key, take_zoom_shortcut};
 
     fn press(key: EguiKey, modifiers: EguiModifiers) -> Event {
         Event::Key {
@@ -605,9 +599,9 @@ mod tests {
     #[test]
     fn exact_ctrl_zoom_combos_are_taken_with_their_companion_text() {
         for (key, text, expected) in [
-            (EguiKey::Equals, "=", ZoomShortcut::In),
-            (EguiKey::Minus, "-", ZoomShortcut::Out),
-            (EguiKey::Num0, "0", ZoomShortcut::Reset),
+            (EguiKey::Equals, "=", InterfaceScaleStep::In),
+            (EguiKey::Minus, "-", InterfaceScaleStep::Out),
+            (EguiKey::Num0, "0", InterfaceScaleStep::Reset),
         ] {
             let mut input = InputState::default();
             input.events.push(Event::PointerMoved(pos2(1.0, 2.0)));
@@ -638,13 +632,34 @@ mod tests {
             EguiKey::Equals,
             EguiModifiers::CTRL | EguiModifiers::COMMAND,
         ));
-        assert_eq!(take_zoom_shortcut(&mut input), Some(ZoomShortcut::In));
+        assert_eq!(take_zoom_shortcut(&mut input), Some(InterfaceScaleStep::In));
         assert!(input.events.is_empty());
 
         let mut input = InputState::default();
         input
             .events
             .push(press(EguiKey::Equals, EguiModifiers::COMMAND));
+        let expected = input.events.clone();
+        assert_eq!(take_zoom_shortcut(&mut input), None);
+        assert_eq!(input.events, expected);
+    }
+
+    #[test]
+    fn extra_command_or_super_modifiers_prevent_zoom() {
+        let mut input = InputState::default();
+        input.events.push(press(
+            EguiKey::Equals,
+            EguiModifiers::CTRL | EguiModifiers::MAC_CMD,
+        ));
+        let expected = input.events.clone();
+        assert_eq!(take_zoom_shortcut(&mut input), None);
+        assert_eq!(input.events, expected);
+
+        let mut input = InputState::default();
+        input.keys_down.insert(EguiKey::SuperLeft);
+        input
+            .events
+            .push(press(EguiKey::Equals, EguiModifiers::CTRL));
         let expected = input.events.clone();
         assert_eq!(take_zoom_shortcut(&mut input), None);
         assert_eq!(input.events, expected);

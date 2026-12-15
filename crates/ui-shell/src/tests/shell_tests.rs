@@ -2521,6 +2521,51 @@ fn settings_zoom_shortcuts_apply_save_and_refresh_the_form_draft() {
 }
 
 #[test]
+fn multiple_settings_zoom_shortcuts_in_one_frame_apply_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path().join("settings.toml"));
+    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    let ctx = super::harness::frame_context();
+    shell.logic(&ctx, FrameEvents::default());
+    shell.open_settings();
+
+    push_key_event(
+        &ctx,
+        eframe::egui::Key::Equals,
+        None,
+        Modifiers::CTRL,
+        Some("="),
+    );
+    push_key_event(
+        &ctx,
+        eframe::egui::Key::Equals,
+        None,
+        Modifiers::CTRL,
+        Some("="),
+    );
+    push_key_event(
+        &ctx,
+        eframe::egui::Key::Minus,
+        None,
+        Modifiers::CTRL,
+        Some("-"),
+    );
+    shell.logic(&ctx, FrameEvents::default());
+
+    assert_eq!(shell.settings().interface_scale_percent, 110);
+    assert_eq!(store.load().interface_scale_percent, 110);
+    assert_eq!(
+        shell
+            .settings_form
+            .draft(NumberField::InterfaceScalePercent),
+        110.0
+    );
+    assert!(ctx.input(|input| input.events.is_empty()));
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
+    assert_eq!(ctx.zoom_factor(), 1.1);
+}
+
+#[test]
 fn settings_zoom_shortcuts_clamp_and_do_not_rewrite_unchanged_scale() {
     for (settings, key, expected, zoom) in [
         (
@@ -2605,6 +2650,14 @@ fn modified_settings_zoom_combos_leave_the_scale_untouched() {
         (
             eframe::egui::Key::Equals,
             Modifiers::CTRL | Modifiers::ALT,
+            "=",
+        ),
+        (
+            eframe::egui::Key::Equals,
+            Modifiers {
+                mac_cmd: true,
+                ..Modifiers::CTRL
+            },
             "=",
         ),
     ];

@@ -14,6 +14,15 @@ pub const MAX_ENTRIES_RANGE: RangeInclusive<u32> = 1..=u32::MAX;
 pub const SIZE_BUDGET_BYTES_RANGE: RangeInclusive<u64> = 1_048_576..=1_073_741_824;
 pub const AGE_WINDOW_DAYS_RANGE: RangeInclusive<u32> = 1..=u32::MAX;
 pub const INTERFACE_SCALE_PERCENT_RANGE: RangeInclusive<u16> = 20..=500;
+pub const INTERFACE_SCALE_DEFAULT_PERCENT: u16 = 100;
+const INTERFACE_SCALE_STEP_PERCENT: u16 = 10;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InterfaceScaleStep {
+    In,
+    Out,
+    Reset,
+}
 
 /// The total bytes held by the entries, not a per-entry cap.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -92,7 +101,7 @@ impl Default for Settings {
             filter_mode: FilterMode::Fuzzy,
             clear_filter_field: ClearFilterField::Always,
             white_space_hints: true,
-            interface_scale_percent: 100,
+            interface_scale_percent: INTERFACE_SCALE_DEFAULT_PERCENT,
         }
     }
 }
@@ -121,6 +130,24 @@ impl Settings {
             return Err(SettingsError::InvalidInterfaceScalePercent);
         }
         Ok(())
+    }
+
+    /// The Interface Scale percentage after one zoom step, clamped to the
+    /// setting's accepted range.
+    pub fn next_interface_scale_percent(&self, step: InterfaceScaleStep) -> u16 {
+        let next = match step {
+            InterfaceScaleStep::In => self
+                .interface_scale_percent
+                .saturating_add(INTERFACE_SCALE_STEP_PERCENT),
+            InterfaceScaleStep::Out => self
+                .interface_scale_percent
+                .saturating_sub(INTERFACE_SCALE_STEP_PERCENT),
+            InterfaceScaleStep::Reset => INTERFACE_SCALE_DEFAULT_PERCENT,
+        };
+        next.clamp(
+            *INTERFACE_SCALE_PERCENT_RANGE.start(),
+            *INTERFACE_SCALE_PERCENT_RANGE.end(),
+        )
     }
 }
 

@@ -3,8 +3,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use rappel_core::{
-    Capture, ClearFilterField, FilterMode, Keybind, KeybindKey, KeybindModifiers, Picker,
-    RecencyTime, Settings, SettingsError, SettingsStore, SettingsStoreError, SizeBudget,
+    Capture, ClearFilterField, FilterMode, InterfaceScaleStep, Keybind, KeybindKey,
+    KeybindModifiers, Picker, RecencyTime, Settings, SettingsError, SettingsStore,
+    SettingsStoreError, SizeBudget,
 };
 use tempfile::tempdir;
 
@@ -62,6 +63,35 @@ fn a_fresh_store_loads_the_shipped_left_pane_clear_filter_and_inventory_defaults
 #[test]
 fn interface_scale_defaults_to_100() {
     assert_eq!(Settings::default().interface_scale_percent, 100);
+}
+
+#[test]
+fn interface_scale_steps_by_ten_clamps_and_resets_to_100() {
+    let at = |percent| Settings {
+        interface_scale_percent: percent,
+        ..Settings::default()
+    };
+
+    assert_eq!(
+        at(100).next_interface_scale_percent(InterfaceScaleStep::In),
+        110
+    );
+    assert_eq!(
+        at(100).next_interface_scale_percent(InterfaceScaleStep::Out),
+        90
+    );
+    assert_eq!(
+        at(20).next_interface_scale_percent(InterfaceScaleStep::Out),
+        20
+    );
+    assert_eq!(
+        at(500).next_interface_scale_percent(InterfaceScaleStep::In),
+        500
+    );
+    assert_eq!(
+        at(130).next_interface_scale_percent(InterfaceScaleStep::Reset),
+        100
+    );
 }
 
 #[test]
