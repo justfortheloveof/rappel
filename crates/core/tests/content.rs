@@ -684,7 +684,7 @@ fn a_capture_carries_content_and_gives_it_up_on_request() {
 #[test]
 fn an_entry_delegates_its_content_accessors_to_the_capture() {
     let content = captured(
-        "Files:\na.txt\nb.txt",
+        "\u{f4a5} Files:\na.txt\nb.txt",
         Kind::Files,
         Bundle::new(vec![plain(15, "CF_HDROP"), plain(1, "CF_TEXT")]),
         Some(2),
@@ -693,17 +693,18 @@ fn an_entry_delegates_its_content_accessors_to_the_capture() {
     picker.capture(Capture::from_content(content.clone(), at(1)));
 
     let entry = picker.results().next().expect("the captured entry").entry();
-    assert_eq!(entry.display_text(), "Files:\na.txt\nb.txt");
+    assert_eq!(entry.display_text(), "\u{f4a5} Files:\na.txt\nb.txt");
     assert_eq!(entry.kind(), Kind::Files);
     assert_eq!(entry.bundle(), content.bundle());
     assert_eq!(entry.file_count(), Some(2));
     assert_eq!(entry.format_count(), 2);
     assert_eq!(entry.fingerprint(), content.fingerprint());
     assert_eq!(entry.line_count(), 3);
-    // 18 bytes of Display text ("Files:" 6 + the break 1 + "a.txt" 5 + the
-    // break 1 + "b.txt" 5), a CF_HDROP label (8) with its 3 retained bytes,
-    // and a CF_TEXT label (7) with its 3 retained bytes: 18 + 11 + 10 = 39.
-    assert_eq!(entry.byte_len(), 39);
+    // 22 bytes of Display text: the 3-byte glyph plus 1-byte space prefix, then
+    // "Files:" 6 + the break 1 + "a.txt" 5 + the break 1 + "b.txt" 5, a
+    // CF_HDROP label (8) with its 3 retained bytes, and a CF_TEXT label (7)
+    // with its 3 retained bytes: 22 + 11 + 10 = 43.
+    assert_eq!(entry.byte_len(), 43);
 }
 
 #[test]
@@ -721,13 +722,13 @@ fn an_entry_keeps_its_char_and_line_counts_from_the_display_text() {
 #[test]
 fn a_files_entry_is_found_by_a_path_and_by_its_singular_or_plural_prefix() {
     let single = captured(
-        "File:\nC:\\single.txt",
+        "\u{f4a5} File:\nC:\\single.txt",
         Kind::Files,
         Bundle::new(vec![plain(15, "CF_HDROP")]),
         Some(1),
     );
     let multiple = captured(
-        "Files:\nC:\\a.txt\nC:\\b.txt",
+        "\u{f4a5} Files:\nC:\\a.txt\nC:\\b.txt",
         Kind::Files,
         Bundle::new(vec![plain(15, "CF_HDROP")]),
         Some(2),
@@ -756,7 +757,7 @@ fn a_files_entry_is_found_by_a_path_and_by_its_singular_or_plural_prefix() {
 #[test]
 fn an_image_entry_is_found_by_its_header_dimensions_and_format_label() {
     let image = captured(
-        "Image: 800×600, PNG",
+        "\u{f4e5} Image: 800×600, PNG",
         Kind::Image,
         Bundle::new(vec![retained(49161, "PNG", &[9u8, 8, 7])]),
         None,
@@ -808,26 +809,27 @@ fn byte_len_counts_display_text_retained_bytes_and_every_label() {
         retained(49161, "PNG", &[9u8, 8, 7]),
         unretained(2, "CF_BITMAP"),
     ]);
-    let entry = entry_of(captured("Image: PNG", Kind::Image, bundle, None));
+    let entry = entry_of(captured("\u{f4e5} Image: PNG", Kind::Image, bundle, None));
 
-    assert_eq!(entry.byte_len(), 25);
+    assert_eq!(entry.byte_len(), 29);
 }
 
 #[test]
 fn held_size_of_a_restorable_entry_counts_retained_content_and_marker_bytes() {
-    // "Image: PNG" is 10 bytes. "PNG" takes its 3-byte label plus 3 retained
-    // bytes, and "Marker" takes its 6-byte label plus its 4 retained bytes.
-    // The Entry is restorable because PNG is Content with bytes, so Held size
-    // matches eviction bytes: 10 + (3 + 3) + (6 + 4) = 26.
+    // "\u{f4e5} Image: PNG" is 14 bytes: the 3-byte glyph plus 1-byte space
+    // prefix and the 10-byte "Image: PNG". "PNG" takes its 3-byte label plus 3
+    // retained bytes, and "Marker" takes its 6-byte label plus its 4 retained
+    // bytes. The Entry is restorable because PNG is Content with bytes, so Held
+    // size matches eviction bytes: 14 + (3 + 3) + (6 + 4) = 30.
     let bundle = Bundle::new(vec![
         retained_as(49161, "PNG", &[9u8, 8, 7], FormatRole::Content),
         retained_as(0xC0DE, "Marker", &[0u8, 0, 0, 0], FormatRole::Marker),
     ]);
-    let entry = entry_of(captured("Image: PNG", Kind::Image, bundle, None));
+    let entry = entry_of(captured("\u{f4e5} Image: PNG", Kind::Image, bundle, None));
 
     assert!(entry.is_restorable());
-    assert_eq!(entry.held_size(), 26);
-    assert_eq!(entry.byte_len(), 26);
+    assert_eq!(entry.held_size(), 30);
+    assert_eq!(entry.byte_len(), 30);
 }
 
 #[test]
@@ -849,29 +851,31 @@ fn held_size_of_a_view_only_entry_counts_text_and_labels_but_not_retained_bytes(
 
 #[test]
 fn byte_len_charges_a_files_prefix_and_line_break_to_the_display_text() {
-    const DISPLAY: &str = "Files:\n/tmp/a.txt\n/tmp/b.txt";
-    // The literal is 28 bytes: "Files:" 6, the break 1, the first path 10,
-    // the break 1 and the second path 10.
-    assert_eq!(DISPLAY.len(), 28);
+    const DISPLAY: &str = "\u{f4a5} Files:\n/tmp/a.txt\n/tmp/b.txt";
+    // The literal is 32 bytes: the 3-byte glyph plus 1-byte space prefix, then
+    // "Files:" 6, the break 1, the first path 10, the break 1 and the second
+    // path 10.
+    assert_eq!(DISPLAY.len(), 32);
     let bundle = Bundle::new(vec![retained(15, "CF_HDROP", &[0u8; 24])]);
     let entry = entry_of(captured(DISPLAY, Kind::Files, bundle, Some(2)));
 
-    // 28 bytes of Display text, then the CF_HDROP label (8) and its 24
-    // retained bytes: 28 + 8 + 24 = 60.
-    assert_eq!(entry.byte_len(), 60);
+    // 32 bytes of Display text, then the CF_HDROP label (8) and its 24
+    // retained bytes: 32 + 8 + 24 = 64.
+    assert_eq!(entry.byte_len(), 64);
 }
 
 #[test]
 fn a_dropped_representation_contributes_its_label_but_not_its_bytes() {
     let dropped = Representation::with_role(49161, "PNG", Some(4_096), None, FormatRole::Content);
     let entry = entry_of(captured(
-        "Image: PNG",
+        "\u{f4e5} Image: PNG",
         Kind::Image,
         Bundle::new(vec![dropped]),
         None,
     ));
 
-    assert_eq!(entry.byte_len(), 13);
+    // 14 bytes of Display text plus the dropped format's 3-byte "PNG" label.
+    assert_eq!(entry.byte_len(), 17);
 }
 
 #[test]
