@@ -133,6 +133,14 @@ fn core_key(key: EguiKey) -> CoreKey {
         EguiKey::Copy => CoreKey::Copy,
         EguiKey::Cut => CoreKey::Cut,
         EguiKey::Paste => CoreKey::Paste,
+        EguiKey::ShiftLeft
+        | EguiKey::ShiftRight
+        | EguiKey::ControlLeft
+        | EguiKey::ControlRight
+        | EguiKey::AltLeft
+        | EguiKey::AltRight
+        | EguiKey::SuperLeft
+        | EguiKey::SuperRight => CoreKey::Modifier,
         _ => function_number(key).map_or_else(
             || typed_char(key).map_or(CoreKey::Other, CoreKey::Char),
             CoreKey::Function,
@@ -443,8 +451,8 @@ mod tests {
         Event, ImeEvent, InputState, Key as EguiKey, Modifiers as EguiModifiers, pos2,
     };
     use rappel_core::{
-        AppAction, InterfaceScaleStep, KeyContext, Keybind, KeybindKey, KeybindModifiers, Keyboard,
-        Modifiers, Navigation,
+        AppAction, Focus, InterfaceScaleStep, KeyContext, Keybind, KeybindKey, KeybindModifiers,
+        Keyboard, Modifiers, Navigation,
     };
 
     use super::{CaptureOutcome, keybind_from, route, take_capture_key, take_zoom_shortcut};
@@ -508,20 +516,196 @@ mod tests {
     }
 
     #[test]
-    fn gear_focus_removes_text_ime_and_clipboard_events() {
+    fn gear_focus_types_text_ime_and_clipboard_events_through_to_filter() {
+        for (event, clears_selection) in [
+            (Event::Text("typed".to_owned()), true),
+            (Event::Ime(ImeEvent::Commit("composition".to_owned())), true),
+            (Event::Copy, false),
+            (Event::Cut, false),
+            (Event::Paste("pasted".to_owned()), true),
+        ] {
+            let mut input = InputState::default();
+            input.events = vec![event.clone()];
+            let expected = input.events.clone();
+            let mut keyboard = gear_focused();
+
+            let routed = route(&mut input, &mut keyboard, KeyContext::default());
+
+            assert!(routed.actions.is_empty(), "{event:?} produced an action");
+            assert_eq!(
+                keyboard.focus(),
+                Focus::Filter,
+                "{event:?} did not move focus to the filter"
+            );
+            assert_eq!(input.events, expected, "{event:?} was not kept");
+            assert_eq!(
+                routed.clear_label_selection, clears_selection,
+                "{event:?} cleared a label selection incorrectly"
+            );
+        }
+    }
+
+    #[test]
+    fn standalone_modifiers_on_gear_stay_on_gear_and_are_removed() {
+        for key in [
+            EguiKey::ShiftLeft,
+            EguiKey::ShiftRight,
+            EguiKey::ControlLeft,
+            EguiKey::ControlRight,
+            EguiKey::AltLeft,
+            EguiKey::AltRight,
+            EguiKey::SuperLeft,
+            EguiKey::SuperRight,
+        ] {
+            let mut input = InputState::default();
+            input.events = vec![press(key, EguiModifiers::NONE)];
+            let mut keyboard = gear_focused();
+
+            let routed = route(&mut input, &mut keyboard, KeyContext::default());
+
+            assert!(routed.actions.is_empty(), "{key:?} produced an action");
+            assert_eq!(
+                keyboard.focus(),
+                Focus::Gear,
+                "{key:?} moved focus off the gear"
+            );
+            assert!(input.events.is_empty(), "{key:?} was not removed");
+        }
+    }
+
+    #[test]
+    fn space_on_gear_opens_settings_and_discards_companion_text() {
         let mut input = InputState::default();
         input.events = vec![
-            Event::Text("typed".to_owned()),
-            Event::Ime(ImeEvent::Commit("composition".to_owned())),
-            Event::Copy,
-            Event::Cut,
-            Event::Paste("pasted".to_owned()),
+            press(EguiKey::Space, EguiModifiers::NONE),
+            Event::Text(" ".to_owned()),
         ];
+        let mut keyboard = gear_focused();
 
-        let routed = route(&mut input, &mut gear_focused(), KeyContext::default());
+        let routed = route(&mut input, &mut keyboard, KeyContext::default());
+
+        assert_eq!(routed.actions, vec![AppAction::OpenSettings]);
+        assert_eq!(keyboard.focus(), Focus::Gear);
+        assert!(input.events.is_empty());
+    }
+
+    #[test]
+    fn printable_character_on_gear_moves_focus_and_keeps_key_and_text() {
+        let mut input = InputState::default();
+        input.events = vec![
+            press(EguiKey::A, EguiModifiers::NONE),
+            Event::Text("a".to_owned()),
+        ];
+        let expected = input.events.clone();
+        let mut keyboard = gear_focused();
+
+        let routed = route(&mut input, &mut keyboard, KeyContext::default());
 
         assert!(routed.actions.is_empty());
+        assert_eq!(keyboard.focus(), Focus::Filter);
+        assert_eq!(input.events, expected);
+        assert!(routed.clear_label_selection);
+    }
+
+    #[test]
+    fn rejected_modified_combos_on_gear_match_filter_routing() {
+        for (key, modifiers, companion) in [
+            (
+                EguiKey::Equals,
+                EguiModifiers::CTRL | EguiModifiers::SHIFT,
+                Some("="),
+            ),
+            (EguiKey::F, EguiModifiers::CTRL, Some("f")),
+            (EguiKey::Enter, EguiModifiers::CTRL, None),
+            (EguiKey::Space, EguiModifiers::CTRL, Some(" ")),
+            (EguiKey::Escape, EguiModifiers::CTRL, None),
+            (EguiKey::Enter, EguiModifiers::ALT, None),
+        ] {
+            let mut events = vec![press(key, modifiers)];
+            if let Some(text) = companion {
+                events.push(Event::Text(text.to_owned()));
+            }
+
+            let mut gear_input = InputState::default();
+            gear_input.events = events.clone();
+            let mut gear = gear_focused();
+            let gear_routed = route(&mut gear_input, &mut gear, KeyContext::default());
+
+            let mut filter_input = InputState::default();
+            filter_input.events = events;
+            let filter_routed = route(
+                &mut filter_input,
+                &mut Keyboard::new(),
+                KeyContext::default(),
+            );
+
+            assert_eq!(
+                gear.focus(),
+                Focus::Filter,
+                "{key:?} {modifiers:?} did not move focus to the filter"
+            );
+            assert_eq!(
+                gear_routed.actions, filter_routed.actions,
+                "{key:?} {modifiers:?} actions differed from filter routing"
+            );
+            assert_eq!(
+                gear_input.events, filter_input.events,
+                "{key:?} {modifiers:?} event retention differed from filter routing"
+            );
+            assert_eq!(
+                gear_routed.clear_label_selection, filter_routed.clear_label_selection,
+                "{key:?} {modifiers:?} selection clearing differed from filter routing"
+            );
+            assert!(
+                !gear_routed
+                    .actions
+                    .iter()
+                    .any(|action| matches!(action, AppAction::Zoom(_))),
+                "{key:?} {modifiers:?} zoomed"
+            );
+        }
+    }
+
+    #[test]
+    fn ctrl_f_on_gear_toggles_filter_mode_and_discards_companion_text() {
+        let mut input = InputState::default();
+        input.events = vec![
+            press(EguiKey::F, EguiModifiers::CTRL),
+            Event::Text("f".to_owned()),
+        ];
+        let mut keyboard = gear_focused();
+
+        let routed = route(&mut input, &mut keyboard, KeyContext::default());
+
+        assert_eq!(routed.actions, vec![AppAction::ToggleFilterMode]);
+        assert_eq!(keyboard.focus(), Focus::Filter);
         assert!(input.events.is_empty());
+    }
+
+    #[test]
+    fn gear_focus_zoom_shortcuts_keep_focus_and_discard_companion_text() {
+        for (key, text, expected) in [
+            (EguiKey::Equals, "=", InterfaceScaleStep::In),
+            (EguiKey::Minus, "-", InterfaceScaleStep::Out),
+            (EguiKey::Num0, "0", InterfaceScaleStep::Reset),
+        ] {
+            let mut input = InputState::default();
+            input.events = vec![
+                press(key, EguiModifiers::CTRL),
+                Event::Text(text.to_owned()),
+            ];
+            let mut keyboard = gear_focused();
+
+            let routed = route(&mut input, &mut keyboard, KeyContext::default());
+
+            assert_eq!(
+                routed.actions,
+                vec![AppAction::Zoom(expected)],
+                "{key:?} did not zoom"
+            );
+            assert_eq!(keyboard.focus(), Focus::Gear);
+            assert!(input.events.is_empty(), "{key:?} left events behind");
+        }
     }
 
     #[test]

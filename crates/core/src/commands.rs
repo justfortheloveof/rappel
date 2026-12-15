@@ -5,6 +5,9 @@ use crate::settings::InterfaceScaleStep;
 /// A key press reduced to the information policy needs to classify it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Key {
+    /// A standalone modifier key press (Ctrl, Shift, Alt, Super/Meta),
+    /// distinct from ordinary unhandled keys.
+    Modifier,
     Char(char),
     Enter,
     Escape,
@@ -126,7 +129,7 @@ impl Keyboard {
     pub fn handle(&mut self, key: Key, modifiers: Modifiers, context: KeyContext) -> KeyCommand {
         match self.focus {
             Focus::Filter => self.handle_filter(key, modifiers, context),
-            Focus::Gear => self.handle_gear(key, modifiers),
+            Focus::Gear => self.handle_gear(key, modifiers, context),
         }
     }
 
@@ -150,25 +153,27 @@ impl Keyboard {
         }
     }
 
-    fn handle_gear(&mut self, key: Key, modifiers: Modifiers) -> KeyCommand {
+    fn handle_gear(&mut self, key: Key, modifiers: Modifiers, context: KeyContext) -> KeyCommand {
+        if key == Key::Modifier {
+            return KeyCommand::Ignored;
+        }
         if let Some(step) = zoom_step(key, modifiers) {
             return KeyCommand::Action(AppAction::Zoom(step));
         }
-        if modifiers.ctrl || modifiers.alt {
-            return KeyCommand::Ignored;
+        if key == Key::Tab && !modifiers.ctrl {
+            self.toggle_focus();
+            return KeyCommand::Action(AppAction::CycleFocus(focus_direction(modifiers.shift)));
         }
-        match key {
-            Key::Tab => {
-                self.toggle_focus();
-                KeyCommand::Action(AppAction::CycleFocus(focus_direction(modifiers.shift)))
-            }
-            Key::Enter => KeyCommand::Action(AppAction::OpenSettings),
-            Key::Escape => {
-                self.focus = Focus::Filter;
-                KeyCommand::Action(AppAction::ReturnFocusToFilter)
-            }
-            _ => KeyCommand::Ignored,
+        let no_ctrl_or_alt = !modifiers.ctrl && !modifiers.alt;
+        if no_ctrl_or_alt && matches!(key, Key::Enter | Key::Char(' ')) {
+            return KeyCommand::Action(AppAction::OpenSettings);
         }
+        if no_ctrl_or_alt && key == Key::Escape {
+            self.focus = Focus::Filter;
+            return KeyCommand::Action(AppAction::ReturnFocusToFilter);
+        }
+        self.focus = Focus::Filter;
+        self.handle_filter(key, modifiers, context)
     }
 }
 

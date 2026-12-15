@@ -192,4 +192,12 @@ fn classified_keys_become_actions_ignored_keys_or_filter_edits() {
         keyboard.handle(Key::Function(4), none, context),
         KeyCommand::Ignored
     );
+
+    let mut gear = Keyboard::new();
+    gear.handle(Key::Tab, none, context);
+    assert_eq!(
+        gear.handle(Key::Modifier, none, context),
+        KeyCommand::Ignored
+    );
+    assert_eq!(rappel_core::Focus::Gear, gear.focus());
 }

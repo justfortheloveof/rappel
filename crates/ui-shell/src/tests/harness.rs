@@ -168,6 +168,30 @@ pub(super) fn render_frame(
     render_frame_at_time(shell, ctx, events, None)
 }
 
+/// Renders one frame the way production runs a pass: shell logic routes the
+/// frame's events, then the shell's UI paints in the same egui pass, so a
+/// focus request made while routing is active for the widgets this frame.
+pub(super) fn render_frame_with_logic(
+    shell: &mut UiShell,
+    ctx: &eframe::egui::Context,
+    events: Vec<Event>,
+) -> Vec<PaintedText> {
+    let raw = RawInput {
+        screen_rect: Some(window_rect()),
+        events,
+        time: None,
+        ..Default::default()
+    };
+    let mut texts = Vec::new();
+    let output = ctx.run_ui(raw, |ui| {
+        shell.logic(ui.ctx(), crate::FrameEvents::default());
+        shell.ui(ui);
+        texts.extend(painted_texts(ui));
+    });
+    output.drop_without_applying_deltas();
+    texts
+}
+
 /// Renders one frame and reports its painted texts and rects together, since
 /// the shape assertions read both from the same frame.
 pub(super) fn render_frame_shapes(

@@ -1291,6 +1291,102 @@ fn escape_on_the_gear_keeps_the_field_under_both_choices() {
 }
 
 #[test]
+fn typing_a_on_the_gear_moves_focus_to_filter_and_types_into_the_query() {
+    let mut shell = shell_with_two_entries();
+    let ctx = super::harness::frame_context();
+    super::harness::render_frame_with_logic(&mut shell, &ctx, Vec::new());
+    focus_gear(&mut shell);
+
+    super::harness::render_frame_with_logic(
+        &mut shell,
+        &ctx,
+        vec![
+            Event::Key {
+                key: eframe::egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+            Event::Text("a".to_owned()),
+        ],
+    );
+
+    assert_eq!(shell.keyboard.focus(), Focus::Filter);
+    assert_eq!(shell.query, "a");
+    assert!(ctx.memory(|memory| memory.has_focus(shell.filter_id)));
+}
+
+#[test]
+fn space_on_the_gear_opens_settings_and_leaves_the_query_unchanged() {
+    let mut shell = shell_filtered_by_a();
+    let ctx = super::harness::frame_context();
+    super::harness::render_frame_with_logic(&mut shell, &ctx, Vec::new());
+    focus_gear(&mut shell);
+
+    super::harness::render_frame_with_logic(
+        &mut shell,
+        &ctx,
+        vec![
+            Event::Key {
+                key: eframe::egui::Key::Space,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+            Event::Text(" ".to_owned()),
+        ],
+    );
+
+    assert!(shell.settings_open());
+    assert_eq!(shell.query, "a");
+    assert!(!shell.is_hidden());
+    assert_eq!(shell.keyboard.focus(), Focus::Gear);
+}
+
+#[test]
+fn enter_on_the_gear_opens_settings_and_keeps_focus_on_the_gear() {
+    let mut shell = shell_with_two_entries();
+    let ctx = super::harness::frame_context();
+    super::harness::render_frame_with_logic(&mut shell, &ctx, Vec::new());
+    focus_gear(&mut shell);
+
+    super::harness::render_frame_with_logic(
+        &mut shell,
+        &ctx,
+        vec![Event::Key {
+            key: eframe::egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+
+    assert!(shell.settings_open());
+    assert_eq!(shell.keyboard.focus(), Focus::Gear);
+}
+
+#[test]
+fn pasting_on_the_gear_moves_focus_to_filter_and_applies_the_paste() {
+    let mut shell = shell_with_two_entries();
+    let ctx = super::harness::frame_context();
+    super::harness::render_frame_with_logic(&mut shell, &ctx, Vec::new());
+    focus_gear(&mut shell);
+
+    super::harness::render_frame_with_logic(
+        &mut shell,
+        &ctx,
+        vec![Event::Paste("pasted".to_owned())],
+    );
+
+    assert_eq!(shell.keyboard.focus(), Focus::Filter);
+    assert_eq!(shell.query, "pasted");
+    assert!(ctx.memory(|memory| memory.has_focus(shell.filter_id)));
+}
+
+#[test]
 fn ctrl_f_keeps_the_field_under_both_choices() {
     for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
         let mut shell = shell_filtered_by_a_under(choice);
