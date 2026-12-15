@@ -2864,6 +2864,31 @@ fn modified_normal_screen_zoom_combos_leave_the_scale_untouched() {
             Modifiers::CTRL | Modifiers::ALT,
             "0",
         ),
+        (
+            eframe::egui::Key::Equals,
+            Modifiers {
+                mac_cmd: true,
+                ..Modifiers::CTRL
+            },
+            "=",
+        ),
+        (
+            eframe::egui::Key::Minus,
+            Modifiers {
+                mac_cmd: true,
+                ..Modifiers::CTRL
+            },
+            "-",
+        ),
+        (
+            eframe::egui::Key::Num0,
+            Modifiers {
+                mac_cmd: true,
+                ..Modifiers::CTRL
+            },
+            "0",
+        ),
+        (eframe::egui::Key::Equals, Modifiers::MAC_CMD, "="),
     ];
     for focus in [Focus::Filter, Focus::Gear] {
         let dir = tempfile::tempdir().unwrap();
@@ -2904,6 +2929,46 @@ fn modified_normal_screen_zoom_combos_leave_the_scale_untouched() {
                 "{focus:?}: {key:?} with {modifiers:?}"
             );
         }
+    }
+}
+
+#[test]
+fn held_super_prevents_normal_screen_zoom_in_both_focus_states() {
+    for focus in [Focus::Filter, Focus::Gear] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        store
+            .save(&Settings {
+                interface_scale_percent: 150,
+                ..Settings::default()
+            })
+            .unwrap();
+        let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+        let ctx = super::harness::frame_context();
+        shell.logic(&ctx, FrameEvents::default());
+        super::harness::render_frame(&mut shell, &ctx, Vec::new());
+        assert_eq!(ctx.zoom_factor(), 1.5, "{focus:?}");
+        if focus == Focus::Gear {
+            focus_gear(&mut shell);
+        }
+
+        ctx.input_mut(|input| {
+            input.keys_down.insert(eframe::egui::Key::SuperLeft);
+        });
+        push_key_event(
+            &ctx,
+            eframe::egui::Key::Equals,
+            None,
+            Modifiers::CTRL,
+            Some("="),
+        );
+        shell.logic(&ctx, FrameEvents::default());
+        ctx.input_mut(|input| input.keys_down.clear());
+
+        assert_eq!(shell.settings().interface_scale_percent, 150, "{focus:?}");
+        assert_eq!(store.load().interface_scale_percent, 150, "{focus:?}");
+        super::harness::render_frame(&mut shell, &ctx, Vec::new());
+        assert_eq!(ctx.zoom_factor(), 1.5, "{focus:?}");
     }
 }
 

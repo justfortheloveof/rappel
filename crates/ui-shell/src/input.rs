@@ -27,24 +27,26 @@ pub(crate) struct Routed {
 ///
 /// Action and ignored events are removed; filter edits stay for the widget.
 pub(crate) fn route(
-    events: &mut Vec<Event>,
+    input: &mut InputState,
     keyboard: &mut Keyboard,
     context: KeyContext,
 ) -> Routed {
+    let super_held = super_key_down(input);
+    let events = &mut input.events;
     let mut actions = Vec::new();
     let mut clear_label_selection = false;
     let mut index = 0;
     while index < events.len() {
-        let Some(input) = key_input(&events[index]) else {
+        let Some(translated) = key_input(&events[index], super_held) else {
             index += 1;
             continue;
         };
-        match keyboard.handle(input.key, input.modifiers, context) {
+        match keyboard.handle(translated.key, translated.modifiers, context) {
             KeyCommand::Action(action) => actions.push(action),
             KeyCommand::FilterEdit => {
                 // Copy and Cut act on the query selection without invalidating
                 // a label one; every other filter edit supersedes it.
-                if !matches!(input.key, CoreKey::Copy | CoreKey::Cut) {
+                if !matches!(translated.key, CoreKey::Copy | CoreKey::Cut) {
                     clear_label_selection = true;
                 }
                 index += 1;
@@ -53,7 +55,7 @@ pub(crate) fn route(
             KeyCommand::Ignored => {}
         }
         events.remove(index);
-        discard_companion_text(events, index, input.companion);
+        discard_companion_text(events, index, translated.companion);
     }
     Routed {
         actions,
@@ -79,7 +81,7 @@ impl KeyInput {
     }
 }
 
-fn key_input(event: &Event) -> Option<KeyInput> {
+fn key_input(event: &Event, super_held: bool) -> Option<KeyInput> {
     match event {
         Event::Key {
             key,
@@ -88,7 +90,7 @@ fn key_input(event: &Event) -> Option<KeyInput> {
             ..
         } => Some(KeyInput {
             key: core_key(*key),
-            modifiers: core_modifiers(*modifiers),
+            modifiers: core_modifiers(*modifiers, super_held),
             companion: typed_char(*key),
         }),
         Event::Copy => Some(KeyInput::new(CoreKey::Copy)),
@@ -99,12 +101,17 @@ fn key_input(event: &Event) -> Option<KeyInput> {
     }
 }
 
-fn core_modifiers(modifiers: EguiModifiers) -> CoreModifiers {
+fn core_modifiers(modifiers: EguiModifiers, super_held: bool) -> CoreModifiers {
     CoreModifiers {
         ctrl: modifiers.ctrl || modifiers.command || modifiers.mac_cmd,
         shift: modifiers.shift,
         alt: modifiers.alt,
+        meta: modifiers.mac_cmd || super_held,
     }
+}
+
+fn super_key_down(input: &InputState) -> bool {
+    input.key_down(EguiKey::SuperLeft) || input.key_down(EguiKey::SuperRight)
 }
 
 fn core_key(key: EguiKey) -> CoreKey {
@@ -192,7 +199,7 @@ fn discard_companion_text(events: &mut Vec<Event>, index: usize, companion: Opti
 /// Modified variants, extra held modifiers and unrelated events stay in the
 /// frame untouched.
 pub(crate) fn take_zoom_shortcut(input: &mut InputState) -> Option<InterfaceScaleStep> {
-    if input.key_down(EguiKey::SuperLeft) || input.key_down(EguiKey::SuperRight) {
+    if super_key_down(input) {
         return None;
     }
     let mut index = 0;
@@ -244,7 +251,7 @@ pub(crate) enum CaptureOutcome {
 
 pub(crate) fn take_capture_key(input: &mut InputState) -> CaptureOutcome {
     // Read before the retain: the closure must not borrow `input` twice.
-    let win = input.key_down(EguiKey::SuperLeft) || input.key_down(EguiKey::SuperRight);
+    let win = super_key_down(input);
     let mut outcome = CaptureOutcome::None;
     input.events.retain(|event| match event {
         Event::Key {
@@ -464,20 +471,22 @@ mod tests {
 
     #[test]
     fn an_ignored_key_and_its_companion_text_are_removed() {
-        let mut events = vec![
+        let mut input = InputState::default();
+        input.events = vec![
             press(EguiKey::A, EguiModifiers::ALT),
             Event::Text("a".to_owned()),
         ];
 
-        let routed = route(&mut events, &mut Keyboard::new(), KeyContext::default());
+        let routed = route(&mut input, &mut Keyboard::new(), KeyContext::default());
 
         assert!(routed.actions.is_empty());
-        assert!(events.is_empty());
+        assert!(input.events.is_empty());
     }
 
     #[test]
     fn filter_edits_stay_for_the_widget() {
-        let mut events = vec![
+        let mut input = InputState::default();
+        input.events = vec![
             press(EguiKey::A, EguiModifiers::NONE),
             Event::Text("a".to_owned()),
             press(EguiKey::Backspace, EguiModifiers::CTRL),
@@ -490,17 +499,18 @@ mod tests {
             Event::Cut,
             Event::Paste("line\nbreak".to_owned()),
         ];
-        let expected = events.clone();
+        let expected = input.events.clone();
 
-        let routed = route(&mut events, &mut Keyboard::new(), KeyContext::default());
+        let routed = route(&mut input, &mut Keyboard::new(), KeyContext::default());
 
         assert!(routed.actions.is_empty());
-        assert_eq!(events, expected);
+        assert_eq!(input.events, expected);
     }
 
     #[test]
     fn gear_focus_removes_text_ime_and_clipboard_events() {
-        let mut events = vec![
+        let mut input = InputState::default();
+        input.events = vec![
             Event::Text("typed".to_owned()),
             Event::Ime(ImeEvent::Commit("composition".to_owned())),
             Event::Copy,
@@ -508,10 +518,10 @@ mod tests {
             Event::Paste("pasted".to_owned()),
         ];
 
-        let routed = route(&mut events, &mut gear_focused(), KeyContext::default());
+        let routed = route(&mut input, &mut gear_focused(), KeyContext::default());
 
         assert!(routed.actions.is_empty());
-        assert!(events.is_empty());
+        assert!(input.events.is_empty());
     }
 
     #[test]
@@ -519,14 +529,15 @@ mod tests {
         let context = KeyContext {
             has_highlight: true,
         };
-        let mut events = vec![
+        let mut input = InputState::default();
+        input.events = vec![
             press(EguiKey::ArrowUp, EguiModifiers::NONE),
             press(EguiKey::F, EguiModifiers::CTRL),
             Event::Text("f".to_owned()),
             press(EguiKey::Enter, EguiModifiers::NONE),
         ];
 
-        let routed = route(&mut events, &mut Keyboard::new(), context);
+        let routed = route(&mut input, &mut Keyboard::new(), context);
 
         assert_eq!(
             routed.actions,
@@ -536,31 +547,34 @@ mod tests {
                 AppAction::Select,
             ]
         );
-        assert!(events.is_empty());
+        assert!(input.events.is_empty());
     }
 
     #[test]
     fn a_lone_text_event_stays_while_the_filter_is_focused() {
-        let mut events = vec![Event::Text("typed".to_owned())];
-        let expected = events.clone();
+        let mut input = InputState::default();
+        input.events = vec![Event::Text("typed".to_owned())];
+        let expected = input.events.clone();
 
-        let routed = route(&mut events, &mut Keyboard::new(), KeyContext::default());
+        let routed = route(&mut input, &mut Keyboard::new(), KeyContext::default());
 
         assert!(routed.actions.is_empty());
-        assert_eq!(events, expected);
+        assert_eq!(input.events, expected);
     }
 
     #[test]
     fn shift_up_navigates_with_a_highlight_only() {
-        let mut events = vec![press(EguiKey::ArrowUp, EguiModifiers::SHIFT)];
+        let mut input = InputState::default();
+        input.events = vec![press(EguiKey::ArrowUp, EguiModifiers::SHIFT)];
 
-        let without_highlight = route(&mut events, &mut Keyboard::new(), KeyContext::default());
+        let without_highlight = route(&mut input, &mut Keyboard::new(), KeyContext::default());
         assert!(without_highlight.actions.is_empty());
-        assert!(events.is_empty());
+        assert!(input.events.is_empty());
 
-        let mut events = vec![press(EguiKey::ArrowUp, EguiModifiers::SHIFT)];
+        let mut input = InputState::default();
+        input.events = vec![press(EguiKey::ArrowUp, EguiModifiers::SHIFT)];
         let with_highlight = route(
-            &mut events,
+            &mut input,
             &mut Keyboard::new(),
             KeyContext {
                 has_highlight: true,
@@ -571,29 +585,93 @@ mod tests {
             with_highlight.actions,
             vec![AppAction::MoveHighlight(Navigation::Previous)]
         );
-        assert!(events.is_empty());
+        assert!(input.events.is_empty());
     }
 
     #[test]
     fn paste_and_backspace_clear_the_label_selection() {
-        let mut events = vec![Event::Paste("pasted".to_owned())];
+        let mut input = InputState::default();
+        input.events = vec![Event::Paste("pasted".to_owned())];
         assert!(
-            route(&mut events, &mut Keyboard::new(), KeyContext::default()).clear_label_selection
+            route(&mut input, &mut Keyboard::new(), KeyContext::default()).clear_label_selection
         );
 
-        let mut events = vec![press(EguiKey::Backspace, EguiModifiers::NONE)];
+        let mut input = InputState::default();
+        input.events = vec![press(EguiKey::Backspace, EguiModifiers::NONE)];
         assert!(
-            route(&mut events, &mut Keyboard::new(), KeyContext::default()).clear_label_selection
+            route(&mut input, &mut Keyboard::new(), KeyContext::default()).clear_label_selection
         );
     }
 
     #[test]
     fn copy_and_cut_keep_the_label_selection() {
-        let mut events = vec![Event::Copy, Event::Cut];
+        let mut input = InputState::default();
+        input.events = vec![Event::Copy, Event::Cut];
 
         assert!(
-            !route(&mut events, &mut Keyboard::new(), KeyContext::default()).clear_label_selection
+            !route(&mut input, &mut Keyboard::new(), KeyContext::default()).clear_label_selection
         );
+    }
+
+    #[test]
+    fn mac_command_zoom_is_discarded_without_an_action() {
+        for modifiers in [
+            EguiModifiers::CTRL | EguiModifiers::MAC_CMD,
+            EguiModifiers::MAC_CMD,
+        ] {
+            let mut input = InputState::default();
+            input.events.push(press(EguiKey::Equals, modifiers));
+            input.events.push(Event::Text("=".to_owned()));
+
+            let routed = route(&mut input, &mut Keyboard::new(), KeyContext::default());
+
+            assert!(
+                routed.actions.is_empty(),
+                "{modifiers:?} produced an action"
+            );
+            assert!(
+                input.events.is_empty(),
+                "{modifiers:?} was not discarded with its companion"
+            );
+        }
+    }
+
+    #[test]
+    fn held_super_prevents_normal_screen_zoom() {
+        for key in [EguiKey::SuperLeft, EguiKey::SuperRight] {
+            let mut input = InputState::default();
+            input.keys_down.insert(key);
+            input
+                .events
+                .push(press(EguiKey::Equals, EguiModifiers::CTRL));
+            input.events.push(Event::Text("=".to_owned()));
+
+            let routed = route(&mut input, &mut Keyboard::new(), KeyContext::default());
+
+            assert!(routed.actions.is_empty(), "{key:?} still zoomed");
+            assert!(
+                input.events.is_empty(),
+                "{key:?} was not discarded with its companion"
+            );
+        }
+    }
+
+    #[test]
+    fn ctrl_command_without_mac_cmd_still_routes_normal_screen_zoom() {
+        let mut input = InputState::default();
+        input.events.push(press(
+            EguiKey::Equals,
+            EguiModifiers::CTRL | EguiModifiers::COMMAND,
+        ));
+        input.events.push(Event::Text("=".to_owned()));
+
+        let routed = route(&mut input, &mut Keyboard::new(), KeyContext::default());
+
+        assert_eq!(
+            routed.actions,
+            vec![AppAction::Zoom(InterfaceScaleStep::In)]
+        );
+        assert!(input.events.is_empty());
     }
 
     #[test]
@@ -708,7 +786,8 @@ mod tests {
 
     #[test]
     fn key_releases_and_window_focus_pass_through() {
-        let mut events = vec![
+        let mut input = InputState::default();
+        input.events = vec![
             Event::Key {
                 key: EguiKey::A,
                 physical_key: None,
@@ -718,12 +797,12 @@ mod tests {
             },
             Event::WindowFocused(false),
         ];
-        let expected = events.clone();
+        let expected = input.events.clone();
 
-        let routed = route(&mut events, &mut Keyboard::new(), KeyContext::default());
+        let routed = route(&mut input, &mut Keyboard::new(), KeyContext::default());
 
         assert!(routed.actions.is_empty());
-        assert_eq!(events, expected);
+        assert_eq!(input.events, expected);
     }
 
     // Keybind capture: a press reads the physical key straight into a `Keybind`.

@@ -815,8 +815,7 @@ impl UiShell {
             let context = KeyContext {
                 has_highlight: self.picker.highlight().is_some(),
             };
-            let routed =
-                ctx.input_mut(|input| input::route(&mut input.events, &mut self.keyboard, context));
+            let routed = ctx.input_mut(|input| input::route(input, &mut self.keyboard, context));
             for action in routed.actions {
                 self.apply_action(ctx, action);
             }

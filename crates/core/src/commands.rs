@@ -35,6 +35,8 @@ pub struct Modifiers {
     pub ctrl: bool,
     pub shift: bool,
     pub alt: bool,
+    /// Meta/Command/Super is held as an extra modifier, not a Ctrl alias.
+    pub meta: bool,
 }
 
 /// A highlight move; clamping and page size are applied by navigation policy.
@@ -225,7 +227,7 @@ fn app_action(key: Key, modifiers: Modifiers) -> Option<AppAction> {
 
 /// Zoom shortcuts require Ctrl alone so modified variants stay inert.
 fn zoom_step(key: Key, modifiers: Modifiers) -> Option<InterfaceScaleStep> {
-    if !modifiers.ctrl || modifiers.shift || modifiers.alt {
+    if !modifiers.ctrl || modifiers.shift || modifiers.alt || modifiers.meta {
         return None;
     }
     match key {
