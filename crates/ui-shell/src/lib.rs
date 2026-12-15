@@ -310,6 +310,11 @@ impl UiShell {
         self.keeper.values()
     }
 
+    /// Applies the stored interface scale to the egui context.
+    pub fn apply_interface_scale(&self, ctx: &egui::Context) {
+        ctx.set_zoom_factor(f32::from(self.keeper.values().interface_scale_percent) / 100.0);
+    }
+
     /// The selected entry's content, staged by Enter or a double click for the
     /// OS adapter.
     pub fn take_pending_write(&mut self) -> Option<CapturedContent> {
@@ -558,6 +563,9 @@ impl UiShell {
         if let Some(change) = effects.rebind {
             self.pending_keybind_change = Some(change);
         }
+        if let Some(percent) = effects.interface_scale_percent {
+            ctx.set_zoom_factor(f32::from(percent) / 100.0);
+        }
         if let Some(error) = effects.save_error {
             tracing::error!("could not persist settings: {error}");
         }
@@ -769,6 +777,7 @@ impl UiShell {
         }
         if self.first_frame {
             self.first_frame = false;
+            self.apply_interface_scale(ctx);
             self.summon(ctx, cursor_monitor);
         }
         for step in self.visibility.apply(events) {

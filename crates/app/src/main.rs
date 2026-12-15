@@ -350,6 +350,7 @@ fn main() -> eframe::Result {
             }
             let registration = native.start_keybind(&keeper.values().keybind);
             let mut shell = UiShell::new(keeper);
+            shell.apply_interface_scale(&cc.egui_ctx);
             shell.report_keybind_registration(registration);
 
             #[cfg(target_os = "windows")]

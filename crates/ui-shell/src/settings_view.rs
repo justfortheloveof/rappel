@@ -159,6 +159,14 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     }
                     ui.end_row();
 
+                    number(
+                        ui,
+                        view.form,
+                        NumberField::InterfaceScalePercent,
+                        "%",
+                        &mut events,
+                    );
+                    ui.end_row();
                     number(ui, view.form, NumberField::WindowHeight, "px", &mut events);
                     ui.end_row();
                     number(ui, view.form, NumberField::WindowWidth, "px", &mut events);
@@ -430,6 +438,7 @@ fn label_for(field: NumberField) -> &'static str {
         NumberField::MaxEntries => "Maximum Entry Count",
         NumberField::SizeBudgetMib => "Total History Size Budget",
         NumberField::AgeWindowDays => "Age Window",
+        NumberField::InterfaceScalePercent => "Interface Scale",
     }
 }
 

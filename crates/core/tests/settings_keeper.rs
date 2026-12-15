@@ -161,6 +161,47 @@ fn a_clear_filter_field_change_survives_a_store_round_trip() {
 }
 
 #[test]
+fn an_interface_scale_change_is_applied_and_survives_a_store_round_trip() {
+    let dir = tempdir().expect("temporary directory");
+    let mut keeper = SettingsKeeper::load(Some(store_in(dir.path())));
+    assert_eq!(keeper.values().interface_scale_percent, 100);
+
+    let effects = keeper
+        .apply(SettingChange::InterfaceScalePercent(130))
+        .expect("valid change");
+
+    assert!(effects.save_error.is_none());
+    assert_eq!(effects.interface_scale_percent, Some(130));
+    assert_eq!(keeper.values().interface_scale_percent, 130);
+    let reloaded = SettingsKeeper::load(Some(store_in(dir.path())));
+    assert_eq!(reloaded.values().interface_scale_percent, 130);
+}
+
+#[test]
+fn an_out_of_range_interface_scale_is_neither_applied_nor_persisted() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    store.save(&Settings::default()).expect("save defaults");
+    let before = fs::read(store.path()).expect("read saved file");
+    let mut keeper = SettingsKeeper::load(Some(store.clone()));
+
+    for percent in [19, 501] {
+        let outcome = keeper.apply(SettingChange::InterfaceScalePercent(percent));
+
+        assert!(
+            matches!(outcome, Err(SettingsError::InvalidInterfaceScalePercent)),
+            "{percent}%"
+        );
+        assert_eq!(keeper.values(), &Settings::default(), "{percent}%");
+        assert_eq!(
+            fs::read(store.path()).expect("read unchanged file"),
+            before,
+            "{percent}%"
+        );
+    }
+}
+
+#[test]
 fn an_out_of_range_value_is_neither_applied_nor_persisted() {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());
@@ -216,6 +257,14 @@ fn an_unchanged_value_writes_no_file() {
         .expect("valid change");
 
     assert!(effects.save_error.is_none());
+    assert!(!store.path().exists());
+
+    let effects = keeper
+        .apply(SettingChange::InterfaceScalePercent(100))
+        .expect("valid change");
+
+    assert!(effects.save_error.is_none());
+    assert_eq!(effects.interface_scale_percent, Some(100));
     assert!(!store.path().exists());
 
     keeper
@@ -404,6 +453,7 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
         left_pane_metadata: true,
         right_pane_line_numbers: false,
         right_pane_inventory: false,
+        interface_scale_percent: 150,
         ..Settings::default()
     };
     let mut keeper = SettingsKeeper::new(customized, Some(store.clone()));
@@ -427,6 +477,7 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
             current: Keybind::default(),
         })
     );
+    assert_eq!(effects.interface_scale_percent, Some(100));
     assert!(effects.save_error.is_none());
     assert_eq!(store.load(), Settings::default());
 
@@ -434,5 +485,6 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
     let effects = keeper.restore_defaults();
     assert!(effects.resize.is_some());
     assert!(effects.rebind.is_some());
+    assert_eq!(effects.interface_scale_percent, Some(100));
     assert!(store.path().exists());
 }

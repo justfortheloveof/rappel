@@ -40,9 +40,10 @@ fn the_settings_title_is_painted_in_the_accent() {
 }
 
 /// The form reads top to bottom in one fixed order: Global Keybind first,
-/// section headers in their fixed order, rows alphabetically by label inside
-/// each section, and Restore defaults last. Every label in `order` is painted
-/// exactly once on the settings screen.
+/// section headers in their fixed order, rows mostly alphabetically by label
+/// inside each section with Interface Scale following White-Space Hints, and
+/// Restore defaults last. Every label in `order` is painted exactly once on
+/// the settings screen.
 #[test]
 fn the_settings_rows_run_in_section_order_with_alphabetical_rows() {
     let mut shell = settled_shell();
@@ -62,6 +63,7 @@ fn the_settings_rows_run_in_section_order_with_alphabetical_rows() {
         "Right-Pane Line Numbers",
         "Right-Pane Visibility",
         "White-Space Hints",
+        "Interface Scale",
         "Window Height",
         "Window Width",
         "Filtering",
@@ -84,6 +86,34 @@ fn the_settings_rows_run_in_section_order_with_alphabetical_rows() {
             below.centre.y,
         );
     }
+}
+
+/// The Interface Scale row shows its stored percent and unit between the
+/// White-Space Hints and Window Height rows.
+#[test]
+fn the_interface_scale_row_shows_its_percent_between_white_space_hints_and_window_height() {
+    let (_, _, frame) = settled_settings_frame();
+
+    let label = find_text(&frame.texts, "Interface Scale");
+    let row_texts = texts_in_band(&frame.texts, row_band(label));
+    assert!(
+        row_texts.iter().any(|text| text.text == "%"),
+        "the Interface Scale row paints no percent unit: {row_texts:?}"
+    );
+    assert!(
+        row_texts.iter().any(|text| text.text == "100"),
+        "the Interface Scale row paints no default 100 value: {row_texts:?}"
+    );
+
+    let hints = find_text(&frame.texts, "White-Space Hints");
+    let height = find_text(&frame.texts, "Window Height");
+    assert!(
+        hints.centre.y < label.centre.y && label.centre.y < height.centre.y,
+        "Interface Scale at {} is not between White-Space Hints at {} and Window Height at {}",
+        label.centre.y,
+        hints.centre.y,
+        height.centre.y,
+    );
 }
 
 /// A drag over the settings screen's static text selects nothing, so the

@@ -1,8 +1,8 @@
 use rappel_core::{
-    AGE_WINDOW_DAYS_RANGE, AppAction, ClearFilterField, FilterMode, FocusDirection, Key,
-    KeyCommand, KeyContext, Keyboard, LEFT_PANE_PERCENT_RANGE, MAX_ENTRIES_RANGE, Modifiers,
-    Navigation, SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError, SizeBudget, WINDOW_HEIGHT_RANGE,
-    WINDOW_WIDTH_RANGE,
+    AGE_WINDOW_DAYS_RANGE, AppAction, ClearFilterField, FilterMode, FocusDirection,
+    INTERFACE_SCALE_PERCENT_RANGE, Key, KeyCommand, KeyContext, Keyboard, LEFT_PANE_PERCENT_RANGE,
+    MAX_ENTRIES_RANGE, Modifiers, Navigation, SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError,
+    SizeBudget, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE,
 };
 
 #[test]
@@ -21,6 +21,7 @@ fn settings_ship_the_shipped_defaults() {
     assert_eq!(settings.window_height, 600);
     assert_eq!(settings.keybind.to_string(), "alt+backquote");
     assert!(settings.white_space_hints);
+    assert_eq!(settings.interface_scale_percent, 100);
     assert_eq!(settings.validate(), Ok(()));
 }
 
@@ -32,6 +33,7 @@ fn each_numeric_knob_has_one_public_range() {
     assert_eq!(MAX_ENTRIES_RANGE, 1..=u32::MAX);
     assert_eq!(SIZE_BUDGET_BYTES_RANGE, 1_048_576..=1_073_741_824);
     assert_eq!(AGE_WINDOW_DAYS_RANGE, 1..=u32::MAX);
+    assert_eq!(INTERFACE_SCALE_PERCENT_RANGE, 20..=500);
 }
 
 #[test]
@@ -81,11 +83,34 @@ fn settings_validation_rejects_each_out_of_range_knob() {
     };
     assert_eq!(settings.validate(), Err(SettingsError::InvalidWindowHeight));
 
+    for percent in [19, 501] {
+        let settings = Settings {
+            interface_scale_percent: percent,
+            ..Settings::default()
+        };
+        assert_eq!(
+            settings.validate(),
+            Err(SettingsError::InvalidInterfaceScalePercent),
+            "{percent}%"
+        );
+    }
+
     let settings = Settings {
         window_width: u32::MAX,
         ..Settings::default()
     };
     assert_eq!(settings.validate(), Ok(()));
+}
+
+#[test]
+fn interface_scale_accepts_its_range_boundaries() {
+    for percent in [20, 500] {
+        let settings = Settings {
+            interface_scale_percent: percent,
+            ..Settings::default()
+        };
+        assert_eq!(settings.validate(), Ok(()), "{percent}%");
+    }
 }
 
 #[test]

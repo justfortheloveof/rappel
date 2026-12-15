@@ -34,6 +34,7 @@ fn customized() -> Settings {
         filter_mode: FilterMode::Substring,
         clear_filter_field: ClearFilterField::OnSelection,
         white_space_hints: false,
+        interface_scale_percent: 130,
     }
 }
 
@@ -55,6 +56,12 @@ fn a_fresh_store_loads_the_shipped_left_pane_clear_filter_and_inventory_defaults
     assert_eq!(loaded.left_pane_percent, 35);
     assert_eq!(loaded.clear_filter_field, ClearFilterField::Always);
     assert!(!loaded.right_pane_inventory);
+    assert_eq!(loaded.interface_scale_percent, 100);
+}
+
+#[test]
+fn interface_scale_defaults_to_100() {
+    assert_eq!(Settings::default().interface_scale_percent, 100);
 }
 
 #[test]
@@ -197,6 +204,37 @@ window_height = 500
 }
 
 #[test]
+fn unreadable_interface_scale_falls_back_to_100_while_valid_siblings_survive() {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    let others = "max_entries = 12\nleft_pane_metadata = true\nwindow_width = 640\n";
+    let expected = Settings {
+        max_entries: 12,
+        left_pane_metadata: true,
+        window_width: 640,
+        interface_scale_percent: 100,
+        ..Settings::default()
+    };
+
+    for line in [
+        "interface_scale_percent = \"120\"",
+        "interface_scale_percent = true",
+        "interface_scale_percent = false",
+        "interface_scale_percent = 120.0",
+        "interface_scale_percent = 120.5",
+        "interface_scale_percent = -1",
+        "interface_scale_percent = 19",
+        "interface_scale_percent = 501",
+    ] {
+        fs::write(store.path(), format!("{line}\n{others}")).expect("write bad interface scale");
+        assert_eq!(store.load(), expected, "{line}");
+    }
+
+    fs::write(store.path(), others).expect("write file without interface scale");
+    assert_eq!(store.load(), expected, "missing key");
+}
+
+#[test]
 fn an_unreadable_keybind_in_the_file_falls_back_to_the_default() {
     for stored in ["", "  \t ", "ctrl+equals", "menu", "super+k", "alt+ctrl+k"] {
         let dir = tempdir().expect("temporary directory");
@@ -230,6 +268,7 @@ fn save_then_load_round_trips_every_knob() {
     assert!(text.contains("window_width = 640"));
     assert!(text.contains("window_height = 480"));
     assert!(text.contains("white_space_hints = false"));
+    assert!(text.contains("interface_scale_percent = 130"));
 }
 
 #[test]
@@ -590,6 +629,20 @@ fn save_rejects_invalid_settings_and_leaves_the_file_untouched() {
                 ..valid.clone()
             },
             SettingsError::InvalidWindowHeight,
+        ),
+        (
+            Settings {
+                interface_scale_percent: 19,
+                ..valid.clone()
+            },
+            SettingsError::InvalidInterfaceScalePercent,
+        ),
+        (
+            Settings {
+                interface_scale_percent: 501,
+                ..valid.clone()
+            },
+            SettingsError::InvalidInterfaceScalePercent,
         ),
     ];
     for (settings, expected) in invalid {

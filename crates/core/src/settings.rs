@@ -13,6 +13,7 @@ pub const MAX_ENTRIES_RANGE: RangeInclusive<u32> = 1..=u32::MAX;
 /// 1 MiB to 1 GiB.
 pub const SIZE_BUDGET_BYTES_RANGE: RangeInclusive<u64> = 1_048_576..=1_073_741_824;
 pub const AGE_WINDOW_DAYS_RANGE: RangeInclusive<u32> = 1..=u32::MAX;
+pub const INTERFACE_SCALE_PERCENT_RANGE: RangeInclusive<u16> = 20..=500;
 
 /// The total bytes held by the entries, not a per-entry cap.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -72,6 +73,7 @@ pub struct Settings {
     pub filter_mode: FilterMode,
     pub clear_filter_field: ClearFilterField,
     pub white_space_hints: bool,
+    pub interface_scale_percent: u16,
 }
 
 impl Default for Settings {
@@ -90,6 +92,7 @@ impl Default for Settings {
             filter_mode: FilterMode::Fuzzy,
             clear_filter_field: ClearFilterField::Always,
             white_space_hints: true,
+            interface_scale_percent: 100,
         }
     }
 }
@@ -114,6 +117,9 @@ impl Settings {
         if !WINDOW_HEIGHT_RANGE.contains(&self.window_height) {
             return Err(SettingsError::InvalidWindowHeight);
         }
+        if !INTERFACE_SCALE_PERCENT_RANGE.contains(&self.interface_scale_percent) {
+            return Err(SettingsError::InvalidInterfaceScalePercent);
+        }
         Ok(())
     }
 }
@@ -126,4 +132,5 @@ pub enum SettingsError {
     InvalidLeftPanePercent,
     InvalidWindowWidth,
     InvalidWindowHeight,
+    InvalidInterfaceScalePercent,
 }

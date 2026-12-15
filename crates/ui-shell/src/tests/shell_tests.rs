@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use rappel_core::{
     Bundle, CapturedContent, ContentFingerprint, EntryId, FormatRole, Kind, Representation,
-    RestoreOutcome, SizeBudget,
+    RestoreOutcome, SettingsStore, SizeBudget,
 };
 
 const PANES_LEFT: f32 = 16.0;
@@ -2379,6 +2379,80 @@ fn a_failed_registration_requires_a_rebind_without_deleting_the_saved_combo() {
 }
 
 #[test]
+fn a_saved_interface_scale_is_applied_before_the_first_rendered_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path().join("settings.toml"));
+    store
+        .save(&Settings {
+            interface_scale_percent: 150,
+            ..Settings::default()
+        })
+        .unwrap();
+    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    let ctx = super::harness::frame_context();
+
+    shell.logic(&ctx, FrameEvents::default());
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
+
+    assert_eq!(ctx.zoom_factor(), 1.5);
+    assert_eq!(store.load().interface_scale_percent, 150);
+}
+
+#[test]
+fn editing_interface_scale_applies_and_saves_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path().join("settings.toml"));
+    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    let ctx = super::harness::frame_context();
+    shell.open_settings();
+
+    shell
+        .settings_form
+        .set_draft(NumberField::InterfaceScalePercent, 150);
+    shell.handle_settings_event(
+        &ctx,
+        SettingsEvent::Number(NumberField::InterfaceScalePercent),
+        PANES_WIDTH,
+    );
+
+    assert_eq!(shell.settings().interface_scale_percent, 150);
+    assert_eq!(store.load().interface_scale_percent, 150);
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
+    assert_eq!(ctx.zoom_factor(), 1.5);
+}
+
+#[test]
+fn restore_defaults_applies_and_saves_default_interface_scale() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path().join("settings.toml"));
+    store
+        .save(&Settings {
+            interface_scale_percent: 150,
+            ..Settings::default()
+        })
+        .unwrap();
+    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    let ctx = super::harness::frame_context();
+    shell.logic(&ctx, FrameEvents::default());
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
+    assert_eq!(ctx.zoom_factor(), 1.5);
+    shell.open_settings();
+
+    shell.restore_defaults(&ctx);
+
+    assert_eq!(shell.settings(), &Settings::default());
+    assert_eq!(store.load(), Settings::default());
+    assert_eq!(
+        shell
+            .settings_form
+            .draft(NumberField::InterfaceScalePercent),
+        100.0
+    );
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
+    assert_eq!(ctx.zoom_factor(), 1.0);
+}
+
+#[test]
 fn restore_defaults_resets_every_knob_and_derived_state() {
     let settings = Settings {
         max_entries: 7,
@@ -2388,6 +2462,7 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
         keybind: ctrl_k(),
         left_pane_metadata: true,
         right_pane_line_numbers: false,
+        interface_scale_percent: 150,
         ..Settings::default()
     };
     let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
@@ -2402,6 +2477,12 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
     assert_eq!(
         shell.settings_form.draft(NumberField::LeftPanePercent),
         35.0
+    );
+    assert_eq!(
+        shell
+            .settings_form
+            .draft(NumberField::InterfaceScalePercent),
+        100.0
     );
     assert_eq!(shell.take_keybind_change().unwrap().previous, ctrl_k());
 }

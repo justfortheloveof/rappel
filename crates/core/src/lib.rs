@@ -32,9 +32,10 @@ pub use picker::{Picker, PickerResult, SelectionRequest};
 pub use placement::{CursorMonitor, Point, Size, WorkArea, placement};
 pub use restore::RestoreOutcome;
 pub use settings::{
-    AGE_WINDOW_DAYS_RANGE, ClearFilterField, FilterMode, HIDDEN_PERCENT, LEFT_PANE_PERCENT_RANGE,
-    MAX_ENTRIES_RANGE, SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError, SizeBudget,
-    WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WindowSize,
+    AGE_WINDOW_DAYS_RANGE, ClearFilterField, FilterMode, HIDDEN_PERCENT,
+    INTERFACE_SCALE_PERCENT_RANGE, LEFT_PANE_PERCENT_RANGE, MAX_ENTRIES_RANGE,
+    SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError, SizeBudget, WINDOW_HEIGHT_RANGE,
+    WINDOW_WIDTH_RANGE, WindowSize,
 };
 pub use settings_keeper::{KeybindChange, SettingChange, SettingsEffects, SettingsKeeper};
 pub use settings_store::{SettingsStore, SettingsStoreError};

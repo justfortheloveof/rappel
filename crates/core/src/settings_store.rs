@@ -19,9 +19,9 @@ use toml::Table;
 
 use crate::keybind::Keybind;
 use crate::settings::{
-    AGE_WINDOW_DAYS_RANGE, ClearFilterField, FilterMode, LEFT_PANE_PERCENT_RANGE,
-    MAX_ENTRIES_RANGE, SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError, SizeBudget,
-    WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE,
+    AGE_WINDOW_DAYS_RANGE, ClearFilterField, FilterMode, INTERFACE_SCALE_PERCENT_RANGE,
+    LEFT_PANE_PERCENT_RANGE, MAX_ENTRIES_RANGE, SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError,
+    SizeBudget, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE,
 };
 
 /// One settings file at an explicit path.
@@ -91,6 +91,11 @@ impl SettingsStore {
                 .unwrap_or(defaults.clear_filter_field),
             white_space_hints: decode(&table, "white_space_hints")
                 .unwrap_or(defaults.white_space_hints),
+            interface_scale_percent: within(
+                decode(&table, "interface_scale_percent"),
+                &INTERFACE_SCALE_PERCENT_RANGE,
+            )
+            .unwrap_or(defaults.interface_scale_percent),
         }
     }
 
@@ -163,6 +168,7 @@ struct StoredSettings {
     filter_mode: StoredFilterMode,
     clear_filter_field: StoredClearFilterField,
     white_space_hints: bool,
+    interface_scale_percent: u16,
 }
 
 impl From<&Settings> for StoredSettings {
@@ -181,6 +187,7 @@ impl From<&Settings> for StoredSettings {
             filter_mode: settings.filter_mode.into(),
             clear_filter_field: settings.clear_filter_field.into(),
             white_space_hints: settings.white_space_hints,
+            interface_scale_percent: settings.interface_scale_percent,
         }
     }
 }

@@ -10,8 +10,9 @@
 use std::ops::RangeInclusive;
 
 use rappel_core::{
-    AGE_WINDOW_DAYS_RANGE, LEFT_PANE_PERCENT_RANGE, MAX_ENTRIES_RANGE, SIZE_BUDGET_BYTES_RANGE,
-    SettingChange, Settings, SizeBudget, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WindowSize,
+    AGE_WINDOW_DAYS_RANGE, INTERFACE_SCALE_PERCENT_RANGE, LEFT_PANE_PERCENT_RANGE,
+    MAX_ENTRIES_RANGE, SIZE_BUDGET_BYTES_RANGE, SettingChange, Settings, SizeBudget,
+    WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WindowSize,
 };
 
 const BYTES_PER_MIB: f64 = 1_048_576.0;
@@ -27,6 +28,7 @@ pub(crate) enum NumberField {
     MaxEntries,
     SizeBudgetMib,
     AgeWindowDays,
+    InterfaceScalePercent,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +39,7 @@ pub(crate) struct SettingsForm {
     max_entries: i64,
     size_budget_mib: f64,
     age_window_days: i64,
+    interface_scale_percent: i64,
     committed_window: WindowSize,
 }
 
@@ -49,6 +52,7 @@ impl SettingsForm {
             max_entries: i64::from(settings.max_entries),
             size_budget_mib: shown_mib(settings.size_budget.bytes()),
             age_window_days: i64::from(settings.age_window_days),
+            interface_scale_percent: i64::from(settings.interface_scale_percent),
             committed_window: WindowSize {
                 width: settings.window_width,
                 height: settings.window_height,
@@ -65,6 +69,7 @@ impl SettingsForm {
             NumberField::MaxEntries => self.max_entries as f64,
             NumberField::SizeBudgetMib => self.size_budget_mib,
             NumberField::AgeWindowDays => self.age_window_days as f64,
+            NumberField::InterfaceScalePercent => self.interface_scale_percent as f64,
         }
     }
 
@@ -78,6 +83,7 @@ impl SettingsForm {
             NumberField::MaxEntries => Some(&mut self.max_entries),
             NumberField::SizeBudgetMib => None,
             NumberField::AgeWindowDays => Some(&mut self.age_window_days),
+            NumberField::InterfaceScalePercent => Some(&mut self.interface_scale_percent),
         }
     }
 
@@ -111,6 +117,7 @@ impl SettingsForm {
                     ..=mib_from_bytes(*SIZE_BUDGET_BYTES_RANGE.end())
             }
             NumberField::AgeWindowDays => whole_range(&AGE_WINDOW_DAYS_RANGE),
+            NumberField::InterfaceScalePercent => whole_range(&INTERFACE_SCALE_PERCENT_RANGE),
         }
     }
 
@@ -155,6 +162,9 @@ impl SettingsForm {
                 (self.size_budget_mib * BYTES_PER_MIB).round() as u64,
             )),
             NumberField::AgeWindowDays => SettingChange::AgeWindowDays(self.age_window_days as u32),
+            NumberField::InterfaceScalePercent => {
+                SettingChange::InterfaceScalePercent(self.interface_scale_percent as u16)
+            }
         };
         Some(change)
     }
@@ -204,6 +214,17 @@ mod tests {
         assert_eq!(form.draft(NumberField::MaxEntries), 1000.0);
         assert_eq!(form.draft(NumberField::SizeBudgetMib), 256.0);
         assert_eq!(form.draft(NumberField::AgeWindowDays), 30.0);
+        assert_eq!(form.draft(NumberField::InterfaceScalePercent), 100.0);
+    }
+
+    #[test]
+    fn interface_scale_draft_starts_at_the_settings_value() {
+        let settings = Settings {
+            interface_scale_percent: 150,
+            ..Settings::default()
+        };
+        let form = SettingsForm::from_settings(&settings);
+        assert_eq!(form.draft(NumberField::InterfaceScalePercent), 150.0);
     }
 
     #[test]
@@ -312,6 +333,48 @@ mod tests {
                 "{bytes} bytes"
             );
         }
+    }
+
+    #[test]
+    fn an_interface_scale_outside_20_to_500_shows_validation_and_does_not_commit() {
+        let mut form = SettingsForm::from_settings(&Settings::default());
+
+        form.set_draft(NumberField::InterfaceScalePercent, 19);
+        assert_eq!(
+            form.validation_message(NumberField::InterfaceScalePercent),
+            Some("Must be at least 20".to_owned())
+        );
+        assert_eq!(form.change(NumberField::InterfaceScalePercent), None);
+
+        form.set_draft(NumberField::InterfaceScalePercent, 501);
+        assert_eq!(
+            form.validation_message(NumberField::InterfaceScalePercent),
+            Some("Must be at most 500".to_owned())
+        );
+        assert_eq!(form.change(NumberField::InterfaceScalePercent), None);
+    }
+
+    #[test]
+    fn interface_scale_boundaries_and_in_range_drafts_commit() {
+        let mut form = SettingsForm::from_settings(&Settings::default());
+
+        for percent in [20, 150, 500] {
+            form.set_draft(NumberField::InterfaceScalePercent, percent);
+            assert_eq!(
+                form.validation_message(NumberField::InterfaceScalePercent),
+                None,
+                "{percent}"
+            );
+            assert_eq!(
+                form.change(NumberField::InterfaceScalePercent),
+                Some(SettingChange::InterfaceScalePercent(percent as u16)),
+                "{percent}"
+            );
+        }
+        assert_eq!(
+            SettingsForm::input_cap(NumberField::InterfaceScalePercent),
+            None
+        );
     }
 
     #[test]

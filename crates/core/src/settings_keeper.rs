@@ -31,6 +31,7 @@ pub enum SettingChange {
     SizeBudget(SizeBudget),
     AgeWindowDays(u32),
     Keybind(Keybind),
+    InterfaceScalePercent(u16),
 }
 
 impl SettingChange {
@@ -51,6 +52,7 @@ impl SettingChange {
             Self::SizeBudget(budget) => settings.size_budget = budget,
             Self::AgeWindowDays(days) => settings.age_window_days = days,
             Self::Keybind(keybind) => settings.keybind = keybind,
+            Self::InterfaceScalePercent(percent) => settings.interface_scale_percent = percent,
         }
     }
 }
@@ -68,6 +70,7 @@ pub struct SettingsEffects {
     /// The window size to resize to, without reporting it back as a change.
     pub resize: Option<WindowSize>,
     pub rebind: Option<KeybindChange>,
+    pub interface_scale_percent: Option<u16>,
     /// The settings stay applied in memory even when saving them failed.
     pub save_error: Option<SettingsStoreError>,
 }
@@ -107,6 +110,7 @@ impl SettingsKeeper {
     pub fn apply(&mut self, change: SettingChange) -> Result<SettingsEffects, SettingsError> {
         let resizes = matches!(change, SettingChange::WindowSize { .. });
         let rebinds = matches!(change, SettingChange::Keybind(_));
+        let rescales = matches!(change, SettingChange::InterfaceScalePercent(_));
         let mut candidate = self.settings.clone();
         change.write_to(&mut candidate);
         candidate.validate()?;
@@ -116,6 +120,7 @@ impl SettingsKeeper {
         Ok(SettingsEffects {
             resize: resizes.then(|| self.window_size()),
             rebind: rebinds.then(|| self.rebind_from(previous.keybind)),
+            interface_scale_percent: rescales.then_some(self.settings.interface_scale_percent),
             save_error: if changed { self.save() } else { None },
         })
     }
@@ -128,6 +133,7 @@ impl SettingsKeeper {
         SettingsEffects {
             resize: Some(self.window_size()),
             rebind: Some(self.rebind_from(previous.keybind)),
+            interface_scale_percent: Some(self.settings.interface_scale_percent),
             save_error: self.save(),
         }
     }
