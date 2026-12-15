@@ -68,10 +68,12 @@ const GEAR_X_OFFSET: f32 = 2.15;
 /// Named family holding the bundled ExtraBold face used for matched characters.
 pub const BOLD_FONT_NAME: &str = "rappel-bold";
 
-/// Installs the bundled JetBrains Mono NL Nerd Font faces as the only fonts:
-/// Regular for proportional and monospace text, and ExtraBold under the named
-/// family used for matched characters. egui 0.37 has no font-weight field, so
-/// `RichText::strong()` only changes colour and bold needs a separate face.
+/// Installs the bundled JetBrains Mono NL Nerd Font faces as the only
+/// configured font family: Regular for proportional and monospace text, and
+/// ExtraBold under the named family used for matched characters. Glyphs absent
+/// from these faces are resolved on demand from system fonts. egui 0.37 has no
+/// font-weight field, so `RichText::strong()` only changes colour and bold
+/// needs a separate face.
 pub fn install_fonts(ctx: &egui::Context) {
     let regular = "JetBrainsMonoNLNerdFont-Regular";
     let extra_bold = "JetBrainsMonoNLNerdFont-ExtraBold";

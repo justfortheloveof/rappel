@@ -18,6 +18,7 @@ eframe = { version = "0.37.0", default-features = false, features = [
     "glow",
     "default_fonts",
     "clipboard",
+    "system_fonts",
     "x11",
     "wayland",
 ] }

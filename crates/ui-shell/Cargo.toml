@@ -12,6 +12,7 @@ eframe = { version = "0.37.0", default-features = false, features = [
     "glow",
     "default_fonts",
     "clipboard",
+    "system_fonts",
     # The platform backends so this crate's tests build and run standalone;
     # workspace builds get them from the app either way.
     "x11",
