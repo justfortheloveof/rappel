@@ -15,8 +15,9 @@ use crate::{UiShell, install_fonts, install_input_options};
 use super::window_rect;
 
 /// One painted text shape: its full text, painted centre, top edge, galley
-/// width, effective glyph colour and the clip rect the shape was painted
-/// under, for geometry, colour and scroll-containment assertions.
+/// width, effective glyph colour, clip rect, selection highlight, visual row
+/// count and elision, for geometry, colour, scroll-containment and selection
+/// assertions.
 #[derive(Clone, Debug)]
 pub(super) struct PaintedText {
     pub(super) text: String,
@@ -66,6 +67,8 @@ fn painted_texts(ui: &mut eframe::egui::Ui) -> Vec<PaintedText> {
                 .unwrap_or(Color32::PLACEHOLDER);
             // egui's label selection inserts a background rectangle into the
             // selected row's mesh, coloured with the visuals' selection fill.
+            // Re-check this against egui's label selection painting when egui
+            // is upgraded.
             let selection_highlight = shape.galley.rows.iter().any(|placed| {
                 placed
                     .row
@@ -253,6 +256,20 @@ pub(super) fn find_text<'a>(texts: &'a [PaintedText], content: &str) -> &'a Pain
         .iter()
         .find(|text| text.text == content)
         .unwrap_or_else(|| panic!("no painted text named {content:?}"))
+}
+
+/// The one painted text named `content` on the History pane side of the
+/// panes' split, read from `texts`.
+pub(super) fn find_history_text<'a>(
+    texts: &'a [PaintedText],
+    shell: &UiShell,
+    content: &str,
+) -> &'a PaintedText {
+    let split_x = panes_split_x(shell);
+    texts
+        .iter()
+        .find(|text| text.text == content && text.centre.x < split_x)
+        .unwrap_or_else(|| panic!("the History pane paints no text named {content:?}"))
 }
 
 /// The one painted text named `content` on the Details pane side of the

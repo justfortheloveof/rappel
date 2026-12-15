@@ -10,21 +10,30 @@ use eframe::egui::{
 
 use crate::format::{HintMark, TAB_HINT_GLYPH, marks_within};
 
+/// Whether a marked label's text can be selected.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum LabelSelectability {
+    Selectable,
+    NonSelectable,
+}
+
 /// Shows a clickable `label` the way `egui::Label` does, then paints `marks` over its galley.
 /// The text colour follows the clickable label's rule, as in `egui::Label`. It reaches only the
 /// underline, because every marked section carries its own colour. The elided-text tooltip is
 /// not drawn, so `show_tooltip_when_elided` has no effect here. The History row, the one marked
-/// label that truncates, still sets it to false. When `selectable`, label text selection is
-/// handled exactly as in `egui::Label`; otherwise the text paints directly without selection,
-/// regardless of the global label-selectable style. Re-check this against `egui::Label::ui`
-/// when egui is upgraded.
+/// label that truncates, still sets it to false. `selectability` is set on the label itself as
+/// well as choosing the paint path, so it overrides the global label-selectable style. A
+/// selectable label handles text selection exactly as in `egui::Label`; a non-selectable label
+/// paints directly without selection. Re-check this against `egui::Label::ui` when egui is
+/// upgraded.
 pub(crate) fn clickable_label_with_marks(
     ui: &mut egui::Ui,
     label: egui::Label,
     marks: &[HintMark],
-    selectable: bool,
+    selectability: LabelSelectability,
 ) {
-    let (galley_pos, galley, response) = label.layout_in_ui(ui);
+    let selectable = selectability == LabelSelectability::Selectable;
+    let (galley_pos, galley, response) = label.selectable(selectable).layout_in_ui(ui);
     response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), galley.text()));
     if ui.is_rect_visible(response.rect) {
         let text_color = ui.style().interact(&response).text_color();

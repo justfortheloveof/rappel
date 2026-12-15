@@ -13,7 +13,7 @@ use crate::format::{
 use crate::image_preview::{PreviewDisplay, UnavailableReason};
 use crate::layout::{PaneLayout, RowMeasure};
 use crate::line_window::{LineGeometry, LineMetrics};
-use crate::marked_label::clickable_label_with_marks;
+use crate::marked_label::{LabelSelectability, clickable_label_with_marks};
 use crate::{
     ACCENT, ACCENT_ALPHA, BOLD_FONT_NAME, DragState, FILTER_ROW_HEIGHT, GEAR_FONT_SIZE, GEAR_GLYPH,
     GEAR_SIZE, GEAR_X_OFFSET, MATCH_CHIP, MATCH_INK, accent_fill, scroll_content_margin,
@@ -127,8 +127,8 @@ pub(crate) struct GestureKinds {
 }
 
 /// A primary press inside `rect` this frame, read from the raw pointer state:
-/// registering another `interact` over the rect would steal the labels'
-/// drag-to-select sense.
+/// registering another `interact` over the rect would steal the selectable
+/// text's drag-to-select sense.
 fn pressed_inside(ctx: &egui::Context, rect: Rect) -> bool {
     ctx.input(|input| {
         input.pointer.button_pressed(egui::PointerButton::Primary)
@@ -328,9 +328,10 @@ pub(crate) fn left_pane(
                             bottom: ROW_PADDING as i8,
                         })
                         .show(ui, |ui| {
-                            // Left-aligned, not justified: the row only
-                            // needs vertical centering, and a justified
-                            // layout would stretch the galley across the row.
+                            // Left-aligned, not justified: a justified layout
+                            // would stretch the galley across the row. The
+                            // fixed content height reserves the row's content
+                            // slot.
                             ui.allocate_ui_with_layout(
                                 Vec2::new(ui.available_width(), content_height),
                                 egui::Layout::from_main_dir_and_cross_align(
@@ -349,7 +350,7 @@ pub(crate) fn left_pane(
                                             .halign(Align::LEFT)
                                             .show_tooltip_when_elided(false),
                                         marks,
-                                        false,
+                                        LabelSelectability::NonSelectable,
                                     );
                                     if let Some(details) = details {
                                         // Not selectable: a drag across the row
@@ -481,7 +482,7 @@ fn left_row_parts<'a>(
 /// its line breaks replaced by spaces, the one owned copy the layout job needs.
 /// The replacement is one character for one character, so the prepared marks'
 /// indices still match the painted characters. The text is only the row's
-/// painted window, so this copies a prefix rather than the whole Display text.
+/// painted window, so the job holds a prefix rather than the whole Display text.
 fn left_content_job(rendered: &HistoryRow<'_>, ui: &egui::Ui, foreground: Color32) -> LayoutJob {
     let mut job = LayoutJob::default();
     for segment in rendered.segments() {
@@ -701,7 +702,12 @@ fn paint_unnumbered_lines(
     if geometry.first_line(viewport.min.y) == 0 && geometry.total() <= viewport.max.y {
         let rendered = highlighted.rendered();
         let (text, marks) = rich_text(ui, &rendered);
-        clickable_label_with_marks(ui, egui::Label::new(text).wrap(), marks, true);
+        clickable_label_with_marks(
+            ui,
+            egui::Label::new(text).wrap(),
+            marks,
+            LabelSelectability::Selectable,
+        );
         return;
     }
     paint_line_window(ui, highlighted, geometry, viewport, |ui, _, line| {
@@ -832,7 +838,12 @@ fn numbered_line(
 fn unnumbered_line(ui: &mut egui::Ui, line: &RenderedLine<'_>) {
     let color = ui.visuals().widgets.inactive.fg_stroke.color;
     let text = WidgetText::LayoutJob(content_job(line.segments(), ui, color).into());
-    clickable_label_with_marks(ui, egui::Label::new(text).wrap(), line.marks(), true);
+    clickable_label_with_marks(
+        ui,
+        egui::Label::new(text).wrap(),
+        line.marks(),
+        LabelSelectability::Selectable,
+    );
 }
 
 /// Paints one gutter number right-aligned in its cell, as a galley laid out

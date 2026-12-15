@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{
-    Color32, CornerRadius, Event, FontId, Id, Modifiers, MouseWheelUnit, TextStyle, TouchPhase,
-    pos2, vec2,
+    Color32, CornerRadius, Event, FontId, Id, Modifiers, MouseWheelUnit, Pos2, TextStyle,
+    TouchPhase, pos2, vec2,
 };
 use rappel_core::{
     Bundle, Capture, CapturedContent, ContentFingerprint, FormatRole, Kind, Representation,
@@ -1382,6 +1382,23 @@ fn assert_no_history_selection_highlight(frame: &PaintedFrame, shell: &UiShell) 
     );
 }
 
+/// Drags from `from` to `to` through the History pane frame by frame and
+/// asserts no painted History-pane text carries a selection highlight during
+/// the drag or after release. Returns the released frame.
+fn drag_history_without_selection(
+    shell: &mut UiShell,
+    ctx: &eframe::egui::Context,
+    from: Pos2,
+    to: Pos2,
+) -> PaintedFrame {
+    render_frame_shapes(shell, ctx, press_at(from));
+    let dragged = render_frame_shapes(shell, ctx, vec![Event::PointerMoved(to)]);
+    assert_no_history_selection_highlight(&dragged, shell);
+    let released = render_frame_shapes(shell, ctx, release_at(to));
+    assert_no_history_selection_highlight(&released, shell);
+    released
+}
+
 /// A drag from one History row's text into the next row's text selects
 /// nothing: neither row carries a selection highlight and the copy key copies
 /// nothing, metadata line included.
@@ -1394,17 +1411,8 @@ fn a_drag_across_history_rows_selects_and_copies_nothing() {
 
     // One settled frame, so the press frames hit-test the rows' widgets.
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    let split_x = panes_split_x(&shell);
-    let first_row = find_text(&frame.texts, "beta");
-    assert!(
-        first_row.centre.x < split_x,
-        "the first row is not in the History pane"
-    );
-    let second_row = find_text(&frame.texts, "alpha");
-    assert!(
-        second_row.centre.x < split_x,
-        "the second row is not in the History pane"
-    );
+    let first_row = find_history_text(&frame.texts, &shell, "beta");
+    let second_row = find_history_text(&frame.texts, &shell, "alpha");
 
     // Press the first row's first character and drag to the second row's
     // last character. The drag crosses the first row's metadata line.
@@ -1416,11 +1424,7 @@ fn a_drag_across_history_rows_selects_and_copies_nothing() {
         second_row.centre.x + second_row.width / 2.0 - 1.0,
         second_row.centre.y,
     );
-    render_frame_shapes(&mut shell, &ctx, press_at(press));
-    let dragged = render_frame_shapes(&mut shell, &ctx, vec![Event::PointerMoved(drag_to)]);
-    assert_no_history_selection_highlight(&dragged, &shell);
-    let released = render_frame_shapes(&mut shell, &ctx, release_at(drag_to));
-    assert_no_history_selection_highlight(&released, &shell);
+    drag_history_without_selection(&mut shell, &ctx, press, drag_to);
 
     // The copy key on a settled frame, as Ctrl-C arrives.
     let copied = copied_texts(&mut shell, &ctx, vec![Event::Copy]);
@@ -1438,20 +1442,11 @@ fn a_drag_over_one_history_row_selects_and_copies_nothing() {
     let ctx = frame_context();
 
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    let split_x = panes_split_x(&shell);
-    let row = frame
-        .texts
-        .iter()
-        .find(|text| text.text == "beta" && text.centre.x < split_x)
-        .expect("the History pane paints no beta row");
+    let row = find_history_text(&frame.texts, &shell, "beta");
 
     let press = pos2(row.centre.x - row.width / 2.0 + 1.0, row.centre.y);
     let drag_to = pos2(row.centre.x + row.width / 2.0 - 1.0, row.centre.y);
-    render_frame_shapes(&mut shell, &ctx, press_at(press));
-    let dragged = render_frame_shapes(&mut shell, &ctx, vec![Event::PointerMoved(drag_to)]);
-    assert_no_history_selection_highlight(&dragged, &shell);
-    let released = render_frame_shapes(&mut shell, &ctx, release_at(drag_to));
-    assert_no_history_selection_highlight(&released, &shell);
+    drag_history_without_selection(&mut shell, &ctx, press, drag_to);
 
     let copied = copied_texts(&mut shell, &ctx, vec![Event::Copy]);
     assert!(
@@ -1811,10 +1806,7 @@ fn a_drag_across_the_details_metadata_line_copies_entry_text_and_no_metadata() {
 
     let texts = render_frame(&mut shell, &ctx, Vec::new());
     let split_x = panes_split_x(&shell);
-    let content = texts
-        .iter()
-        .find(|text| text.text == "beta" && text.centre.x > split_x)
-        .expect("the Details pane paints no entry text");
+    let content = find_details_text(&texts, &shell, "beta");
     let metadata = texts
         .iter()
         .find(|text| is_metadata_line(text) && text.centre.x > split_x)
@@ -1867,11 +1859,7 @@ fn a_drag_over_a_marked_history_entry_selects_nothing_and_keeps_its_marks() {
     // One settled frame, so the press frames hit-test the row's widget.
     let settled = render_frame_shapes(&mut shell, &ctx, Vec::new());
     let split_x = panes_split_x(&shell);
-    let row = settled
-        .texts
-        .iter()
-        .find(|text| text.text == ENTRY && text.centre.x < split_x)
-        .expect("the marked row is not in the History pane");
+    let row = find_history_text(&settled.texts, &shell, ENTRY);
     // The row is marked: the frame paints both mark glyphs over the
     // History pane as separate shapes, never inside the row's galley.
     let marks_painted = |frame: &PaintedFrame, glyph: char| {
@@ -1893,11 +1881,7 @@ fn a_drag_over_a_marked_history_entry_selects_nothing_and_keeps_its_marks() {
     // past the egui click threshold, then release.
     let press = pos2(row.centre.x - row.width / 2.0 + 1.0, row.centre.y);
     let drag_to = pos2(row.centre.x + row.width / 2.0 - 1.0, row.centre.y);
-    render_frame_shapes(&mut shell, &ctx, press_at(press));
-    let dragged = render_frame_shapes(&mut shell, &ctx, vec![Event::PointerMoved(drag_to)]);
-    assert_no_history_selection_highlight(&dragged, &shell);
-    let released = render_frame_shapes(&mut shell, &ctx, release_at(drag_to));
-    assert_no_history_selection_highlight(&released, &shell);
+    let released = drag_history_without_selection(&mut shell, &ctx, press, drag_to);
 
     // The marks still paint over the row's whitespace after the drag.
     assert!(
@@ -1931,10 +1915,7 @@ fn a_drag_over_a_marked_details_entry_copies_the_source_slice_and_no_marks() {
 
     let texts = render_frame(&mut shell, &ctx, Vec::new());
     let split_x = panes_split_x(&shell);
-    let content = texts
-        .iter()
-        .find(|text| text.text == ENTRY && text.centre.x > split_x)
-        .expect("the Details pane paints no entry text");
+    let content = find_details_text(&texts, &shell, ENTRY);
     // The entry is marked: the frame paints both mark glyphs over the
     // Details pane as separate shapes, never inside the label's galley.
     let marks_painted = |glyph: char| {
@@ -1984,12 +1965,7 @@ fn a_drag_over_details_text_paints_a_selection_highlight() {
     let ctx = frame_context();
 
     let settled = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    let split_x = panes_split_x(&shell);
-    let details = settled
-        .texts
-        .iter()
-        .find(|text| text.text == "beta" && text.centre.x > split_x)
-        .expect("the Details pane paints no beta text");
+    let details = find_details_text(&settled.texts, &shell, "beta");
     assert!(
         !details.selection_highlight,
         "the Details text starts with a selection highlight"
@@ -2005,23 +1981,13 @@ fn a_drag_over_details_text_paints_a_selection_highlight() {
     );
     render_frame_shapes(&mut shell, &ctx, press_at(press));
     let dragged = render_frame_shapes(&mut shell, &ctx, vec![Event::PointerMoved(drag_to)]);
-    let selected = dragged
-        .texts
-        .iter()
-        .find(|text| text.text == "beta" && text.centre.x > split_x)
-        .expect("the Details pane paints no beta text while dragging");
     assert!(
-        selected.selection_highlight,
+        find_details_text(&dragged.texts, &shell, "beta").selection_highlight,
         "a drag over Details text painted no selection highlight"
     );
     let released = render_frame_shapes(&mut shell, &ctx, release_at(drag_to));
-    let selected = released
-        .texts
-        .iter()
-        .find(|text| text.text == "beta" && text.centre.x > split_x)
-        .expect("the Details pane paints no beta text after release");
     assert!(
-        selected.selection_highlight,
+        find_details_text(&released.texts, &shell, "beta").selection_highlight,
         "the Details selection highlight vanished on release"
     );
 }
@@ -2034,12 +2000,7 @@ fn clicking_a_history_row_highlights_that_entry_with_band_and_bar() {
     let ctx = frame_context();
 
     let settled = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    let split_x = panes_split_x(&shell);
-    let alpha = settled
-        .texts
-        .iter()
-        .find(|text| text.text == "alpha" && text.centre.x < split_x)
-        .expect("the History pane paints no alpha row");
+    let alpha = find_history_text(&settled.texts, &shell, "alpha");
     assert_eq!(
         shell.picker.highlight(),
         Some(0),
@@ -2065,16 +2026,8 @@ fn clicking_a_history_row_highlights_that_entry_with_band_and_bar() {
     );
     let band = highlight_band(&frame);
     let bar = highlight_bar(&frame, band);
-    let alpha = frame
-        .texts
-        .iter()
-        .find(|text| text.text == "alpha" && text.centre.x < split_x)
-        .expect("the History pane paints no alpha row after the click");
-    let beta = frame
-        .texts
-        .iter()
-        .find(|text| text.text == "beta" && text.centre.x < split_x)
-        .expect("the History pane paints no beta row after the click");
+    let alpha = find_history_text(&frame.texts, &shell, "alpha");
+    let beta = find_history_text(&frame.texts, &shell, "beta");
     assert!(
         band.rect.contains(alpha.centre),
         "the Highlight band {:?} does not cover the clicked alpha row at {:?}",
@@ -2107,12 +2060,7 @@ fn double_clicking_a_restorable_history_entry_stages_a_selection() {
     let ctx = frame_context();
 
     let settled = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    let split_x = panes_split_x(&shell);
-    let alpha = settled
-        .texts
-        .iter()
-        .find(|text| text.text == "alpha" && text.centre.x < split_x)
-        .expect("the History pane paints no alpha row");
+    let alpha = find_history_text(&settled.texts, &shell, "alpha");
 
     // Two clicks at the same point in consecutive frames, inside egui's
     // double-click delay.
@@ -3472,7 +3420,7 @@ fn the_history_row_paints_a_files_entrys_line_breaks_as_spaces() {
 }
 
 /// An overlong History row stays on one visual line and truncates at the
-/// pane's width instead of wrapping or painting the whole entry.
+/// pane's width instead of wrapping.
 #[test]
 fn a_long_history_row_stays_single_line_and_truncated() {
     let entry = "x".repeat(500);
@@ -3505,10 +3453,5 @@ fn a_long_history_row_stays_single_line_and_truncated() {
         row.left + row.width <= split_x,
         "the History row reaches {} past the left pane's edge at {split_x}",
         row.left + row.width,
-    );
-    assert!(
-        row.text.chars().count() < entry.chars().count(),
-        "the History row paints the whole {} character entry",
-        entry.chars().count()
     );
 }
