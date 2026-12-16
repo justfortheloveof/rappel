@@ -182,7 +182,6 @@ impl KeybindSession {
         if let Some(action) = self.destroy_issued() {
             actions.push(action);
         }
-        self.bound = None;
         self.requested = None;
         self.current_request = None;
         self.awaiting = None;
@@ -228,14 +227,14 @@ impl KeybindSession {
         self.disconnected = false;
         self.manager_available = true;
         let mut actions = Vec::new();
-        if self.issued.is_none()
+        if let Some((request, binding)) = self.deferred.take() {
+            actions.extend(self.apply_registration(request, binding));
+        } else if self.issued.is_none()
             && !self.in_flight
             && let Some(binding) = self.bound
         {
+            self.requested = Some(binding);
             actions.push(self.issue_bind(binding));
-        }
-        if let Some((request, binding)) = self.deferred.take() {
-            actions.extend(self.apply_registration(request, binding));
         }
         actions
     }
@@ -261,6 +260,9 @@ impl KeybindSession {
 
     fn on_revoked(&mut self, reason: RevokeReason, now: Instant) -> Vec<Action> {
         if reason.should_re_request() {
+            if self.in_flight {
+                return vec![];
+            }
             let Some(binding) = self.bound else {
                 return vec![];
             };
@@ -308,6 +310,7 @@ impl KeybindSession {
         self.in_flight = false;
         let mut actions = Vec::new();
         if let Some(request) = self.awaiting.take() {
+            self.current_request = None;
             complete_with_wake(&mut actions, request, KeybindRegistration::Failed);
         }
         if let Some((request, _)) = self.deferred.take() {
@@ -325,7 +328,6 @@ impl KeybindSession {
             actions.push(action);
         }
         self.deferred = None;
-        self.bound = None;
         self.requested = Some(binding);
         self.current_request = Some(request);
         self.awaiting = Some(request);
@@ -940,7 +942,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_request_destroys_the_issued_hotkey_before_binding_and_clears_the_bound_combo() {
+    fn a_new_request_destroys_the_issued_hotkey_and_retains_the_bound_combo_for_reconnect() {
         let now = Instant::now();
         let mut session = KeybindSession::new();
         session.handle(Event::ManagerAppeared);
@@ -971,7 +973,124 @@ mod tests {
                 Action::Deadline(None),
             ]
         );
-        assert_eq!(session.handle(Event::ManagerAppeared), vec![]);
+        let actions = session.handle(Event::ManagerAppeared);
+        let (rebound, binding) = only_bind(&actions);
+        assert_eq!(actions.len(), 1, "actions={actions:?}");
+        assert_eq!(binding, COMBO_A);
+        assert_ne!(rebound, first);
+        assert_ne!(rebound, second);
+    }
+
+    #[test]
+    fn a_reconnect_rebind_after_a_lost_pending_request_is_silent_and_consistent() {
+        let now = Instant::now();
+        let (mut session, original) = bound_session(COMBO_A, now);
+        let actions = session.handle(request(2, COMBO_B, now));
+        assert_eq!(actions[0], Action::Destroy { token: original });
+        let (pending, _) = only_bind(&actions[1..]);
+
+        assert_eq!(
+            session.handle(Event::ConnectionLost),
+            vec![
+                Action::Complete {
+                    request: RequestToken(2),
+                    outcome: KeybindRegistration::Failed,
+                },
+                Action::WakeWithRetries,
+                Action::Deadline(None),
+            ]
+        );
+        let actions = session.handle(Event::ManagerAppeared);
+        let (rebound, binding) = only_bind(&actions);
+        assert_eq!(binding, COMBO_A);
+        assert_eq!(actions.len(), 1, "actions={actions:?}");
+        assert_ne!(rebound, original);
+        assert_ne!(rebound, pending);
+        for stale in binding_events_for_token(pending, now) {
+            assert_eq!(
+                session.handle(stale),
+                vec![],
+                "stale event {stale:?} should be ignored after reconnect"
+            );
+        }
+        assert_eq!(
+            session.handle(Event::Bound { token: rebound }),
+            vec![],
+            "the reconnect rebind must stay silent"
+        );
+
+        let revoke_at = now + Duration::from_secs(2);
+        let actions = session.handle(revoked(rebound, RevokeReason::Superseded, revoke_at));
+        assert_eq!(actions[0], Action::Destroy { token: rebound });
+        let (replacement, binding) = only_bind(&actions[1..]);
+        assert_eq!(binding, COMBO_A);
+        assert_eq!(
+            actions[2],
+            Action::Deadline(Some(revoke_at + Duration::from_secs(1)))
+        );
+        assert_eq!(
+            session.handle(Event::Bound { token: replacement }),
+            vec![Action::Deadline(None)]
+        );
+    }
+
+    #[test]
+    fn a_lost_superseded_re_request_reconnect_rebinds_the_retained_combo() {
+        let now = Instant::now();
+        let revoke_at = now + Duration::from_millis(200);
+        let (mut session, original) = bound_session(COMBO_A, now);
+        let actions = session.handle(revoked(original, RevokeReason::Superseded, revoke_at));
+        let (re_requested, _) = only_bind(&actions[1..]);
+
+        assert_eq!(
+            session.handle(Event::ConnectionLost),
+            vec![Action::Deadline(None)]
+        );
+        let actions = session.handle(Event::ManagerAppeared);
+        let (rebound, binding) = only_bind(&actions);
+        assert_eq!(binding, COMBO_A);
+        assert_eq!(actions.len(), 1, "actions={actions:?}");
+        assert_ne!(rebound, re_requested);
+        assert_eq!(session.handle(Event::Bound { token: rebound }), vec![]);
+    }
+
+    #[test]
+    fn denial_or_timeout_of_a_pending_rebind_clears_the_retained_combo() {
+        for deny in [true, false] {
+            let now = Instant::now();
+            let (mut session, original) = bound_session(COMBO_A, now);
+            let actions = session.handle(request(2, COMBO_B, now));
+            assert_eq!(actions[0], Action::Destroy { token: original });
+            let (pending, _) = only_bind(&actions[1..]);
+
+            let expected = vec![
+                Action::Destroy { token: pending },
+                Action::Complete {
+                    request: RequestToken(2),
+                    outcome: KeybindRegistration::Failed,
+                },
+                Action::WakeWithRetries,
+                Action::Deadline(None),
+            ];
+            let actions = if deny {
+                session.handle(Event::Denied {
+                    token: pending,
+                    reason: DenyReason::AlreadyBound,
+                })
+            } else {
+                session.handle(Event::Tick {
+                    now: now + Duration::from_secs(1),
+                })
+            };
+            assert_eq!(actions, expected, "deny={deny}");
+
+            assert_eq!(session.handle(Event::ConnectionLost), vec![]);
+            assert_eq!(
+                session.handle(Event::ManagerAppeared),
+                vec![],
+                "deny={deny}"
+            );
+        }
     }
 
     #[test]
