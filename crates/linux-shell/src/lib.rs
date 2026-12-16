@@ -30,6 +30,9 @@ mod ipc;
 mod keybind;
 
 #[cfg(target_os = "linux")]
+mod keybind_session;
+
+#[cfg(target_os = "linux")]
 mod platform;
 
 #[cfg(any(target_os = "linux", test))]

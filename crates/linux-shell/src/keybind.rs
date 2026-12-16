@@ -13,11 +13,12 @@
 //! shell, and the live protocol behaviour is verified manually on the target
 //! desktop.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::{
@@ -28,9 +29,16 @@ use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 
 use rappel_core::{Keybind, KeybindKey, KeybindModifiers, KeybindRegistration};
 
+pub(crate) use crate::keybind_session::Binding;
+use crate::keybind_session::{
+    Action, BindingToken, DenyReason as SessionDenyReason, Event, KeybindSession, RequestToken,
+    RevokeReason as SessionRevokeReason,
+};
 use crate::platform;
 use crate::vicinae::vicinae_hotkey_manager_v1::VicinaeHotkeyManagerV1;
-use crate::vicinae::vicinae_hotkey_v1::{self, DenyReason, RevokeReason, VicinaeHotkeyV1};
+use crate::vicinae::vicinae_hotkey_v1::{
+    self, DenyReason as ProtocolDenyReason, RevokeReason as ProtocolRevokeReason, VicinaeHotkeyV1,
+};
 use crate::{ShellError, WakeSignal};
 
 /// The protocol's `modifiers` bitfield: fixed, keymap-independent semantic
@@ -54,14 +62,6 @@ const MANAGER_INTERFACE: &str = "vicinae_hotkey_manager_v1";
 /// the socket. It doubles as the blocking wait on the command channel; the
 /// latency is imperceptible next to the frame budget it feeds.
 const COMMAND_POLL: Duration = Duration::from_millis(10);
-
-/// The protocol wire form of a combo: the unshifted XKB keysym of the trigger
-/// key and the modifier bitfield.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Binding {
-    pub keysym: u32,
-    pub modifiers: u32,
-}
 
 /// Maps the typed combo to the protocol wire form.
 ///
@@ -241,36 +241,62 @@ fn reason_name<T: Copy>(reason: &WEnum<T>, wire_name: impl FnOnce(T) -> &'static
 }
 
 /// Names a denial reason for the ERROR log line.
-fn deny_reason_name(reason: &WEnum<DenyReason>) -> String {
+fn deny_reason_name(reason: &WEnum<ProtocolDenyReason>) -> String {
     reason_name(reason, |reason| match reason {
-        DenyReason::AlreadyBound => "already_bound",
-        DenyReason::NotPermitted => "not_permitted",
-        DenyReason::Invalid => "invalid",
+        ProtocolDenyReason::AlreadyBound => "already_bound",
+        ProtocolDenyReason::NotPermitted => "not_permitted",
+        ProtocolDenyReason::Invalid => "invalid",
     })
 }
 
 /// Whether the revoke reason is one the protocol file defines. A value it
 /// does not define — a future addition — must be treated conservatively as
 /// "removed": no auto-rebind.
-fn known_revoke_reason(reason: &WEnum<RevokeReason>) -> bool {
+fn known_revoke_reason(reason: &WEnum<ProtocolRevokeReason>) -> bool {
     matches!(
         reason,
-        WEnum::Value(RevokeReason::Removed | RevokeReason::Superseded | RevokeReason::NotPermitted)
+        WEnum::Value(
+            ProtocolRevokeReason::Removed
+                | ProtocolRevokeReason::Superseded
+                | ProtocolRevokeReason::NotPermitted
+        )
     )
 }
 
 /// Names a revoke reason for the ERROR log line.
-fn revoke_reason_name(reason: &WEnum<RevokeReason>) -> String {
+fn revoke_reason_name(reason: &WEnum<ProtocolRevokeReason>) -> String {
     reason_name(reason, |reason| match reason {
-        RevokeReason::Removed => "removed",
-        RevokeReason::Superseded => "superseded",
-        RevokeReason::NotPermitted => "not_permitted",
+        ProtocolRevokeReason::Removed => "removed",
+        ProtocolRevokeReason::Superseded => "superseded",
+        ProtocolRevokeReason::NotPermitted => "not_permitted",
     })
+}
+
+fn session_deny_reason(reason: &WEnum<ProtocolDenyReason>) -> SessionDenyReason {
+    match reason {
+        WEnum::Value(ProtocolDenyReason::AlreadyBound) => SessionDenyReason::AlreadyBound,
+        WEnum::Value(ProtocolDenyReason::NotPermitted) => SessionDenyReason::NotPermitted,
+        WEnum::Value(ProtocolDenyReason::Invalid) => SessionDenyReason::Invalid,
+        WEnum::Unknown(_) => SessionDenyReason::Unknown,
+    }
+}
+
+fn session_revoke_reason(reason: &WEnum<ProtocolRevokeReason>) -> SessionRevokeReason {
+    if !known_revoke_reason(reason) {
+        return SessionRevokeReason::Unknown;
+    }
+    match reason {
+        WEnum::Value(ProtocolRevokeReason::Removed) => SessionRevokeReason::Removed,
+        WEnum::Value(ProtocolRevokeReason::Superseded) => SessionRevokeReason::Superseded,
+        WEnum::Value(ProtocolRevokeReason::NotPermitted) => SessionRevokeReason::NotPermitted,
+        _ => SessionRevokeReason::Unknown,
+    }
 }
 
 /// Commands from the UI to the keybind thread.
 enum Command {
     Register {
+        request: RequestToken,
         binding: Binding,
         reply: SyncSender<KeybindRegistration>,
     },
@@ -283,6 +309,7 @@ pub(crate) struct KeybindAdapter {
     registrations: Receiver<KeybindRegistration>,
     pressed: Arc<AtomicBool>,
     stopping: Arc<AtomicBool>,
+    next_request_token: u64,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -322,6 +349,7 @@ impl KeybindAdapter {
             registrations,
             pressed,
             stopping,
+            next_request_token: 1,
             thread: Some(thread),
         })
     }
@@ -331,8 +359,14 @@ impl KeybindAdapter {
     /// blocks here; a thread that died first disconnects the reply channel,
     /// which fails the registration rather than hanging.
     pub(crate) fn register(&mut self, binding: Binding) -> KeybindRegistration {
+        let request = RequestToken(self.next_request_token);
+        self.next_request_token += 1;
         let (reply, response) = mpsc::sync_channel(1);
-        match self.commands.send(Command::Register { binding, reply }) {
+        match self.commands.send(Command::Register {
+            request,
+            binding,
+            reply,
+        }) {
             Ok(()) => response.recv().unwrap_or(KeybindRegistration::Failed),
             Err(_) => KeybindRegistration::Failed,
         }
@@ -369,64 +403,23 @@ fn take_press(pressed: &AtomicBool) -> bool {
 
 /// The per-connection state the event handlers mutate.
 struct KeybindState {
+    session: KeybindSession,
     manager: Option<VicinaeHotkeyManagerV1>,
-    hotkey: Option<VicinaeHotkeyV1>,
-    /// The combo of the current bind request: the re-request target after a
-    /// revocation and the re-bind target after a connection loss.
-    requested: Option<Binding>,
-    /// Some when a bound binding should (re)exist across connections: it is
-    /// re-bound once the manager is discovered again after a loss.
-    bound: Option<Binding>,
-    /// A bind request is awaiting its `bound`/`denied` answer.
-    in_flight: bool,
-    /// The reply the UI thread blocks on, if a register call is waiting.
-    pending: Option<SyncSender<KeybindRegistration>>,
-    /// Set by the revoked handler: the loop destroys the revoked object and
-    /// re-requests the exact combo once.
-    rebind_after_revocation: bool,
-    /// Set by the denied handler: the loop destroys the object the protocol
-    /// says to destroy, outside this dispatch.
-    destroy_hotkey: bool,
-    /// Set when the registry delivered the manager global, so the loop can
-    /// re-bind the combo that was live before a connection loss.
-    manager_just_bound: bool,
+    hotkey: Option<(BindingToken, VicinaeHotkeyV1)>,
+    pending_replies: HashMap<RequestToken, SyncSender<KeybindRegistration>>,
+    pending_actions: Vec<Action>,
+    next_deadline: Option<Instant>,
     pressed: Arc<AtomicBool>,
     wake: WakeSignal,
     registrations: Sender<KeybindRegistration>,
 }
 
 impl KeybindState {
-    /// The connection is gone: the binding died with it. Fail any register
-    /// request the UI is blocked on and drop everything tied to the dead
-    /// connection. `bound` and `requested` survive: the reconnect re-binds
-    /// the combo, so a registration that was live before the loss becomes
-    /// live again.
-    fn on_connection_lost(&mut self) {
-        self.fail_pending();
-        self.manager = None;
-        self.hotkey = None;
-        self.in_flight = false;
-        self.rebind_after_revocation = false;
-        self.destroy_hotkey = false;
-        self.manager_just_bound = false;
-    }
-
-    /// Unblocks the UI thread waiting on a register reply with a failure.
-    fn fail_pending(&mut self) {
-        if let Some(reply) = self.pending.take() {
-            let _ = reply.send(KeybindRegistration::Failed);
-        }
-    }
-
-    /// Destroys the current hotkey object, if any. Dropping the proxy alone
-    /// is invisible to the compositor: only the protocol's destroy request
-    /// releases the object — and with it any combination it holds. The
-    /// request is buffered here; the serve loop's flush carries it out
-    /// before the requests that follow.
-    fn destroy_current_hotkey(&mut self) {
-        if let Some(hotkey) = self.hotkey.take() {
-            hotkey.destroy();
-        }
+    /// Feeds one abstract event to the session and holds its actions for the
+    /// loop to execute after the current dispatch finishes.
+    fn queue(&mut self, event: Event) {
+        let actions = self.session.handle(event);
+        self.pending_actions.extend(actions);
     }
 }
 
@@ -448,22 +441,16 @@ fn run(
     wake: WakeSignal,
 ) {
     let mut state = KeybindState {
+        session: KeybindSession::new(),
         manager: None,
         hotkey: None,
-        requested: None,
-        bound: None,
-        in_flight: false,
-        pending: None,
-        rebind_after_revocation: false,
-        destroy_hotkey: false,
-        manager_just_bound: false,
+        pending_replies: HashMap::new(),
+        pending_actions: Vec::new(),
+        next_deadline: None,
         pressed,
         wake,
         registrations,
     };
-    // A register that arrived before the manager global is held here, not
-    // sent. Only one can be outstanding: the UI blocks on each reply.
-    let mut deferred: Option<Command> = None;
     let mut backoff = platform::INITIAL_BACKOFF;
     // One ERROR per failure occurrence; the retries that follow stay quiet.
     // A successful connection closes the occurrence, so the next loss
@@ -482,8 +469,7 @@ fn run(
                     tracing::error!("global keybind could not connect to the compositor: {error}");
                     failure_announced = true;
                 }
-                fail_deferred(&mut deferred);
-                state.fail_pending();
+                lose_connection(&mut state);
                 if !sleep_backoff(&mut backoff, &stopping) {
                     break;
                 }
@@ -491,15 +477,14 @@ fn run(
             }
         };
 
-        match serve(&connection, &mut state, &mut deferred, &commands, &stopping) {
+        match serve(&connection, &mut state, &commands, &stopping) {
             ServeOutcome::Stopped => break,
             ServeOutcome::Lost(error) => {
                 if !failure_announced {
                     tracing::error!("global keybind connection lost: {error}");
                     failure_announced = true;
                 }
-                state.on_connection_lost();
-                fail_deferred(&mut deferred);
+                lose_connection(&mut state);
                 if !sleep_backoff(&mut backoff, &stopping) {
                     break;
                 }
@@ -508,11 +493,15 @@ fn run(
     }
 }
 
-/// Fails a register the UI is blocked on when its connection attempt failed.
-fn fail_deferred(deferred: &mut Option<Command>) {
-    if let Some(Command::Register { reply, .. }) = deferred.take() {
-        let _ = reply.send(KeybindRegistration::Failed);
-    }
+/// Unblocks callers waiting on a registration and drops the proxies tied to
+/// the dead connection. Actions that need the queue are ignored; completions
+/// still reach their waiting channels.
+fn lose_connection(state: &mut KeybindState) {
+    state.queue(Event::ConnectionLost);
+    act_on_state(state, None);
+    state.manager = None;
+    state.hotkey = None;
+    state.pending_actions.clear();
 }
 
 /// Sleeps one backoff step in stoppable slices, doubling it for the next.
@@ -527,7 +516,6 @@ fn sleep_backoff(backoff: &mut Duration, stopping: &AtomicBool) -> bool {
 fn serve(
     connection: &Connection,
     state: &mut KeybindState,
-    deferred: &mut Option<Command>,
     commands: &Receiver<Command>,
     stopping: &AtomicBool,
 ) -> ServeOutcome {
@@ -537,8 +525,8 @@ fn serve(
     _display.get_registry(&qh, ());
 
     loop {
-        // The shutdown flag outranks everything: a deferred register must
-        // never hold the join hostage while the manager is still missing.
+        // The shutdown flag outranks everything: a register waiting on the
+        // manager must never hold the join hostage.
         if stopping.load(Ordering::Acquire) {
             return ServeOutcome::Stopped;
         }
@@ -546,20 +534,37 @@ fn serve(
         if let Err(error) = queue.dispatch_pending(state) {
             return ServeOutcome::Lost(error.to_string());
         }
-        act_on_state(state, &qh);
+        act_on_state(state, Some(&qh));
+        state.queue(Event::Tick {
+            now: Instant::now(),
+        });
+        act_on_state(state, Some(&qh));
 
-        let command = match deferred.take() {
-            Some(command) => Some(command),
-            None => commands.recv_timeout(COMMAND_POLL).ok(),
-        };
-        match command {
-            Some(Command::Stop) => return ServeOutcome::Stopped,
-            Some(Command::Register { binding, reply }) => {
-                if state.manager.is_none() {
-                    *deferred = Some(Command::Register { binding, reply });
-                } else {
-                    apply_register(state, &qh, binding, reply);
-                }
+        let wait = state
+            .next_deadline
+            .map(|deadline| {
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(COMMAND_POLL)
+            })
+            .unwrap_or(COMMAND_POLL);
+        match commands.recv_timeout(wait).ok() {
+            Some(Command::Stop) => {
+                state.queue(Event::Stop);
+                return ServeOutcome::Stopped;
+            }
+            Some(Command::Register {
+                request,
+                binding,
+                reply,
+            }) => {
+                state.pending_replies.insert(request, reply);
+                state.queue(Event::Request {
+                    token: request,
+                    binding,
+                    now: Instant::now(),
+                });
+                act_on_state(state, Some(&qh));
             }
             None => {}
         }
@@ -582,63 +587,39 @@ fn serve(
     }
 }
 
-/// The work an event dispatch left for the loop: destroy the object a
-/// denial said to destroy, run the one-shot re-request a revocation asked
-/// for, and re-bind the combo that was live before a loss once the manager
-/// is discovered again.
-fn act_on_state(state: &mut KeybindState, qh: &QueueHandle<KeybindState>) {
-    if state.destroy_hotkey {
-        state.destroy_current_hotkey();
-        state.destroy_hotkey = false;
-    }
-
-    if state.rebind_after_revocation {
-        state.rebind_after_revocation = false;
-        // Reconfiguring is destroying and binding again: the revoked object
-        // is destroyed so the combination is released, then the combo is
-        // re-bound. The outcome resolves through the normal bound/denied
-        // handlers.
-        state.destroy_current_hotkey();
-        if let Some(binding) = state.requested {
-            issue_bind(state, qh, binding);
-        }
-    }
-
-    if state.manager_just_bound {
-        state.manager_just_bound = false;
-        if state.manager.is_some()
-            && state.hotkey.is_none()
-            && !state.in_flight
-            && let Some(binding) = state.bound
-        {
-            issue_bind(state, qh, binding);
-        }
+/// Executes every action the session produced since the last run.
+fn act_on_state(state: &mut KeybindState, qh: Option<&QueueHandle<KeybindState>>) {
+    let actions = std::mem::take(&mut state.pending_actions);
+    for action in actions {
+        execute_action(state, qh, action);
     }
 }
 
-/// A register request from the UI: destroy the previous binding —
-/// reconfiguring is destroying and binding again — then bind the new combo
-/// and hold the reply until the compositor's first answer.
-fn apply_register(
+fn execute_action(
     state: &mut KeybindState,
-    qh: &QueueHandle<KeybindState>,
-    binding: Binding,
-    reply: SyncSender<KeybindRegistration>,
+    qh: Option<&QueueHandle<KeybindState>>,
+    action: Action,
 ) {
-    state.destroy_current_hotkey();
-    state.bound = None;
-    state.requested = Some(binding);
-    state.pending = Some(reply);
-    state.rebind_after_revocation = false;
-    state.destroy_hotkey = false;
-    issue_bind(state, qh, binding);
+    match action {
+        Action::Bind { token, binding } => bind_hotkey(state, qh, token, binding),
+        Action::Destroy { token } => destroy_hotkey(state, qh, token),
+        Action::Complete { request, outcome } => complete_request(state, request, outcome),
+        Action::Press => state.pressed.store(true, Ordering::Release),
+        Action::Wake => (state.wake)(),
+        Action::Deadline(deadline) => state.next_deadline = deadline,
+    }
 }
 
 /// Sends one bind request. The seat is null — the binding covers every seat
 /// of the client, which is what most clients pass — and the app_id and
 /// description are advisory strings the compositor may show.
-fn issue_bind(state: &mut KeybindState, qh: &QueueHandle<KeybindState>, binding: Binding) {
-    let Some(manager) = state.manager.as_ref() else {
+fn bind_hotkey(
+    state: &mut KeybindState,
+    qh: Option<&QueueHandle<KeybindState>>,
+    token: BindingToken,
+    binding: Binding,
+) {
+    let (Some(qh), Some(manager)) = (qh, state.manager.as_ref()) else {
         return;
     };
     let hotkey = manager.bind(
@@ -648,10 +629,37 @@ fn issue_bind(state: &mut KeybindState, qh: &QueueHandle<KeybindState>, binding:
         APP_ID.to_owned(),
         DESCRIPTION.to_owned(),
         qh,
-        (),
+        token,
     );
-    state.hotkey = Some(hotkey);
-    state.in_flight = true;
+    state.hotkey = Some((token, hotkey));
+}
+
+/// Destroying the compositor-side object releases its combination; dropping
+/// the proxy alone is invisible to the compositor.
+fn destroy_hotkey(
+    state: &mut KeybindState,
+    qh: Option<&QueueHandle<KeybindState>>,
+    token: BindingToken,
+) {
+    if qh.is_none()
+        || !state
+            .hotkey
+            .as_ref()
+            .is_some_and(|(current, _)| *current == token)
+    {
+        return;
+    }
+    if let Some((_, hotkey)) = state.hotkey.take() {
+        hotkey.destroy();
+    }
+}
+
+fn complete_request(state: &mut KeybindState, request: RequestToken, outcome: KeybindRegistration) {
+    if let Some(reply) = state.pending_replies.remove(&request) {
+        let _ = reply.send(outcome);
+    } else if outcome == KeybindRegistration::Failed {
+        let _ = state.registrations.send(outcome);
+    }
 }
 
 impl Dispatch<WlDisplay, ()> for KeybindState {
@@ -683,7 +691,7 @@ impl Dispatch<WlRegistry, ()> for KeybindState {
             && interface == MANAGER_INTERFACE
         {
             state.manager = Some(_proxy.bind(name, version.min(1), qh, ()));
-            state.manager_just_bound = true;
+            state.queue(Event::ManagerAppeared);
         }
     }
 }
@@ -700,74 +708,49 @@ impl Dispatch<VicinaeHotkeyManagerV1, ()> for KeybindState {
     }
 }
 
-impl Dispatch<VicinaeHotkeyV1, ()> for KeybindState {
+impl Dispatch<VicinaeHotkeyV1, BindingToken> for KeybindState {
     fn event(
         state: &mut Self,
         _proxy: &VicinaeHotkeyV1,
         event: vicinae_hotkey_v1::Event,
-        _data: &(),
+        data: &BindingToken,
         _connection: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
-        use vicinae_hotkey_v1::Event;
+        use vicinae_hotkey_v1::Event as HotkeyEvent;
+        let token = *data;
         match event {
-            Event::Bound => {
-                state.bound = state.requested;
-                state.in_flight = false;
-                // Only a waiting UI call hears about success; an async
-                // re-bind that succeeds changes nothing the UI must know.
-                if let Some(reply) = state.pending.take() {
-                    let _ = reply.send(KeybindRegistration::Registered);
-                }
-            }
-            Event::Denied { reason, message } => {
+            HotkeyEvent::Bound => state.queue(Event::Bound { token }),
+            HotkeyEvent::Denied { reason, message } => {
                 // The ERROR carries Hyprland's message, which names the
                 // conflicting bind and exists nowhere else.
                 tracing::error!(
                     "global keybind denied ({}): {message}",
                     deny_reason_name(&reason)
                 );
-                // The protocol: destroy the object after a denial; the loop
-                // does it outside this dispatch.
-                state.destroy_hotkey = true;
-                state.bound = None;
-                state.in_flight = false;
-                match state.pending.take() {
-                    Some(reply) => {
-                        let _ = reply.send(KeybindRegistration::Failed);
-                    }
-                    // A denial that lands without a waiting call — the
-                    // one-shot re-request after a revocation — travels over
-                    // the drain channel the frame loop takes from.
-                    None => {
-                        let _ = state.registrations.send(KeybindRegistration::Failed);
-                    }
-                }
+                state.queue(Event::Denied {
+                    token,
+                    reason: session_deny_reason(&reason),
+                });
             }
-            Event::Revoked { reason, message } => {
+            HotkeyEvent::Revoked { reason, message } => {
                 tracing::error!(
                     "global keybind revoked ({}): {message}",
                     revoke_reason_name(&reason)
                 );
-                if known_revoke_reason(&reason) {
-                    // One immediate re-request of the exact combo, whatever
-                    // the reason; a denied re-request then reports Failed.
-                    if state.bound.is_some() {
-                        state.rebind_after_revocation = true;
-                    }
-                } else {
-                    // A reason the protocol file does not define: treat it
-                    // conservatively as "removed" — no auto-rebind.
-                    state.bound = None;
-                }
+                state.queue(Event::Revoked {
+                    token,
+                    reason: session_revoke_reason(&reason),
+                });
             }
-            Event::Pressed { serial: _, time: _ } => {
+            HotkeyEvent::Pressed { serial: _, time: _ } => {
                 // The serial is an xdg-activation serial the app never
                 // spends; only the activation itself matters.
-                state.pressed.store(true, Ordering::Release);
-                (state.wake)();
+                state.queue(Event::Pressed { token });
             }
-            Event::Released { serial: _, time: _ } => {}
+            HotkeyEvent::Released { serial: _, time: _ } => {
+                state.queue(Event::Released { token });
+            }
         }
     }
 }
