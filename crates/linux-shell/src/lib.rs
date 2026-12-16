@@ -493,6 +493,16 @@ impl LinuxShell {
         self.keybind.take();
         self.workspace_watch.take();
         self.focus_confirm.stop();
+        if let Some(mut worker) = self.visibility_worker.take() {
+            worker.shutdown();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LinuxShell {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -2290,6 +2300,182 @@ mod shell_contract {
             "replaced and duplicate pending steps must not execute"
         );
         shell.shutdown();
+        drop(server);
+    }
+
+    #[test]
+    fn shutdown_during_a_stalled_request_returns_promptly() {
+        let gate = Gate::new();
+        let server = ControlledCommandSocket::start(
+            "visibility-shutdown-stalled",
+            vec![ScriptedExchange::gated(Vec::new(), Arc::clone(&gate))],
+        );
+        let recorded = server.recorded();
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: server.path().to_path_buf(),
+        });
+
+        shell.hide();
+        gate.wait_until_arrived(Duration::from_secs(2));
+        assert_eq!(
+            wait_for_requests(&recorded, 1),
+            vec!["j/monitors".to_owned()],
+            "the hide must be stalled in its first query"
+        );
+
+        let started = Instant::now();
+        shell.shutdown();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(400),
+            "shutdown must interrupt the stalled request promptly: {elapsed:?}"
+        );
+        drop(server);
+        assert_eq!(
+            recorded.lock().expect("the recorder lock").clone(),
+            vec!["j/monitors".to_owned()],
+            "an aborted stalled hide must not send its move leg"
+        );
+    }
+
+    #[test]
+    fn dropping_the_shell_during_a_stalled_request_stops_the_worker_promptly() {
+        let gate = Gate::new();
+        let server = ControlledCommandSocket::start(
+            "visibility-drop-stalled",
+            vec![ScriptedExchange::gated(Vec::new(), Arc::clone(&gate))],
+        );
+        let recorded = server.recorded();
+        let shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: server.path().to_path_buf(),
+        });
+
+        shell.hide();
+        gate.wait_until_arrived(Duration::from_secs(2));
+        assert_eq!(
+            wait_for_requests(&recorded, 1),
+            vec!["j/monitors".to_owned()],
+            "the hide must be stalled in its first query"
+        );
+
+        let started = Instant::now();
+        drop(shell);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(400),
+            "dropping the shell must interrupt the stalled request promptly: {elapsed:?}"
+        );
+        drop(server);
+        assert_eq!(
+            recorded.lock().expect("the recorder lock").clone(),
+            vec!["j/monitors".to_owned()],
+            "a dropped shell must not send the stalled hide's move leg"
+        );
+    }
+
+    #[test]
+    fn shutdown_discards_a_pending_visibility_step() {
+        let closed_monitors = r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":0,"name":""}}]"#;
+        let gate = Gate::new();
+        let server = ControlledCommandSocket::start(
+            "visibility-shutdown-pending",
+            vec![ScriptedExchange::gated(
+                closed_monitors.as_bytes().to_vec(),
+                Arc::clone(&gate),
+            )],
+        );
+        let recorded = server.recorded();
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: server.path().to_path_buf(),
+        });
+
+        shell.hide();
+        gate.wait_until_arrived(Duration::from_secs(2));
+        assert_eq!(
+            wait_for_requests(&recorded, 1),
+            vec!["j/monitors".to_owned()],
+            "the hide must be stalled in its first query"
+        );
+        shell.summon();
+
+        let started = Instant::now();
+        shell.shutdown();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(400),
+            "shutdown must discard the pending step without waiting out the deadline: {elapsed:?}"
+        );
+        gate.release();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            recorded.lock().expect("the recorder lock").clone(),
+            vec!["j/monitors".to_owned()],
+            "the pending summon and the aborted hide must not execute"
+        );
+        drop(server);
+    }
+
+    #[test]
+    fn normal_shutdown_is_silent_and_repeated_shutdown_is_harmless() {
+        let closed_monitors = r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":0,"name":""}}]"#;
+        let server = ControlledCommandSocket::start(
+            "visibility-shutdown-normal",
+            vec![
+                ScriptedExchange::reply(closed_monitors.as_bytes().to_vec()),
+                ScriptedExchange::reply(b"ok".to_vec()),
+            ],
+        );
+        let recorded = server.recorded();
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: server.path().to_path_buf(),
+        });
+        let hide_move = format!(
+            r#"dispatch hl.dsp.window.move({{ workspace = "special:rappel", follow = false, window = "pid:{}" }})"#,
+            std::process::id()
+        );
+
+        shell.hide();
+        assert_eq!(
+            wait_for_requests(&recorded, 2),
+            vec!["j/monitors".to_owned(), hide_move],
+            "the hide must complete before shutdown"
+        );
+
+        let started = Instant::now();
+        shell.shutdown();
+        assert!(
+            started.elapsed() < Duration::from_millis(400),
+            "an idle worker must shut down promptly"
+        );
+        shell.shutdown();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            recorded.lock().expect("the recorder lock").len(),
+            2,
+            "shutdown must not issue any further commands"
+        );
+        drop(server);
+    }
+
+    #[test]
+    fn hide_and_summon_after_shutdown_are_quiet_no_ops() {
+        let server = ControlledCommandSocket::start("visibility-post-shutdown", Vec::new());
+        let recorded = server.recorded();
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: server.path().to_path_buf(),
+        });
+
+        shell.shutdown();
+        shell.hide();
+        shell.summon();
+        shell.hide();
+        shell.summon();
+        shell.shutdown();
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(
+            recorded.lock().expect("the recorder lock").is_empty(),
+            "hide and summon after shutdown must not send commands"
+        );
         drop(server);
     }
 
