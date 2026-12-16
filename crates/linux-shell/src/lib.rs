@@ -27,6 +27,9 @@ mod focus_confirm;
 mod ipc;
 
 #[cfg(target_os = "linux")]
+mod ipc_runtime;
+
+#[cfg(target_os = "linux")]
 mod keybind;
 
 #[cfg(target_os = "linux")]
@@ -92,6 +95,9 @@ pub struct LinuxShell {
     /// The Hyprland IPC gate, read from the environment at construction.
     #[cfg(target_os = "linux")]
     hyprland: ipc::IpcAvailability,
+    /// The deadline and reply ceiling each Hyprland operation runs under.
+    #[cfg(target_os = "linux")]
+    ipc_limits: ipc_runtime::IpcLimits,
     /// The workspace watcher, spawned on `start` when the gate is Available:
     /// it raises the pending workspace-change signal on the Hyprland
     /// workspace events; the watcher module documents why the signal exists.
@@ -150,6 +156,7 @@ impl LinuxShell {
             keybind: None,
             wake: None,
             hyprland,
+            ipc_limits: ipc_runtime::IpcLimits::production(),
             workspace_watch: None,
             focus_confirm: focus_confirm::FocusConfirm::new(),
             churn_guard_until: None,
@@ -161,11 +168,22 @@ impl LinuxShell {
     /// touch the real socket.
     #[cfg(test)]
     fn with_availability(hyprland: ipc::IpcAvailability) -> Self {
+        Self::with_availability_and_limits(hyprland, ipc_runtime::IpcLimits::production())
+    }
+
+    /// The gate- and limits-injecting construction for tests that exercise
+    /// deadline expiry and reply-ceiling overflow at the command-socket seam.
+    #[cfg(test)]
+    fn with_availability_and_limits(
+        hyprland: ipc::IpcAvailability,
+        ipc_limits: ipc_runtime::IpcLimits,
+    ) -> Self {
         Self {
             adapter: None,
             keybind: None,
             wake: None,
             hyprland,
+            ipc_limits,
             workspace_watch: None,
             focus_confirm: focus_confirm::FocusConfirm::new(),
             churn_guard_until: None,
@@ -351,7 +369,7 @@ impl LinuxShell {
     /// gate is checked, so the guard is armed even outside Hyprland.
     pub fn summon(&mut self) {
         self.churn_guard_until = summon_churn_guard_deadline(Instant::now());
-        self.with_hyprland_ipc(platform::hyprland_summon, "summon");
+        self.with_hyprland_ipc(ipc_runtime::summon, "summon");
     }
 
     /// Hides the window into the dedicated `special:rappel` special workspace:
@@ -364,21 +382,21 @@ impl LinuxShell {
     /// no-op: the window stays visible and the failure is logged where it
     /// happens.
     pub fn hide(&self) {
-        self.with_hyprland_ipc(platform::hyprland_hide, "hide");
+        self.with_hyprland_ipc(ipc_runtime::hide, "hide");
     }
 
     /// The single gate match shared by hide and summon: a no-op when the
-    /// gate is Absent, otherwise runs the platform call for this process's
-    /// window and logs the failure where it happens.
+    /// gate is Absent, otherwise runs the runtime operation for this
+    /// process's window and logs the failure where it happens.
     fn with_hyprland_ipc(
         &self,
-        run: impl FnOnce(&Path, u32) -> Result<(), ShellError>,
+        run: impl FnOnce(&Path, u32, ipc_runtime::IpcLimits) -> Result<(), ShellError>,
         what: &str,
     ) {
         match &self.hyprland {
             ipc::IpcAvailability::Absent => {}
             ipc::IpcAvailability::Available { socket_path } => {
-                if let Err(error) = run(socket_path, std::process::id()) {
+                if let Err(error) = run(socket_path, std::process::id(), self.ipc_limits) {
                     tracing::error!("window {what} failed: {error}");
                 }
             }
@@ -399,7 +417,7 @@ impl LinuxShell {
                 "hyprland is absent: the active window cannot be queried".to_owned(),
             )),
             ipc::IpcAvailability::Available { socket_path } => {
-                platform::hyprland_active_window_is_app(socket_path, std::process::id())
+                ipc_runtime::active_window_is_app(socket_path, std::process::id(), self.ipc_limits)
             }
         }
     }
@@ -441,8 +459,12 @@ impl LinuxShell {
         // an unstarted shell falls back to a no-op wake, exactly as the
         // keybind adapter does.
         let wake = self.wake.clone().unwrap_or_else(|| Arc::new(|| {}));
-        self.focus_confirm
-            .begin(socket_path.clone(), std::process::id(), wake);
+        self.focus_confirm.begin(
+            socket_path.clone(),
+            std::process::id(),
+            wake,
+            self.ipc_limits,
+        );
     }
 
     /// Whether a focus-loss confirmation is in flight.
@@ -468,7 +490,7 @@ impl LinuxShell {
 #[cfg(all(test, target_os = "linux"))]
 mod shell_contract {
     use std::io::Write;
-    use std::os::unix::net::UnixListener;
+    use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
@@ -477,7 +499,10 @@ mod shell_contract {
 
     use crate::churn_guard::{churn_guard_is_active, summon_churn_guard_deadline};
 
-    use super::{LinuxShell, ShellError, WakeSignal, ipc::IpcAvailability, platform};
+    use super::{
+        LinuxShell, ShellError, WakeSignal, ipc::IpcAvailability, ipc_runtime,
+        ipc_runtime::IpcLimits,
+    };
 
     fn noop_wake() -> WakeSignal {
         Arc::new(|| {})
@@ -807,6 +832,45 @@ mod shell_contract {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    const FAKE_ACCEPT_TIMEOUT: Duration = Duration::from_secs(2);
+
+    fn accept_within(listener: &UnixListener, timeout: Duration) -> Option<UnixStream> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => return Some(stream),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline {
+                        return None;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
+    fn read_request(stream: &mut UnixStream) -> String {
+        let mut request = [0u8; 256];
+        let read = std::io::Read::read(stream, &mut request).unwrap_or(0);
+        String::from_utf8_lossy(&request[..read]).into_owned()
+    }
+
+    fn stand_in_command_socket(
+        test: &str,
+    ) -> (std::path::PathBuf, UnixListener, Arc<Mutex<Vec<String>>>) {
+        let dir =
+            std::env::temp_dir().join(format!("rappel-confirm-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join(".socket.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).expect("bind the stand-in command socket");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking stand-in listener");
+        (path, listener, Arc::new(Mutex::new(Vec::new())))
+    }
+
     /// A stand-in command socket with canned replies: it accepts one
     /// connection per reply, reads the request, writes the reply and closes —
     /// the Hyprland one-request-per-connection protocol. It is never the live
@@ -836,29 +900,93 @@ mod shell_contract {
         std::thread::JoinHandle<()>,
         Arc<Mutex<Vec<String>>>,
     ) {
-        let dir =
-            std::env::temp_dir().join(format!("rappel-confirm-{test}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        let path = dir.join(".socket.sock");
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path).expect("bind the stand-in command socket");
-        let recorded = Arc::new(Mutex::new(Vec::new()));
+        fake_command_socket_bytes_recording_within(
+            test,
+            replies.into_iter().map(String::into_bytes).collect(),
+            FAKE_ACCEPT_TIMEOUT,
+        )
+    }
+
+    fn fake_command_socket_bytes(
+        test: &str,
+        replies: Vec<Vec<u8>>,
+    ) -> (std::path::PathBuf, std::thread::JoinHandle<()>) {
+        let (path, server, _recorded) =
+            fake_command_socket_bytes_recording_within(test, replies, FAKE_ACCEPT_TIMEOUT);
+        (path, server)
+    }
+
+    fn fake_command_socket_bytes_recording(
+        test: &str,
+        replies: Vec<Vec<u8>>,
+    ) -> (
+        std::path::PathBuf,
+        std::thread::JoinHandle<()>,
+        Arc<Mutex<Vec<String>>>,
+    ) {
+        fake_command_socket_bytes_recording_within(test, replies, FAKE_ACCEPT_TIMEOUT)
+    }
+
+    fn fake_command_socket_bytes_recording_within(
+        test: &str,
+        replies: Vec<Vec<u8>>,
+        accept_timeout: Duration,
+    ) -> (
+        std::path::PathBuf,
+        std::thread::JoinHandle<()>,
+        Arc<Mutex<Vec<String>>>,
+    ) {
+        let (path, listener, recorded) = stand_in_command_socket(test);
         let thread_recorded = Arc::clone(&recorded);
         let server = std::thread::spawn(move || {
             for reply in replies {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) = accept_within(&listener, accept_timeout) else {
                     break;
                 };
-                let mut request = [0u8; 256];
-                let read = std::io::Read::read(&mut stream, &mut request).unwrap_or(0);
                 thread_recorded
                     .lock()
                     .expect("the recorder lock")
-                    .push(String::from_utf8_lossy(&request[..read]).into_owned());
-                let _ = stream.write_all(reply.as_bytes());
+                    .push(read_request(&mut stream));
+                let _ = stream.write_all(&reply);
                 // Dropping the stream closes the connection: the client's
                 // read-to-end finishes.
             }
+        });
+        (path, server, recorded)
+    }
+
+    /// A stand-in that reads the first request and holds its connection open
+    /// without replying, then answers each later connection with the given
+    /// replies in order.
+    fn stalled_then_replied_command_socket(
+        test: &str,
+        later_replies: Vec<Vec<u8>>,
+    ) -> (
+        std::path::PathBuf,
+        std::thread::JoinHandle<()>,
+        Arc<Mutex<Vec<String>>>,
+    ) {
+        let (path, listener, recorded) = stand_in_command_socket(test);
+        let thread_recorded = Arc::clone(&recorded);
+        let server = std::thread::spawn(move || {
+            let Some(mut stalled) = accept_within(&listener, FAKE_ACCEPT_TIMEOUT) else {
+                return;
+            };
+            thread_recorded
+                .lock()
+                .expect("the recorder lock")
+                .push(read_request(&mut stalled));
+            for reply in later_replies {
+                let Some(mut stream) = accept_within(&listener, FAKE_ACCEPT_TIMEOUT) else {
+                    break;
+                };
+                thread_recorded
+                    .lock()
+                    .expect("the recorder lock")
+                    .push(read_request(&mut stream));
+                let _ = stream.write_all(&reply);
+            }
+            drop(stalled);
         });
         (path, server, recorded)
     }
@@ -1325,10 +1453,426 @@ mod shell_contract {
         let _ = std::fs::remove_dir_all(stand_in_dir(&path));
     }
 
+    fn short_limits(max_reply_bytes: usize) -> IpcLimits {
+        IpcLimits::for_tests(Duration::from_millis(120), max_reply_bytes)
+    }
+
+    #[test]
+    fn a_stalled_active_window_query_times_out_promptly_and_a_later_query_still_works() {
+        let stranger_pid = std::process::id() + 1;
+        let later_reply = format!(r#"{{"pid":{stranger_pid}}}"#).into_bytes();
+        let (path, server, recorded) =
+            stalled_then_replied_command_socket("active-timeout", vec![later_reply]);
+        let mut shell = LinuxShell::with_availability_and_limits(
+            IpcAvailability::Available {
+                socket_path: path.clone(),
+            },
+            short_limits(1024),
+        );
+
+        let started = Instant::now();
+        let error = shell
+            .active_window_is_app()
+            .expect_err("the stalled query must time out");
+        assert!(
+            matches!(error, ShellError::Ipc(ref message) if message.contains("timed out")),
+            "the timeout must be a bounded Ipc error: {error:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the stalled query must return promptly"
+        );
+
+        assert_eq!(
+            shell.active_window_is_app(),
+            Ok(false),
+            "a later query must still work"
+        );
+        assert_eq!(
+            recorded.lock().expect("the recorder lock").clone(),
+            vec!["j/activewindow".to_owned(), "j/activewindow".to_owned()]
+        );
+        shell.shutdown();
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(stand_in_dir(&path));
+    }
+
+    #[test]
+    fn a_stalled_hide_times_out_without_sending_the_move_and_a_later_hide_still_works() {
+        let closed_monitors = r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":0,"name":""}}]"#;
+        let (path, server, recorded) = stalled_then_replied_command_socket(
+            "hide-timeout",
+            vec![closed_monitors.as_bytes().to_vec(), b"ok".to_vec()],
+        );
+        let mut shell = LinuxShell::with_availability_and_limits(
+            IpcAvailability::Available {
+                socket_path: path.clone(),
+            },
+            short_limits(1024),
+        );
+        let move_command = format!(
+            r#"dispatch hl.dsp.window.move({{ workspace = "special:rappel", follow = false, window = "pid:{}" }})"#,
+            std::process::id()
+        );
+
+        let started = Instant::now();
+        shell.hide();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the stalled hide must return promptly"
+        );
+        assert_eq!(
+            recorded.lock().expect("the recorder lock").clone(),
+            vec!["j/monitors".to_owned()],
+            "an expired operation must not start the move leg"
+        );
+
+        shell.hide();
+        assert_eq!(
+            recorded.lock().expect("the recorder lock").clone(),
+            vec![
+                "j/monitors".to_owned(),
+                "j/monitors".to_owned(),
+                move_command,
+            ],
+            "a later hide with a fresh operation budget must still work"
+        );
+        shell.shutdown();
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(stand_in_dir(&path));
+    }
+
+    #[test]
+    fn a_stalled_summon_times_out_without_a_move_and_a_later_summon_still_works() {
+        let workspace_reply = r#"{"id":5,"name":"5","monitor":"eDP-1"}"#;
+        let (path, server, recorded) = stalled_then_replied_command_socket(
+            "summon-timeout",
+            vec![workspace_reply.as_bytes().to_vec(), b"ok".to_vec()],
+        );
+        let mut shell = LinuxShell::with_availability_and_limits(
+            IpcAvailability::Available {
+                socket_path: path.clone(),
+            },
+            short_limits(1024),
+        );
+        let move_command = format!(
+            r#"dispatch hl.dsp.window.move({{ workspace = 5, window = "pid:{}" }})"#,
+            std::process::id()
+        );
+
+        let started = Instant::now();
+        shell.summon();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the stalled summon must return promptly"
+        );
+        assert_eq!(
+            recorded.lock().expect("the recorder lock").clone(),
+            vec!["j/activeworkspace".to_owned()],
+            "an expired summon must not start the move leg"
+        );
+
+        shell.summon();
+        assert_eq!(
+            recorded.lock().expect("the recorder lock").clone(),
+            vec![
+                "j/activeworkspace".to_owned(),
+                "j/activeworkspace".to_owned(),
+                move_command,
+            ],
+            "a later summon with a fresh operation budget must still work"
+        );
+        shell.shutdown();
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(stand_in_dir(&path));
+    }
+
+    #[test]
+    fn an_over_ceiling_monitors_reply_fails_safe_to_the_plain_move() {
+        let open_monitors =
+            r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":-96,"name":"special:rappel"}}]"#;
+        let (path, server, recorded) = fake_command_socket_bytes_recording(
+            "monitors-over-ceiling",
+            vec![open_monitors.as_bytes().to_vec(), b"ok".to_vec()],
+        );
+        let shell = LinuxShell::with_availability_and_limits(
+            IpcAvailability::Available {
+                socket_path: path.clone(),
+            },
+            IpcLimits::for_tests(Duration::from_secs(2), 32),
+        );
+
+        shell.hide();
+
+        let move_command = format!(
+            r#"dispatch hl.dsp.window.move({{ workspace = "special:rappel", follow = false, window = "pid:{}" }})"#,
+            std::process::id()
+        );
+        assert_eq!(
+            recorded.lock().expect("the recorder lock").clone(),
+            vec!["j/monitors".to_owned(), move_command],
+            "an over-ceiling monitors reply must fail safe to the plain move"
+        );
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(stand_in_dir(&path));
+    }
+
+    #[test]
+    fn an_over_ceiling_workspace_reply_fails_summon_without_a_move() {
+        let workspace_reply = r#"{"id":5,"name":"5","monitor":"eDP-1"}"#;
+        let (path, server, recorded) = fake_command_socket_bytes_recording_within(
+            "workspace-over-ceiling",
+            vec![workspace_reply.as_bytes().to_vec(), b"ok".to_vec()],
+            Duration::from_millis(200),
+        );
+        let mut shell = LinuxShell::with_availability_and_limits(
+            IpcAvailability::Available {
+                socket_path: path.clone(),
+            },
+            IpcLimits::for_tests(Duration::from_secs(2), 32),
+        );
+
+        shell.summon();
+
+        assert_eq!(
+            recorded.lock().expect("the recorder lock").clone(),
+            vec!["j/activeworkspace".to_owned()],
+            "an over-ceiling workspace reply must fail the summon without a move"
+        );
+        shell.shutdown();
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(stand_in_dir(&path));
+    }
+
+    #[test]
+    fn an_over_ceiling_active_window_reply_fails_open_quietly_and_clears_the_slot() {
+        let stranger_pid = std::process::id() + 1;
+        let (path, server, recorded) = fake_command_socket_bytes_recording(
+            "active-over-ceiling",
+            vec![
+                vec![b'x'; 64],
+                format!(r#"{{"pid":{stranger_pid}}}"#).into_bytes(),
+            ],
+        );
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&wakes);
+        let wake: WakeSignal = Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        let mut shell = LinuxShell::with_availability_and_limits(
+            IpcAvailability::Available {
+                socket_path: path.clone(),
+            },
+            IpcLimits::for_tests(Duration::from_secs(1), 32),
+        );
+        let _ = shell.start(wake, SizeBudget::default());
+        shell.churn_guard_until = summon_churn_guard_deadline(Instant::now());
+
+        assert!(!shell.take_focus_lost(true));
+        assert!(shell.focus_confirmation_pending());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shell.focus_confirmation_pending() {
+            assert!(
+                !shell.take_focus_lost(false),
+                "an over-ceiling query must fail open without a verdict"
+            );
+            assert!(
+                Instant::now() < deadline,
+                "the over-ceiling confirmation never finished"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !shell.take_focus_lost(false),
+            "an over-ceiling query must fail open without a verdict"
+        );
+        assert_eq!(
+            wakes.load(Ordering::SeqCst),
+            0,
+            "an over-ceiling query must stay quiet"
+        );
+        assert_eq!(
+            recorded.lock().expect("the recorder lock").clone(),
+            vec!["j/activewindow".to_owned()]
+        );
+
+        shell.churn_guard_until = summon_churn_guard_deadline(Instant::now());
+        assert!(!shell.take_focus_lost(true));
+        assert!(shell.focus_confirmation_pending());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut raised = false;
+        while Instant::now() < deadline {
+            if shell.take_focus_lost(false) {
+                raised = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            raised,
+            "a later genuine edge must still confirm after an over-ceiling reply"
+        );
+        assert_eq!(
+            recorded.lock().expect("the recorder lock").clone(),
+            vec!["j/activewindow".to_owned(), "j/activewindow".to_owned()]
+        );
+        shell.shutdown();
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(stand_in_dir(&path));
+    }
+
+    #[test]
+    fn a_timed_out_focus_confirmation_fails_open_and_a_later_edge_still_confirms() {
+        let stranger_pid = std::process::id() + 1;
+        let second_reply = format!(r#"{{"pid":{stranger_pid}}}"#).into_bytes();
+        let (path, server, recorded) =
+            stalled_then_replied_command_socket("focus-timeout", vec![second_reply]);
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&wakes);
+        let wake: WakeSignal = Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        let mut shell = LinuxShell::with_availability_and_limits(
+            IpcAvailability::Available {
+                socket_path: path.clone(),
+            },
+            short_limits(1024),
+        );
+        let _ = shell.start(wake, SizeBudget::default());
+        shell.churn_guard_until = summon_churn_guard_deadline(Instant::now());
+
+        assert!(!shell.take_focus_lost(true));
+        assert!(shell.focus_confirmation_pending());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shell.focus_confirmation_pending() {
+            assert!(
+                !shell.take_focus_lost(false),
+                "a timed out query must raise no verdict"
+            );
+            assert!(
+                Instant::now() < deadline,
+                "the timed out confirmation never cleared its slot"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !shell.take_focus_lost(false),
+            "a timed out query must raise no verdict"
+        );
+        assert_eq!(
+            wakes.load(Ordering::SeqCst),
+            0,
+            "a timed out query must stay quiet"
+        );
+        assert_eq!(
+            recorded.lock().expect("the recorder lock").clone(),
+            vec!["j/activewindow".to_owned()]
+        );
+
+        shell.churn_guard_until = summon_churn_guard_deadline(Instant::now());
+        assert!(!shell.take_focus_lost(true));
+        assert!(shell.focus_confirmation_pending());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut raised = false;
+        while Instant::now() < deadline {
+            if shell.take_focus_lost(false) {
+                raised = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            raised,
+            "a later genuine edge must still confirm after a timeout"
+        );
+        assert_eq!(
+            recorded.lock().expect("the recorder lock").clone(),
+            vec!["j/activewindow".to_owned(), "j/activewindow".to_owned()]
+        );
+        shell.shutdown();
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(stand_in_dir(&path));
+    }
+
+    #[test]
+    fn invalid_utf8_replies_keep_the_read_error_and_the_existing_fail_safes() {
+        let (active_path, active_server) =
+            fake_command_socket_bytes("invalid-utf8-active", vec![vec![0xff, 0xfe]]);
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: active_path.clone(),
+        });
+        let error = shell
+            .active_window_is_app()
+            .expect_err("invalid UTF-8 must be a read error");
+        assert_eq!(
+            error,
+            ShellError::Ipc("read failed: stream did not contain valid UTF-8".to_owned())
+        );
+        shell.shutdown();
+        let _ = active_server.join();
+        let _ = std::fs::remove_dir_all(stand_in_dir(&active_path));
+
+        let (hide_path, hide_server, recorded) = fake_command_socket_bytes_recording(
+            "invalid-utf8-hide",
+            vec![vec![0xff, 0xfe], b"ok".to_vec()],
+        );
+        let shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: hide_path.clone(),
+        });
+        shell.hide();
+        let move_command = format!(
+            r#"dispatch hl.dsp.window.move({{ workspace = "special:rappel", follow = false, window = "pid:{}" }})"#,
+            std::process::id()
+        );
+        assert_eq!(
+            recorded.lock().expect("the recorder lock").clone(),
+            vec!["j/monitors".to_owned(), move_command],
+            "an invalid UTF-8 monitors reply must fail safe to the plain move"
+        );
+        let _ = hide_server.join();
+        let _ = std::fs::remove_dir_all(stand_in_dir(&hide_path));
+
+        let (summon_path, summon_server, recorded) =
+            fake_command_socket_bytes_recording("invalid-utf8-summon", vec![vec![0xff, 0xfe]]);
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: summon_path.clone(),
+        });
+        shell.summon();
+        assert_eq!(
+            recorded.lock().expect("the recorder lock").clone(),
+            vec!["j/activeworkspace".to_owned()],
+            "an invalid UTF-8 workspace reply must fail the summon without a move"
+        );
+        shell.shutdown();
+        let _ = summon_server.join();
+        let _ = std::fs::remove_dir_all(stand_in_dir(&summon_path));
+    }
+
+    #[test]
+    fn an_overlong_or_nul_socket_path_is_a_bounded_error_without_panicking() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let overlong = std::path::PathBuf::from(format!("/tmp/{}", "a".repeat(200)));
+        let with_nul = std::path::PathBuf::from(std::ffi::OsString::from_vec(
+            b"/tmp/rappel\0socket".to_vec(),
+        ));
+        for socket_path in [overlong, with_nul] {
+            let mut shell =
+                LinuxShell::with_availability(IpcAvailability::Available { socket_path });
+            assert!(matches!(
+                shell.active_window_is_app(),
+                Err(ShellError::Ipc(_))
+            ));
+            shell.hide();
+            shell.summon();
+            shell.shutdown();
+        }
+    }
+
     #[test]
     fn a_rejected_toggle_dispatch_is_reported_like_a_rejected_move() {
         // The public hide logs the failure; the error pattern itself is
-        // pinned here at the platform seam: a rejection of the toggle
+        // pinned here at the runtime seam: a rejection of the toggle
         // dispatch — and, mirrored, of the plain move — is the same
         // `ShellError::Ipc` carrying the raw reply, judged exactly as a
         // failed move was judged before. The toggle leg answers the clients
@@ -1348,14 +1892,15 @@ mod shell_contract {
                 "unknown request".to_owned(),
             ],
         );
-        let toggle_error = platform::hyprland_hide(&toggle_path, std::process::id())
-            .expect_err("the rejected toggle dispatch must be an error");
+        let toggle_error =
+            ipc_runtime::hide(&toggle_path, std::process::id(), IpcLimits::production())
+                .expect_err("the rejected toggle dispatch must be an error");
 
         let (move_path, move_server) = fake_command_socket(
             "hide-move-rejected",
             vec![closed_monitors.to_owned(), "unknown request".to_owned()],
         );
-        let move_error = platform::hyprland_hide(&move_path, std::process::id())
+        let move_error = ipc_runtime::hide(&move_path, std::process::id(), IpcLimits::production())
             .expect_err("the rejected move must be an error");
 
         for error in [toggle_error, move_error] {

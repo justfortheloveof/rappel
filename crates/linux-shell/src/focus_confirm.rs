@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use crate::ipc_runtime::{self, IpcLimits};
 use crate::platform;
 use crate::{ShellError, WakeSignal};
 
@@ -98,7 +99,13 @@ impl FocusConfirm {
     /// current state rather than the edge that triggered it. A failed spawn
     /// clears the slot again, so it can never be left claimed by a thread that
     /// never ran.
-    pub(crate) fn begin(&self, socket_path: PathBuf, pid: u32, wake: WakeSignal) {
+    pub(crate) fn begin(
+        &self,
+        socket_path: PathBuf,
+        pid: u32,
+        wake: WakeSignal,
+        limits: IpcLimits,
+    ) {
         if self
             .pending
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -111,7 +118,17 @@ impl FocusConfirm {
         let stopping = Arc::clone(&self.stopping);
         let spawned = thread::Builder::new()
             .name("rappel-focus-confirm".to_owned())
-            .spawn(move || run(socket_path, pid, wake, confirmed_lost, pending, stopping));
+            .spawn(move || {
+                run(
+                    socket_path,
+                    pid,
+                    wake,
+                    limits,
+                    confirmed_lost,
+                    pending,
+                    stopping,
+                )
+            });
         if let Err(error) = spawned {
             // The thread never ran: release the slot through the shell's own
             // Arc, which points at the same flag the thread would have used.
@@ -145,6 +162,7 @@ fn run(
     socket_path: PathBuf,
     pid: u32,
     wake: WakeSignal,
+    limits: IpcLimits,
     confirmed_lost: Arc<AtomicBool>,
     pending: Arc<AtomicBool>,
     stopping: Arc<AtomicBool>,
@@ -153,7 +171,7 @@ fn run(
         pending.store(false, Ordering::Release);
         return;
     }
-    let answer = platform::hyprland_active_window_is_app(&socket_path, pid);
+    let answer = ipc_runtime::active_window_is_app(&socket_path, pid, limits);
     let verdict = verdict_for(answer);
     if verdict.confirmed {
         // Raised before the slot clears, so the earliest pass that runs sees

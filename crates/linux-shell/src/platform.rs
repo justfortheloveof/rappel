@@ -1,10 +1,7 @@
 //! Linux OS handles: the clipboard threads — one Wayland data-control
-//! watcher and one owner-side writer — and the Hyprland IPC client that
-//! hides and summons the window.
+//! watcher and one owner-side writer — and the Hyprland environment gate.
 
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -352,90 +349,6 @@ pub(crate) fn hyprland_availability() -> ipc::IpcAvailability {
         std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok().as_deref(),
         std::env::var("XDG_RUNTIME_DIR").ok().as_deref(),
     )
-}
-
-/// One Hyprland IPC request: connect, write the command, read the reply
-/// until the server closes the connection. Every request drains its reply
-/// to the end, because the Hyprland server closes the connection after
-/// every reply — one request per connection — so an undrained reply would
-/// leave the compositor writing into a closed socket. The raw reply is
-/// returned for the caller to judge. No `SHUT_WR` is needed.
-fn hyprland_request(socket_path: &Path, command: &str) -> Result<String, ShellError> {
-    let mut stream = UnixStream::connect(socket_path)
-        .map_err(|error| ShellError::Ipc(format!("connect failed: {error}")))?;
-    stream
-        .write_all(command.as_bytes())
-        .map_err(|error| ShellError::Ipc(format!("write failed: {error}")))?;
-    let mut reply = String::new();
-    stream
-        .read_to_string(&mut reply)
-        .map_err(|error| ShellError::Ipc(format!("read failed: {error}")))?;
-    Ok(reply)
-}
-
-/// Hides this process's window into the dedicated special workspace: query
-/// the monitors, then — only while the special workspace is open — the
-/// clients, then dispatch and judge. A closed special workspace (or a
-/// monitors reply that cannot be judged, the fail-safe that reports it
-/// closed) takes the plain move, the unchanged normal path. An open one
-/// leaves the decision to the window's own workspace, from the clients
-/// reply: a window sitting on the special workspace is hidden by the toggle
-/// dispatch, which also returns focus to the previous workspace; a window
-/// elsewhere is already out of the user's view, and a clients reply that
-/// cannot place the window — malformed, or carrying no client for the pid —
-/// reports no verdict, so those cases dispatch nothing at all: moving
-/// onto an open special workspace would expose the window to the user
-/// standing there. Both query legs fail quietly, each to its own safe answer
-/// (closed, or no dispatch); the dispatch reply is judged like a summon
-/// move: anything but `ok` is an error the caller logs.
-pub(crate) fn hyprland_hide(socket_path: &Path, pid: u32) -> Result<(), ShellError> {
-    let monitors = hyprland_request(socket_path, &ipc::monitors_query());
-    let special_open = monitors.is_ok_and(|reply| ipc::is_special_workspace_open(&reply));
-    if special_open {
-        let clients = hyprland_request(socket_path, &ipc::clients_query());
-        let on_special = clients
-            .ok()
-            .and_then(|reply| ipc::app_window_workspace_is_special(&reply, pid));
-        if on_special != Some(true) {
-            // The window sits elsewhere, or the clients reply cannot place
-            // it: dispatch nothing — never a move onto an open special
-            // workspace, never a blind toggle.
-            return Ok(());
-        }
-        let reply = hyprland_request(socket_path, &ipc::toggle_special_command())?;
-        return ipc::judge_move_reply(&reply);
-    }
-    let reply = hyprland_request(socket_path, &ipc::hide_command(pid))?;
-    ipc::judge_move_reply(&reply)
-}
-
-/// Moves this process's window back onto the active workspace: query the
-/// active workspace id, then one move dispatch — move + workspace change +
-/// focus + cursor warp in one command, following the no-focus-only rule
-/// documented on [`ipc::summon_move_command`]. Both replies are judged:
-/// anything but a well-formed id or `ok` is an error the caller logs.
-///
-/// Animation suppression (`no_anim`, `alter_zorder top`) is deliberately
-/// not sent; add them only if live use shows animation artifacts on restore.
-pub(crate) fn hyprland_summon(socket_path: &Path, pid: u32) -> Result<(), ShellError> {
-    let reply = hyprland_request(socket_path, &ipc::active_workspace_query())?;
-    let workspace_id = ipc::parse_active_workspace_id(&reply)?;
-    let reply = hyprland_request(socket_path, &ipc::summon_move_command(workspace_id, pid))?;
-    ipc::judge_move_reply(&reply)
-}
-
-/// Judges whether this process's window is the compositor's active window:
-/// one query for the active window, its `pid` parsed out and compared with
-/// the window identity the moves select with — this process's pid. The reply
-/// is judged like the others: a connect failure or a malformed reply is an
-/// error the caller judges, never a guess.
-pub(crate) fn hyprland_active_window_is_app(
-    socket_path: &Path,
-    pid: u32,
-) -> Result<bool, ShellError> {
-    let reply = hyprland_request(socket_path, &ipc::active_window_query())?;
-    let active_pid = ipc::parse_active_window_pid(&reply)?;
-    Ok(active_pid == pid)
 }
 
 #[cfg(test)]
