@@ -478,6 +478,9 @@ impl KeybindState {
             }
             Action::Wake => (self.wake)(),
             Action::WakeWithRetries => self.schedule_wake(),
+            // Logging needs the compositor's message, so the revocation
+            // translation handles this action at the point of dispatch.
+            Action::LogRevocation => {}
             Action::Deadline(deadline) => self.next_deadline = deadline,
         }
     }
@@ -823,18 +826,21 @@ impl Dispatch<VicinaeHotkeyV1, BindingToken> for KeybindState {
                 });
             }
             HotkeyEvent::Revoked { reason, message } => {
-                let session_reason = session_revoke_reason(&reason);
-                if !session_reason.should_re_request() {
-                    tracing::error!(
-                        "global keybind revoked ({}): {message}",
-                        revoke_reason_name(&reason)
-                    );
-                }
-                state.queue(Event::Revoked {
+                let event = Event::Revoked {
                     token,
-                    reason: session_reason,
+                    reason: session_revoke_reason(&reason),
                     now: Instant::now(),
-                });
+                };
+                for action in state.session.handle(event) {
+                    if action == Action::LogRevocation {
+                        tracing::error!(
+                            "global keybind revoked ({}): {message}",
+                            revoke_reason_name(&reason)
+                        );
+                    } else {
+                        state.pending_actions.push(action);
+                    }
+                }
             }
             HotkeyEvent::Pressed { serial: _, time: _ } => {
                 // The serial is an xdg-activation serial the app never

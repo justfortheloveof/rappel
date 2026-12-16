@@ -97,6 +97,7 @@ pub(crate) enum Action {
     Press,
     Wake,
     WakeWithRetries,
+    LogRevocation,
     Deadline(Option<Instant>),
 }
 
@@ -253,32 +254,21 @@ impl KeybindSession {
     }
 
     fn on_denied(&mut self) -> Vec<Action> {
-        self.bound = None;
-        self.requested = None;
-        self.in_flight = false;
-        self.deferred = None;
         let mut actions = Vec::new();
-        if let Some(action) = self.destroy_issued() {
-            actions.push(action);
-        }
-        let awaiting = self.awaiting.take();
-        let current_request = self.current_request.take();
-        if let Some(request) = awaiting.or(current_request) {
-            complete_with_wake(&mut actions, request, KeybindRegistration::Failed);
-        }
-        if let Some(action) = self.clear_deadline() {
-            actions.push(action);
-        }
+        self.tear_down_current_binding(&mut actions);
         actions
     }
 
     fn on_revoked(&mut self, reason: RevokeReason, now: Instant) -> Vec<Action> {
-        if reason.should_re_request()
-            && let Some(binding) = self.bound
-        {
+        if reason.should_re_request() {
+            let Some(binding) = self.bound else {
+                return vec![];
+            };
             return self.re_request_superseded(binding, now);
         }
-        self.revoke_current_binding()
+        let mut actions = vec![Action::LogRevocation];
+        self.tear_down_current_binding(&mut actions);
+        actions
     }
 
     fn re_request_superseded(&mut self, binding: Binding, now: Instant) -> Vec<Action> {
@@ -293,8 +283,7 @@ impl KeybindSession {
         actions
     }
 
-    fn revoke_current_binding(&mut self) -> Vec<Action> {
-        let mut actions = Vec::new();
+    fn tear_down_current_binding(&mut self, actions: &mut Vec<Action>) {
         if let Some(action) = self.destroy_issued() {
             actions.push(action);
         }
@@ -305,12 +294,11 @@ impl KeybindSession {
         let awaiting = self.awaiting.take();
         let current_request = self.current_request.take();
         if let Some(request) = awaiting.or(current_request) {
-            complete_with_wake(&mut actions, request, KeybindRegistration::Failed);
+            complete_with_wake(actions, request, KeybindRegistration::Failed);
         }
         if let Some(action) = self.clear_deadline() {
             actions.push(action);
         }
-        actions
     }
 
     fn on_connection_lost(&mut self) -> Vec<Action> {
@@ -763,7 +751,7 @@ mod tests {
     }
 
     #[test]
-    fn a_denied_superseded_re_request_reports_failed_once_without_looping() {
+    fn a_denied_superseded_re_request_reports_failed_and_does_not_retry() {
         let now = Instant::now();
         let revoke_at = now + Duration::from_millis(200);
         let deadline = revoke_at + Duration::from_secs(1);
@@ -837,6 +825,31 @@ mod tests {
     }
 
     #[test]
+    fn a_superseded_revocation_without_a_bound_combo_is_ignored() {
+        let now = Instant::now();
+        let mut session = KeybindSession::new();
+        session.handle(Event::ManagerAppeared);
+        let actions = session.handle(request(1, COMBO_A, now));
+        let (token, _) = only_bind(&actions);
+
+        assert_eq!(
+            session.handle(revoked(token, RevokeReason::Superseded, now)),
+            vec![]
+        );
+        assert_eq!(
+            session.handle(Event::Bound { token }),
+            vec![
+                Action::Complete {
+                    request: RequestToken(1),
+                    outcome: KeybindRegistration::Registered,
+                },
+                Action::WakeWithRetries,
+                Action::Deadline(None),
+            ]
+        );
+    }
+
+    #[test]
     fn the_revocation_reason_table_destroys_clears_and_reports_by_reason() {
         for reason in [
             RevokeReason::Superseded,
@@ -848,8 +861,8 @@ mod tests {
             let (mut session, original) = bound_session(COMBO_A, now);
             let actions = session.handle(revoked(original, reason, now));
 
-            assert_eq!(actions[0], Action::Destroy { token: original });
-            if reason.should_re_request() {
+            if reason == RevokeReason::Superseded {
+                assert_eq!(actions[0], Action::Destroy { token: original });
                 let (rebound, binding) = only_bind(&actions[1..]);
                 assert_eq!(binding, COMBO_A, "reason={reason:?}");
                 assert_ne!(rebound, original, "reason={reason:?}");
@@ -871,6 +884,7 @@ mod tests {
             assert_eq!(
                 actions,
                 vec![
+                    Action::LogRevocation,
                     Action::Destroy { token: original },
                     Action::Complete {
                         request: RequestToken(1),
@@ -895,6 +909,31 @@ mod tests {
                     now: now + Duration::from_secs(3),
                 }),
                 vec![Action::Deadline(None)],
+                "reason={reason:?}"
+            );
+
+            let fresh = now + Duration::from_secs(4);
+            let actions = session.handle(request(2, COMBO_B, fresh));
+            let (token, binding) = only_bind(&actions);
+            assert_eq!(binding, COMBO_B, "reason={reason:?}");
+            assert_eq!(
+                actions,
+                vec![
+                    Action::Bind { token, binding },
+                    Action::Deadline(Some(fresh + Duration::from_secs(1))),
+                ],
+                "reason={reason:?}"
+            );
+            assert_eq!(
+                session.handle(Event::Bound { token }),
+                vec![
+                    Action::Complete {
+                        request: RequestToken(2),
+                        outcome: KeybindRegistration::Registered,
+                    },
+                    Action::WakeWithRetries,
+                    Action::Deadline(None),
+                ],
                 "reason={reason:?}"
             );
         }
