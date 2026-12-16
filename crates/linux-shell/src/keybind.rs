@@ -819,7 +819,7 @@ impl Dispatch<VicinaeHotkeyV1, BindingToken> for KeybindState {
         let token = *data;
         // A stale event for a destroyed or superseded binding is ignored
         // before it can log or reach the session.
-        if !state.session.accepts_binding_token(token) {
+        if !state.session.is_current_binding_token(token) {
             return;
         }
         match event {

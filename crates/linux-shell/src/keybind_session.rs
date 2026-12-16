@@ -132,7 +132,7 @@ impl KeybindSession {
         }
     }
 
-    pub(crate) fn accepts_binding_token(&self, token: BindingToken) -> bool {
+    pub(crate) fn is_current_binding_token(&self, token: BindingToken) -> bool {
         self.issued == Some(token)
     }
 
@@ -144,35 +144,20 @@ impl KeybindSession {
                 now,
             } => self.on_request(token, binding, now),
             Event::ManagerAppeared => self.on_manager_appeared(),
-            Event::Bound { token } => {
-                if self.accepts_binding_token(token) {
-                    self.on_bound()
-                } else {
-                    vec![]
-                }
+            Event::Bound { token } if self.is_current_binding_token(token) => self.on_bound(),
+            Event::Denied { token, .. } if self.is_current_binding_token(token) => self.on_denied(),
+            Event::Revoked { token, reason } if self.is_current_binding_token(token) => {
+                self.on_revoked(reason)
             }
-            Event::Denied { token, reason: _ } => {
-                if self.accepts_binding_token(token) {
-                    self.on_denied()
-                } else {
-                    vec![]
-                }
+            Event::Pressed { token } if self.is_current_binding_token(token) => {
+                vec![Action::Press, Action::Wake]
             }
-            Event::Revoked { token, reason } => {
-                if self.accepts_binding_token(token) {
-                    self.on_revoked(reason)
-                } else {
-                    vec![]
-                }
-            }
-            Event::Pressed { token } => {
-                if self.accepts_binding_token(token) {
-                    vec![Action::Press, Action::Wake]
-                } else {
-                    vec![]
-                }
-            }
-            Event::Released { .. } => vec![],
+            Event::Released { token } if self.is_current_binding_token(token) => vec![],
+            Event::Bound { .. }
+            | Event::Denied { .. }
+            | Event::Revoked { .. }
+            | Event::Pressed { .. }
+            | Event::Released { .. } => vec![],
             Event::ConnectionLost => self.on_connection_lost(),
             Event::Connected => self.on_connected(),
             Event::Stop => vec![],
