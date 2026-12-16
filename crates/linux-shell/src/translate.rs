@@ -14,29 +14,19 @@ pub(crate) fn decode_utf8(bytes: Vec<u8>) -> Option<String> {
 ///
 /// Deliberately broad (`text/*`, json, xml, csv, scripts…): the shell records
 /// what Wayland offers rather than restricting it to plain text.
+#[cfg(target_os = "linux")]
 pub(crate) fn select_text_mime(mime_types: &[String]) -> Option<&str> {
     mime_types
         .iter()
         .map(String::as_str)
-        .find(|mime| is_text_mime(mime))
-}
-
-/// Mirrors `wl_clipboard_rs::utils::is_text`: the same breadth is intentional,
-/// so a captured payload is never restricted to plain text by this shell.
-fn is_text_mime(mime: &str) -> bool {
-    matches!(mime, "TEXT" | "STRING" | "UTF8_STRING")
-        || mime.starts_with("text/")
-        || mime.contains("json")
-        || mime.ends_with("script")
-        || mime.ends_with("xml")
-        || mime.ends_with("yaml")
-        || mime.ends_with("csv")
-        || mime.ends_with("ini")
+        .find(|mime| wl_clipboard_rs::utils::is_text(mime))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_utf8, select_text_mime};
+    use super::decode_utf8;
+    #[cfg(target_os = "linux")]
+    use super::select_text_mime;
 
     #[test]
     fn valid_utf8_is_decoded_byte_for_byte() {
@@ -53,6 +43,7 @@ mod tests {
         assert_eq!(decode_utf8(Vec::new()), None);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn text_mimes_are_selected_in_protocol_order() {
         let mimes = [
@@ -63,6 +54,7 @@ mod tests {
         assert_eq!(select_text_mime(&mimes), Some("text/plain;charset=utf-8"));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn common_text_ish_mimes_are_selected() {
         for mime in [
@@ -81,6 +73,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn non_text_mimes_and_an_empty_offer_select_nothing() {
         let mimes = [

@@ -412,25 +412,6 @@ impl LinuxShell {
         }
     }
 
-    /// Whether the app's window is the compositor's active window right now —
-    /// the ground-truth answer the churn guard's deferred focus-loss edges are
-    /// verified against. Outside Hyprland — and on any IPC failure — this is
-    /// an `Err` the caller judges: the confirmation fails open and does not
-    /// hide. Nothing is logged here: the startup degradation ERROR already
-    /// covers the absent gate, and a query failure is a verdict the caller
-    /// acts on, not a condition to re-log.
-    #[allow(dead_code)]
-    pub(crate) fn active_window_is_app(&self) -> Result<bool, ShellError> {
-        match &self.hyprland {
-            ipc::IpcAvailability::Absent => Err(ShellError::Ipc(
-                "hyprland is absent: the active window cannot be queried".to_owned(),
-            )),
-            ipc::IpcAvailability::Available { socket_path } => {
-                ipc_runtime::active_window_is_app(socket_path, std::process::id(), self.ipc_limits)
-            }
-        }
-    }
-
     /// Judges this frame's focus-loss edge against the post-summon churn guard
     /// and drives the confirmation protocol behind it. The one-shot confirmed
     /// verdict is taken first and outranks everything: it is reported on the
@@ -646,38 +627,18 @@ mod shell_contract {
     }
 
     #[test]
-    fn the_active_window_query_is_an_error_when_hyprland_is_absent() {
-        // The query answers with an error the caller judges — the
-        // confirmation fails open — and stays quiet: the startup degradation
-        // ERROR already covers the absent gate.
-        let mut shell = LinuxShell::with_availability(IpcAvailability::Absent);
-        assert!(matches!(
-            shell.active_window_is_app(),
-            Err(ShellError::Ipc(_))
-        ));
-        // The gate does not disturb the adapter side: the shell keeps working.
-        assert!(matches!(
-            shell.write(CapturedContent::text("text")),
-            Err(ShellError::Write(_))
-        ));
-        shell.shutdown();
-    }
-
-    #[test]
     fn the_active_window_query_is_an_error_when_the_ipc_socket_is_unreachable() {
         // A path that can never exist: the connect failure is an error the
-        // caller judges — no panic, and the shell keeps working.
+        // caller judges — no panic.
         let socket_path = unreachable_socket_path();
-        let mut shell = LinuxShell::with_availability(IpcAvailability::Available { socket_path });
         assert!(matches!(
-            shell.active_window_is_app(),
+            ipc_runtime::active_window_is_app(
+                &socket_path,
+                std::process::id(),
+                IpcLimits::production()
+            ),
             Err(ShellError::Ipc(_))
         ));
-        assert!(matches!(
-            shell.write(CapturedContent::text("text")),
-            Err(ShellError::Write(_))
-        ));
-        shell.shutdown();
     }
 
     #[test]
@@ -1660,17 +1621,11 @@ mod shell_contract {
         let later_reply = format!(r#"{{"pid":{stranger_pid}}}"#).into_bytes();
         let (path, server, recorded) =
             stalled_then_replied_command_socket("active-timeout", vec![later_reply]);
-        let mut shell = LinuxShell::with_availability_and_limits(
-            IpcAvailability::Available {
-                socket_path: path.clone(),
-            },
-            short_limits(1024),
-        );
 
         let started = Instant::now();
-        let error = shell
-            .active_window_is_app()
-            .expect_err("the stalled query must time out");
+        let error =
+            ipc_runtime::active_window_is_app(&path, std::process::id(), short_limits(1024))
+                .expect_err("the stalled query must time out");
         assert!(
             matches!(error, ShellError::Ipc(ref message) if message.contains("timed out")),
             "the timeout must be a bounded Ipc error: {error:?}"
@@ -1681,7 +1636,7 @@ mod shell_contract {
         );
 
         assert_eq!(
-            shell.active_window_is_app(),
+            ipc_runtime::active_window_is_app(&path, std::process::id(), short_limits(1024)),
             Ok(false),
             "a later query must still work"
         );
@@ -1689,7 +1644,6 @@ mod shell_contract {
             recorded.lock().expect("the recorder lock").clone(),
             vec!["j/activewindow".to_owned(), "j/activewindow".to_owned()]
         );
-        shell.shutdown();
         let _ = server.join();
         let _ = std::fs::remove_dir_all(stand_in_dir(&path));
     }
@@ -1711,16 +1665,10 @@ mod shell_contract {
         );
         let occupied = UnixStream::connect(&path).expect("fill the stand-in backlog");
 
-        let mut shell = LinuxShell::with_availability_and_limits(
-            IpcAvailability::Available {
-                socket_path: path.clone(),
-            },
-            short_limits(1024),
-        );
         let started = Instant::now();
-        let error = shell
-            .active_window_is_app()
-            .expect_err("a full listener backlog must time out the connect leg");
+        let error =
+            ipc_runtime::active_window_is_app(&path, std::process::id(), short_limits(1024))
+                .expect_err("a full listener backlog must time out the connect leg");
         assert!(
             matches!(error, ShellError::Ipc(ref message) if message.contains("timed out")),
             "a full listener backlog must be a bounded connect timeout: {error:?}"
@@ -1729,7 +1677,6 @@ mod shell_contract {
             started.elapsed() < Duration::from_secs(1),
             "a full listener backlog must not hang the caller"
         );
-        shell.shutdown();
         drop(occupied);
         drop(listener);
         let _ = std::fs::remove_dir_all(&dir);
@@ -2048,17 +1995,16 @@ mod shell_contract {
     fn invalid_utf8_replies_keep_the_read_error_and_the_existing_fail_safes() {
         let (active_path, active_server) =
             fake_command_socket_bytes("invalid-utf8-active", vec![vec![0xff, 0xfe]]);
-        let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
-            socket_path: active_path.clone(),
-        });
-        let error = shell
-            .active_window_is_app()
-            .expect_err("invalid UTF-8 must be a read error");
+        let error = ipc_runtime::active_window_is_app(
+            &active_path,
+            std::process::id(),
+            IpcLimits::production(),
+        )
+        .expect_err("invalid UTF-8 must be a read error");
         assert_eq!(
             error,
             ShellError::Ipc("read failed: stream did not contain valid UTF-8".to_owned())
         );
-        shell.shutdown();
         let _ = active_server.join();
         let _ = std::fs::remove_dir_all(stand_in_dir(&active_path));
 
@@ -2107,12 +2053,16 @@ mod shell_contract {
             b"/tmp/rappel\0socket".to_vec(),
         ));
         for socket_path in [overlong, with_nul] {
-            let mut shell =
-                LinuxShell::with_availability(IpcAvailability::Available { socket_path });
             assert!(matches!(
-                shell.active_window_is_app(),
+                ipc_runtime::active_window_is_app(
+                    &socket_path,
+                    std::process::id(),
+                    IpcLimits::production()
+                ),
                 Err(ShellError::Ipc(_))
             ));
+            let mut shell =
+                LinuxShell::with_availability(IpcAvailability::Available { socket_path });
             shell.hide();
             shell.summon();
             shell.shutdown();

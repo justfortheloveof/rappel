@@ -309,15 +309,10 @@ fn handle_event(
 
     let observation = lock(guard).observe(Some(text), Instant::now());
     if let Observation::Capture(text) = observation
-        && captures.send(text_capture(text)).is_ok()
+        && captures.send(CapturedContent::text(text)).is_ok()
     {
         wake();
     }
-}
-
-/// A Linux capture: the copied text as Kind Text, with no Bundle.
-fn text_capture(text: String) -> CapturedContent {
-    CapturedContent::text(text)
 }
 
 /// The only part of a capture this shell writes: its Display text.
@@ -359,17 +354,7 @@ mod tests {
         Bundle, CapturedContent, ContentFingerprint, FormatRole, Kind, Representation,
     };
 
-    use super::{text_capture, write_text};
-
-    #[test]
-    fn a_text_capture_is_kind_text_with_an_empty_bundle() {
-        let content = text_capture("copied text".to_owned());
-        assert_eq!(content.display_text(), "copied text");
-        assert_eq!(content.kind(), Kind::Text);
-        assert!(content.bundle().is_empty());
-        assert_eq!(content.format_count(), 0);
-        assert_eq!(content.file_count(), None);
-    }
+    use super::write_text;
 
     #[test]
     fn the_write_path_uses_the_display_text_not_the_bundle() {
