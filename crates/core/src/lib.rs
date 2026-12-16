@@ -23,7 +23,7 @@ pub use commands::{
 };
 pub use content::{
     Bundle, CapturedContent, ContentFingerprint, FingerprintBuilder, FormatRole, Kind,
-    Representation,
+    READ_CEILING, Representation,
 };
 pub use filter::MatchRange;
 pub use history::{Capture, Entry, EntryId, Promotion, RecencyTime};

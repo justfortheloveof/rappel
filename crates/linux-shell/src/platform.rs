@@ -1,7 +1,6 @@
 //! Linux OS handles: the clipboard threads — one Wayland data-control
 //! watcher and one owner-side writer — and the Hyprland environment gate.
 
-use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -13,12 +12,12 @@ use wl_clipboard_rs::copy::{self, MimeType, Source};
 use wl_clipboard_rs::paste::{self, Seat};
 use wl_clipboard_rs::watch::{self, CancelHandle, ClipboardEvent, Watcher};
 
+use crate::bounded_read::read_bounded;
 use crate::echo::{EchoGuard, Observation};
 use crate::ipc;
 use crate::translate::{decode_utf8, select_text_mime};
 use crate::{ShellError, WakeSignal};
 
-const READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// The reconnect backoff the clipboard watcher and the keybind thread share:
 /// start here, double, cap here.
 pub(crate) const INITIAL_BACKOFF: Duration = Duration::from_millis(100);
@@ -215,7 +214,7 @@ fn run_watcher(
             Ok(None) => break, // cancelled by shutdown
             Ok(Some(event)) => {
                 if !skip_first {
-                    handle_event(event, &guard, &captures, &wake);
+                    handle_event(event, &guard, &captures, &wake, &stopping);
                 }
                 skip_first = false;
                 backoff = INITIAL_BACKOFF;
@@ -281,6 +280,7 @@ fn handle_event(
     guard: &Mutex<EchoGuard>,
     captures: &Sender<CapturedContent>,
     wake: &WakeSignal,
+    stopping: &AtomicBool,
 ) {
     let ClipboardEvent::Changed {
         mime_types,
@@ -295,14 +295,15 @@ fn handle_event(
     };
 
     // Keep the offer alive until the bounded read finishes: dropping the
-    // Wayland offer mid-transfer is untested upstream. The pipe reader itself
-    // owns its fd, so a short-lived helper thread can read it.
-    let Ok(reader) = offer.receive(mime) else {
+    // Wayland offer mid-transfer is untested upstream. The read runs inline on
+    // this watcher thread and polls the pipe descriptor for the whole offer.
+    let Ok(mut reader) = offer.receive(mime) else {
         return;
     };
-    let Some(bytes) = read_bounded(reader) else {
+    let Some(bytes) = read_bounded(&mut reader, stopping) else {
         return;
     };
+    drop(offer);
     let Some(text) = decode_utf8(bytes) else {
         return;
     };
@@ -318,22 +319,6 @@ fn handle_event(
 /// The only part of a capture this shell writes: its Display text.
 fn write_text(content: &CapturedContent) -> String {
     content.display_text().to_owned()
-}
-
-/// Bounds a stalled clipboard owner at 2 s. A helper thread may remain blocked
-/// on a truly stalled owner — that thread is leaked, accepted as the trade-off
-/// for no new dependencies and for watching continuing after the deadline.
-fn read_bounded<R: Read + Send + 'static>(mut reader: R) -> Option<Vec<u8>> {
-    let (tx, rx) = mpsc::channel();
-    thread::Builder::new()
-        .name("rappel-clipboard-read".to_owned())
-        .spawn(move || {
-            let mut bytes = Vec::new();
-            let result = reader.read_to_end(&mut bytes).map(|_| bytes);
-            let _ = tx.send(result.ok());
-        })
-        .ok()?;
-    rx.recv_timeout(READ_TIMEOUT).ok().flatten()
 }
 
 /// Reads the Hyprland IPC gate from the process environment: the instance

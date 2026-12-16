@@ -1,9 +1,14 @@
 use rappel_core::{
     AGE_WINDOW_DAYS_RANGE, AppAction, ClearFilterField, FilterMode, FocusDirection,
     INTERFACE_SCALE_PERCENT_RANGE, Key, KeyCommand, KeyContext, Keyboard, LEFT_PANE_PERCENT_RANGE,
-    MAX_ENTRIES_RANGE, Modifiers, Navigation, SIZE_BUDGET_BYTES_RANGE, Settings, SettingsError,
-    SizeBudget, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE,
+    MAX_ENTRIES_RANGE, Modifiers, Navigation, READ_CEILING, SIZE_BUDGET_BYTES_RANGE, Settings,
+    SettingsError, SizeBudget, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE,
 };
+
+#[test]
+fn read_ceiling_is_fixed_at_128_mib() {
+    assert_eq!(READ_CEILING, 134_217_728);
+}
 
 #[test]
 fn settings_ship_the_shipped_defaults() {

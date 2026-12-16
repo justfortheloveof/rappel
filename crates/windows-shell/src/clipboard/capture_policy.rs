@@ -9,13 +9,8 @@ use std::sync::Arc;
 
 use rappel_core::{
     Bundle, CapturedContent, ContentFingerprint, FingerprintBuilder, FormatRole, Kind,
-    Representation, SizeBudget,
+    READ_CEILING, Representation, SizeBudget,
 };
-
-/// The most Rappel ever reads from one Representation.
-///
-/// The retention caps and the adapter's read guard both derive from it.
-pub(crate) const READ_CEILING: u64 = 128 * 1024 * 1024;
 
 /// The most Representations one Entry records, however many the source offers.
 pub(crate) const MAX_REPRESENTATIONS: usize = 256;
