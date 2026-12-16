@@ -9,9 +9,6 @@ use std::fmt;
 use std::sync::Arc;
 
 #[cfg(target_os = "linux")]
-use std::path::Path;
-
-#[cfg(target_os = "linux")]
 use std::time::Instant;
 
 #[cfg(any(target_os = "linux", test))]
@@ -98,6 +95,10 @@ pub struct LinuxShell {
     /// The deadline and reply ceiling each Hyprland operation runs under.
     #[cfg(target_os = "linux")]
     ipc_limits: ipc_runtime::IpcLimits,
+    /// The visibility worker, started at construction when the gate is
+    /// Available: hide and summon submit a step and return immediately.
+    #[cfg(target_os = "linux")]
+    visibility_worker: Option<ipc_runtime::VisibilityWorker>,
     /// The workspace watcher, spawned on `start` when the gate is Available:
     /// it raises the pending workspace-change signal on the Hyprland
     /// workspace events; the watcher module documents why the signal exists.
@@ -135,9 +136,11 @@ impl Default for LinuxShell {
 #[cfg(target_os = "linux")]
 impl LinuxShell {
     /// Constructs the shell with the Hyprland gate read from the environment.
-    /// A non-Hyprland session is not an error — hide and summon degrade to
-    /// no-ops, the window stays visible, and the global keybind reports
-    /// failure — but the degradation is logged once, here at startup.
+    /// When the gate is Available the visibility worker starts here, so hide
+    /// and summon are ready even before `start`. A non-Hyprland session is not
+    /// an error — hide and summon degrade to no-ops, the window stays visible,
+    /// and the global keybind reports failure — but the degradation is logged
+    /// once, here at startup.
     ///
     /// No `Default`: the only constructor is this one, because it reads the
     /// environment and may log; a `Default` impl would hide that.
@@ -151,16 +154,7 @@ impl LinuxShell {
                 "hyprland not detected: HYPRLAND_INSTANCE_SIGNATURE or XDG_RUNTIME_DIR is unset, so window hide, summon and the global keybind are disabled"
             );
         }
-        Self {
-            adapter: None,
-            keybind: None,
-            wake: None,
-            hyprland,
-            ipc_limits: ipc_runtime::IpcLimits::production(),
-            workspace_watch: None,
-            focus_confirm: focus_confirm::FocusConfirm::new(),
-            churn_guard_until: None,
-        }
+        Self::with_hyprland(hyprland, ipc_runtime::IpcLimits::production())
     }
 
     /// The gate-injecting construction the contract tests use: this dev box
@@ -168,7 +162,7 @@ impl LinuxShell {
     /// touch the real socket.
     #[cfg(test)]
     fn with_availability(hyprland: ipc::IpcAvailability) -> Self {
-        Self::with_availability_and_limits(hyprland, ipc_runtime::IpcLimits::production())
+        Self::with_hyprland(hyprland, ipc_runtime::IpcLimits::production())
     }
 
     /// The gate- and limits-injecting construction for tests that exercise
@@ -178,12 +172,33 @@ impl LinuxShell {
         hyprland: ipc::IpcAvailability,
         ipc_limits: ipc_runtime::IpcLimits,
     ) -> Self {
+        Self::with_hyprland(hyprland, ipc_limits)
+    }
+
+    fn with_hyprland(hyprland: ipc::IpcAvailability, ipc_limits: ipc_runtime::IpcLimits) -> Self {
+        let visibility_worker = match &hyprland {
+            ipc::IpcAvailability::Absent => None,
+            ipc::IpcAvailability::Available { socket_path } => {
+                match ipc_runtime::VisibilityWorker::start(
+                    socket_path.clone(),
+                    std::process::id(),
+                    ipc_limits,
+                ) {
+                    Ok(worker) => Some(worker),
+                    Err(error) => {
+                        tracing::error!("visibility worker could not start: {error}");
+                        None
+                    }
+                }
+            }
+        };
         Self {
             adapter: None,
             keybind: None,
             wake: None,
             hyprland,
             ipc_limits,
+            visibility_worker,
             workspace_watch: None,
             focus_confirm: focus_confirm::FocusConfirm::new(),
             churn_guard_until: None,
@@ -363,13 +378,15 @@ impl LinuxShell {
     }
 
     /// Moves the window back onto the active workspace, focused, with the
-    /// cursor warped to it. Outside Hyprland — and on any IPC failure — this
-    /// is a no-op: the window stays where it is and the failure is logged
-    /// where it happens. A summon arms the post-summon churn guard before the
-    /// gate is checked, so the guard is armed even outside Hyprland.
+    /// cursor warped to it. The step is submitted to the visibility worker
+    /// without waiting for compositor I/O. Outside Hyprland — and on any IPC
+    /// failure — this is a no-op: the window stays where it is and the failure
+    /// is logged where the step executes. A summon arms the post-summon churn
+    /// guard before the gate is checked, so the guard is armed even outside
+    /// Hyprland.
     pub fn summon(&mut self) {
         self.churn_guard_until = summon_churn_guard_deadline(Instant::now());
-        self.with_hyprland_ipc(ipc_runtime::summon, "summon");
+        self.submit_visibility(ipc_runtime::VisibilityStep::Summon);
     }
 
     /// Hides the window into the dedicated `special:rappel` special workspace:
@@ -378,28 +395,20 @@ impl LinuxShell {
     /// previous workspace — but only for a window that itself sits on the
     /// special workspace, where the user stands on it. A window elsewhere is
     /// left where it is: moving it onto the open special workspace would
-    /// expose it. Outside Hyprland — and on any IPC failure — this is a
-    /// no-op: the window stays visible and the failure is logged where it
-    /// happens.
+    /// expose it. The step is submitted to the visibility worker without
+    /// waiting for compositor I/O. Outside Hyprland — and on any IPC failure —
+    /// this is a no-op: the window stays visible and the failure is logged
+    /// where the step executes.
     pub fn hide(&self) {
-        self.with_hyprland_ipc(ipc_runtime::hide, "hide");
+        self.submit_visibility(ipc_runtime::VisibilityStep::Hide);
     }
 
-    /// The single gate match shared by hide and summon: a no-op when the
-    /// gate is Absent, otherwise runs the runtime operation for this
-    /// process's window and logs the failure where it happens.
-    fn with_hyprland_ipc(
-        &self,
-        run: impl FnOnce(&Path, u32, ipc_runtime::IpcLimits) -> Result<(), ShellError>,
-        what: &str,
-    ) {
-        match &self.hyprland {
-            ipc::IpcAvailability::Absent => {}
-            ipc::IpcAvailability::Available { socket_path } => {
-                if let Err(error) = run(socket_path, std::process::id(), self.ipc_limits) {
-                    tracing::error!("window {what} failed: {error}");
-                }
-            }
+    /// The single gate match shared by hide and summon: no-op when the gate
+    /// is Absent or the worker could not start, otherwise replaces the
+    /// worker's pending step for this process's window.
+    fn submit_visibility(&self, step: ipc_runtime::VisibilityStep) {
+        if let Some(worker) = &self.visibility_worker {
+            worker.submit(step);
         }
     }
 
@@ -492,8 +501,9 @@ mod shell_contract {
     use std::io::Write;
     use std::os::fd::AsRawFd;
     use std::os::unix::net::{UnixListener, UnixStream};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
     use rappel_core::{CapturedContent, Keybind, KeybindChange, KeybindRegistration, SizeBudget};
@@ -857,6 +867,25 @@ mod shell_contract {
         String::from_utf8_lossy(&request[..read]).into_owned()
     }
 
+    /// Waits until at least `expected_count` requests have been recorded, then
+    /// returns the recorded requests. Visibility steps execute on a worker
+    /// thread, so sequence assertions wait against a deadline rather than
+    /// reading immediately after the public call.
+    fn wait_for_requests(recorded: &Arc<Mutex<Vec<String>>>, expected_count: usize) -> Vec<String> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let requests = recorded.lock().expect("the recorder lock").clone();
+            if requests.len() >= expected_count {
+                return requests;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {expected_count} requests; recorded {requests:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn stand_in_command_socket(
         test: &str,
     ) -> (std::path::PathBuf, UnixListener, Arc<Mutex<Vec<String>>>) {
@@ -888,11 +917,10 @@ mod shell_contract {
     /// The same stand-in, plus the recorder: every request wire string the
     /// stand-in reads is pushed to the shared vector before its reply goes
     /// out, so a test can pin the exact command sequence the shell
-    /// dispatched. The push precedes the reply and the shell's IPC is
-    /// synchronous, so once the call under test returns, every request it
-    /// made is already recorded — the assertion runs before the join, so a
-    /// failing behaviour reports instead of waiting on a server that never
-    /// receives another connection.
+    /// dispatched. Visibility steps run on a background worker, so tests
+    /// await the expected request count before asserting; the assertion runs
+    /// before the join, so a failing behaviour reports instead of waiting on a
+    /// server that never receives another connection.
     fn fake_command_socket_recording(
         test: &str,
         replies: Vec<String>,
@@ -995,6 +1023,163 @@ mod shell_contract {
     /// The socket path under the stand-in's temp dir, for cleanup.
     fn stand_in_dir(path: &std::path::Path) -> std::path::PathBuf {
         path.parent().expect("stand-in dir").to_path_buf()
+    }
+
+    struct Gate {
+        state: Mutex<GateState>,
+        changed: Condvar,
+    }
+
+    struct GateState {
+        arrived: bool,
+        released: bool,
+    }
+
+    impl Gate {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                state: Mutex::new(GateState {
+                    arrived: false,
+                    released: false,
+                }),
+                changed: Condvar::new(),
+            })
+        }
+
+        fn arrive_and_wait(&self) {
+            let mut state = self.state.lock().expect("the gate lock");
+            state.arrived = true;
+            self.changed.notify_all();
+            while !state.released {
+                state = self
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        }
+
+        fn wait_until_arrived(&self, timeout: Duration) {
+            let deadline = Instant::now() + timeout;
+            let mut state = self.state.lock().expect("the gate lock");
+            while !state.arrived {
+                let now = Instant::now();
+                assert!(
+                    now < deadline,
+                    "the worker never reached the handshake gate"
+                );
+                let (next, _) = self
+                    .changed
+                    .wait_timeout(state, deadline - now)
+                    .expect("the gate lock");
+                state = next;
+            }
+        }
+
+        fn release(&self) {
+            let mut state = self.state.lock().expect("the gate lock");
+            state.released = true;
+            self.changed.notify_all();
+        }
+    }
+
+    struct ScriptedExchange {
+        reply: Vec<u8>,
+        gate: Option<Arc<Gate>>,
+    }
+
+    impl ScriptedExchange {
+        fn reply(reply: Vec<u8>) -> Self {
+            Self { reply, gate: None }
+        }
+
+        fn gated(reply: Vec<u8>, gate: Arc<Gate>) -> Self {
+            Self {
+                reply,
+                gate: Some(gate),
+            }
+        }
+    }
+
+    /// A handshaken stand-in command socket for visibility-worker tests: each
+    /// scripted exchange accepts one connection, records its request, waits at
+    /// an optional gate and writes its reply. After the script it keeps
+    /// accepting and recording any extra connections until stopped, so an
+    /// unexpected duplicate or stale queued execution shows up in the
+    /// recorded requests.
+    struct ControlledCommandSocket {
+        path: std::path::PathBuf,
+        recorded: Arc<Mutex<Vec<String>>>,
+        gates: Vec<Arc<Gate>>,
+        stop_flag: Arc<AtomicBool>,
+        server: Option<JoinHandle<()>>,
+    }
+
+    impl ControlledCommandSocket {
+        fn start(test: &str, exchanges: Vec<ScriptedExchange>) -> Self {
+            let (path, listener, recorded) = stand_in_command_socket(test);
+            let thread_recorded = Arc::clone(&recorded);
+            let stop_flag = Arc::new(AtomicBool::new(false));
+            let thread_stop = Arc::clone(&stop_flag);
+            let gates = exchanges
+                .iter()
+                .filter_map(|exchange| exchange.gate.clone())
+                .collect::<Vec<_>>();
+            let server = std::thread::spawn(move || {
+                for exchange in exchanges {
+                    let Some(mut stream) = accept_within(&listener, FAKE_ACCEPT_TIMEOUT) else {
+                        break;
+                    };
+                    thread_recorded
+                        .lock()
+                        .expect("the recorder lock")
+                        .push(read_request(&mut stream));
+                    if let Some(gate) = exchange.gate {
+                        gate.arrive_and_wait();
+                    }
+                    let _ = stream.write_all(&exchange.reply);
+                }
+                while !thread_stop.load(Ordering::SeqCst) {
+                    if let Some(mut stream) = accept_within(&listener, Duration::from_millis(20)) {
+                        thread_recorded
+                            .lock()
+                            .expect("the recorder lock")
+                            .push(read_request(&mut stream));
+                    }
+                }
+            });
+            Self {
+                path,
+                recorded,
+                gates,
+                stop_flag,
+                server: Some(server),
+            }
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.path
+        }
+
+        fn recorded(&self) -> Arc<Mutex<Vec<String>>> {
+            Arc::clone(&self.recorded)
+        }
+
+        fn stop(&mut self) {
+            for gate in &self.gates {
+                gate.release();
+            }
+            self.stop_flag.store(true, Ordering::SeqCst);
+            if let Some(server) = self.server.take() {
+                let _ = server.join();
+            }
+        }
+    }
+
+    impl Drop for ControlledCommandSocket {
+        fn drop(&mut self) {
+            self.stop();
+            let _ = std::fs::remove_dir_all(stand_in_dir(&self.path));
+        }
     }
 
     /// A `j/clients` reply carrying exactly one client window at `pid` on the
@@ -1247,7 +1432,7 @@ mod shell_contract {
 
         shell.hide();
 
-        let requests = recorded.lock().expect("the recorder lock").clone();
+        let requests = wait_for_requests(&recorded, 3);
         assert_eq!(
             requests,
             vec![
@@ -1292,9 +1477,10 @@ mod shell_contract {
         });
 
         shell.hide();
+        let _ = wait_for_requests(&recorded, 3);
         shell.hide();
 
-        let requests = recorded.lock().expect("the recorder lock").clone();
+        let requests = wait_for_requests(&recorded, 5);
         assert_eq!(
             requests,
             vec![
@@ -1330,7 +1516,7 @@ mod shell_contract {
 
         shell.hide();
 
-        let requests = recorded.lock().expect("the recorder lock").clone();
+        let requests = wait_for_requests(&recorded, 2);
         assert_eq!(
             requests,
             vec!["j/monitors".to_owned(), "j/clients".to_owned()],
@@ -1370,9 +1556,10 @@ mod shell_contract {
         });
 
         shell.hide();
+        let _ = wait_for_requests(&recorded, 2);
         shell.hide();
 
-        let requests = recorded.lock().expect("the recorder lock").clone();
+        let requests = wait_for_requests(&recorded, 4);
         assert_eq!(
             requests,
             vec![
@@ -1403,7 +1590,7 @@ mod shell_contract {
 
         shell.hide();
 
-        let requests = recorded.lock().expect("the recorder lock").clone();
+        let requests = wait_for_requests(&recorded, 2);
         let move_command = format!(
             r#"dispatch hl.dsp.window.move({{ workspace = "special:rappel", follow = false, window = "pid:{}" }})"#,
             std::process::id()
@@ -1433,9 +1620,10 @@ mod shell_contract {
         });
 
         shell.hide();
+        let _ = wait_for_requests(&recorded, 2);
         shell.hide();
 
-        let requests = recorded.lock().expect("the recorder lock").clone();
+        let requests = wait_for_requests(&recorded, 4);
         let move_command = format!(
             r#"dispatch hl.dsp.window.move({{ workspace = "special:rappel", follow = false, window = "pid:{}" }})"#,
             std::process::id()
@@ -1561,8 +1749,14 @@ mod shell_contract {
         shell.hide();
         assert!(
             started.elapsed() < Duration::from_secs(1),
-            "the stalled hide must return promptly"
+            "submitting the stalled hide must return promptly"
         );
+        assert_eq!(
+            wait_for_requests(&recorded, 1),
+            vec!["j/monitors".to_owned()],
+            "the stalled hide must start its monitors query"
+        );
+        std::thread::sleep(Duration::from_millis(250));
         assert_eq!(
             recorded.lock().expect("the recorder lock").clone(),
             vec!["j/monitors".to_owned()],
@@ -1571,7 +1765,7 @@ mod shell_contract {
 
         shell.hide();
         assert_eq!(
-            recorded.lock().expect("the recorder lock").clone(),
+            wait_for_requests(&recorded, 3),
             vec![
                 "j/monitors".to_owned(),
                 "j/monitors".to_owned(),
@@ -1606,8 +1800,14 @@ mod shell_contract {
         shell.summon();
         assert!(
             started.elapsed() < Duration::from_secs(1),
-            "the stalled summon must return promptly"
+            "submitting the stalled summon must return promptly"
         );
+        assert_eq!(
+            wait_for_requests(&recorded, 1),
+            vec!["j/activeworkspace".to_owned()],
+            "the stalled summon must start its active workspace query"
+        );
+        std::thread::sleep(Duration::from_millis(250));
         assert_eq!(
             recorded.lock().expect("the recorder lock").clone(),
             vec!["j/activeworkspace".to_owned()],
@@ -1616,7 +1816,7 @@ mod shell_contract {
 
         shell.summon();
         assert_eq!(
-            recorded.lock().expect("the recorder lock").clone(),
+            wait_for_requests(&recorded, 3),
             vec![
                 "j/activeworkspace".to_owned(),
                 "j/activeworkspace".to_owned(),
@@ -1651,7 +1851,7 @@ mod shell_contract {
             std::process::id()
         );
         assert_eq!(
-            recorded.lock().expect("the recorder lock").clone(),
+            wait_for_requests(&recorded, 2),
             vec!["j/monitors".to_owned(), move_command],
             "an over-ceiling monitors reply must fail safe to the plain move"
         );
@@ -1677,7 +1877,7 @@ mod shell_contract {
         shell.summon();
 
         assert_eq!(
-            recorded.lock().expect("the recorder lock").clone(),
+            wait_for_requests(&recorded, 1),
             vec!["j/activeworkspace".to_owned()],
             "an over-ceiling workspace reply must fail the summon without a move"
         );
@@ -1867,7 +2067,7 @@ mod shell_contract {
             std::process::id()
         );
         assert_eq!(
-            recorded.lock().expect("the recorder lock").clone(),
+            wait_for_requests(&recorded, 2),
             vec!["j/monitors".to_owned(), move_command],
             "an invalid UTF-8 monitors reply must fail safe to the plain move"
         );
@@ -1881,7 +2081,7 @@ mod shell_contract {
         });
         shell.summon();
         assert_eq!(
-            recorded.lock().expect("the recorder lock").clone(),
+            wait_for_requests(&recorded, 1),
             vec!["j/activeworkspace".to_owned()],
             "an invalid UTF-8 workspace reply must fail the summon without a move"
         );
@@ -1955,5 +2155,173 @@ mod shell_contract {
         let _ = move_server.join();
         let _ = std::fs::remove_dir_all(stand_in_dir(&toggle_path));
         let _ = std::fs::remove_dir_all(stand_in_dir(&move_path));
+    }
+
+    #[test]
+    fn hide_returns_immediately_while_the_command_socket_never_replies() {
+        let gate = Gate::new();
+        let server = ControlledCommandSocket::start(
+            "visibility-hide-immediate",
+            vec![ScriptedExchange::gated(Vec::new(), Arc::clone(&gate))],
+        );
+        let recorded = server.recorded();
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: server.path().to_path_buf(),
+        });
+
+        let started = Instant::now();
+        shell.hide();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(250),
+            "hide must return immediately instead of waiting for a reply: {elapsed:?}"
+        );
+        gate.wait_until_arrived(Duration::from_secs(2));
+        assert_eq!(
+            wait_for_requests(&recorded, 1),
+            vec!["j/monitors".to_owned()],
+            "the worker must send the hide query off the caller thread"
+        );
+
+        shell.shutdown();
+        drop(server);
+    }
+
+    #[test]
+    fn summon_returns_immediately_while_the_command_socket_never_replies() {
+        let gate = Gate::new();
+        let server = ControlledCommandSocket::start(
+            "visibility-summon-immediate",
+            vec![ScriptedExchange::gated(Vec::new(), Arc::clone(&gate))],
+        );
+        let recorded = server.recorded();
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: server.path().to_path_buf(),
+        });
+
+        let started = Instant::now();
+        shell.summon();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(250),
+            "summon must return immediately instead of waiting for a reply: {elapsed:?}"
+        );
+        gate.wait_until_arrived(Duration::from_secs(2));
+        assert_eq!(
+            wait_for_requests(&recorded, 1),
+            vec!["j/activeworkspace".to_owned()],
+            "the worker must send the summon query off the caller thread"
+        );
+
+        shell.shutdown();
+        drop(server);
+    }
+
+    #[test]
+    fn a_newer_pending_step_replaces_the_pending_step_and_duplicates_collapse() {
+        let closed_monitors = r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":0,"name":""}}]"#;
+        let workspace_reply = r#"{"id":5,"name":"5","monitor":"eDP-1"}"#;
+        let gate = Gate::new();
+        let server = ControlledCommandSocket::start(
+            "visibility-pending-collapse",
+            vec![
+                ScriptedExchange::gated(closed_monitors.as_bytes().to_vec(), Arc::clone(&gate)),
+                ScriptedExchange::reply(b"ok".to_vec()),
+                ScriptedExchange::reply(workspace_reply.as_bytes().to_vec()),
+                ScriptedExchange::reply(b"ok".to_vec()),
+            ],
+        );
+        let recorded = server.recorded();
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: server.path().to_path_buf(),
+        });
+        let hide_move = format!(
+            r#"dispatch hl.dsp.window.move({{ workspace = "special:rappel", follow = false, window = "pid:{}" }})"#,
+            std::process::id()
+        );
+        let summon_move = format!(
+            r#"dispatch hl.dsp.window.move({{ workspace = 5, window = "pid:{}" }})"#,
+            std::process::id()
+        );
+
+        shell.hide();
+        gate.wait_until_arrived(Duration::from_secs(2));
+        shell.hide();
+        shell.summon();
+        shell.summon();
+        gate.release();
+
+        let requests = wait_for_requests(&recorded, 4);
+        assert_eq!(
+            requests,
+            vec![
+                "j/monitors".to_owned(),
+                hide_move,
+                "j/activeworkspace".to_owned(),
+                summon_move,
+            ],
+            "the in-flight hide must finish, then only the latest pending summon must run"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            recorded.lock().expect("the recorder lock").len(),
+            4,
+            "replaced and duplicate pending steps must not execute"
+        );
+        shell.shutdown();
+        drop(server);
+    }
+
+    #[test]
+    fn an_in_flight_hide_finishes_before_a_newer_summon_starts() {
+        let closed_monitors = r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":0,"name":""}}]"#;
+        let workspace_reply = r#"{"id":5,"name":"5","monitor":"eDP-1"}"#;
+        let gate = Gate::new();
+        let server = ControlledCommandSocket::start(
+            "visibility-in-flight-atomic",
+            vec![
+                ScriptedExchange::gated(closed_monitors.as_bytes().to_vec(), Arc::clone(&gate)),
+                ScriptedExchange::reply(b"ok".to_vec()),
+                ScriptedExchange::reply(workspace_reply.as_bytes().to_vec()),
+                ScriptedExchange::reply(b"ok".to_vec()),
+            ],
+        );
+        let recorded = server.recorded();
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: server.path().to_path_buf(),
+        });
+        let hide_move = format!(
+            r#"dispatch hl.dsp.window.move({{ workspace = "special:rappel", follow = false, window = "pid:{}" }})"#,
+            std::process::id()
+        );
+        let summon_move = format!(
+            r#"dispatch hl.dsp.window.move({{ workspace = 5, window = "pid:{}" }})"#,
+            std::process::id()
+        );
+
+        shell.hide();
+        gate.wait_until_arrived(Duration::from_secs(2));
+        shell.summon();
+        gate.release();
+
+        let requests = wait_for_requests(&recorded, 4);
+        assert_eq!(
+            requests,
+            vec![
+                "j/monitors".to_owned(),
+                hide_move,
+                "j/activeworkspace".to_owned(),
+                summon_move,
+            ],
+            "the in-flight hide must record its move leg before the newer summon starts"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            recorded.lock().expect("the recorder lock").len(),
+            4,
+            "no extra visibility step may run after the newer step completes"
+        );
+        shell.shutdown();
+        drop(server);
     }
 }

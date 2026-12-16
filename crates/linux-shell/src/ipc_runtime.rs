@@ -11,7 +11,9 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::ShellError;
@@ -114,6 +116,89 @@ pub(crate) fn active_window_is_app(
     let reply = operation.request(socket_path, &ipc::active_window_query())?;
     let active_pid = ipc::parse_active_window_pid(&reply)?;
     Ok(active_pid == pid)
+}
+
+/// One visibility transition submitted to the worker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum VisibilityStep {
+    Hide,
+    Summon,
+}
+
+impl VisibilityStep {
+    fn execute(self, socket_path: &Path, pid: u32, limits: IpcLimits) {
+        let result = match self {
+            Self::Hide => hide(socket_path, pid, limits),
+            Self::Summon => summon(socket_path, pid, limits),
+        };
+        if let Err(error) = result {
+            match self {
+                Self::Hide => tracing::error!("window hide failed: {error}"),
+                Self::Summon => tracing::error!("window summon failed: {error}"),
+            }
+        }
+    }
+}
+
+/// Runs hide and summon steps on one long-lived thread. Only the latest
+/// not-yet-started step is kept: a newer submission replaces a pending one,
+/// while the in-flight step always runs to completion first.
+pub(crate) struct VisibilityWorker {
+    state: Arc<WorkerState>,
+    _handle: JoinHandle<()>,
+}
+
+struct WorkerState {
+    pending: Mutex<Option<VisibilityStep>>,
+    submitted: Condvar,
+}
+
+impl VisibilityWorker {
+    pub(crate) fn start(socket_path: PathBuf, pid: u32, limits: IpcLimits) -> io::Result<Self> {
+        let state = Arc::new(WorkerState {
+            pending: Mutex::new(None),
+            submitted: Condvar::new(),
+        });
+        let worker_state = Arc::clone(&state);
+        let handle = thread::Builder::new()
+            .name("rappel-visibility".to_owned())
+            .spawn(move || run_visibility_worker(&worker_state, &socket_path, pid, limits))?;
+        Ok(Self {
+            state,
+            _handle: handle,
+        })
+    }
+
+    pub(crate) fn submit(&self, step: VisibilityStep) {
+        let mut pending = lock_pending(&self.state);
+        *pending = Some(step);
+        self.state.submitted.notify_one();
+    }
+}
+
+fn lock_pending(state: &WorkerState) -> MutexGuard<'_, Option<VisibilityStep>> {
+    state
+        .pending
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn run_visibility_worker(state: &WorkerState, socket_path: &Path, pid: u32, limits: IpcLimits) {
+    loop {
+        let step = {
+            let mut pending = lock_pending(state);
+            loop {
+                if let Some(step) = pending.take() {
+                    break step;
+                }
+                pending = state
+                    .submitted
+                    .wait(pending)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        };
+        step.execute(socket_path, pid, limits);
+    }
 }
 
 struct Operation {
