@@ -493,9 +493,7 @@ impl LinuxShell {
         self.keybind.take();
         self.workspace_watch.take();
         self.focus_confirm.stop();
-        if let Some(mut worker) = self.visibility_worker.take() {
-            worker.shutdown();
-        }
+        self.visibility_worker.take();
     }
 }
 
