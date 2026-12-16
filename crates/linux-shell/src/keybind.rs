@@ -31,7 +31,7 @@ use rappel_core::{Keybind, KeybindKey, KeybindModifiers, KeybindRegistration};
 
 pub(crate) use crate::keybind_session::Binding;
 use crate::keybind_session::{
-    Action, BindingToken, DenyReason as SessionDenyReason, Event, KeybindSession, RequestToken,
+    Action, BindingToken, DenyReason as SessionDenyReason, Event, KeybindSession,
     RevokeReason as SessionRevokeReason,
 };
 use crate::platform;
@@ -292,10 +292,7 @@ fn session_revoke_reason(reason: &WEnum<ProtocolRevokeReason>) -> SessionRevokeR
 
 /// Commands from the UI to the keybind thread.
 enum Command {
-    Register {
-        request: RequestToken,
-        binding: Binding,
-    },
+    Register { binding: Binding },
     Stop,
 }
 
@@ -305,7 +302,6 @@ pub(crate) struct KeybindAdapter {
     registrations: Receiver<KeybindRegistration>,
     pressed: Arc<AtomicBool>,
     stopping: Arc<AtomicBool>,
-    next_request_token: u64,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -345,7 +341,6 @@ impl KeybindAdapter {
             registrations,
             pressed,
             stopping,
-            next_request_token: 1,
             thread: Some(thread),
         })
     }
@@ -356,9 +351,7 @@ impl KeybindAdapter {
     /// `Some(KeybindRegistration::Failed)` when the command channel is
     /// unavailable.
     pub(crate) fn register(&mut self, binding: Binding) -> Option<KeybindRegistration> {
-        let request = RequestToken(self.next_request_token);
-        self.next_request_token += 1;
-        match self.commands.send(Command::Register { request, binding }) {
+        match self.commands.send(Command::Register { binding }) {
             Ok(()) => None,
             Err(_) => {
                 tracing::error!("global keybind command channel is unavailable");
@@ -470,7 +463,7 @@ impl KeybindState {
                     self.destroy_hotkey(token);
                 }
             }
-            Action::Complete { outcome, .. } => self.complete_request(outcome),
+            Action::Complete { outcome } => self.complete_request(outcome),
             Action::Press => {
                 if qh.is_some() {
                     self.pressed.store(true, Ordering::Release);
@@ -647,8 +640,8 @@ fn wait_backoff(
         }
         match commands.recv_timeout(remaining.min(BACKOFF_COMMAND_POLL)) {
             Ok(Command::Stop) => return false,
-            Ok(Command::Register { request, binding }) => {
-                fail_disconnected_request(state, request, binding);
+            Ok(Command::Register { binding }) => {
+                fail_disconnected_request(state, binding);
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
@@ -661,10 +654,9 @@ fn wait_backoff(
 
 /// Fails one registration request received while disconnected: one ERROR
 /// line, then the session's immediate failure posted to the drain and woken.
-fn fail_disconnected_request(state: &mut KeybindState, request: RequestToken, binding: Binding) {
+fn fail_disconnected_request(state: &mut KeybindState, binding: Binding) {
     tracing::error!("global keybind registration requested while disconnected from the compositor");
     state.handle_offline(Event::Request {
-        token: request,
         binding,
         now: Instant::now(),
     });
@@ -709,16 +701,12 @@ fn serve(
 
         let wait = command_wait(state.next_deadline, Instant::now());
         match commands.recv_timeout(wait) {
-            Ok(Command::Stop) => {
-                state.queue(Event::Stop);
-                return ServeOutcome::Stopped;
-            }
-            Ok(Command::Register { request, binding }) => {
+            Ok(Command::Stop) => return ServeOutcome::Stopped,
+            Ok(Command::Register { binding }) => {
                 // Expire a due deadline before accepting a new request.
                 state.tick(Instant::now());
                 state.act_on_actions(&qh);
                 state.queue(Event::Request {
-                    token: request,
                     binding,
                     now: Instant::now(),
                 });
