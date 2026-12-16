@@ -170,9 +170,7 @@ impl KeybindSession {
 
     fn on_request(&mut self, request: RequestToken, binding: Binding, now: Instant) -> Vec<Action> {
         if self.disconnected {
-            let mut actions = Vec::new();
-            complete_with_wake(&mut actions, request, KeybindRegistration::Failed);
-            return actions;
+            return completed_with_wake(request, KeybindRegistration::Failed).to_vec();
         }
         if self.manager_available {
             let deadline = now + REQUEST_TIMEOUT;
@@ -217,7 +215,7 @@ impl KeybindSession {
         let current_request = self.current_request.take();
         let deferred = self.deferred.take().map(|(request, _)| request);
         if let Some(request) = awaiting.or(current_request).or(deferred) {
-            complete_with_wake(&mut actions, request, KeybindRegistration::Failed);
+            actions.extend(completed_with_wake(request, KeybindRegistration::Failed));
         }
         actions.push(Action::Deadline(None));
         actions
@@ -249,7 +247,10 @@ impl KeybindSession {
         self.in_flight = false;
         let mut actions = Vec::new();
         if let Some(request) = self.awaiting.take() {
-            complete_with_wake(&mut actions, request, KeybindRegistration::Registered);
+            actions.extend(completed_with_wake(
+                request,
+                KeybindRegistration::Registered,
+            ));
         }
         if let Some(action) = self.clear_deadline() {
             actions.push(action);
@@ -258,9 +259,7 @@ impl KeybindSession {
     }
 
     fn on_denied(&mut self) -> Vec<Action> {
-        let mut actions = Vec::new();
-        self.tear_down_current_binding(&mut actions);
-        actions
+        self.tear_down_current_binding()
     }
 
     fn on_revoked(&mut self, reason: RevokeReason, now: Instant) -> Vec<Action> {
@@ -271,7 +270,7 @@ impl KeybindSession {
             return self.re_request_superseded(binding, now);
         }
         let mut actions = vec![Action::LogRevocation];
-        self.tear_down_current_binding(&mut actions);
+        actions.extend(self.tear_down_current_binding());
         actions
     }
 
@@ -288,7 +287,8 @@ impl KeybindSession {
         actions
     }
 
-    fn tear_down_current_binding(&mut self, actions: &mut Vec<Action>) {
+    fn tear_down_current_binding(&mut self) -> Vec<Action> {
+        let mut actions = Vec::new();
         if let Some(action) = self.destroy_issued() {
             actions.push(action);
         }
@@ -300,11 +300,12 @@ impl KeybindSession {
         let awaiting = self.awaiting.take();
         let current_request = self.current_request.take();
         if let Some(request) = awaiting.or(current_request) {
-            complete_with_wake(actions, request, KeybindRegistration::Failed);
+            actions.extend(completed_with_wake(request, KeybindRegistration::Failed));
         }
         if let Some(action) = self.clear_deadline() {
             actions.push(action);
         }
+        actions
     }
 
     fn on_connection_lost(&mut self) -> Vec<Action> {
@@ -318,14 +319,14 @@ impl KeybindSession {
         self.bound = None;
         let mut actions = Vec::new();
         if let Some(request) = self.awaiting.take() {
-            complete_with_wake(&mut actions, request, KeybindRegistration::Failed);
+            actions.extend(completed_with_wake(request, KeybindRegistration::Failed));
         } else if was_in_flight
             && retry_pending
             && let Some(request) = self.current_request
         {
-            complete_with_wake(&mut actions, request, KeybindRegistration::Failed);
+            actions.extend(completed_with_wake(request, KeybindRegistration::Failed));
         } else if let Some((request, _)) = self.deferred.take() {
-            complete_with_wake(&mut actions, request, KeybindRegistration::Failed);
+            actions.extend(completed_with_wake(request, KeybindRegistration::Failed));
         }
         if let Some(action) = self.clear_deadline() {
             actions.push(action);
@@ -369,17 +370,11 @@ impl KeybindSession {
     }
 }
 
-fn completed(request: RequestToken, outcome: KeybindRegistration) -> Action {
-    Action::Complete { request, outcome }
-}
-
-fn complete_with_wake(
-    actions: &mut Vec<Action>,
-    request: RequestToken,
-    outcome: KeybindRegistration,
-) {
-    actions.push(completed(request, outcome));
-    actions.push(Action::WakeWithRetries);
+fn completed_with_wake(request: RequestToken, outcome: KeybindRegistration) -> [Action; 2] {
+    [
+        Action::Complete { request, outcome },
+        Action::WakeWithRetries,
+    ]
 }
 
 #[cfg(test)]

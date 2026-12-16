@@ -397,14 +397,14 @@ fn take_press(pressed: &AtomicBool) -> bool {
 }
 
 /// Wakes immediately and runs the short retry schedule off the adapter thread:
-/// the outcome has already been posted before this is called. A failed spawn
-/// degrades to the single missed wake, and the accepted outcome waits for the
-/// next frame the window gets.
+/// the outcome has already been posted before this is called. The immediate
+/// wake runs here even if the retry thread cannot spawn, so an accepted
+/// outcome never depends on that spawn succeeding.
 fn spawn_wake_schedule(wake: WakeSignal, stopping: Arc<AtomicBool>) {
+    wake();
     let schedule = thread::Builder::new()
         .name("rappel-keybind-wake".to_owned())
         .spawn(move || {
-            wake();
             for delay in WAKE_RETRIES {
                 if !platform::sleep_unless_stopped(delay, &stopping) {
                     return;
@@ -499,9 +499,7 @@ impl KeybindState {
 
     /// Marks the session's connection restored before a fresh serve loop.
     fn connection_established(&mut self) {
-        for action in self.session.handle(Event::Connected) {
-            self.execute(None, action);
-        }
+        self.handle_offline(Event::Connected);
     }
 
     /// Sends one bind request. The seat is null — the binding covers every
@@ -549,9 +547,7 @@ impl KeybindState {
         self.pending_actions.clear();
         self.manager = None;
         self.hotkey = None;
-        for action in self.session.handle(Event::ConnectionLost) {
-            self.execute(None, action);
-        }
+        self.handle_offline(Event::ConnectionLost);
     }
 }
 
