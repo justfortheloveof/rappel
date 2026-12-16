@@ -817,6 +817,11 @@ impl Dispatch<VicinaeHotkeyV1, BindingToken> for KeybindState {
     ) {
         use vicinae_hotkey_v1::Event as HotkeyEvent;
         let token = *data;
+        // A stale event for a destroyed or superseded binding is ignored
+        // before it can log or reach the session.
+        if !state.session.accepts_binding_token(token) {
+            return;
+        }
         match event {
             HotkeyEvent::Bound => state.queue(Event::Bound { token }),
             HotkeyEvent::Denied { reason, message } => {

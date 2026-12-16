@@ -132,6 +132,10 @@ impl KeybindSession {
         }
     }
 
+    pub(crate) fn accepts_binding_token(&self, token: BindingToken) -> bool {
+        self.issued == Some(token)
+    }
+
     pub(crate) fn handle(&mut self, event: Event) -> Vec<Action> {
         match event {
             Event::Request {
@@ -140,14 +144,35 @@ impl KeybindSession {
                 now,
             } => self.on_request(token, binding, now),
             Event::ManagerAppeared => self.on_manager_appeared(),
-            Event::Bound { token: _ } => self.on_bound(),
-            Event::Denied {
-                token: _,
-                reason: _,
-            } => self.on_denied(),
-            Event::Revoked { token: _, reason } => self.on_revoked(reason),
-            Event::Pressed { token: _ } => vec![Action::Press, Action::Wake],
-            Event::Released { token: _ } => vec![],
+            Event::Bound { token } => {
+                if self.accepts_binding_token(token) {
+                    self.on_bound()
+                } else {
+                    vec![]
+                }
+            }
+            Event::Denied { token, reason: _ } => {
+                if self.accepts_binding_token(token) {
+                    self.on_denied()
+                } else {
+                    vec![]
+                }
+            }
+            Event::Revoked { token, reason } => {
+                if self.accepts_binding_token(token) {
+                    self.on_revoked(reason)
+                } else {
+                    vec![]
+                }
+            }
+            Event::Pressed { token } => {
+                if self.accepts_binding_token(token) {
+                    vec![Action::Press, Action::Wake]
+                } else {
+                    vec![]
+                }
+            }
+            Event::Released { .. } => vec![],
             Event::ConnectionLost => self.on_connection_lost(),
             Event::Connected => self.on_connected(),
             Event::Stop => vec![],
@@ -169,9 +194,14 @@ impl KeybindSession {
             return actions;
         }
         let mut actions = Vec::new();
-        if let Some((older, _)) = self.deferred.take() {
-            complete_with_wake(&mut actions, older, KeybindRegistration::Failed);
+        if let Some(action) = self.destroy_issued() {
+            actions.push(action);
         }
+        self.bound = None;
+        self.requested = None;
+        self.current_request = None;
+        self.awaiting = None;
+        self.in_flight = false;
         self.deferred = Some((request, binding));
         let deadline = now + REQUEST_TIMEOUT;
         self.deadline = Some(deadline);
@@ -298,6 +328,7 @@ impl KeybindSession {
         if let Some(action) = self.destroy_issued() {
             actions.push(action);
         }
+        self.deferred = None;
         self.bound = None;
         self.requested = Some(binding);
         self.current_request = Some(request);
@@ -898,32 +929,97 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_deferred_request_fails_the_older_deferred_one() {
+    fn a_newer_deferred_request_silently_supersedes_the_older_deferred_one() {
         let now = Instant::now();
-        let deadline = now + Duration::from_secs(1);
+        let newer = now + Duration::from_millis(100);
+        let new_deadline = newer + Duration::from_secs(1);
         let mut session = KeybindSession::new();
 
         assert_eq!(
             session.handle(request(1, COMBO_A, now)),
-            vec![Action::Deadline(Some(deadline))]
+            vec![Action::Deadline(Some(now + Duration::from_secs(1)))]
         );
         assert_eq!(
-            session.handle(request(2, COMBO_B, now)),
-            vec![
-                Action::Complete {
-                    request: RequestToken(1),
-                    outcome: KeybindRegistration::Failed,
-                },
-                Action::WakeWithRetries,
-                Action::Deadline(Some(deadline)),
-            ]
+            session.handle(request(2, COMBO_B, newer)),
+            vec![Action::Deadline(Some(new_deadline))]
+        );
+        assert_eq!(
+            session.handle(Event::Tick {
+                now: now + Duration::from_secs(1),
+            }),
+            vec![Action::Deadline(Some(new_deadline))]
         );
 
         let actions = session.handle(Event::ManagerAppeared);
         let (token, binding) = only_bind(&actions);
         assert_eq!(binding, COMBO_B);
+        assert_eq!(actions.len(), 1, "actions={actions:?}");
         assert_eq!(
             session.handle(Event::Bound { token }),
+            vec![
+                Action::Complete {
+                    request: RequestToken(2),
+                    outcome: KeybindRegistration::Registered,
+                },
+                Action::WakeWithRetries,
+                Action::Deadline(None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_newer_in_flight_request_silently_supersedes_the_older_one() {
+        let now = Instant::now();
+        let newer = now + Duration::from_millis(100);
+        let new_deadline = newer + Duration::from_secs(1);
+        let mut session = KeybindSession::new();
+        session.handle(Event::ManagerAppeared);
+        let actions = session.handle(request(1, COMBO_A, now));
+        let (old_token, _) = only_bind(&actions);
+
+        let actions = session.handle(request(2, COMBO_B, newer));
+        assert_eq!(actions.len(), 3, "actions={actions:?}");
+        assert_eq!(actions[0], Action::Destroy { token: old_token });
+        let Action::Bind {
+            token: new_token,
+            binding,
+        } = actions[1]
+        else {
+            panic!("expected a bind after destroy: {actions:?}");
+        };
+        assert_eq!(binding, COMBO_B);
+        assert_ne!(new_token, old_token);
+        assert_eq!(actions[2], Action::Deadline(Some(new_deadline)));
+        let destroy_index = actions
+            .iter()
+            .position(|action| *action == Action::Destroy { token: old_token })
+            .expect("expected a destroy of the issued token");
+        let bind_index = actions
+            .iter()
+            .position(|action| {
+                matches!(
+                    action,
+                    Action::Bind {
+                        token,
+                        ..
+                    } if *token == new_token
+                )
+            })
+            .expect("expected a bind of the new token");
+        assert!(
+            destroy_index < bind_index,
+            "expected destroy before bind: {actions:?}"
+        );
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::Complete { .. } | Action::WakeWithRetries)),
+            "superseding must not report the older request: {actions:?}"
+        );
+
+        assert_eq!(session.handle(Event::Bound { token: old_token }), vec![]);
+        assert_eq!(
+            session.handle(Event::Bound { token: new_token }),
             vec![
                 Action::Complete {
                     request: RequestToken(2),
@@ -1050,6 +1146,217 @@ mod tests {
                 Action::WakeWithRetries,
                 Action::Deadline(None),
             ]
+        );
+    }
+
+    fn binding_events_for_token(token: BindingToken) -> Vec<Event> {
+        let mut events = vec![
+            Event::Bound { token },
+            Event::Pressed { token },
+            Event::Released { token },
+        ];
+        for reason in [
+            DenyReason::AlreadyBound,
+            DenyReason::NotPermitted,
+            DenyReason::Invalid,
+            DenyReason::Unknown,
+        ] {
+            events.push(Event::Denied { token, reason });
+        }
+        for reason in [
+            RevokeReason::Removed,
+            RevokeReason::Superseded,
+            RevokeReason::NotPermitted,
+            RevokeReason::Unknown,
+        ] {
+            events.push(Event::Revoked { token, reason });
+        }
+        events
+    }
+
+    #[test]
+    fn stale_events_for_a_superseded_token_are_ignored_without_corrupting_the_current_request() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(1);
+        for stale in binding_events_for_token(BindingToken(1)) {
+            let mut session = KeybindSession::new();
+            session.handle(Event::ManagerAppeared);
+            let actions = session.handle(request(1, COMBO_A, now));
+            let (old_token, _) = only_bind(&actions);
+            assert_eq!(old_token, BindingToken(1));
+            let actions = session.handle(request(2, COMBO_B, now));
+            let (new_token, binding) = only_bind(&actions[1..]);
+            assert_eq!(binding, COMBO_B);
+            assert_ne!(new_token, old_token);
+
+            assert_eq!(
+                session.handle(stale),
+                vec![],
+                "stale event {stale:?} should be ignored"
+            );
+            assert_eq!(
+                session.handle(Event::Tick {
+                    now: now + Duration::from_millis(1),
+                }),
+                vec![Action::Deadline(Some(deadline))],
+                "stale event {stale:?} should not disturb the deadline"
+            );
+            assert_eq!(
+                session.handle(Event::Bound { token: new_token }),
+                vec![
+                    Action::Complete {
+                        request: RequestToken(2),
+                        outcome: KeybindRegistration::Registered,
+                    },
+                    Action::WakeWithRetries,
+                    Action::Deadline(None),
+                ],
+                "stale event {stale:?} should leave the current request completable"
+            );
+        }
+    }
+
+    #[test]
+    fn stale_events_for_a_timed_out_token_are_ignored_and_a_later_request_still_works() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(1);
+        for stale in binding_events_for_token(BindingToken(1)) {
+            let mut session = KeybindSession::new();
+            session.handle(Event::ManagerAppeared);
+            let actions = session.handle(request(1, COMBO_A, now));
+            let (old_token, _) = only_bind(&actions);
+            assert_eq!(old_token, BindingToken(1));
+            assert_eq!(
+                session.handle(Event::Tick { now: deadline }),
+                vec![
+                    Action::Destroy { token: old_token },
+                    Action::Complete {
+                        request: RequestToken(1),
+                        outcome: KeybindRegistration::Failed,
+                    },
+                    Action::WakeWithRetries,
+                    Action::Deadline(None),
+                ]
+            );
+
+            assert_eq!(
+                session.handle(stale),
+                vec![],
+                "stale event {stale:?} after timeout should be ignored"
+            );
+            assert_eq!(
+                session.handle(Event::Tick { now: deadline }),
+                vec![Action::Deadline(None)],
+                "stale event {stale:?} after timeout should not revive a deadline"
+            );
+
+            let later = now + Duration::from_secs(2);
+            let later_deadline = later + Duration::from_secs(1);
+            let actions = session.handle(request(2, COMBO_B, later));
+            let (new_token, binding) = only_bind(&actions);
+            assert_eq!(binding, COMBO_B);
+            assert_ne!(new_token, old_token);
+            assert_eq!(actions.len(), 2, "actions={actions:?}");
+            assert_eq!(actions[1], Action::Deadline(Some(later_deadline)));
+            assert_eq!(
+                session.handle(Event::Bound { token: new_token }),
+                vec![
+                    Action::Complete {
+                        request: RequestToken(2),
+                        outcome: KeybindRegistration::Registered,
+                    },
+                    Action::WakeWithRetries,
+                    Action::Deadline(None),
+                ],
+                "stale event {stale:?} after timeout should not affect a later request"
+            );
+        }
+    }
+
+    #[test]
+    fn stale_events_after_denial_revocation_replacement_and_connection_loss_are_ignored() {
+        let now = Instant::now();
+
+        let mut denied = KeybindSession::new();
+        denied.handle(Event::ManagerAppeared);
+        let actions = denied.handle(request(1, COMBO_A, now));
+        let (denied_token, _) = only_bind(&actions);
+        assert_eq!(
+            denied.handle(Event::Denied {
+                token: denied_token,
+                reason: DenyReason::AlreadyBound,
+            }),
+            vec![
+                Action::Destroy {
+                    token: denied_token,
+                },
+                Action::Complete {
+                    request: RequestToken(1),
+                    outcome: KeybindRegistration::Failed,
+                },
+                Action::WakeWithRetries,
+                Action::Deadline(None),
+            ]
+        );
+        for stale in binding_events_for_token(denied_token) {
+            assert_eq!(
+                denied.handle(stale),
+                vec![],
+                "stale event {stale:?} after denial should be ignored"
+            );
+        }
+        let actions = denied.handle(request(2, COMBO_B, now));
+        let (next_token, binding) = only_bind(&actions);
+        assert_eq!(binding, COMBO_B);
+        assert_eq!(
+            denied.handle(Event::Bound { token: next_token }),
+            vec![
+                Action::Complete {
+                    request: RequestToken(2),
+                    outcome: KeybindRegistration::Registered,
+                },
+                Action::WakeWithRetries,
+                Action::Deadline(None),
+            ]
+        );
+
+        let mut revoked = KeybindSession::new();
+        revoked.handle(Event::ManagerAppeared);
+        let actions = revoked.handle(request(1, COMBO_A, now));
+        let (original, _) = only_bind(&actions);
+        revoked.handle(Event::Bound { token: original });
+        let actions = revoked.handle(Event::Revoked {
+            token: original,
+            reason: RevokeReason::Superseded,
+        });
+        let (replacement, _) = only_bind(&actions[1..]);
+        for stale in binding_events_for_token(original) {
+            assert_eq!(
+                revoked.handle(stale),
+                vec![],
+                "stale event {stale:?} after re-bind should be ignored"
+            );
+        }
+        assert_eq!(revoked.handle(Event::Bound { token: replacement }), vec![]);
+
+        let mut reconnected = KeybindSession::new();
+        reconnected.handle(Event::ManagerAppeared);
+        let actions = reconnected.handle(request(1, COMBO_A, now));
+        let (original, _) = only_bind(&actions);
+        reconnected.handle(Event::Bound { token: original });
+        assert_eq!(reconnected.handle(Event::ConnectionLost), vec![]);
+        let actions = reconnected.handle(Event::ManagerAppeared);
+        let (replacement, _) = only_bind(&actions);
+        for stale in binding_events_for_token(original) {
+            assert_eq!(
+                reconnected.handle(stale),
+                vec![],
+                "stale event {stale:?} after reconnect should be ignored"
+            );
+        }
+        assert_eq!(
+            reconnected.handle(Event::Bound { token: replacement }),
+            vec![]
         );
     }
 
