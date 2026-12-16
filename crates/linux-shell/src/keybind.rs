@@ -465,31 +465,34 @@ impl KeybindState {
     /// Executes every action the session produced since the last run.
     fn act_on_actions(&mut self, qh: &QueueHandle<Self>) {
         for action in std::mem::take(&mut self.pending_actions) {
-            self.execute(qh, action);
+            self.execute(Some(qh), action);
         }
     }
 
-    fn execute(&mut self, qh: &QueueHandle<Self>, action: Action) {
+    /// Executes one session action. Without a live queue (`qh == None`), only
+    /// protocol-free effects apply: completions post to the drain, wakes run
+    /// the retry schedule, and deadlines update the loop's next wait.
+    fn execute(&mut self, qh: Option<&QueueHandle<Self>>, action: Action) {
         match action {
-            Action::Bind { token, binding } => self.bind_hotkey(qh, token, binding),
-            Action::Destroy { token } => self.destroy_hotkey(token),
-            Action::Complete { request, outcome } => self.complete_request(request, outcome),
-            Action::Press => self.pressed.store(true, Ordering::Release),
-            Action::Wake => self.schedule_wake(),
+            Action::Bind { token, binding } => {
+                if let Some(qh) = qh {
+                    self.bind_hotkey(qh, token, binding);
+                }
+            }
+            Action::Destroy { token } => {
+                if qh.is_some() {
+                    self.destroy_hotkey(token);
+                }
+            }
+            Action::Complete { outcome, .. } => self.complete_request(outcome),
+            Action::Press => {
+                if qh.is_some() {
+                    self.pressed.store(true, Ordering::Release);
+                }
+            }
+            Action::Wake => (self.wake)(),
+            Action::WakeWithRetries => self.schedule_wake(),
             Action::Deadline(deadline) => self.next_deadline = deadline,
-        }
-    }
-
-    /// Executes an offline action whose protocol effects have no live queue:
-    /// completions post to the drain, wakes run the retry schedule, and
-    /// deadlines update the loop's next wait. Bind, destroy and press have no
-    /// meaning while disconnected and are ignored.
-    fn execute_offline(&mut self, action: Action) {
-        match action {
-            Action::Complete { request, outcome } => self.complete_request(request, outcome),
-            Action::Wake => self.schedule_wake(),
-            Action::Deadline(deadline) => self.next_deadline = deadline,
-            Action::Bind { .. } | Action::Destroy { .. } | Action::Press => {}
         }
     }
 
@@ -501,7 +504,14 @@ impl KeybindState {
     /// its offline actions directly, without requiring a Wayland queue.
     fn handle_offline(&mut self, event: Event) {
         for action in self.session.handle(event) {
-            self.execute_offline(action);
+            self.execute(None, action);
+        }
+    }
+
+    /// Marks the session's connection restored before a fresh serve loop.
+    fn connection_established(&mut self) {
+        for action in self.session.handle(Event::Connected) {
+            self.execute(None, action);
         }
     }
 
@@ -538,7 +548,7 @@ impl KeybindState {
     }
 
     /// Posts one completed request outcome to the drain channel.
-    fn complete_request(&mut self, _request: RequestToken, outcome: KeybindRegistration) {
+    fn complete_request(&mut self, outcome: KeybindRegistration) {
         let _ = self.registrations.send(outcome);
     }
 
@@ -551,7 +561,7 @@ impl KeybindState {
         self.manager = None;
         self.hotkey = None;
         for action in self.session.handle(Event::ConnectionLost) {
-            self.execute_offline(action);
+            self.execute(None, action);
         }
     }
 }
@@ -596,6 +606,7 @@ fn run(
             Ok(connection) => {
                 backoff = platform::INITIAL_BACKOFF;
                 failure_announced = false;
+                state.connection_established();
                 connection
             }
             Err(error) => {
@@ -652,14 +663,7 @@ fn wait_backoff(
         match commands.recv_timeout(remaining.min(BACKOFF_COMMAND_POLL)) {
             Ok(Command::Stop) => return false,
             Ok(Command::Register { request, binding }) => {
-                tracing::error!(
-                    "global keybind registration requested while disconnected from the compositor"
-                );
-                state.handle_offline(Event::Request {
-                    token: request,
-                    binding,
-                    now: Instant::now(),
-                });
+                fail_disconnected_request(state, request, binding);
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
@@ -668,6 +672,25 @@ fn wait_backoff(
             }
         }
     }
+}
+
+/// Fails one registration request received while disconnected: one ERROR
+/// line, then the session's immediate failure posted to the drain and woken.
+fn fail_disconnected_request(state: &mut KeybindState, request: RequestToken, binding: Binding) {
+    tracing::error!("global keybind registration requested while disconnected from the compositor");
+    state.handle_offline(Event::Request {
+        token: request,
+        binding,
+        now: Instant::now(),
+    });
+}
+
+/// The command-channel wait: the earlier of the poll interval and the next
+/// session deadline, so a deferred request blocks without spinning.
+fn command_wait(next_deadline: Option<Instant>, now: Instant) -> Duration {
+    next_deadline
+        .map(|deadline| deadline.saturating_duration_since(now).min(COMMAND_POLL))
+        .unwrap_or(COMMAND_POLL)
 }
 
 /// Serves one connection: tick the session, dispatch events, act on what they
@@ -699,14 +722,7 @@ fn serve(
         }
         state.act_on_actions(&qh);
 
-        let wait = state
-            .next_deadline
-            .map(|deadline| {
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(COMMAND_POLL)
-            })
-            .unwrap_or(COMMAND_POLL);
+        let wait = command_wait(state.next_deadline, Instant::now());
         match commands.recv_timeout(wait) {
             Ok(Command::Stop) => {
                 state.queue(Event::Stop);
@@ -842,11 +858,13 @@ mod tests {
     use wayland_client::WEnum;
 
     use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
 
     use rappel_core::{Keybind, KeybindKey, KeybindModifiers};
 
     use super::{
-        Binding, binding_for, deny_reason_name, known_revoke_reason, revoke_reason_name, take_press,
+        Binding, COMMAND_POLL, binding_for, command_wait, deny_reason_name, known_revoke_reason,
+        revoke_reason_name, take_press,
     };
     use crate::vicinae::vicinae_hotkey_v1::{DenyReason, RevokeReason};
 
@@ -1067,6 +1085,21 @@ mod tests {
     fn no_stored_press_reports_no_press() {
         let pressed = AtomicBool::new(false);
         assert!(!take_press(&pressed));
+    }
+
+    #[test]
+    fn the_command_wait_is_bounded_by_the_poll_interval_and_the_next_deadline() {
+        let now = Instant::now();
+        assert_eq!(command_wait(None, now), COMMAND_POLL);
+        assert_eq!(
+            command_wait(Some(now + Duration::from_secs(1)), now),
+            COMMAND_POLL
+        );
+        assert_eq!(
+            command_wait(Some(now + Duration::from_millis(2)), now),
+            Duration::from_millis(2)
+        );
+        assert_eq!(command_wait(Some(now), now), Duration::ZERO);
     }
 
     #[test]

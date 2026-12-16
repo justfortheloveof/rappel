@@ -75,6 +75,7 @@ pub(crate) enum Event {
         token: BindingToken,
     },
     ConnectionLost,
+    Connected,
     Stop,
     Tick {
         now: Instant,
@@ -96,6 +97,7 @@ pub(crate) enum Action {
     },
     Press,
     Wake,
+    WakeWithRetries,
     Deadline(Option<Instant>),
 }
 
@@ -147,6 +149,7 @@ impl KeybindSession {
             Event::Pressed { token: _ } => vec![Action::Press, Action::Wake],
             Event::Released { token: _ } => vec![],
             Event::ConnectionLost => self.on_connection_lost(),
+            Event::Connected => self.on_connected(),
             Event::Stop => vec![],
             Event::Tick { now } => self.on_tick(now),
         }
@@ -154,10 +157,9 @@ impl KeybindSession {
 
     fn on_request(&mut self, request: RequestToken, binding: Binding, now: Instant) -> Vec<Action> {
         if self.disconnected {
-            return vec![
-                completed(request, KeybindRegistration::Failed),
-                Action::Wake,
-            ];
+            let mut actions = Vec::new();
+            complete_with_wake(&mut actions, request, KeybindRegistration::Failed);
+            return actions;
         }
         if self.manager_available {
             let deadline = now + REQUEST_TIMEOUT;
@@ -168,8 +170,7 @@ impl KeybindSession {
         }
         let mut actions = Vec::new();
         if let Some((older, _)) = self.deferred.take() {
-            actions.push(completed(older, KeybindRegistration::Failed));
-            actions.push(Action::Wake);
+            complete_with_wake(&mut actions, older, KeybindRegistration::Failed);
         }
         self.deferred = Some((request, binding));
         let deadline = now + REQUEST_TIMEOUT;
@@ -200,11 +201,15 @@ impl KeybindSession {
             .or_else(|| self.deferred.take().map(|(request, _)| request));
         self.deferred = None;
         if let Some(request) = pending {
-            actions.push(completed(request, KeybindRegistration::Failed));
-            actions.push(Action::Wake);
+            complete_with_wake(&mut actions, request, KeybindRegistration::Failed);
         }
         actions.push(Action::Deadline(None));
         actions
+    }
+
+    fn on_connected(&mut self) -> Vec<Action> {
+        self.disconnected = false;
+        vec![]
     }
 
     fn on_manager_appeared(&mut self) -> Vec<Action> {
@@ -228,11 +233,10 @@ impl KeybindSession {
         self.in_flight = false;
         let mut actions = Vec::new();
         if let Some(request) = self.awaiting.take() {
-            actions.push(completed(request, KeybindRegistration::Registered));
-            actions.push(Action::Wake);
-            if self.deadline.take().is_some() {
-                actions.push(Action::Deadline(None));
-            }
+            complete_with_wake(&mut actions, request, KeybindRegistration::Registered);
+        }
+        if let Some(action) = self.clear_deadline() {
+            actions.push(action);
         }
         actions
     }
@@ -240,17 +244,15 @@ impl KeybindSession {
     fn on_denied(&mut self) -> Vec<Action> {
         self.bound = None;
         self.in_flight = false;
-        let had_deadline = self.deadline.take().is_some();
         let mut actions = Vec::new();
         if let Some(action) = self.destroy_issued() {
             actions.push(action);
         }
         if let Some(request) = self.awaiting.take().or(self.current_request) {
-            actions.push(completed(request, KeybindRegistration::Failed));
-            actions.push(Action::Wake);
+            complete_with_wake(&mut actions, request, KeybindRegistration::Failed);
         }
-        if had_deadline {
-            actions.push(Action::Deadline(None));
+        if let Some(action) = self.clear_deadline() {
+            actions.push(action);
         }
         actions
     }
@@ -274,22 +276,19 @@ impl KeybindSession {
     }
 
     fn on_connection_lost(&mut self) -> Vec<Action> {
-        let had_deadline = self.deadline.take().is_some();
         self.disconnected = true;
         self.manager_available = false;
         self.issued = None;
         self.in_flight = false;
         let mut actions = Vec::new();
         if let Some(request) = self.awaiting.take() {
-            actions.push(completed(request, KeybindRegistration::Failed));
-            actions.push(Action::Wake);
+            complete_with_wake(&mut actions, request, KeybindRegistration::Failed);
         }
         if let Some((request, _)) = self.deferred.take() {
-            actions.push(completed(request, KeybindRegistration::Failed));
-            actions.push(Action::Wake);
+            complete_with_wake(&mut actions, request, KeybindRegistration::Failed);
         }
-        if had_deadline {
-            actions.push(Action::Deadline(None));
+        if let Some(action) = self.clear_deadline() {
+            actions.push(action);
         }
         actions
     }
@@ -318,6 +317,10 @@ impl KeybindSession {
         self.issued.take().map(|token| Action::Destroy { token })
     }
 
+    fn clear_deadline(&mut self) -> Option<Action> {
+        self.deadline.take().map(|_| Action::Deadline(None))
+    }
+
     fn allocate_binding_token(&mut self) -> BindingToken {
         let token = BindingToken(self.next_binding_token);
         self.next_binding_token += 1;
@@ -327,6 +330,15 @@ impl KeybindSession {
 
 fn completed(request: RequestToken, outcome: KeybindRegistration) -> Action {
     Action::Complete { request, outcome }
+}
+
+fn complete_with_wake(
+    actions: &mut Vec<Action>,
+    request: RequestToken,
+    outcome: KeybindRegistration,
+) {
+    actions.push(completed(request, outcome));
+    actions.push(Action::WakeWithRetries);
 }
 
 #[cfg(test)]
@@ -407,7 +419,7 @@ mod tests {
                         request: RequestToken(1),
                         outcome: KeybindRegistration::Registered,
                     },
-                    Action::Wake,
+                    Action::WakeWithRetries,
                     Action::Deadline(None),
                 ]
             );
@@ -431,7 +443,7 @@ mod tests {
                     request: RequestToken(1),
                     outcome: KeybindRegistration::Failed,
                 },
-                Action::Wake,
+                Action::WakeWithRetries,
                 Action::Deadline(None),
             ]
         );
@@ -460,7 +472,7 @@ mod tests {
                     request: RequestToken(2),
                     outcome: KeybindRegistration::Failed,
                 },
-                Action::Wake,
+                Action::WakeWithRetries,
                 Action::Deadline(None),
             ]
         );
@@ -493,7 +505,7 @@ mod tests {
                     request: RequestToken(4),
                     outcome: KeybindRegistration::Failed,
                 },
-                Action::Wake,
+                Action::WakeWithRetries,
                 Action::Deadline(None),
             ]
         );
@@ -545,7 +557,7 @@ mod tests {
                     request: RequestToken(7),
                     outcome: KeybindRegistration::Registered,
                 },
-                Action::Wake,
+                Action::WakeWithRetries,
                 Action::Deadline(None),
             ]
         );
@@ -581,7 +593,7 @@ mod tests {
                     request: RequestToken(3),
                     outcome: KeybindRegistration::Registered,
                 },
-                Action::Wake,
+                Action::WakeWithRetries,
                 Action::Deadline(None),
             ]
         );
@@ -614,7 +626,7 @@ mod tests {
                         request: RequestToken(5),
                         outcome: KeybindRegistration::Failed,
                     },
-                    Action::Wake,
+                    Action::WakeWithRetries,
                     Action::Deadline(None),
                 ],
                 "reason={reason:?}"
@@ -639,7 +651,7 @@ mod tests {
                     request: RequestToken(1),
                     outcome: KeybindRegistration::Failed,
                 },
-                Action::Wake,
+                Action::WakeWithRetries,
                 Action::Deadline(None),
             ]
         );
@@ -666,7 +678,7 @@ mod tests {
                         request: RequestToken(1),
                         outcome: KeybindRegistration::Registered,
                     },
-                    Action::Wake,
+                    Action::WakeWithRetries,
                     Action::Deadline(None),
                 ]
             );
@@ -718,7 +730,7 @@ mod tests {
                     request: RequestToken(1),
                     outcome: KeybindRegistration::Failed,
                 },
-                Action::Wake,
+                Action::WakeWithRetries,
             ]
         );
     }
@@ -770,7 +782,7 @@ mod tests {
                     request: RequestToken(2),
                     outcome: KeybindRegistration::Failed,
                 },
-                Action::Wake,
+                Action::WakeWithRetries,
                 Action::Deadline(None),
             ]
         );
@@ -794,7 +806,7 @@ mod tests {
                     request: RequestToken(2),
                     outcome: KeybindRegistration::Failed,
                 },
-                Action::Wake,
+                Action::WakeWithRetries,
             ]
         );
 
@@ -803,6 +815,34 @@ mod tests {
         assert_eq!(binding, COMBO_A);
         assert_ne!(rebound, original);
         assert_eq!(actions.len(), 1);
+    }
+
+    #[test]
+    fn a_connected_session_defers_requests_again_instead_of_failing_them() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(1);
+        let mut session = KeybindSession::new();
+        session.handle(Event::ConnectionLost);
+        assert_eq!(session.handle(Event::Connected), vec![]);
+
+        assert_eq!(
+            session.handle(request(1, COMBO_A, now)),
+            vec![Action::Deadline(Some(deadline))]
+        );
+        let actions = session.handle(Event::ManagerAppeared);
+        let (token, binding) = only_bind(&actions);
+        assert_eq!(binding, COMBO_A);
+        assert_eq!(
+            session.handle(Event::Bound { token }),
+            vec![
+                Action::Complete {
+                    request: RequestToken(1),
+                    outcome: KeybindRegistration::Registered,
+                },
+                Action::WakeWithRetries,
+                Action::Deadline(None),
+            ]
+        );
     }
 
     #[test]
@@ -819,7 +859,7 @@ mod tests {
                     request: RequestToken(9),
                     outcome: KeybindRegistration::Failed,
                 },
-                Action::Wake,
+                Action::WakeWithRetries,
                 Action::Deadline(None),
             ]
         );
@@ -874,7 +914,7 @@ mod tests {
                     request: RequestToken(1),
                     outcome: KeybindRegistration::Failed,
                 },
-                Action::Wake,
+                Action::WakeWithRetries,
                 Action::Deadline(Some(deadline)),
             ]
         );
@@ -889,7 +929,7 @@ mod tests {
                     request: RequestToken(2),
                     outcome: KeybindRegistration::Registered,
                 },
-                Action::Wake,
+                Action::WakeWithRetries,
                 Action::Deadline(None),
             ]
         );
@@ -932,7 +972,7 @@ mod tests {
                     request: RequestToken(2),
                     outcome: KeybindRegistration::Registered,
                 },
-                Action::Wake,
+                Action::WakeWithRetries,
                 Action::Deadline(None),
             ]
         );
@@ -954,7 +994,7 @@ mod tests {
                     request: RequestToken(1),
                     outcome: KeybindRegistration::Registered,
                 },
-                Action::Wake,
+                Action::WakeWithRetries,
                 Action::Deadline(None),
             ]
         );
@@ -974,7 +1014,7 @@ mod tests {
                     request: RequestToken(2),
                     outcome: KeybindRegistration::Failed,
                 },
-                Action::Wake,
+                Action::WakeWithRetries,
                 Action::Deadline(None),
             ]
         );
@@ -991,7 +1031,7 @@ mod tests {
                     request: RequestToken(3),
                     outcome: KeybindRegistration::Failed,
                 },
-                Action::Wake,
+                Action::WakeWithRetries,
                 Action::Deadline(None),
             ]
         );
@@ -1007,7 +1047,7 @@ mod tests {
                     request: RequestToken(4),
                     outcome: KeybindRegistration::Failed,
                 },
-                Action::Wake,
+                Action::WakeWithRetries,
                 Action::Deadline(None),
             ]
         );
@@ -1044,7 +1084,7 @@ mod tests {
                     request: RequestToken(1),
                     outcome: KeybindRegistration::Registered,
                 },
-                Action::Wake,
+                Action::WakeWithRetries,
                 Action::Deadline(None),
             ]
         );

@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use eframe::egui;
 use rappel_core::{
-    CapturedContent, RestoreOutcome, SettingsKeeper, SettingsStore, SizeBudget,
-    WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE,
+    CapturedContent, KeybindRegistration, RestoreOutcome, SettingsKeeper, SettingsStore,
+    SizeBudget, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE,
 };
 use rappel_ui_shell::{FrameEvents, UiShell, VisibilityCommand};
 
@@ -32,6 +32,21 @@ mod paths;
 type NativeShell = WindowsShell;
 #[cfg(target_os = "linux")]
 type NativeShell = LinuxShell;
+
+/// Reports a registration outcome available synchronously: on Linux only an
+/// immediate failure has a value, while asynchronous outcomes land through the
+/// drain; on Windows every registration is synchronous.
+#[cfg(target_os = "linux")]
+fn report_immediate_keybind(shell: &mut UiShell, registration: Option<KeybindRegistration>) {
+    if let Some(registration) = registration {
+        shell.report_keybind_registration(registration);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn report_immediate_keybind(shell: &mut UiShell, registration: KeybindRegistration) {
+    shell.report_keybind_registration(registration);
+}
 
 /// The OS window-deactivation edge, read from this frame's events rather than
 /// from a focused level flag.
@@ -85,15 +100,8 @@ impl App {
     /// registration drain.
     fn flush_keybind_changes(&mut self, ctx: &egui::Context) {
         while let Some(change) = self.shell.take_keybind_change() {
-            #[cfg(target_os = "linux")]
-            if let Some(registration) = self.native.rebind_keybind(&change) {
-                self.shell.report_keybind_registration(registration);
-            }
-            #[cfg(target_os = "windows")]
-            {
-                let registration = self.native.rebind_keybind(&change);
-                self.shell.report_keybind_registration(registration);
-            }
+            let registration = self.native.rebind_keybind(&change);
+            report_immediate_keybind(&mut self.shell, registration);
             ctx.request_repaint();
         }
     }
@@ -359,12 +367,7 @@ fn main() -> eframe::Result {
             let registration = native.start_keybind(&keeper.values().keybind);
             let mut shell = UiShell::new(keeper);
             shell.apply_interface_scale(&cc.egui_ctx);
-            #[cfg(target_os = "linux")]
-            if let Some(registration) = registration {
-                shell.report_keybind_registration(registration);
-            }
-            #[cfg(target_os = "windows")]
-            shell.report_keybind_registration(registration);
+            report_immediate_keybind(&mut shell, registration);
 
             #[cfg(target_os = "windows")]
             let tray = match tray::TrayAdapter::start() {
