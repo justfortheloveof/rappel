@@ -306,17 +306,12 @@ fn run(
 
     while !stopping.load(Ordering::Acquire) {
         let stream = match UnixStream::connect(&event_socket) {
-            Ok(stream) => {
-                backoff = platform::INITIAL_BACKOFF;
-                loss_announced = false;
-                stream
-            }
+            Ok(stream) => stream,
             Err(error) => {
-                if !loss_announced && !stopping.load(Ordering::Acquire) {
+                if should_announce_loss(&mut loss_announced, &stopping) {
                     tracing::error!(
                         "workspace watcher could not connect to the event socket: {error}"
                     );
-                    loss_announced = true;
                 }
                 if !wait_backoff(&mut backoff, &stopping) {
                     return;
@@ -326,9 +321,8 @@ fn run(
         };
 
         if let Err(error) = stream.set_read_timeout(Some(READ_POLL)) {
-            if !loss_announced && !stopping.load(Ordering::Acquire) {
+            if should_announce_loss(&mut loss_announced, &stopping) {
                 tracing::error!("workspace watcher connection lost: {error}");
-                loss_announced = true;
             }
             if !wait_backoff(&mut backoff, &stopping) {
                 return;
@@ -336,6 +330,8 @@ fn run(
             continue;
         }
 
+        backoff = platform::INITIAL_BACKOFF;
+        loss_announced = false;
         let mut reader = BufReader::new(stream);
         let mut line = String::new();
         loop {
@@ -346,15 +342,17 @@ fn run(
             match reader.read_line(&mut line) {
                 Ok(0) => {
                     // The broadcast ended cleanly — still a connection loss.
-                    if !loss_announced && !stopping.load(Ordering::Acquire) {
+                    if should_announce_loss(&mut loss_announced, &stopping) {
                         tracing::error!(
                             "workspace watcher connection lost: the event socket ended"
                         );
-                        loss_announced = true;
                     }
                     break;
                 }
                 Ok(_) => {
+                    if stopping.load(Ordering::Acquire) {
+                        return;
+                    }
                     if let Some(processed) = &processed {
                         processed.fetch_add(1, Ordering::Relaxed);
                     }
@@ -382,9 +380,8 @@ fn run(
                     if stopping.load(Ordering::Acquire) {
                         return;
                     }
-                    if !loss_announced {
+                    if should_announce_loss(&mut loss_announced, &stopping) {
                         tracing::error!("workspace watcher connection lost: {error}");
-                        loss_announced = true;
                     }
                     break;
                 }
@@ -395,6 +392,17 @@ fn run(
             return;
         }
     }
+}
+
+/// Reports whether this loss occurrence still needs its one ERROR: the first
+/// loss of an outage announces itself, later retries stay quiet, and a stop
+/// suppresses the log so normal shutdown is silent.
+fn should_announce_loss(loss_announced: &mut bool, stopping: &AtomicBool) -> bool {
+    if *loss_announced || stopping.load(Ordering::Acquire) {
+        return false;
+    }
+    *loss_announced = true;
+    true
 }
 
 /// Sleeps one reconnect backoff step in stoppable slices and doubles it for the
@@ -422,15 +430,21 @@ mod tests {
         record_special_event, take_change, take_concealed, take_exposed,
     };
 
+    /// A per-test temp event-socket path, never the live Hyprland socket.
+    fn temp_event_socket(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rappel-watch-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let event_socket = dir.join(".socket2.sock");
+        let _ = std::fs::remove_file(&event_socket);
+        event_socket
+    }
+
     /// A stand-in event socket on a per-test temp path — never the live
     /// Hyprland socket: a test must never touch the real compositor. The
     /// listener is nonblocking so the accept loop polls it against a
     /// deadline.
     fn stand_in_event_socket(test: &str) -> (PathBuf, UnixListener) {
-        let dir = std::env::temp_dir().join(format!("rappel-watch-{test}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        let event_socket = dir.join(".socket2.sock");
-        let _ = std::fs::remove_file(&event_socket);
+        let event_socket = temp_event_socket(test);
         let listener = UnixListener::bind(&event_socket).expect("bind event socket");
         listener
             .set_nonblocking(true)
@@ -874,11 +888,7 @@ mod tests {
         // The socket is absent when the watcher starts: the first connect
         // fails, the watcher retries on its backoff and connects once the
         // stand-in socket is bound, then delivers classified events.
-        let dir =
-            std::env::temp_dir().join(format!("rappel-watch-initial-fail-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        let event_socket = dir.join(".socket2.sock");
-        let _ = std::fs::remove_file(&event_socket);
+        let event_socket = temp_event_socket("initial-fail");
 
         let (wake, _wakes) = counted_wake();
         let (mut watcher, processed) =
@@ -904,7 +914,7 @@ mod tests {
 
         watcher.shutdown();
         let _ = std::fs::remove_file(&event_socket);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(event_socket.parent().expect("temp dir"));
     }
 
     #[test]
@@ -912,11 +922,7 @@ mod tests {
         // The socket can never be reached, so the watcher spends its time in
         // the growing backoff. Shutdown must interrupt the wait promptly and
         // leave every signal absent.
-        let dir =
-            std::env::temp_dir().join(format!("rappel-watch-backoff-stop-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        let event_socket = dir.join(".socket2.sock");
-        let _ = std::fs::remove_file(&event_socket);
+        let event_socket = temp_event_socket("backoff-stop");
 
         let (wake, _wakes) = counted_wake();
         let (mut watcher, _processed) =
@@ -937,7 +943,7 @@ mod tests {
         assert!(!watcher.try_take_exposed());
         assert!(!watcher.try_take_concealed());
         let _ = std::fs::remove_file(&event_socket);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(event_socket.parent().expect("temp dir"));
     }
 
     #[test]
