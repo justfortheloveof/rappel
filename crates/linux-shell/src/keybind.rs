@@ -421,6 +421,78 @@ impl KeybindState {
         let actions = self.session.handle(event);
         self.pending_actions.extend(actions);
     }
+
+    /// Executes every action the session produced since the last run.
+    fn act_on_actions(&mut self, qh: &QueueHandle<Self>) {
+        for action in std::mem::take(&mut self.pending_actions) {
+            self.execute(qh, action);
+        }
+    }
+
+    fn execute(&mut self, qh: &QueueHandle<Self>, action: Action) {
+        match action {
+            Action::Bind { token, binding } => self.bind_hotkey(qh, token, binding),
+            Action::Destroy { token } => self.destroy_hotkey(token),
+            Action::Complete { request, outcome } => self.complete_request(request, outcome),
+            Action::Press => self.pressed.store(true, Ordering::Release),
+            Action::Wake => (self.wake)(),
+            Action::Deadline(deadline) => self.next_deadline = deadline,
+        }
+    }
+
+    /// Sends one bind request. The seat is null — the binding covers every
+    /// seat of the client, which is what most clients pass — and the app_id
+    /// and description are advisory strings the compositor may show.
+    fn bind_hotkey(&mut self, qh: &QueueHandle<Self>, token: BindingToken, binding: Binding) {
+        let Some(manager) = self.manager.as_ref() else {
+            return;
+        };
+        let hotkey = manager.bind(
+            binding.keysym,
+            binding.modifiers,
+            None,
+            APP_ID.to_owned(),
+            DESCRIPTION.to_owned(),
+            qh,
+            token,
+        );
+        self.hotkey = Some((token, hotkey));
+    }
+
+    /// Destroying the compositor-side object releases its combination;
+    /// dropping the proxy alone is invisible to the compositor.
+    fn destroy_hotkey(&mut self, token: BindingToken) {
+        if self
+            .hotkey
+            .as_ref()
+            .is_some_and(|(current, _)| *current == token)
+            && let Some((_, hotkey)) = self.hotkey.take()
+        {
+            hotkey.destroy();
+        }
+    }
+
+    fn complete_request(&mut self, request: RequestToken, outcome: KeybindRegistration) {
+        if let Some(reply) = self.pending_replies.remove(&request) {
+            let _ = reply.send(outcome);
+        } else if outcome == KeybindRegistration::Failed {
+            let _ = self.registrations.send(outcome);
+        }
+    }
+
+    /// Unblocks callers waiting on a registration and drops the proxies tied
+    /// to the dead connection. The dead connection has no queue to bind or
+    /// destroy on, so only the session's completions can take effect.
+    fn lose_connection(&mut self) {
+        self.pending_actions.clear();
+        self.manager = None;
+        self.hotkey = None;
+        for action in self.session.handle(Event::ConnectionLost) {
+            if let Action::Complete { request, outcome } = action {
+                self.complete_request(request, outcome);
+            }
+        }
+    }
 }
 
 /// Why a serve run ended.
@@ -469,7 +541,7 @@ fn run(
                     tracing::error!("global keybind could not connect to the compositor: {error}");
                     failure_announced = true;
                 }
-                lose_connection(&mut state);
+                state.lose_connection();
                 if !sleep_backoff(&mut backoff, &stopping) {
                     break;
                 }
@@ -484,24 +556,13 @@ fn run(
                     tracing::error!("global keybind connection lost: {error}");
                     failure_announced = true;
                 }
-                lose_connection(&mut state);
+                state.lose_connection();
                 if !sleep_backoff(&mut backoff, &stopping) {
                     break;
                 }
             }
         }
     }
-}
-
-/// Unblocks callers waiting on a registration and drops the proxies tied to
-/// the dead connection. Actions that need the queue are ignored; completions
-/// still reach their waiting channels.
-fn lose_connection(state: &mut KeybindState) {
-    state.queue(Event::ConnectionLost);
-    act_on_state(state, None);
-    state.manager = None;
-    state.hotkey = None;
-    state.pending_actions.clear();
 }
 
 /// Sleeps one backoff step in stoppable slices, doubling it for the next.
@@ -534,11 +595,11 @@ fn serve(
         if let Err(error) = queue.dispatch_pending(state) {
             return ServeOutcome::Lost(error.to_string());
         }
-        act_on_state(state, Some(&qh));
+        state.act_on_actions(&qh);
         state.queue(Event::Tick {
             now: Instant::now(),
         });
-        act_on_state(state, Some(&qh));
+        state.act_on_actions(&qh);
 
         let wait = state
             .next_deadline
@@ -564,7 +625,7 @@ fn serve(
                     binding,
                     now: Instant::now(),
                 });
-                act_on_state(state, Some(&qh));
+                state.act_on_actions(&qh);
             }
             None => {}
         }
@@ -584,81 +645,6 @@ fn serve(
         if queue.flush().is_err() {
             return ServeOutcome::Lost("the connection stopped accepting writes".to_owned());
         }
-    }
-}
-
-/// Executes every action the session produced since the last run.
-fn act_on_state(state: &mut KeybindState, qh: Option<&QueueHandle<KeybindState>>) {
-    let actions = std::mem::take(&mut state.pending_actions);
-    for action in actions {
-        execute_action(state, qh, action);
-    }
-}
-
-fn execute_action(
-    state: &mut KeybindState,
-    qh: Option<&QueueHandle<KeybindState>>,
-    action: Action,
-) {
-    match action {
-        Action::Bind { token, binding } => bind_hotkey(state, qh, token, binding),
-        Action::Destroy { token } => destroy_hotkey(state, qh, token),
-        Action::Complete { request, outcome } => complete_request(state, request, outcome),
-        Action::Press => state.pressed.store(true, Ordering::Release),
-        Action::Wake => (state.wake)(),
-        Action::Deadline(deadline) => state.next_deadline = deadline,
-    }
-}
-
-/// Sends one bind request. The seat is null — the binding covers every seat
-/// of the client, which is what most clients pass — and the app_id and
-/// description are advisory strings the compositor may show.
-fn bind_hotkey(
-    state: &mut KeybindState,
-    qh: Option<&QueueHandle<KeybindState>>,
-    token: BindingToken,
-    binding: Binding,
-) {
-    let (Some(qh), Some(manager)) = (qh, state.manager.as_ref()) else {
-        return;
-    };
-    let hotkey = manager.bind(
-        binding.keysym,
-        binding.modifiers,
-        None,
-        APP_ID.to_owned(),
-        DESCRIPTION.to_owned(),
-        qh,
-        token,
-    );
-    state.hotkey = Some((token, hotkey));
-}
-
-/// Destroying the compositor-side object releases its combination; dropping
-/// the proxy alone is invisible to the compositor.
-fn destroy_hotkey(
-    state: &mut KeybindState,
-    qh: Option<&QueueHandle<KeybindState>>,
-    token: BindingToken,
-) {
-    if qh.is_none()
-        || !state
-            .hotkey
-            .as_ref()
-            .is_some_and(|(current, _)| *current == token)
-    {
-        return;
-    }
-    if let Some((_, hotkey)) = state.hotkey.take() {
-        hotkey.destroy();
-    }
-}
-
-fn complete_request(state: &mut KeybindState, request: RequestToken, outcome: KeybindRegistration) {
-    if let Some(reply) = state.pending_replies.remove(&request) {
-        let _ = reply.send(outcome);
-    } else if outcome == KeybindRegistration::Failed {
-        let _ = state.registrations.send(outcome);
     }
 }
 
