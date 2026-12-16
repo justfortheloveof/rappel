@@ -260,20 +260,6 @@ fn deny_reason_name(reason: &WEnum<ProtocolDenyReason>) -> String {
     })
 }
 
-/// Whether the revoke reason is one the protocol file defines. A value it
-/// does not define — a future addition — must be treated conservatively as
-/// "removed": no auto-rebind.
-fn known_revoke_reason(reason: &WEnum<ProtocolRevokeReason>) -> bool {
-    matches!(
-        reason,
-        WEnum::Value(
-            ProtocolRevokeReason::Removed
-                | ProtocolRevokeReason::Superseded
-                | ProtocolRevokeReason::NotPermitted
-        )
-    )
-}
-
 /// Names a revoke reason for the ERROR log line.
 fn revoke_reason_name(reason: &WEnum<ProtocolRevokeReason>) -> String {
     reason_name(reason, |reason| match reason {
@@ -292,15 +278,15 @@ fn session_deny_reason(reason: &WEnum<ProtocolDenyReason>) -> SessionDenyReason 
     }
 }
 
+/// Normalises wire revocation reasons into the session's abstract class. An
+/// unrecognised value — a future addition — becomes `Unknown`, which the
+/// session treats conservatively as "removed": no automatic re-request.
 fn session_revoke_reason(reason: &WEnum<ProtocolRevokeReason>) -> SessionRevokeReason {
-    if !known_revoke_reason(reason) {
-        return SessionRevokeReason::Unknown;
-    }
     match reason {
         WEnum::Value(ProtocolRevokeReason::Removed) => SessionRevokeReason::Removed,
         WEnum::Value(ProtocolRevokeReason::Superseded) => SessionRevokeReason::Superseded,
         WEnum::Value(ProtocolRevokeReason::NotPermitted) => SessionRevokeReason::NotPermitted,
-        _ => SessionRevokeReason::Unknown,
+        WEnum::Unknown(_) => SessionRevokeReason::Unknown,
     }
 }
 
@@ -837,13 +823,17 @@ impl Dispatch<VicinaeHotkeyV1, BindingToken> for KeybindState {
                 });
             }
             HotkeyEvent::Revoked { reason, message } => {
-                tracing::error!(
-                    "global keybind revoked ({}): {message}",
-                    revoke_reason_name(&reason)
-                );
+                let session_reason = session_revoke_reason(&reason);
+                if !session_reason.should_re_request() {
+                    tracing::error!(
+                        "global keybind revoked ({}): {message}",
+                        revoke_reason_name(&reason)
+                    );
+                }
                 state.queue(Event::Revoked {
                     token,
-                    reason: session_revoke_reason(&reason),
+                    reason: session_reason,
+                    now: Instant::now(),
                 });
             }
             HotkeyEvent::Pressed { serial: _, time: _ } => {
@@ -868,9 +858,10 @@ mod tests {
     use rappel_core::{Keybind, KeybindKey, KeybindModifiers};
 
     use super::{
-        Binding, COMMAND_POLL, binding_for, command_wait, deny_reason_name, known_revoke_reason,
-        revoke_reason_name, take_press,
+        Binding, COMMAND_POLL, binding_for, command_wait, deny_reason_name, revoke_reason_name,
+        session_revoke_reason, take_press,
     };
+    use crate::keybind_session::RevokeReason as SessionRevokeReason;
     use crate::vicinae::vicinae_hotkey_v1::{DenyReason, RevokeReason};
 
     fn combo(key: KeybindKey, modifiers: KeybindModifiers) -> Keybind {
@@ -1127,13 +1118,46 @@ mod tests {
         );
         assert_eq!(deny_reason_name(&WEnum::Unknown(9)), "unknown (9)");
 
-        assert!(known_revoke_reason(&WEnum::Value(
-            RevokeReason::try_from(0).expect("removed")
-        )));
-        assert!(known_revoke_reason(&WEnum::Value(
-            RevokeReason::try_from(1).expect("superseded")
-        )));
-        assert!(!known_revoke_reason(&WEnum::Unknown(7)));
         assert_eq!(revoke_reason_name(&WEnum::Unknown(7)), "unknown (7)");
+        assert_eq!(
+            revoke_reason_name(&WEnum::Value(RevokeReason::try_from(0).expect("removed"))),
+            "removed"
+        );
+        assert_eq!(
+            revoke_reason_name(&WEnum::Value(
+                RevokeReason::try_from(1).expect("superseded")
+            )),
+            "superseded"
+        );
+        assert_eq!(
+            revoke_reason_name(&WEnum::Value(
+                RevokeReason::try_from(2).expect("not_permitted")
+            )),
+            "not_permitted"
+        );
+    }
+
+    #[test]
+    fn wire_revocation_reasons_normalise_to_the_session_reason_class() {
+        assert_eq!(
+            session_revoke_reason(&WEnum::Value(RevokeReason::try_from(0).expect("removed"))),
+            SessionRevokeReason::Removed
+        );
+        assert_eq!(
+            session_revoke_reason(&WEnum::Value(
+                RevokeReason::try_from(1).expect("superseded")
+            )),
+            SessionRevokeReason::Superseded
+        );
+        assert_eq!(
+            session_revoke_reason(&WEnum::Value(
+                RevokeReason::try_from(2).expect("not_permitted")
+            )),
+            SessionRevokeReason::NotPermitted
+        );
+        assert_eq!(
+            session_revoke_reason(&WEnum::Unknown(7)),
+            SessionRevokeReason::Unknown
+        );
     }
 }
