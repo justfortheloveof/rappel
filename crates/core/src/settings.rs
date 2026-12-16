@@ -59,7 +59,8 @@ pub enum ClearFilterField {
     OnSelection,
 }
 
-/// A window's inner size in whole pixels.
+/// A window's inner size in native logical pixels: device-independent window
+/// pixels before Interface Scale, scaled by the OS display scale.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WindowSize {
     pub width: u32,

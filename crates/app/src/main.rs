@@ -337,6 +337,9 @@ fn main() -> eframe::Result {
         .with_decorations(false)
         // Applied at window creation only; a later change recreates the window.
         .with_taskbar(false)
+        // Eframe creates the window while zoom_factor is still 1.0 and the
+        // saved Interface Scale is applied before the first rendered pass, so
+        // these stored values are already native logical pixels at creation.
         .with_inner_size([settings.window_width as f32, settings.window_height as f32])
         .with_min_inner_size([
             *WINDOW_WIDTH_RANGE.start() as f32,

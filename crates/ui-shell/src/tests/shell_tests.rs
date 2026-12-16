@@ -4,6 +4,8 @@ use super::*;
 
 use std::sync::Arc;
 
+use eframe::egui::{RawInput, Vec2, ViewportId, vec2};
+
 use rappel_core::{
     Bundle, CapturedContent, ContentFingerprint, EntryId, FormatRole, Kind, Representation,
     RestoreOutcome, SettingsStore, SizeBudget,
@@ -1699,6 +1701,107 @@ fn seed_viewport(ctx: &eframe::egui::Context, outer_rect: Option<Rect>, pixels_p
     });
 }
 
+/// The viewport geometry a headless frame reports in egui points, plus the
+/// monitor's native scale.
+#[derive(Clone, Copy)]
+struct ViewportGeometry {
+    outer_rect: Option<Rect>,
+    inner_rect: Option<Rect>,
+    native_pixels_per_point: f32,
+}
+
+impl ViewportGeometry {
+    /// A native 1.0-scale monitor window of the given native logical size,
+    /// displayed at `zoom_factor`; its viewport rects are in egui points.
+    fn native_logical(width: f32, height: f32, zoom_factor: f32) -> Self {
+        let rect = Rect::from_min_size(
+            pos2(0.0, 0.0),
+            vec2(width / zoom_factor, height / zoom_factor),
+        );
+        Self {
+            outer_rect: Some(rect),
+            inner_rect: Some(rect),
+            native_pixels_per_point: 1.0,
+        }
+    }
+}
+
+/// Seeds a headless context with an active zoom and realistic viewport
+/// geometry for a direct logic pass.
+fn seed_viewport_at_zoom(
+    ctx: &eframe::egui::Context,
+    geometry: ViewportGeometry,
+    zoom_factor: f32,
+) {
+    ctx.options_mut(|options| options.zoom_factor = zoom_factor);
+    ctx.input_mut(|input| {
+        let info = input
+            .raw
+            .viewports
+            .get_mut(&ViewportId::ROOT)
+            .expect("the headless root viewport");
+        info.outer_rect = geometry.outer_rect;
+        info.inner_rect = geometry.inner_rect;
+        info.native_pixels_per_point = Some(geometry.native_pixels_per_point);
+        input.pixels_per_point = zoom_factor * geometry.native_pixels_per_point;
+    });
+}
+
+/// Runs one logic-and-ui frame with realistic viewport geometry and reports
+/// the viewport commands it queued.
+fn run_shell_frame(
+    shell: &mut UiShell,
+    ctx: &eframe::egui::Context,
+    geometry: ViewportGeometry,
+    events: FrameEvents,
+) -> Vec<ViewportCommand> {
+    let mut raw = RawInput {
+        screen_rect: geometry.inner_rect,
+        ..Default::default()
+    };
+    if let Some(info) = raw.viewports.get_mut(&ViewportId::ROOT) {
+        info.inner_rect = geometry.inner_rect;
+        info.outer_rect = geometry.outer_rect;
+        info.native_pixels_per_point = Some(geometry.native_pixels_per_point);
+    }
+    let mut events = Some(events);
+    let output = ctx.run_ui(raw, |ui| {
+        shell.logic(ui.ctx(), events.take().unwrap_or_default());
+        shell.ui(ui);
+    });
+    let commands = output
+        .viewport_output
+        .get(&ViewportId::ROOT)
+        .map(|viewport| viewport.commands.clone())
+        .unwrap_or_default();
+    output.drop_without_applying_deltas();
+    commands
+}
+
+fn inner_size_commands(commands: &[ViewportCommand]) -> Vec<Vec2> {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            ViewportCommand::InnerSize(size) => Some(*size),
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_vec2_close(actual: Vec2, expected: Vec2) {
+    assert!(
+        (actual.x - expected.x).abs() < 1e-3 && (actual.y - expected.y).abs() < 1e-3,
+        "expected {expected:?}, got {actual:?}"
+    );
+}
+
+fn assert_pos2_close(actual: eframe::egui::Pos2, expected: eframe::egui::Pos2) {
+    assert!(
+        (actual.x - expected.x).abs() < 1e-3 && (actual.y - expected.y).abs() < 1e-3,
+        "expected {expected:?}, got {actual:?}"
+    );
+}
+
 fn cursor_monitor(work_area: WorkArea, scale_factor: f64) -> CursorMonitor {
     CursorMonitor {
         work_area,
@@ -1813,6 +1916,35 @@ fn a_summon_sizes_the_window_in_the_target_monitors_physical_pixels() {
             ViewportCommand::Visible(true),
             ViewportCommand::Focus,
         ]
+    );
+}
+
+#[test]
+fn a_summon_at_150_percent_zoom_places_native_logical_size_in_viewport_points() {
+    let mut shell = hidden_shell();
+    let ctx = eframe::egui::Context::default();
+    seed_viewport_at_zoom(
+        &ctx,
+        ViewportGeometry::native_logical(800.0, 600.0, 1.5),
+        1.5,
+    );
+
+    shell.logic(
+        &ctx,
+        summon_events(Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0))),
+    );
+
+    let commands = viewport_commands(&ctx);
+    assert_eq!(commands.len(), 3);
+    match commands[0] {
+        ViewportCommand::OuterPosition(position) => {
+            assert_pos2_close(position, pos2(373.333_34, 144.0));
+        }
+        ref other => panic!("expected an OuterPosition command, got {other:?}"),
+    }
+    assert_eq!(
+        &commands[1..],
+        &[ViewportCommand::Visible(true), ViewportCommand::Focus]
     );
 }
 
@@ -3527,4 +3659,211 @@ fn a_tighter_entry_limit_is_enforced_when_settings_close() {
 
     assert_eq!(result_texts(&shell), ["gamma", "beta"]);
     assert_eq!(shell.picker.highlighted().unwrap().display_text(), "beta");
+}
+
+#[test]
+fn editing_window_size_at_150_percent_zoom_queues_viewport_points_and_saves_native_logical_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path().join("settings.toml"));
+    store
+        .save(&Settings {
+            interface_scale_percent: 150,
+            ..Settings::default()
+        })
+        .unwrap();
+    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    shell.first_frame = false;
+    let ctx = eframe::egui::Context::default();
+    seed_viewport_at_zoom(
+        &ctx,
+        ViewportGeometry::native_logical(800.0, 600.0, 1.5),
+        1.5,
+    );
+    shell.open_settings();
+
+    shell.settings_form.set_draft(NumberField::WindowWidth, 900);
+    shell.handle_settings_event(
+        &ctx,
+        SettingsEvent::Number(NumberField::WindowWidth),
+        PANES_WIDTH,
+    );
+
+    assert_eq!(store.load().window_width, 900);
+    assert_eq!(store.load().window_height, 600);
+    let commands = inner_size_commands(&viewport_commands(&ctx));
+    assert_eq!(commands.len(), 1);
+    assert_vec2_close(commands[0], vec2(600.0, 400.0));
+
+    shell
+        .settings_form
+        .set_draft(NumberField::WindowHeight, 700);
+    shell.handle_settings_event(
+        &ctx,
+        SettingsEvent::Number(NumberField::WindowHeight),
+        PANES_WIDTH,
+    );
+
+    assert_eq!(store.load().window_width, 900);
+    assert_eq!(store.load().window_height, 700);
+    let commands = inner_size_commands(&viewport_commands(&ctx));
+    assert_eq!(commands.len(), 2);
+    assert_vec2_close(commands[1], vec2(600.0, 466.666_7));
+}
+
+#[test]
+fn restore_defaults_resizes_with_the_active_zoom_before_the_new_scale_applies() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path().join("settings.toml"));
+    store
+        .save(&Settings {
+            interface_scale_percent: 150,
+            window_width: 900,
+            window_height: 700,
+            ..Settings::default()
+        })
+        .unwrap();
+    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    shell.first_frame = false;
+    let ctx = eframe::egui::Context::default();
+    seed_viewport_at_zoom(
+        &ctx,
+        ViewportGeometry::native_logical(900.0, 700.0, 1.5),
+        1.5,
+    );
+    shell.open_settings();
+
+    shell.restore_defaults(&ctx);
+
+    let commands = inner_size_commands(&viewport_commands(&ctx));
+    assert_eq!(commands.len(), 1);
+    assert_vec2_close(commands[0], vec2(533.333_3, 400.0));
+    assert_eq!(ctx.zoom_factor(), 1.5);
+    assert_eq!(store.load(), Settings::default());
+}
+
+#[test]
+fn a_user_resize_at_150_percent_zoom_saves_native_logical_pixels() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path().join("settings.toml"));
+    store
+        .save(&Settings {
+            interface_scale_percent: 150,
+            ..Settings::default()
+        })
+        .unwrap();
+    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    shell.first_frame = false;
+    let ctx = super::harness::frame_context();
+    ctx.options_mut(|options| options.zoom_factor = 1.5);
+
+    let baseline = run_shell_frame(
+        &mut shell,
+        &ctx,
+        ViewportGeometry::native_logical(800.0, 600.0, 1.5),
+        FrameEvents::default(),
+    );
+    assert!(inner_size_commands(&baseline).is_empty());
+    assert_eq!(store.load().window_width, 800);
+    assert_eq!(store.load().window_height, 600);
+
+    let resized = run_shell_frame(
+        &mut shell,
+        &ctx,
+        ViewportGeometry::native_logical(900.0, 650.0, 1.5),
+        FrameEvents::default(),
+    );
+    assert!(inner_size_commands(&resized).is_empty());
+    assert_eq!(shell.settings().window_width, 900);
+    assert_eq!(shell.settings().window_height, 650);
+    assert_eq!(store.load().window_width, 900);
+    assert_eq!(store.load().window_height, 650);
+}
+
+#[test]
+fn changing_interface_scale_at_realistic_geometry_leaves_native_size_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path().join("settings.toml"));
+    store
+        .save(&Settings {
+            interface_scale_percent: 150,
+            ..Settings::default()
+        })
+        .unwrap();
+    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    shell.first_frame = false;
+    let ctx = super::harness::frame_context();
+    ctx.options_mut(|options| options.zoom_factor = 1.5);
+
+    let baseline = run_shell_frame(
+        &mut shell,
+        &ctx,
+        ViewportGeometry::native_logical(800.0, 600.0, 1.5),
+        FrameEvents::default(),
+    );
+    assert!(inner_size_commands(&baseline).is_empty());
+    assert_eq!(store.load().window_width, 800);
+    assert_eq!(store.load().window_height, 600);
+
+    shell.apply_action(&ctx, AppAction::Zoom(rappel_core::InterfaceScaleStep::In));
+    assert_eq!(shell.settings().interface_scale_percent, 160);
+    assert!(inner_size_commands(&viewport_commands(&ctx)).is_empty());
+    assert_eq!(store.load().interface_scale_percent, 160);
+
+    let after_scale = run_shell_frame(
+        &mut shell,
+        &ctx,
+        ViewportGeometry::native_logical(800.0, 600.0, 1.6),
+        FrameEvents::default(),
+    );
+    assert_eq!(ctx.zoom_factor(), 1.6);
+    assert!(inner_size_commands(&after_scale).is_empty());
+    assert_eq!(shell.settings().window_width, 800);
+    assert_eq!(shell.settings().window_height, 600);
+    assert_eq!(store.load().window_width, 800);
+    assert_eq!(store.load().window_height, 600);
+    assert_eq!(store.load().interface_scale_percent, 160);
+}
+
+#[test]
+fn startup_with_saved_150_percent_scale_preserves_native_logical_window_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    let store = SettingsStore::at(path.clone());
+    store
+        .save(&Settings {
+            interface_scale_percent: 150,
+            window_width: 900,
+            window_height: 700,
+            ..Settings::default()
+        })
+        .unwrap();
+    let saved_file = std::fs::read_to_string(&path).unwrap();
+    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    let ctx = super::harness::frame_context();
+
+    let first = run_shell_frame(
+        &mut shell,
+        &ctx,
+        ViewportGeometry::native_logical(900.0, 700.0, 1.0),
+        FrameEvents::default(),
+    );
+    assert_eq!(ctx.zoom_factor(), 1.0);
+    assert!(inner_size_commands(&first).is_empty());
+    assert_eq!(shell.settings().window_width, 900);
+    assert_eq!(shell.settings().window_height, 700);
+
+    let scaled = run_shell_frame(
+        &mut shell,
+        &ctx,
+        ViewportGeometry::native_logical(900.0, 700.0, 1.5),
+        FrameEvents::default(),
+    );
+    assert_eq!(ctx.zoom_factor(), 1.5);
+    assert!(inner_size_commands(&scaled).is_empty());
+    assert_eq!(shell.settings().window_width, 900);
+    assert_eq!(shell.settings().window_height, 700);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), saved_file);
+    assert_eq!(store.load().window_width, 900);
+    assert_eq!(store.load().window_height, 700);
+    assert_eq!(store.load().interface_scale_percent, 150);
 }

@@ -23,7 +23,8 @@ impl WindowSizeWatch {
         self.expected = Some(ExpectedSize::new(size));
     }
 
-    /// Feeds one frame's sizes and returns a resize the user made, if any.
+    /// Feeds one frame's inner-rect and viewport-fallback extents, both in
+    /// native logical pixels, and returns a resize the user made, if any.
     pub(crate) fn observe(
         &mut self,
         native: Option<[f32; 2]>,
@@ -74,7 +75,8 @@ impl ExpectedSize {
     }
 }
 
-/// Rounds a positive size to pixels, clamped up to the smallest window.
+/// Rounds a positive native logical pixel size to whole pixels, clamped up to
+/// the smallest window.
 fn whole_window_size([width, height]: [f32; 2]) -> Option<WindowSize> {
     if width <= 0.0 || height <= 0.0 {
         return None;
@@ -90,6 +92,7 @@ mod tests {
     use rappel_core::WindowSize;
 
     use super::WindowSizeWatch;
+    use crate::viewport_units::ViewportUnits;
 
     const MONITOR: [f32; 2] = [1920.0, 1080.0];
 
@@ -177,6 +180,30 @@ mod tests {
         assert_eq!(
             watch.observe(Some([400.0, 250.0]), MONITOR),
             Some(size(500, 300))
+        );
+    }
+
+    #[test]
+    fn a_zoom_change_yields_the_same_native_logical_size_before_the_watch() {
+        let mut watch = WindowSizeWatch::default();
+        let at_150 = ViewportUnits::new(1.5, 2.25);
+        let at_100 = ViewportUnits::new(1.0, 1.5);
+
+        // 800 × 600 points at 150% zoom is the same 1200 × 900 native logical
+        // size as 1200 × 900 points at 100% zoom, so the watch sees no change.
+        assert_eq!(
+            watch.observe(
+                Some(at_150.logical_pixels_from_points([800.0, 600.0])),
+                MONITOR
+            ),
+            None
+        );
+        assert_eq!(
+            watch.observe(
+                Some(at_100.logical_pixels_from_points([1200.0, 900.0])),
+                MONITOR
+            ),
+            None
         );
     }
 

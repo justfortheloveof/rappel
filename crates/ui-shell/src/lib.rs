@@ -12,6 +12,7 @@ mod marked_label;
 mod settings_form;
 mod settings_view;
 mod view;
+mod viewport_units;
 mod visibility;
 mod window_size;
 
@@ -34,6 +35,7 @@ use crate::line_window::LineGeometry;
 use crate::settings_form::SettingsForm;
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::view::{FilterRowReport, LeftPaneView, PaneEvent, PaneGesture, RightPaneView};
+use crate::viewport_units::ViewportUnits;
 use crate::visibility::{Step, Visibility};
 use crate::window_size::WindowSizeWatch;
 
@@ -267,18 +269,15 @@ fn place_on_cursor_monitor(ctx: &egui::Context, cursor_monitor: CursorMonitor) {
     let Some(outer_rect) = ctx.input(|input| input.viewport().outer_rect) else {
         return;
     };
-    let size = rappel_core::Size {
-        width: outer_rect.width() as f64 * cursor_monitor.scale_factor,
-        height: outer_rect.height() as f64 * cursor_monitor.scale_factor,
-    };
+    let units = ViewportUnits::from_context(ctx);
+    let size = units.target_physical_size(
+        [outer_rect.width(), outer_rect.height()],
+        cursor_monitor.scale_factor,
+    );
     let top_left = placement(cursor_monitor.work_area, size);
-    // The backend multiplies by this same factor, so the division cancels
-    // and the OS receives the absolute physical-pixel target.
-    let pixels_per_point = ctx.pixels_per_point() as f64;
-    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
-        (top_left.x / pixels_per_point) as f32,
-        (top_left.y / pixels_per_point) as f32,
-    )));
+    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(
+        units.outer_position_from_physical(top_left),
+    ));
 }
 
 impl UiShell {
@@ -586,10 +585,10 @@ impl UiShell {
 
     fn resize_window(&mut self, ctx: &egui::Context, size: WindowSize) {
         self.window_size_watch.expect(size);
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-            size.width as f32,
-            size.height as f32,
-        )));
+        let units = ViewportUnits::from_context(ctx);
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+            units.inner_size_points(size),
+        ));
     }
 
     fn now(&self) -> RecencyTime {
@@ -603,12 +602,13 @@ impl UiShell {
 
     /// Records a user resize in the settings; no separate window state.
     fn sync_window_size(&mut self, ctx: &egui::Context) {
-        let native = ctx.input(|input| input.viewport().inner_rect);
+        let units = ViewportUnits::from_context(ctx);
+        let inner = ctx.input(|input| input.viewport().inner_rect);
         let viewport = ctx.viewport_rect().size();
-        let Some(size) = self
-            .window_size_watch
-            .observe(native.map(|rect| rect.size().into()), viewport.into())
-        else {
+        let inner =
+            inner.map(|rect| units.logical_pixels_from_points([rect.width(), rect.height()]));
+        let viewport = units.logical_pixels_from_points([viewport.x, viewport.y]);
+        let Some(size) = self.window_size_watch.observe(inner, viewport) else {
             return;
         };
 
