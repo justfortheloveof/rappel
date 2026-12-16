@@ -708,15 +708,25 @@ mod shell_contract {
     }
 
     #[test]
-    fn an_unreachable_event_socket_degrades_to_a_quiet_stop() {
+    fn an_unreachable_event_socket_keeps_retrying_quietly_until_shutdown() {
         // The gate says Available but the socket can never exist: the watcher
-        // must log its one failure, exit, and never spin or panic; the
-        // shutdown joins it cleanly, and the change signal stays absent.
+        // must stay alive and quiet on its reconnect backoff, raise no signal,
+        // never spin or panic, and shut down cleanly and promptly.
         let socket_path = unreachable_socket_path();
         let mut shell = LinuxShell::with_availability(IpcAvailability::Available { socket_path });
         let _ = shell.start(noop_wake(), SizeBudget::default());
+        // Give the watcher time to fail its immediate connect and enter the
+        // backoff: it must remain alive and silent throughout.
+        std::thread::sleep(Duration::from_millis(350));
         assert!(!shell.try_take_workspace_change());
+        assert!(!shell.try_take_window_exposed());
+        assert!(!shell.try_take_window_concealed());
+        let started = Instant::now();
         shell.shutdown();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "shutdown must not wait out a reconnect backoff"
+        );
         shell.shutdown();
     }
 

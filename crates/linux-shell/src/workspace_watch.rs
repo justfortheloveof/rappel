@@ -32,8 +32,11 @@
 //! The socket is the broadcast event socket (`.socket2.sock`), not the
 //! command socket the IPC client uses; connecting to it has no effect on the
 //! compositor beyond receiving its broadcasts. A pure classification function
-//! judges each line, and the thread is a safe no-op whenever the socket is
-//! unreachable.
+//! judges each line. A connect failure, read error or clean end of the
+//! broadcast is a connection loss: the thread logs one ERROR for that outage
+//! and reconnects to the same socket on a growing backoff until it is stopped,
+//! resuming the same signals once the compositor is back. A normal shutdown
+//! is silent and interrupts a backoff wait promptly.
 
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::os::unix::net::UnixStream;
@@ -199,9 +202,10 @@ impl Drop for WorkspaceWatcher {
 }
 
 impl WorkspaceWatcher {
-    /// Spawns the watcher thread. The thread connects on its own; a failure
-    /// there is logged on the watcher thread and the signal simply never
-    /// fires — it reaches the caller only as a failed spawn.
+    /// Spawns the watcher thread. The thread connects on its own; a failed
+    /// connection is logged once on the watcher thread and retried with the
+    /// shared backoff until the thread is stopped — it reaches the caller only
+    /// as a failed spawn.
     pub(crate) fn start(wake: WakeSignal, event_socket: PathBuf) -> Result<Self, std::io::Error> {
         Self::start_with(wake, event_socket, None)
     }
@@ -280,11 +284,12 @@ impl WorkspaceWatcher {
     }
 }
 
-/// The watcher thread: read the broadcast until the stop flag, a clean end of
-/// the broadcast, or a read failure. Every failure here logs its one ERROR and
-/// stops the thread; the degradation is the same in each case — a missed
-/// signal leaves the hide to whatever frame the compositor gives the window,
-/// exactly as before the watcher existed.
+/// The watcher thread: keep the broadcast subscription alive until the stop
+/// flag. A failed connect, read error or clean end of the broadcast enters the
+/// same reconnect loop on the same socket path: the loss logs one ERROR, the
+/// backoff grows between retries, and a later loss after a successful
+/// reconnect announces itself anew. Every outage leaves the existing pending
+/// signals and wake schedule untouched.
 fn run(
     event_socket: PathBuf,
     wake: WakeSignal,
@@ -293,54 +298,112 @@ fn run(
     stopping: Arc<AtomicBool>,
     processed: Option<Arc<AtomicUsize>>,
 ) {
-    let stream = match UnixStream::connect(&event_socket) {
-        Ok(stream) => stream,
-        Err(error) => {
-            tracing::error!("workspace watcher could not connect to the event socket: {error}");
-            return;
-        }
-    };
-    if let Err(error) = stream.set_read_timeout(Some(READ_POLL)) {
-        tracing::error!("workspace watcher could not set its read timeout: {error}");
-        return;
-    }
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
+    let mut backoff = platform::INITIAL_BACKOFF;
+    // One ERROR per loss occurrence; the retries that follow stay quiet. A
+    // successful connection closes the occurrence, so the next loss announces
+    // itself anew.
+    let mut loss_announced = false;
+
     while !stopping.load(Ordering::Acquire) {
-        line.clear();
-        match reader.read_line(&mut line) {
-            // The broadcast ended cleanly: nothing left to watch.
-            Ok(0) => return,
-            Ok(_) => {
-                if let Some(processed) = &processed {
-                    processed.fetch_add(1, Ordering::Relaxed);
-                }
-                // Only an absent→present transition raises: the reader never
-                // blocks on the wake schedule, and a twin line arriving while
-                // the signal is pending coalesces into the raise already
-                // scheduled.
-                if is_workspace_change(&line) && raise_pending(&changed) {
-                    spawn_wake_schedule(wake.clone(), Arc::clone(&stopping));
-                }
-                // Every line also runs through the special-workspace
-                // classification: the latest event wins the slot, and only an
-                // absent→present store starts a wake schedule, so the twin
-                // `activespecialv2` line coalesces into the raise the first
-                // line already scheduled — the same rule the change signal
-                // follows.
-                if let Some(event) = classify_special_event(&line)
-                    && record_special_event(&special, event)
-                {
-                    spawn_wake_schedule(wake.clone(), Arc::clone(&stopping));
-                }
+        let stream = match UnixStream::connect(&event_socket) {
+            Ok(stream) => {
+                backoff = platform::INITIAL_BACKOFF;
+                loss_announced = false;
+                stream
             }
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
             Err(error) => {
+                if !loss_announced && !stopping.load(Ordering::Acquire) {
+                    tracing::error!(
+                        "workspace watcher could not connect to the event socket: {error}"
+                    );
+                    loss_announced = true;
+                }
+                if !wait_backoff(&mut backoff, &stopping) {
+                    return;
+                }
+                continue;
+            }
+        };
+
+        if let Err(error) = stream.set_read_timeout(Some(READ_POLL)) {
+            if !loss_announced && !stopping.load(Ordering::Acquire) {
                 tracing::error!("workspace watcher connection lost: {error}");
+                loss_announced = true;
+            }
+            if !wait_backoff(&mut backoff, &stopping) {
                 return;
             }
+            continue;
+        }
+
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        loop {
+            if stopping.load(Ordering::Acquire) {
+                return;
+            }
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => {
+                    // The broadcast ended cleanly — still a connection loss.
+                    if !loss_announced && !stopping.load(Ordering::Acquire) {
+                        tracing::error!(
+                            "workspace watcher connection lost: the event socket ended"
+                        );
+                        loss_announced = true;
+                    }
+                    break;
+                }
+                Ok(_) => {
+                    if let Some(processed) = &processed {
+                        processed.fetch_add(1, Ordering::Relaxed);
+                    }
+                    // Only an absent→present transition raises: the reader never
+                    // blocks on the wake schedule, and a twin line arriving while
+                    // the signal is pending coalesces into the raise already
+                    // scheduled.
+                    if is_workspace_change(&line) && raise_pending(&changed) {
+                        spawn_wake_schedule(wake.clone(), Arc::clone(&stopping));
+                    }
+                    // Every line also runs through the special-workspace
+                    // classification: the latest event wins the slot, and only an
+                    // absent→present store starts a wake schedule, so the twin
+                    // `activespecialv2` line coalesces into the raise the first
+                    // line already scheduled — the same rule the change signal
+                    // follows.
+                    if let Some(event) = classify_special_event(&line)
+                        && record_special_event(&special, event)
+                    {
+                        spawn_wake_schedule(wake.clone(), Arc::clone(&stopping));
+                    }
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+                Err(error) => {
+                    if stopping.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if !loss_announced {
+                        tracing::error!("workspace watcher connection lost: {error}");
+                        loss_announced = true;
+                    }
+                    break;
+                }
+            }
+        }
+
+        if !wait_backoff(&mut backoff, &stopping) {
+            return;
         }
     }
+}
+
+/// Sleeps one reconnect backoff step in stoppable slices and doubles it for the
+/// next attempt, capped at the shared maximum. Returns false when the stop flag
+/// was raised during the wait.
+fn wait_backoff(backoff: &mut Duration, stopping: &AtomicBool) -> bool {
+    let delay = *backoff;
+    *backoff = (*backoff * 2).min(platform::MAX_BACKOFF);
+    platform::sleep_unless_stopped(delay, stopping)
 }
 
 #[cfg(test)]
@@ -749,6 +812,132 @@ mod tests {
         watcher.shutdown();
         let _ = std::fs::remove_file(&event_socket);
         let _ = std::fs::remove_dir_all(event_socket.parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn a_clean_end_of_the_broadcast_reconnects_and_delivers_events() {
+        // The broadcast ending cleanly is a connection loss, not a reason to
+        // stop watching: the watcher reconnects to the same socket, keeps the
+        // pending change it already stored, and delivers the next lines.
+        let (event_socket, listener) = stand_in_event_socket("eof-reconnect");
+        let (wake, wakes) = counted_wake();
+        let (mut watcher, processed) =
+            WorkspaceWatcher::start_with_line_probe(wake, event_socket.clone())
+                .expect("start watcher");
+        let mut stream = accept_watcher(&listener);
+
+        stream
+            .write_all(b"workspace>>2\n")
+            .expect("write the first workspace line");
+        wait_for_lines(&processed, 1);
+
+        // Close the connection: the watcher sees a clean end of the broadcast.
+        drop(stream);
+
+        let mut stream = accept_watcher(&listener);
+        stream
+            .write_all(b"activespecial>>special:rappel,eDP-1\n")
+            .expect("write a special line after reconnect");
+        wait_for_lines(&processed, 2);
+
+        // The change pending before the loss is still pending, and the line
+        // delivered after the reconnect classified as an exposure.
+        assert!(watcher.try_take_change());
+        assert!(!watcher.try_take_change());
+        assert!(watcher.try_take_exposed());
+        assert!(!watcher.try_take_exposed());
+        assert!(!watcher.try_take_concealed());
+
+        stream
+            .write_all(b"workspace>>3\n")
+            .expect("write a workspace line after reconnect");
+        wait_for_lines(&processed, 3);
+        assert!(watcher.try_take_change());
+        assert!(!watcher.try_take_change());
+
+        let wake_deadline = Instant::now() + Duration::from_millis(500);
+        while wakes.load(Ordering::SeqCst) == 0 {
+            assert!(
+                Instant::now() < wake_deadline,
+                "the reconnect event never woke the frame loop"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        watcher.shutdown();
+        let _ = std::fs::remove_file(&event_socket);
+        let _ = std::fs::remove_dir_all(event_socket.parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn an_initial_connect_failure_retries_until_the_socket_appears() {
+        // The socket is absent when the watcher starts: the first connect
+        // fails, the watcher retries on its backoff and connects once the
+        // stand-in socket is bound, then delivers classified events.
+        let dir =
+            std::env::temp_dir().join(format!("rappel-watch-initial-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let event_socket = dir.join(".socket2.sock");
+        let _ = std::fs::remove_file(&event_socket);
+
+        let (wake, _wakes) = counted_wake();
+        let (mut watcher, processed) =
+            WorkspaceWatcher::start_with_line_probe(wake, event_socket.clone())
+                .expect("start watcher");
+
+        // Let the immediate first attempt fail and enter the backoff.
+        std::thread::sleep(Duration::from_millis(150));
+
+        let listener = UnixListener::bind(&event_socket).expect("bind event socket");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let mut stream = accept_watcher(&listener);
+
+        stream
+            .write_all(b"workspace>>4\n")
+            .expect("write the workspace line");
+        wait_for_lines(&processed, 1);
+
+        assert!(watcher.try_take_change());
+        assert!(!watcher.try_take_change());
+
+        watcher.shutdown();
+        let _ = std::fs::remove_file(&event_socket);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shutdown_during_backoff_returns_promptly_without_signals() {
+        // The socket can never be reached, so the watcher spends its time in
+        // the growing backoff. Shutdown must interrupt the wait promptly and
+        // leave every signal absent.
+        let dir =
+            std::env::temp_dir().join(format!("rappel-watch-backoff-stop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let event_socket = dir.join(".socket2.sock");
+        let _ = std::fs::remove_file(&event_socket);
+
+        let (wake, _wakes) = counted_wake();
+        let (mut watcher, _processed) =
+            WorkspaceWatcher::start_with_line_probe(wake, event_socket.clone())
+                .expect("start watcher");
+
+        // Let several failed attempts grow the backoff well past the slice.
+        std::thread::sleep(Duration::from_millis(850));
+
+        let started = Instant::now();
+        watcher.shutdown();
+        assert!(
+            started.elapsed() < Duration::from_millis(300),
+            "shutdown waited out the reconnect backoff"
+        );
+
+        assert!(!watcher.try_take_change());
+        assert!(!watcher.try_take_exposed());
+        assert!(!watcher.try_take_concealed());
+        let _ = std::fs::remove_file(&event_socket);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
