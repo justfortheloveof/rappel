@@ -184,13 +184,14 @@ mod tests {
     }
 
     #[test]
-    fn a_zoom_change_yields_the_same_native_logical_size_before_the_watch() {
+    fn an_interface_scale_change_yields_the_same_native_logical_size_before_the_watch() {
         let mut watch = WindowSizeWatch::default();
         let at_150 = ViewportUnits::new(1.5, 2.25);
         let at_100 = ViewportUnits::new(1.0, 1.5);
 
-        // 800 × 600 points at 150% zoom is the same 1200 × 900 native logical
-        // size as 1200 × 900 points at 100% zoom, so the watch sees no change.
+        // 800 × 600 points at 150% Interface Scale is the same 1200 × 900
+        // native logical size as 1200 × 900 points at 100%, so the watch sees
+        // no change.
         assert_eq!(
             watch.observe(
                 Some(at_150.logical_pixels_from_points([800.0, 600.0])),

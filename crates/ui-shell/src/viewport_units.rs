@@ -73,7 +73,7 @@ mod tests {
     use super::ViewportUnits;
 
     #[test]
-    fn native_logical_pixels_convert_to_points_and_back_at_150_percent_zoom() {
+    fn native_logical_pixels_convert_to_points_and_back_at_150_percent_interface_scale() {
         let units = ViewportUnits::new(1.5, 2.25);
 
         assert_eq!(
@@ -87,7 +87,7 @@ mod tests {
     }
 
     #[test]
-    fn logical_pixels_round_trip_through_points_at_125_percent_zoom() {
+    fn logical_pixels_round_trip_through_points_at_125_percent_interface_scale() {
         let units = ViewportUnits::new(1.25, 1.25);
         let points = units.points_from_logical_pixels([1000.0, 750.0]);
 
@@ -109,7 +109,7 @@ mod tests {
     }
 
     #[test]
-    fn target_physical_size_uses_zoom_and_the_target_monitors_scale() {
+    fn target_physical_size_uses_interface_scale_and_the_target_monitors_scale() {
         let units = ViewportUnits::new(1.5, 2.25);
 
         assert_eq!(
@@ -146,7 +146,7 @@ mod tests {
     }
 
     #[test]
-    fn placement_units_compose_at_non_100_percent_zoom_and_native_scale() {
+    fn placement_units_compose_at_non_100_percent_interface_scale_and_native_scale() {
         let units = ViewportUnits::new(1.5, 2.25);
         let physical_size = units.target_physical_size([800.0, 600.0], 1.5);
         let physical_top_left = Point {
