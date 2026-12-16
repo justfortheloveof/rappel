@@ -4,19 +4,19 @@
 //!
 //! The mapping layer is pure and headless-tested. The adapter thread is the
 //! single owner of the connection: commands arrive over a channel, events are
-//! dispatched on this thread, and registration results travel back over
-//! channels. The thread survives connection loss with the same backoff the
-//! clipboard watcher uses, and re-binds the combo that was live before the
-//! loss, so a registration survives a compositor restart within the session.
+//! dispatched on this thread, and accepted registration outcomes travel back
+//! over a drain channel. The thread survives connection loss with the same
+//! backoff the clipboard watcher uses, and re-binds the combo that was live
+//! before the loss, so a registration survives a compositor restart within
+//! the session.
 //!
 //! Tests never touch the real socket: the Hyprland gate is injected at the
 //! shell, and the live protocol behaviour is verified manually on the target
 //! desktop.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -62,6 +62,17 @@ const MANAGER_INTERFACE: &str = "vicinae_hotkey_manager_v1";
 /// the socket. It doubles as the blocking wait on the command channel; the
 /// latency is imperceptible next to the frame budget it feeds.
 const COMMAND_POLL: Duration = Duration::from_millis(10);
+
+/// The wake retries run after a registration outcome or press is posted, on
+/// a short-lived waker thread spawned for it, so the wakes land at ~0 ms,
+/// ~0.5 s and ~1.5 s. The retries are a safety net for the case where a wake
+/// is swallowed while no deadline cycle is armed; each retry is a cheap no-op
+/// once the frame loop has already drained the outcome.
+const WAKE_RETRIES: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(1)];
+
+/// The slice of a reconnect backoff during which the command channel is
+/// polled: commands drain promptly and shutdown is noticed within one slice.
+const BACKOFF_COMMAND_POLL: Duration = Duration::from_millis(50);
 
 /// Maps the typed combo to the protocol wire form.
 ///
@@ -298,7 +309,6 @@ enum Command {
     Register {
         request: RequestToken,
         binding: Binding,
-        reply: SyncSender<KeybindRegistration>,
     },
     Stop,
 }
@@ -354,21 +364,20 @@ impl KeybindAdapter {
         })
     }
 
-    /// Sends the register request and waits for the compositor's first
-    /// answer. The registration result *is* the answer, so the UI thread
-    /// blocks here; a thread that died first disconnects the reply channel,
-    /// which fails the registration rather than hanging.
-    pub(crate) fn register(&mut self, binding: Binding) -> KeybindRegistration {
+    /// Sends the register request without waiting for the compositor. Returns
+    /// `None` when the request was accepted and its eventual outcome will
+    /// arrive through the registration drain; returns
+    /// `Some(KeybindRegistration::Failed)` when the command channel is
+    /// unavailable.
+    pub(crate) fn register(&mut self, binding: Binding) -> Option<KeybindRegistration> {
         let request = RequestToken(self.next_request_token);
         self.next_request_token += 1;
-        let (reply, response) = mpsc::sync_channel(1);
-        match self.commands.send(Command::Register {
-            request,
-            binding,
-            reply,
-        }) {
-            Ok(()) => response.recv().unwrap_or(KeybindRegistration::Failed),
-            Err(_) => KeybindRegistration::Failed,
+        match self.commands.send(Command::Register { request, binding }) {
+            Ok(()) => None,
+            Err(_) => {
+                tracing::error!("global keybind command channel is unavailable");
+                Some(KeybindRegistration::Failed)
+            }
         }
     }
 
@@ -377,8 +386,8 @@ impl KeybindAdapter {
         take_press(&self.pressed)
     }
 
-    /// Takes one registration result that landed without a UI call waiting
-    /// for it — the denial of the one-shot re-request after a revocation.
+    /// Takes one asynchronous outcome — `Registered` or `Failed` — for a
+    /// request the adapter accepted earlier.
     pub(crate) fn take_registration(&mut self) -> Option<KeybindRegistration> {
         self.registrations.try_recv().ok()
     }
@@ -401,15 +410,36 @@ fn take_press(pressed: &AtomicBool) -> bool {
     pressed.swap(false, Ordering::AcqRel)
 }
 
+/// Wakes immediately and runs the short retry schedule off the adapter thread:
+/// the outcome has already been posted before this is called. A failed spawn
+/// degrades to the single missed wake, and the accepted outcome waits for the
+/// next frame the window gets.
+fn spawn_wake_schedule(wake: WakeSignal, stopping: Arc<AtomicBool>) {
+    let schedule = thread::Builder::new()
+        .name("rappel-keybind-wake".to_owned())
+        .spawn(move || {
+            wake();
+            for delay in WAKE_RETRIES {
+                if !platform::sleep_unless_stopped(delay, &stopping) {
+                    return;
+                }
+                wake();
+            }
+        });
+    if let Err(error) = schedule {
+        tracing::error!("global keybind could not schedule the wake retries: {error}");
+    }
+}
+
 /// The per-connection state the event handlers mutate.
 struct KeybindState {
     session: KeybindSession,
     manager: Option<VicinaeHotkeyManagerV1>,
     hotkey: Option<(BindingToken, VicinaeHotkeyV1)>,
-    pending_replies: HashMap<RequestToken, SyncSender<KeybindRegistration>>,
     pending_actions: Vec<Action>,
     next_deadline: Option<Instant>,
     pressed: Arc<AtomicBool>,
+    stopping: Arc<AtomicBool>,
     wake: WakeSignal,
     registrations: Sender<KeybindRegistration>,
 }
@@ -420,6 +450,16 @@ impl KeybindState {
     fn queue(&mut self, event: Event) {
         let actions = self.session.handle(event);
         self.pending_actions.extend(actions);
+    }
+
+    /// Feeds the clock to the session, logging one ERROR when a due deadline
+    /// expires. The expiry tick's actions clear the stored deadline, so a
+    /// timeout logs once per occurrence.
+    fn tick(&mut self, now: Instant) {
+        if self.next_deadline.is_some_and(|deadline| now >= deadline) {
+            tracing::error!("global keybind registration timed out");
+        }
+        self.queue(Event::Tick { now });
     }
 
     /// Executes every action the session produced since the last run.
@@ -435,8 +475,33 @@ impl KeybindState {
             Action::Destroy { token } => self.destroy_hotkey(token),
             Action::Complete { request, outcome } => self.complete_request(request, outcome),
             Action::Press => self.pressed.store(true, Ordering::Release),
-            Action::Wake => (self.wake)(),
+            Action::Wake => self.schedule_wake(),
             Action::Deadline(deadline) => self.next_deadline = deadline,
+        }
+    }
+
+    /// Executes an offline action whose protocol effects have no live queue:
+    /// completions post to the drain, wakes run the retry schedule, and
+    /// deadlines update the loop's next wait. Bind, destroy and press have no
+    /// meaning while disconnected and are ignored.
+    fn execute_offline(&mut self, action: Action) {
+        match action {
+            Action::Complete { request, outcome } => self.complete_request(request, outcome),
+            Action::Wake => self.schedule_wake(),
+            Action::Deadline(deadline) => self.next_deadline = deadline,
+            Action::Bind { .. } | Action::Destroy { .. } | Action::Press => {}
+        }
+    }
+
+    fn schedule_wake(&self) {
+        spawn_wake_schedule(Arc::clone(&self.wake), Arc::clone(&self.stopping));
+    }
+
+    /// Feeds one event to the session with no live connection and executes
+    /// its offline actions directly, without requiring a Wayland queue.
+    fn handle_offline(&mut self, event: Event) {
+        for action in self.session.handle(event) {
+            self.execute_offline(action);
         }
     }
 
@@ -472,25 +537,21 @@ impl KeybindState {
         }
     }
 
-    fn complete_request(&mut self, request: RequestToken, outcome: KeybindRegistration) {
-        if let Some(reply) = self.pending_replies.remove(&request) {
-            let _ = reply.send(outcome);
-        } else if outcome == KeybindRegistration::Failed {
-            let _ = self.registrations.send(outcome);
-        }
+    /// Posts one completed request outcome to the drain channel.
+    fn complete_request(&mut self, _request: RequestToken, outcome: KeybindRegistration) {
+        let _ = self.registrations.send(outcome);
     }
 
-    /// Unblocks callers waiting on a registration and drops the proxies tied
-    /// to the dead connection. The dead connection has no queue to bind or
-    /// destroy on, so only the session's completions can take effect.
+    /// Posts the outcomes of interrupted pending requests and runs the
+    /// session's offline actions, then drops the proxies tied to the dead
+    /// connection. The dead connection has no queue to bind or destroy on, so
+    /// completions, wakes and deadlines are the only effects that apply.
     fn lose_connection(&mut self) {
         self.pending_actions.clear();
         self.manager = None;
         self.hotkey = None;
         for action in self.session.handle(Event::ConnectionLost) {
-            if let Action::Complete { request, outcome } = action {
-                self.complete_request(request, outcome);
-            }
+            self.execute_offline(action);
         }
     }
 }
@@ -503,8 +564,9 @@ enum ServeOutcome {
     Lost(String),
 }
 
-/// The keybind thread: connect, serve, and on loss log once, fail what the UI
-/// waits on, and retry with the clipboard watcher's backoff pattern.
+/// The keybind thread: connect, serve, and on loss log once, fail pending
+/// requests, and retry with the clipboard watcher's backoff pattern while
+/// draining commands so shutdown and offline requests are answered promptly.
 fn run(
     commands: Receiver<Command>,
     registrations: Sender<KeybindRegistration>,
@@ -516,10 +578,10 @@ fn run(
         session: KeybindSession::new(),
         manager: None,
         hotkey: None,
-        pending_replies: HashMap::new(),
         pending_actions: Vec::new(),
         next_deadline: None,
         pressed,
+        stopping: Arc::clone(&stopping),
         wake,
         registrations,
     };
@@ -542,7 +604,7 @@ fn run(
                     failure_announced = true;
                 }
                 state.lose_connection();
-                if !sleep_backoff(&mut backoff, &stopping) {
+                if !wait_backoff(&commands, &mut state, &mut backoff, &stopping) {
                     break;
                 }
                 continue;
@@ -557,7 +619,7 @@ fn run(
                     failure_announced = true;
                 }
                 state.lose_connection();
-                if !sleep_backoff(&mut backoff, &stopping) {
+                if !wait_backoff(&commands, &mut state, &mut backoff, &stopping) {
                     break;
                 }
             }
@@ -565,15 +627,52 @@ fn run(
     }
 }
 
-/// Sleeps one backoff step in stoppable slices, doubling it for the next.
-fn sleep_backoff(backoff: &mut Duration, stopping: &AtomicBool) -> bool {
+/// Waits one backoff step in stoppable slices, doubling it for the next. The
+/// wait polls the command channel so a Stop exits promptly and a Register
+/// while offline fails immediately instead of queueing across the backoff.
+/// The full backoff delay is preserved across drained commands.
+fn wait_backoff(
+    commands: &Receiver<Command>,
+    state: &mut KeybindState,
+    backoff: &mut Duration,
+    stopping: &AtomicBool,
+) -> bool {
     let delay = *backoff;
     *backoff = (*backoff * 2).min(platform::MAX_BACKOFF);
-    platform::sleep_unless_stopped(delay, stopping)
+    let deadline = Instant::now() + delay;
+
+    loop {
+        if stopping.load(Ordering::Acquire) {
+            return false;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return true;
+        }
+        match commands.recv_timeout(remaining.min(BACKOFF_COMMAND_POLL)) {
+            Ok(Command::Stop) => return false,
+            Ok(Command::Register { request, binding }) => {
+                tracing::error!(
+                    "global keybind registration requested while disconnected from the compositor"
+                );
+                state.handle_offline(Event::Request {
+                    token: request,
+                    binding,
+                    now: Instant::now(),
+                });
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                return platform::sleep_unless_stopped(remaining, stopping);
+            }
+        }
+    }
 }
 
-/// Serves one connection: dispatch events, act on what they left, process
-/// commands, and read the socket without blocking beyond the command poll.
+/// Serves one connection: tick the session, dispatch events, act on what they
+/// left, process one command, and read the socket without blocking beyond the
+/// bounded command wait.
 fn serve(
     connection: &Connection,
     state: &mut KeybindState,
@@ -592,13 +691,12 @@ fn serve(
             return ServeOutcome::Stopped;
         }
 
+        // Tick before dispatching so an expired deadline fails the request
+        // before a late bound or denied event can be applied to it.
+        state.tick(Instant::now());
         if let Err(error) = queue.dispatch_pending(state) {
             return ServeOutcome::Lost(error.to_string());
         }
-        state.act_on_actions(&qh);
-        state.queue(Event::Tick {
-            now: Instant::now(),
-        });
         state.act_on_actions(&qh);
 
         let wait = state
@@ -609,17 +707,15 @@ fn serve(
                     .min(COMMAND_POLL)
             })
             .unwrap_or(COMMAND_POLL);
-        match commands.recv_timeout(wait).ok() {
-            Some(Command::Stop) => {
+        match commands.recv_timeout(wait) {
+            Ok(Command::Stop) => {
                 state.queue(Event::Stop);
                 return ServeOutcome::Stopped;
             }
-            Some(Command::Register {
-                request,
-                binding,
-                reply,
-            }) => {
-                state.pending_replies.insert(request, reply);
+            Ok(Command::Register { request, binding }) => {
+                // Expire a due deadline before accepting a new request.
+                state.tick(Instant::now());
+                state.act_on_actions(&qh);
                 state.queue(Event::Request {
                     token: request,
                     binding,
@@ -627,7 +723,7 @@ fn serve(
                 });
                 state.act_on_actions(&qh);
             }
-            None => {}
+            Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => {}
         }
 
         // A non-blocking socket read; `WouldBlock` simply means no data yet.

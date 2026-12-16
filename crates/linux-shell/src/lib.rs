@@ -242,22 +242,31 @@ impl LinuxShell {
         self.adapter.as_mut()?.try_take_restore_outcome()
     }
 
-    /// Registers the saved combo and waits for the compositor's first
-    /// answer. Outside Hyprland the protocol attempt is skipped entirely:
-    /// the registration fails — the shared settings flow marks the required
-    /// field — without touching any socket.
-    pub fn start_keybind(&mut self, saved: &Keybind) -> KeybindRegistration {
+    /// Starts registering the saved combo without waiting for the
+    /// compositor's answer. Returns `None` when the request was accepted and
+    /// its eventual `Registered` or `Failed` outcome will arrive through
+    /// [`Self::take_keybind_registration`]; returns
+    /// `Some(KeybindRegistration::Failed)` only for immediate failures:
+    /// outside Hyprland — where the protocol attempt is skipped entirely
+    /// without touching any socket or spawning an adapter thread — when the
+    /// adapter could not start, or when its command channel is unavailable.
+    pub fn start_keybind(&mut self, saved: &Keybind) -> Option<KeybindRegistration> {
         let Some(adapter) = self.keybind_adapter() else {
-            return KeybindRegistration::Failed;
+            return Some(KeybindRegistration::Failed);
         };
         adapter.register(keybind::binding_for(saved))
     }
 
-    /// Applies a rebind by destroying the active binding and registering the
-    /// change's new combo, blocking on the compositor's answer.
-    pub fn rebind_keybind(&mut self, change: &KeybindChange) -> KeybindRegistration {
+    /// Applies a rebind by registering the change's new combo without
+    /// blocking on the compositor's answer. Returns `None` when the request
+    /// was accepted and its eventual outcome will arrive through
+    /// [`Self::take_keybind_registration`]; returns
+    /// `Some(KeybindRegistration::Failed)` only for immediate failures:
+    /// outside Hyprland, when the adapter could not start, or when its
+    /// command channel is unavailable.
+    pub fn rebind_keybind(&mut self, change: &KeybindChange) -> Option<KeybindRegistration> {
         let Some(adapter) = self.keybind_adapter() else {
-            return KeybindRegistration::Failed;
+            return Some(KeybindRegistration::Failed);
         };
         adapter.register(keybind::binding_for(&change.current))
     }
@@ -302,10 +311,10 @@ impl LinuxShell {
             .is_some_and(workspace_watch::WorkspaceWatcher::try_take_concealed)
     }
 
-    /// Takes one registration result that landed without a UI call waiting
-    /// for it: the denial of the one-shot re-request after a runtime
-    /// revocation. The frame loop feeds these into the shared registration
-    /// report, exactly like a synchronous failure.
+    /// Takes one asynchronous registration outcome — `Registered` or
+    /// `Failed` — for a request accepted earlier by [`Self::start_keybind`]
+    /// or [`Self::rebind_keybind`]. The frame loop drains these into the
+    /// shared registration report.
     pub fn take_keybind_registration(&mut self) -> Option<KeybindRegistration> {
         self.keybind.as_mut()?.take_registration()
     }
@@ -537,17 +546,23 @@ mod shell_contract {
     fn keybind_registration_reports_failure_so_the_required_flow_fires() {
         // The gate is injected: this dev box runs a live Hyprland, and the
         // absent-gate path must never spawn the keybind thread or touch a
-        // socket. The failure is what fires the shared red-mark flow.
+        // socket. The immediate failure is reported by both calls and fires
+        // the shared red-mark flow, while the drain stays empty.
         let mut shell = LinuxShell::with_availability(IpcAvailability::Absent);
         assert_eq!(
             shell.start_keybind(&Keybind::default()),
-            KeybindRegistration::Failed
+            Some(KeybindRegistration::Failed)
         );
+        assert!(shell.keybind.is_none());
         let change = KeybindChange {
             previous: Keybind::default(),
             current: Keybind::default(),
         };
-        assert_eq!(shell.rebind_keybind(&change), KeybindRegistration::Failed);
+        assert_eq!(
+            shell.rebind_keybind(&change),
+            Some(KeybindRegistration::Failed)
+        );
+        assert!(shell.keybind.is_none());
         assert!(!shell.try_take_keybind());
         assert_eq!(shell.take_keybind_registration(), None);
         shell.shutdown();

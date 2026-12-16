@@ -80,11 +80,20 @@ impl App {
     }
 
     /// A reported registration repaints, so a result landing after `ui`
-    /// shows without further input.
+    /// shows without further input. On Linux only an immediate failure is
+    /// reported here; an accepted request's outcome lands through the
+    /// registration drain.
     fn flush_keybind_changes(&mut self, ctx: &egui::Context) {
         while let Some(change) = self.shell.take_keybind_change() {
-            let registration = self.native.rebind_keybind(&change);
-            self.shell.report_keybind_registration(registration);
+            #[cfg(target_os = "linux")]
+            if let Some(registration) = self.native.rebind_keybind(&change) {
+                self.shell.report_keybind_registration(registration);
+            }
+            #[cfg(target_os = "windows")]
+            {
+                let registration = self.native.rebind_keybind(&change);
+                self.shell.report_keybind_registration(registration);
+            }
             ctx.request_repaint();
         }
     }
@@ -110,10 +119,9 @@ impl App {
         self.applied_size_budget = budget;
     }
 
-    /// Linux registration failures that land after the fact — the denial of
-    /// the one-shot re-request after a runtime revocation — arrive on a
-    /// channel the keybind thread drains here, and feed the same shared
-    /// registration report a synchronous failure uses.
+    /// Linux accepted requests report their asynchronous outcome —
+    /// `Registered` or `Failed` — on a channel drained here, feeding the same
+    /// shared registration report an immediate outcome uses.
     #[cfg(target_os = "linux")]
     fn flush_keybind_reports(&mut self, ctx: &egui::Context) {
         while let Some(registration) = self.native.take_keybind_registration() {
@@ -351,6 +359,11 @@ fn main() -> eframe::Result {
             let registration = native.start_keybind(&keeper.values().keybind);
             let mut shell = UiShell::new(keeper);
             shell.apply_interface_scale(&cc.egui_ctx);
+            #[cfg(target_os = "linux")]
+            if let Some(registration) = registration {
+                shell.report_keybind_registration(registration);
+            }
+            #[cfg(target_os = "windows")]
             shell.report_keybind_registration(registration);
 
             #[cfg(target_os = "windows")]
