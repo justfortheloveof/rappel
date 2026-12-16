@@ -20,6 +20,7 @@ use crate::ipc;
 const PRODUCTION_DEADLINE: Duration = Duration::from_secs(1);
 const PRODUCTION_MAX_REPLY_BYTES: usize = 16 * 1024 * 1024;
 const READ_CHUNK_BYTES: usize = 8 * 1024;
+const CONNECT_RETRY_SLICE: Duration = Duration::from_millis(5);
 
 /// The fixed bounds an IPC operation runs under. Production values are fixed;
 /// tests can inject shorter deadlines and smaller ceilings through the shell.
@@ -162,23 +163,36 @@ fn connect_bounded(socket_path: &Path, deadline: Instant) -> Result<UnixStream, 
     // The descriptor was just created and is owned solely by this stream.
     let stream = unsafe { UnixStream::from_raw_fd(fd) };
 
-    let result = unsafe {
-        libc::connect(
-            stream.as_raw_fd(),
-            (&address as *const libc::sockaddr_un).cast::<libc::sockaddr>(),
-            address_len,
-        )
-    };
-    if result == 0 {
-        return Ok(stream);
+    loop {
+        let result = unsafe {
+            libc::connect(
+                stream.as_raw_fd(),
+                (&address as *const libc::sockaddr_un).cast::<libc::sockaddr>(),
+                address_len,
+            )
+        };
+        if result == 0 {
+            return Ok(stream);
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(code) if code == libc::EISCONN => return Ok(stream),
+            Some(code) if code == libc::EINPROGRESS || code == libc::EALREADY => {
+                wait_until_ready(stream.as_raw_fd(), libc::POLLOUT, deadline, "connect")?;
+                check_socket_error(&stream)?;
+                return Ok(stream);
+            }
+            Some(code) if code == libc::EAGAIN || code == libc::EINTR => {
+                // A nonblocking Unix-domain connect reports a full listener
+                // backlog as EAGAIN without entering the connecting state, so
+                // wait briefly and retry until the operation deadline instead
+                // of polling a socket that is still unconnected.
+                let remaining = remaining_until(deadline, "connect")?;
+                std::thread::sleep(remaining.min(CONNECT_RETRY_SLICE));
+            }
+            _ => return Err(ShellError::Ipc(format!("connect failed: {error}"))),
+        }
     }
-    let error = io::Error::last_os_error();
-    if !connect_in_progress(&error) {
-        return Err(ShellError::Ipc(format!("connect failed: {error}")));
-    }
-    wait_until_ready(stream.as_raw_fd(), libc::POLLOUT, deadline, "connect")?;
-    check_socket_error(&stream)?;
-    Ok(stream)
 }
 
 fn unix_socket_address(
@@ -208,14 +222,6 @@ fn unix_socket_address(
     let path_offset = std::mem::offset_of!(libc::sockaddr_un, sun_path);
     let address_len = path_offset + bytes.len() + 1;
     Ok((address, address_len as libc::socklen_t))
-}
-
-fn connect_in_progress(error: &io::Error) -> bool {
-    matches!(
-        error.raw_os_error(),
-        Some(code)
-            if code == libc::EINPROGRESS || code == libc::EINTR || code == libc::EAGAIN
-    )
 }
 
 fn check_socket_error(stream: &UnixStream) -> Result<(), ShellError> {

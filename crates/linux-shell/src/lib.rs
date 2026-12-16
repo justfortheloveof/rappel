@@ -490,6 +490,7 @@ impl LinuxShell {
 #[cfg(all(test, target_os = "linux"))]
 mod shell_contract {
     use std::io::Write;
+    use std::os::fd::AsRawFd;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -1495,6 +1496,47 @@ mod shell_contract {
         shell.shutdown();
         let _ = server.join();
         let _ = std::fs::remove_dir_all(stand_in_dir(&path));
+    }
+
+    #[test]
+    fn a_full_listener_backlog_times_out_the_connect_leg_bounded() {
+        let dir = std::env::temp_dir().join(format!(
+            "rappel-confirm-backlog-timeout-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join(".socket.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).expect("bind the stand-in command socket");
+        let listening = unsafe { libc::listen(listener.as_raw_fd(), 0) };
+        assert_eq!(
+            listening, 0,
+            "shrink the stand-in backlog to one connection"
+        );
+        let occupied = UnixStream::connect(&path).expect("fill the stand-in backlog");
+
+        let mut shell = LinuxShell::with_availability_and_limits(
+            IpcAvailability::Available {
+                socket_path: path.clone(),
+            },
+            short_limits(1024),
+        );
+        let started = Instant::now();
+        let error = shell
+            .active_window_is_app()
+            .expect_err("a full listener backlog must time out the connect leg");
+        assert!(
+            matches!(error, ShellError::Ipc(ref message) if message.contains("timed out")),
+            "a full listener backlog must be a bounded connect timeout: {error:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "a full listener backlog must not hang the caller"
+        );
+        shell.shutdown();
+        drop(occupied);
+        drop(listener);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
