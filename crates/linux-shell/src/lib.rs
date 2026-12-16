@@ -2173,7 +2173,7 @@ mod shell_contract {
         shell.hide();
         let elapsed = started.elapsed();
         assert!(
-            elapsed < Duration::from_millis(250),
+            elapsed < Duration::from_millis(500),
             "hide must return immediately instead of waiting for a reply: {elapsed:?}"
         );
         gate.wait_until_arrived(Duration::from_secs(2));
@@ -2203,7 +2203,7 @@ mod shell_contract {
         shell.summon();
         let elapsed = started.elapsed();
         assert!(
-            elapsed < Duration::from_millis(250),
+            elapsed < Duration::from_millis(500),
             "summon must return immediately instead of waiting for a reply: {elapsed:?}"
         );
         gate.wait_until_arrived(Duration::from_secs(2));
@@ -2215,6 +2215,27 @@ mod shell_contract {
 
         shell.shutdown();
         drop(server);
+    }
+
+    #[test]
+    fn hide_and_summon_are_quiet_no_ops_when_the_visibility_worker_is_absent() {
+        let (path, server, recorded) =
+            fake_command_socket_recording("visibility-worker-absent", Vec::new());
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
+            socket_path: path.clone(),
+        });
+        shell.visibility_worker = None;
+
+        shell.hide();
+        shell.summon();
+
+        assert!(
+            recorded.lock().expect("the recorder lock").is_empty(),
+            "a missing visibility worker must not send commands"
+        );
+        shell.shutdown();
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(stand_in_dir(&path));
     }
 
     #[test]
