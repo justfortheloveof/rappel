@@ -8,11 +8,10 @@ use std::fmt;
 use std::hash::Hasher;
 use std::sync::Arc;
 
-/// The fixed 128 MiB ceiling on bytes read from one clipboard payload
-/// Representation.
+/// The fixed 128 MiB ceiling on bytes read from one clipboard payload.
 ///
-/// A Representation reporting more than this is never read, whatever the Size
-/// budget says.
+/// Exactly this many bytes are accepted; anything larger is refused, whatever
+/// the Size budget says.
 pub const READ_CEILING: u64 = 128 * 1024 * 1024;
 
 /// The classification a platform adapter assigns to a Representation: content,
