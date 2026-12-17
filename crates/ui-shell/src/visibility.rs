@@ -98,6 +98,11 @@ impl Visibility {
         self.shown = false;
         transitioned
     }
+
+    /// Requests a show after the hidden splash handoff has landed.
+    pub(crate) fn request_show(&mut self) {
+        self.shown = true;
+    }
 }
 
 /// The step an event that did not occur becomes.

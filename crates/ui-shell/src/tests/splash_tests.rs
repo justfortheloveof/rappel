@@ -103,12 +103,19 @@ fn collect_painted_shapes(ui: &mut eframe::egui::Ui) -> PaintedShapes {
     painted
 }
 
-fn run_shell_frame(
+struct ObservedFrame {
+    commands: Vec<ViewportCommand>,
+    painted: PaintedShapes,
+    clear_before_logic: bool,
+    clear_after_logic: bool,
+}
+
+fn run_shell_frame_observing_clear(
     shell: &mut UiShell,
     ctx: &Context,
     geometry: FrameGeometry,
     events: FrameEvents,
-) -> (Vec<ViewportCommand>, PaintedShapes) {
+) -> ObservedFrame {
     let mut raw = RawInput {
         screen_rect: geometry.inner_rect,
         ..Default::default()
@@ -119,9 +126,13 @@ fn run_shell_frame(
         info.native_pixels_per_point = Some(geometry.native_pixels_per_point);
     }
     let mut events = Some(events);
+    let mut clear_before_logic = false;
+    let mut clear_after_logic = false;
     let mut painted = PaintedShapes::default();
     let output = ctx.run_ui(raw, |ui| {
+        clear_before_logic = shell.uses_transparent_clear();
         shell.logic(ui.ctx(), events.take().unwrap_or_default());
+        clear_after_logic = shell.uses_transparent_clear();
         shell.ui(ui);
         painted = collect_painted_shapes(ui);
     });
@@ -138,7 +149,22 @@ fn run_shell_frame(
         })
         .unwrap_or_default();
     output.drop_without_applying_deltas();
-    (commands, painted)
+    ObservedFrame {
+        commands,
+        painted,
+        clear_before_logic,
+        clear_after_logic,
+    }
+}
+
+fn run_shell_frame(
+    shell: &mut UiShell,
+    ctx: &Context,
+    geometry: FrameGeometry,
+    events: FrameEvents,
+) -> (Vec<ViewportCommand>, PaintedShapes) {
+    let frame = run_shell_frame_observing_clear(shell, ctx, geometry, events);
+    (frame.commands, frame.painted)
 }
 
 fn splash_logo(shell: &UiShell) -> Option<&crate::splash_logo::SplashLogo> {
@@ -396,7 +422,7 @@ fn splash_placement_is_queued_by_logic_before_the_first_paint() {
 }
 
 #[test]
-fn splash_ignores_interaction_window_and_keybind_events_without_commands() {
+fn splash_ignores_interaction_window_and_focus_events_without_commands() {
     let mut shell = launch_shell();
     shell.query = "kept".to_owned();
     focus_gear_for_test(&mut shell);
@@ -411,8 +437,6 @@ fn splash_ignores_interaction_window_and_keybind_events_without_commands() {
     shell.logic(
         &ctx,
         FrameEvents {
-            keybind_pressed: true,
-            tray_clicked: true,
             focus_lost: true,
             workspace_changed: true,
             window_exposed: true,
@@ -960,4 +984,479 @@ fn reconciling_waits_for_stored_geometry_before_entering_hidden_picker() {
         Some(VisibilityCommand::Summon)
     );
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+}
+
+fn reconciling_phase(shell: &UiShell) -> Option<(bool, bool)> {
+    match &shell.launch_phase {
+        crate::splash::LaunchPhase::Reconciling { landed, summon } => Some((*landed, *summon)),
+        _ => None,
+    }
+}
+
+fn primary_cursor_monitor() -> CursorMonitor {
+    CursorMonitor {
+        work_area: WorkArea {
+            left: 0.0,
+            top: 0.0,
+            right: 1920.0,
+            bottom: 1032.0,
+        },
+        scale_factor: 1.0,
+    }
+}
+
+fn assert_summon_commands(commands: &[ViewportCommand]) {
+    assert_eq!(commands.len(), 3, "{commands:?}");
+    match commands[0] {
+        ViewportCommand::OuterPosition(position) => {
+            assert_pos2_close(position, pos2(340.0, 166.0 / 1.5));
+        }
+        ref other => panic!("expected OuterPosition, got {other:?}"),
+    }
+    assert_eq!(commands[1], ViewportCommand::Visible(true));
+    assert_eq!(commands[2], ViewportCommand::Focus);
+}
+
+fn assert_summon_command_shape(commands: &[ViewportCommand]) {
+    assert_eq!(commands.len(), 3, "{commands:?}");
+    assert!(matches!(commands[0], ViewportCommand::OuterPosition(_)));
+    assert_eq!(commands[1], ViewportCommand::Visible(true));
+    assert_eq!(commands[2], ViewportCommand::Focus);
+}
+
+#[derive(Clone, Copy, Debug)]
+enum SplashCancelTrigger {
+    Keybind,
+    TrayClick,
+}
+
+impl SplashCancelTrigger {
+    fn events(self) -> FrameEvents {
+        match self {
+            Self::Keybind => FrameEvents {
+                keybind_pressed: true,
+                ..Default::default()
+            },
+            Self::TrayClick => FrameEvents {
+                tray_clicked: true,
+                ..Default::default()
+            },
+        }
+    }
+}
+
+fn assert_splash_cancel_handoff(trigger: SplashCancelTrigger, elapsed: Option<Duration>) {
+    let (dir, store, mut shell) = saved_splash_shell(stored_splash_settings());
+    let settings_path = dir.path().join("settings.toml");
+    let saved_file = std::fs::read_to_string(&settings_path).unwrap();
+    let ctx = frame_context();
+    let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.0);
+    let handoff_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.5);
+    let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
+
+    shell
+        .picker
+        .capture(Capture::new("alpha", RecencyTime::new(ms(1))));
+    shell
+        .picker
+        .capture(Capture::new("beta", RecencyTime::new(ms(2))));
+    shell.picker.highlight_rank(1);
+    assert_eq!(shell.picker.highlight(), Some(1));
+    shell.report_keybind_registration(KeybindRegistration::Failed);
+    shell.start_capture();
+    assert!(shell.settings_open());
+    assert!(shell.capturing_keybind);
+
+    if let Some(elapsed) = elapsed {
+        let first = run_shell_frame_observing_clear(
+            &mut shell,
+            &ctx,
+            splash_geometry,
+            FrameEvents::default(),
+        );
+        assert!(first.commands.is_empty());
+        assert_eq!(first.painted.meshes.len(), 1);
+        assert!(first.clear_before_logic);
+        assert_eq!(ctx.zoom_factor(), 1.0);
+        assert!(splash_logo(&shell).is_some());
+        set_splash_started(&mut shell, Instant::now() - elapsed);
+    } else {
+        assert!(splash_logo(&shell).is_none());
+    }
+
+    let cancel =
+        run_shell_frame_observing_clear(&mut shell, &ctx, splash_geometry, trigger.events());
+    assert_expiry_commands(&cancel.commands);
+    assert!(cancel.clear_before_logic);
+    assert!(cancel.clear_after_logic);
+    assert_no_paint(&cancel.painted);
+    assert_eq!(
+        shell.take_pending_visibility(),
+        Some(VisibilityCommand::Hide)
+    );
+    assert_eq!(reconciling_phase(&shell), Some((false, true)));
+    assert!(!in_splash_phase(&shell));
+    assert!(shell.uses_transparent_clear());
+    assert!(shell.is_hidden());
+    assert_eq!(shell.splash_repaint_delay(), None);
+    assert!(splash_logo(&shell).is_none());
+    assert!(!shell.settings_open());
+    assert!(!shell.capturing_keybind);
+    assert_eq!(shell.picker.highlight(), Some(1));
+    assert_eq!(ctx.zoom_factor(), 1.0);
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+
+    let handoff =
+        run_shell_frame_observing_clear(&mut shell, &ctx, handoff_geometry, FrameEvents::default());
+    assert!(handoff.commands.is_empty());
+    assert!(handoff.clear_before_logic);
+    assert!(handoff.clear_after_logic);
+    assert_no_paint(&handoff.painted);
+    assert_eq!(ctx.zoom_factor(), 1.5);
+    assert_eq!(reconciling_phase(&shell), Some((false, true)));
+    assert!(shell.is_hidden());
+    assert_eq!(shell.take_pending_visibility(), None);
+    assert_eq!(shell.picker.highlight(), Some(1));
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+
+    let land =
+        run_shell_frame_observing_clear(&mut shell, &ctx, stored_geometry, FrameEvents::default());
+    assert!(land.commands.is_empty());
+    assert!(land.clear_before_logic);
+    assert!(!land.clear_after_logic);
+    assert_no_paint(&land.painted);
+    assert_eq!(reconciling_phase(&shell), Some((true, true)));
+    assert!(!shell.uses_transparent_clear());
+    assert!(shell.is_hidden());
+    assert_eq!(shell.take_pending_visibility(), None);
+    assert_eq!(shell.picker.highlight(), Some(1));
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+
+    let summon = run_shell_frame_observing_clear(
+        &mut shell,
+        &ctx,
+        stored_geometry,
+        FrameEvents {
+            cursor_monitor: Some(primary_cursor_monitor()),
+            ..Default::default()
+        },
+    );
+    assert!(!summon.clear_before_logic);
+    assert!(!summon.clear_after_logic);
+    assert_summon_commands(&summon.commands);
+    assert!(summon.painted.texts > 0);
+    assert!(matches!(
+        shell.launch_phase,
+        crate::splash::LaunchPhase::Picker
+    ));
+    assert_eq!(
+        shell.take_pending_visibility(),
+        Some(VisibilityCommand::Summon)
+    );
+    assert!(!shell.is_hidden());
+    assert!(!shell.uses_transparent_clear());
+    assert_eq!(shell.picker.highlight(), Some(0));
+    assert_eq!(shell.keyboard.focus(), Focus::Filter);
+    assert!(splash_logo(&shell).is_none());
+    assert_eq!(shell.splash_repaint_delay(), None);
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+    assert_eq!(store.load().window_width, 900);
+    assert_eq!(store.load().window_height, 700);
+    assert_eq!(store.load().interface_scale_percent, 150);
+}
+
+#[test]
+fn keybind_and_tray_click_cancel_splash_during_fade_in_hold_and_fade_out() {
+    for trigger in [SplashCancelTrigger::Keybind, SplashCancelTrigger::TrayClick] {
+        for elapsed in [ms(75), ms(600), ms(1225)] {
+            assert_splash_cancel_handoff(trigger, Some(elapsed));
+        }
+    }
+}
+
+#[test]
+fn cancel_before_first_paint_skips_splash_placement_and_loads_no_logo() {
+    for trigger in [SplashCancelTrigger::Keybind, SplashCancelTrigger::TrayClick] {
+        assert_splash_cancel_handoff(trigger, None);
+    }
+}
+
+#[test]
+fn cancel_takes_precedence_over_splash_expiry_on_the_same_pass() {
+    for trigger in [SplashCancelTrigger::Keybind, SplashCancelTrigger::TrayClick] {
+        let (_dir, _store, mut shell) = saved_splash_shell(stored_splash_settings());
+        let ctx = frame_context();
+        run_shell_frame(
+            &mut shell,
+            &ctx,
+            FrameGeometry::native_logical(350.0, 184.0, 1.0),
+            FrameEvents::default(),
+        );
+        set_splash_started(&mut shell, Instant::now() - ms(1300));
+
+        let (commands, painted) = run_shell_frame(
+            &mut shell,
+            &ctx,
+            FrameGeometry::native_logical(350.0, 184.0, 1.0),
+            trigger.events(),
+        );
+
+        assert_expiry_commands(&commands);
+        assert_no_paint(&painted);
+        assert_eq!(reconciling_phase(&shell), Some((false, true)));
+        assert_eq!(
+            shell.take_pending_visibility(),
+            Some(VisibilityCommand::Hide)
+        );
+    }
+}
+
+#[test]
+fn keybind_and_tray_click_in_one_splash_frame_cancel_once() {
+    let (_dir, _store, mut shell) = saved_splash_shell(stored_splash_settings());
+    let ctx = frame_context();
+
+    let (commands, painted) = run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::native_logical(350.0, 184.0, 1.0),
+        FrameEvents {
+            keybind_pressed: true,
+            tray_clicked: true,
+            ..Default::default()
+        },
+    );
+
+    assert_expiry_commands(&commands);
+    assert_no_paint(&painted);
+    assert_eq!(reconciling_phase(&shell), Some((false, true)));
+    assert_eq!(
+        shell.take_pending_visibility(),
+        Some(VisibilityCommand::Hide)
+    );
+}
+
+#[test]
+fn keybind_during_splash_is_cancellation_not_keybind_as_escape() {
+    let (_dir, _store, mut shell) = saved_splash_shell(stored_splash_settings());
+    let ctx = frame_context();
+    run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::native_logical(350.0, 184.0, 1.0),
+        FrameEvents::default(),
+    );
+    set_splash_started(&mut shell, Instant::now() - ms(600));
+    shell.report_keybind_registration(KeybindRegistration::Failed);
+    shell.start_capture();
+
+    let (commands, painted) = run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::native_logical(350.0, 184.0, 1.0),
+        FrameEvents {
+            keybind_pressed: true,
+            focus_lost: true,
+            ..Default::default()
+        },
+    );
+
+    assert_expiry_commands(&commands);
+    assert_no_paint(&painted);
+    assert_eq!(reconciling_phase(&shell), Some((false, true)));
+    assert_eq!(
+        shell.take_pending_visibility(),
+        Some(VisibilityCommand::Hide)
+    );
+    assert!(!shell.settings_open());
+    assert!(!shell.capturing_keybind);
+}
+
+#[test]
+fn cancellation_bounded_wait_lands_and_summons_without_persisting_splash_geometry() {
+    let (dir, store, mut shell) = saved_splash_shell(stored_splash_settings());
+    let settings_path = dir.path().join("settings.toml");
+    let saved_file = std::fs::read_to_string(&settings_path).unwrap();
+    let ctx = frame_context();
+    run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::native_logical(350.0, 184.0, 1.0),
+        FrameEvents::default(),
+    );
+    set_splash_started(&mut shell, Instant::now() - ms(600));
+    let (cancel_commands, cancel_painted) = run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::native_logical(350.0, 184.0, 1.0),
+        FrameEvents {
+            keybind_pressed: true,
+            ..Default::default()
+        },
+    );
+    assert_expiry_commands(&cancel_commands);
+    assert_no_paint(&cancel_painted);
+    assert_eq!(
+        shell.take_pending_visibility(),
+        Some(VisibilityCommand::Hide)
+    );
+    assert_eq!(reconciling_phase(&shell), Some((false, true)));
+
+    let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.5);
+    for frame in 0..59 {
+        let (frame_commands, frame_painted) =
+            run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
+        assert!(
+            frame_commands.is_empty(),
+            "frame {frame}: {frame_commands:?}"
+        );
+        assert_no_paint(&frame_painted);
+        assert!(shell.uses_transparent_clear(), "frame {frame}");
+        assert_eq!(
+            reconciling_phase(&shell),
+            Some((false, true)),
+            "frame {frame}"
+        );
+        assert!(shell.is_hidden());
+        assert_eq!(shell.take_pending_visibility(), None);
+        assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+    }
+
+    let (bound_commands, bound_painted) =
+        run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
+    assert!(bound_commands.is_empty(), "{bound_commands:?}");
+    assert_no_paint(&bound_painted);
+    assert_eq!(reconciling_phase(&shell), Some((true, true)));
+    assert!(!shell.uses_transparent_clear());
+    assert!(shell.is_hidden());
+    assert_eq!(shell.take_pending_visibility(), None);
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+
+    let summon = run_shell_frame_observing_clear(
+        &mut shell,
+        &ctx,
+        splash_geometry,
+        FrameEvents {
+            cursor_monitor: Some(primary_cursor_monitor()),
+            ..Default::default()
+        },
+    );
+    assert!(!summon.clear_before_logic);
+    assert_summon_command_shape(&summon.commands);
+    assert!(summon.painted.texts > 0);
+    assert!(matches!(
+        shell.launch_phase,
+        crate::splash::LaunchPhase::Picker
+    ));
+    assert_eq!(
+        shell.take_pending_visibility(),
+        Some(VisibilityCommand::Summon)
+    );
+    assert!(!shell.is_hidden());
+    assert!(!shell.uses_transparent_clear());
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+
+    let (next_commands, _) =
+        run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
+    assert!(next_commands.is_empty());
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+    assert_eq!(shell.settings().window_width, 900);
+    assert_eq!(shell.settings().window_height, 700);
+    assert_eq!(store.load().window_width, 900);
+    assert_eq!(store.load().window_height, 700);
+}
+
+#[test]
+fn landing_summons_once_even_with_visibility_events_on_that_frame() {
+    let (_dir, _store, mut shell) = saved_splash_shell(stored_splash_settings());
+    let ctx = frame_context();
+    let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.0);
+    let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
+    run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
+    set_splash_started(&mut shell, Instant::now() - ms(600));
+    run_shell_frame(
+        &mut shell,
+        &ctx,
+        splash_geometry,
+        FrameEvents {
+            keybind_pressed: true,
+            ..Default::default()
+        },
+    );
+    run_shell_frame(&mut shell, &ctx, stored_geometry, FrameEvents::default());
+    assert_eq!(reconciling_phase(&shell), Some((true, true)));
+
+    let summon = run_shell_frame_observing_clear(
+        &mut shell,
+        &ctx,
+        stored_geometry,
+        FrameEvents {
+            keybind_pressed: true,
+            tray_clicked: true,
+            focus_lost: true,
+            workspace_changed: true,
+            cursor_monitor: Some(primary_cursor_monitor()),
+            ..Default::default()
+        },
+    );
+
+    assert!(!summon.clear_before_logic);
+    assert_summon_commands(&summon.commands);
+    assert!(summon.painted.texts > 0);
+    assert_eq!(
+        shell.take_pending_visibility(),
+        Some(VisibilityCommand::Summon)
+    );
+    assert!(!shell.is_hidden());
+    assert!(!shell.uses_transparent_clear());
+    assert!(matches!(
+        shell.launch_phase,
+        crate::splash::LaunchPhase::Picker
+    ));
+}
+
+#[test]
+fn transition_frames_paint_nothing_until_the_summon_frame_paints_picker() {
+    let (_dir, _store, mut shell) = saved_splash_shell(stored_splash_settings());
+    let ctx = frame_context();
+    let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.0);
+    let handoff_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.5);
+    let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
+    run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
+    set_splash_started(&mut shell, Instant::now() - ms(600));
+
+    let cancel = run_shell_frame_observing_clear(
+        &mut shell,
+        &ctx,
+        splash_geometry,
+        FrameEvents {
+            keybind_pressed: true,
+            ..Default::default()
+        },
+    );
+    assert!(cancel.clear_before_logic);
+    assert_no_paint(&cancel.painted);
+
+    let handoff =
+        run_shell_frame_observing_clear(&mut shell, &ctx, handoff_geometry, FrameEvents::default());
+    assert!(handoff.clear_before_logic);
+    assert_no_paint(&handoff.painted);
+
+    let land =
+        run_shell_frame_observing_clear(&mut shell, &ctx, stored_geometry, FrameEvents::default());
+    assert!(land.clear_before_logic);
+    assert_no_paint(&land.painted);
+
+    let summon = run_shell_frame_observing_clear(
+        &mut shell,
+        &ctx,
+        stored_geometry,
+        FrameEvents {
+            cursor_monitor: Some(primary_cursor_monitor()),
+            ..Default::default()
+        },
+    );
+    assert!(!summon.clear_before_logic);
+    assert!(summon.painted.texts > 0);
+    assert!(summon.painted.rects > 0);
 }

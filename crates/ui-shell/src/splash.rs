@@ -47,7 +47,7 @@ pub(crate) fn is_expired(elapsed: Duration) -> bool {
 pub(crate) enum LaunchPhase {
     Picker,
     Splash(SplashState),
-    Reconciling { landed: bool },
+    Reconciling { landed: bool, summon: bool },
 }
 
 impl LaunchPhase {
@@ -58,7 +58,7 @@ impl LaunchPhase {
     pub(crate) fn uses_transparent_clear(&self) -> bool {
         match self {
             Self::Splash(_) => true,
-            Self::Reconciling { landed } => !landed,
+            Self::Reconciling { landed, .. } => !landed,
             Self::Picker => false,
         }
     }

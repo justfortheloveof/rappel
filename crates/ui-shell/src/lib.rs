@@ -854,23 +854,48 @@ impl UiShell {
                 .capture(Capture::from_content(content, self.now()));
         }
         if self.launch_phase.is_splash() {
-            self.splash_logic(ctx, cursor_monitor);
+            let cancel = events.keybind_pressed || events.tray_clicked;
+            self.splash_logic(ctx, cancel, cursor_monitor);
             return;
         }
         if matches!(
             self.launch_phase,
-            LaunchPhase::Reconciling { landed: false }
+            LaunchPhase::Reconciling { landed: false, .. }
         ) {
             self.reconciling_logic(ctx);
             return;
         }
-        if matches!(self.launch_phase, LaunchPhase::Reconciling { landed: true }) {
+        if let LaunchPhase::Reconciling {
+            landed: true,
+            summon,
+        } = &self.launch_phase
+        {
+            let summon = *summon;
             self.launch_phase = LaunchPhase::Picker;
+            if summon {
+                self.visibility.request_show();
+                self.carry_out_step(ctx, Step::Summon, cursor_monitor);
+                events.keybind_pressed = false;
+                events.tray_clicked = false;
+                events.focus_lost = false;
+                events.workspace_changed = false;
+                events.window_exposed = false;
+                events.window_concealed = false;
+            }
         }
         self.picker_logic(ctx, events, cursor_monitor);
     }
 
-    fn splash_logic(&mut self, ctx: &egui::Context, cursor_monitor: Option<CursorMonitor>) {
+    fn splash_logic(
+        &mut self,
+        ctx: &egui::Context,
+        cancel: bool,
+        cursor_monitor: Option<CursorMonitor>,
+    ) {
+        if cancel {
+            self.finish_splash(ctx, true);
+            return;
+        }
         let LaunchPhase::Splash(state) = &mut self.launch_phase else {
             return;
         };
@@ -882,19 +907,33 @@ impl UiShell {
         }
         let expired = state.elapsed().is_some_and(splash::is_expired);
         if expired {
-            self.expire_splash(ctx);
+            self.finish_splash(ctx, false);
         }
     }
 
     fn reconciling_logic(&mut self, ctx: &egui::Context) {
         let _ = self.observe_window_size(ctx);
         if !self.window_size_watch.waiting_for_expected_size() {
-            self.launch_phase = LaunchPhase::Reconciling { landed: true };
+            // The ending wait does not report what is currently observed;
+            // observing once more adopts it as the baseline so the handoff
+            // cannot persist the splash geometry as a user resize.
+            let _ = self.observe_window_size(ctx);
+            let summon = match &self.launch_phase {
+                LaunchPhase::Reconciling { summon, .. } => *summon,
+                _ => return,
+            };
+            self.launch_phase = LaunchPhase::Reconciling {
+                landed: true,
+                summon,
+            };
         }
     }
 
-    fn expire_splash(&mut self, ctx: &egui::Context) {
-        self.launch_phase = LaunchPhase::Reconciling { landed: false };
+    fn finish_splash(&mut self, ctx: &egui::Context, summon: bool) {
+        self.launch_phase = LaunchPhase::Reconciling {
+            landed: false,
+            summon,
+        };
         self.hide_viewport(ctx);
         self.reconfigure_hidden_picker(ctx);
     }
