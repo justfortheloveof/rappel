@@ -7,8 +7,16 @@ pub(crate) const LOGICAL_WIDTH: f64 = 350.0;
 pub(crate) const LOGICAL_HEIGHT: f64 = 184.0;
 
 pub(crate) fn load_logo_image(width: u32, height: u32) -> Result<egui::ColorImage, String> {
+    load_logo_image_from_svg(LOGO_SVG, width, height)
+}
+
+fn load_logo_image_from_svg(
+    svg: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<egui::ColorImage, String> {
     egui_extras::image::load_svg_bytes_with_size(
-        LOGO_SVG,
+        svg,
         egui::SizeHint::Size {
             width,
             height,
@@ -33,8 +41,23 @@ impl SplashLogo {
     pub(crate) fn load(ctx: &egui::Context, scale_factor: f64) -> Result<Self, String> {
         let [width, height] = physical_size(scale_factor);
         let image = load_logo_image(width, height)?;
+        Ok(Self::from_image(ctx, image))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn load_from_svg(
+        ctx: &egui::Context,
+        svg: &[u8],
+        scale_factor: f64,
+    ) -> Result<Self, String> {
+        let [width, height] = physical_size(scale_factor);
+        let image = load_logo_image_from_svg(svg, width, height)?;
+        Ok(Self::from_image(ctx, image))
+    }
+
+    fn from_image(ctx: &egui::Context, image: egui::ColorImage) -> Self {
         let texture = ctx.load_texture("rappel-splash-logo", image, egui::TextureOptions::LINEAR);
-        Ok(Self { texture })
+        Self { texture }
     }
 
     #[cfg(test)]

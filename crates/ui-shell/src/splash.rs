@@ -54,6 +54,7 @@ pub(crate) enum LaunchPhase {
 pub(crate) enum SplashEnd {
     Expired,
     Cancelled,
+    LogoFailed,
 }
 
 impl SplashEnd {
@@ -86,6 +87,8 @@ pub(crate) struct SplashState {
     pub(crate) started: Option<Instant>,
     pub(crate) logo: Option<SplashLogo>,
     placement: SplashPlacement,
+    #[cfg(test)]
+    logo_input: Option<Vec<u8>>,
 }
 
 impl SplashState {
@@ -94,7 +97,14 @@ impl SplashState {
             started: None,
             logo: None,
             placement: SplashPlacement::Pending,
+            #[cfg(test)]
+            logo_input: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_logo_input(&mut self, svg: &[u8]) {
+        self.logo_input = Some(svg.to_vec());
     }
 
     pub(crate) fn elapsed(&self) -> Option<Duration> {
@@ -113,10 +123,22 @@ impl SplashState {
         };
     }
 
-    /// Starts the timeline and loads the logo texture once, on the first paint.
-    pub(crate) fn start_painting(&mut self, ctx: &egui::Context) {
+    /// Loads the logo texture once, after placement is settled.
+    pub(crate) fn load_logo(&mut self, ctx: &egui::Context) -> Result<(), String> {
         let scale_factor = self.logo_scale(ctx);
-        self.logo = SplashLogo::load(ctx, scale_factor).ok();
+        #[cfg(test)]
+        let logo = match &self.logo_input {
+            Some(svg) => SplashLogo::load_from_svg(ctx, svg, scale_factor),
+            None => SplashLogo::load(ctx, scale_factor),
+        };
+        #[cfg(not(test))]
+        let logo = SplashLogo::load(ctx, scale_factor);
+        self.logo = Some(logo?);
+        Ok(())
+    }
+
+    /// Starts the timeline on the first paint.
+    pub(crate) fn start_timeline(&mut self) {
         self.started = Some(Instant::now());
     }
 

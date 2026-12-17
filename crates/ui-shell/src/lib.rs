@@ -258,6 +258,9 @@ pub struct UiShell {
     screen: Screen,
     settings_form: SettingsForm,
     capturing_keybind: bool,
+    /// A failed registration was reported during the splash launch; settings
+    /// opens once when the picker is first summoned.
+    pending_failed_keybind_settings: bool,
     pending_keybind_change: Option<KeybindChange>,
     /// The first frame still needs the one-shot summon that places the
     /// window before its first painted frame.
@@ -333,6 +336,7 @@ impl UiShell {
             screen: Screen::Normal,
             settings_form,
             capturing_keybind: false,
+            pending_failed_keybind_settings: false,
             pending_keybind_change: None,
             first_frame: true,
             visibility: Visibility::new(),
@@ -392,10 +396,19 @@ impl UiShell {
 
     /// Reports how registering the saved keybind went. A failure opens settings
     /// with the field marked required while keeping the saved combo for retry.
+    /// During the splash launch the failure is recorded and settings opens once
+    /// when the picker is first summoned.
     pub fn report_keybind_registration(&mut self, registration: KeybindRegistration) {
         self.keeper.report_registration(registration);
         if registration == KeybindRegistration::Failed {
-            self.open_settings();
+            if matches!(self.launch_phase, LaunchPhase::Picker) {
+                self.pending_failed_keybind_settings = false;
+                self.open_settings();
+            } else {
+                self.pending_failed_keybind_settings = true;
+            }
+        } else {
+            self.pending_failed_keybind_settings = false;
         }
     }
 
@@ -403,6 +416,10 @@ impl UiShell {
     /// limits for this opening, then restores focus to the filter.
     fn summon(&mut self, ctx: &egui::Context, cursor_monitor: Option<CursorMonitor>) {
         self.close_settings();
+        if self.pending_failed_keybind_settings {
+            self.pending_failed_keybind_settings = false;
+            self.open_settings();
+        }
         self.keyboard.focus_filter();
         self.picker.open_window(self.now());
 
@@ -895,11 +912,22 @@ impl UiShell {
         let LaunchPhase::Splash(state) = &mut self.launch_phase else {
             return;
         };
-        if state.placement_pending() {
-            if let Some(monitor) = cursor_monitor {
-                place_splash_on_cursor_monitor(ctx, monitor);
-            }
+        let settle_placement = state.placement_pending();
+        if settle_placement {
             state.settle_placement(cursor_monitor);
+        }
+        let logo_result = if state.logo.is_none() {
+            Some(state.load_logo(ctx))
+        } else {
+            None
+        };
+        if let Some(Err(error)) = logo_result {
+            tracing::error!("could not load splash logo: {error}");
+            self.finish_splash(ctx, SplashEnd::LogoFailed);
+            return;
+        }
+        if settle_placement && let Some(monitor) = cursor_monitor {
+            place_splash_on_cursor_monitor(ctx, monitor);
         }
         let expired = state.elapsed().is_some_and(splash::is_expired);
         if expired {
@@ -1160,7 +1188,7 @@ impl UiShell {
         };
         let first_paint = state.started.is_none();
         if first_paint {
-            state.start_painting(ui.ctx());
+            state.start_timeline();
         }
         let elapsed = if first_paint {
             Duration::ZERO
