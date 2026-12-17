@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use rappel_core::CursorMonitor;
 
 use crate::splash_logo::SplashLogo;
 
@@ -62,9 +63,16 @@ impl LaunchPhase {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SplashPlacement {
+    Pending,
+    Settled { target_scale: Option<f64> },
+}
+
 pub(crate) struct SplashState {
     pub(crate) started: Option<Instant>,
     pub(crate) logo: Option<SplashLogo>,
+    placement: SplashPlacement,
 }
 
 impl SplashState {
@@ -72,6 +80,7 @@ impl SplashState {
         Self {
             started: None,
             logo: None,
+            placement: SplashPlacement::Pending,
         }
     }
 
@@ -79,11 +88,37 @@ impl SplashState {
         self.started.map(|started| started.elapsed())
     }
 
+    /// Settles placement on the first logic pass and returns the monitor to
+    /// position in when one was available then.
+    pub(crate) fn settle_placement(
+        &mut self,
+        cursor_monitor: Option<CursorMonitor>,
+    ) -> Option<CursorMonitor> {
+        if !matches!(self.placement, SplashPlacement::Pending) {
+            return None;
+        }
+        self.placement = SplashPlacement::Settled {
+            target_scale: cursor_monitor.map(|monitor| monitor.scale_factor),
+        };
+        cursor_monitor
+    }
+
     /// Starts the timeline and loads the logo texture once, on the first paint.
     pub(crate) fn start_painting(&mut self, ctx: &egui::Context) {
-        let scale_factor = f64::from(ctx.pixels_per_point());
+        let scale_factor = self.logo_scale(ctx);
         self.logo = SplashLogo::load(ctx, scale_factor).ok();
         self.started = Some(Instant::now());
+    }
+
+    fn logo_scale(&self, ctx: &egui::Context) -> f64 {
+        match self.placement {
+            SplashPlacement::Settled {
+                target_scale: Some(scale_factor),
+            } => scale_factor,
+            SplashPlacement::Pending | SplashPlacement::Settled { target_scale: None } => {
+                f64::from(ctx.pixels_per_point()) / f64::from(ctx.zoom_factor())
+            }
+        }
     }
 }
 

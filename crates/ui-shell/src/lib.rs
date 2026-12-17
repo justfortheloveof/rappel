@@ -269,6 +269,18 @@ pub struct UiShell {
 /// Centers the outer frame in the cursor monitor's work area before the
 /// window is shown. A minimized window reports no outer rect, so there is
 /// nothing to place and the summon shows it where it last sat.
+fn place_physical_on_cursor_monitor(
+    ctx: &egui::Context,
+    units: ViewportUnits,
+    cursor_monitor: CursorMonitor,
+    size: rappel_core::Size,
+) {
+    let top_left = placement(cursor_monitor.work_area, size);
+    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(
+        units.outer_position_from_physical(top_left),
+    ));
+}
+
 fn place_on_cursor_monitor(ctx: &egui::Context, cursor_monitor: CursorMonitor) {
     let Some(outer_rect) = ctx.input(|input| input.viewport().outer_rect) else {
         return;
@@ -278,10 +290,19 @@ fn place_on_cursor_monitor(ctx: &egui::Context, cursor_monitor: CursorMonitor) {
         [outer_rect.width(), outer_rect.height()],
         cursor_monitor.scale_factor,
     );
-    let top_left = placement(cursor_monitor.work_area, size);
-    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(
-        units.outer_position_from_physical(top_left),
-    ));
+    place_physical_on_cursor_monitor(ctx, units, cursor_monitor, size);
+}
+
+/// Centers the splash at its native logical size multiplied by the cursor
+/// monitor's scale in that monitor's work area.
+fn place_splash_on_cursor_monitor(ctx: &egui::Context, cursor_monitor: CursorMonitor) {
+    let units = ViewportUnits::from_context(ctx);
+    let scale_factor = cursor_monitor.scale_factor;
+    let size = rappel_core::Size {
+        width: splash_logo::LOGICAL_WIDTH * scale_factor,
+        height: splash_logo::LOGICAL_HEIGHT * scale_factor,
+    };
+    place_physical_on_cursor_monitor(ctx, units, cursor_monitor, size);
 }
 
 impl UiShell {
@@ -831,7 +852,7 @@ impl UiShell {
                 .capture(Capture::from_content(content, self.now()));
         }
         if self.launch_phase.is_splash() {
-            self.splash_logic(ctx);
+            self.splash_logic(ctx, cursor_monitor);
             return;
         }
         if matches!(
@@ -847,7 +868,14 @@ impl UiShell {
         self.picker_logic(ctx, events, cursor_monitor);
     }
 
-    fn splash_logic(&mut self, ctx: &egui::Context) {
+    fn splash_logic(&mut self, ctx: &egui::Context, cursor_monitor: Option<CursorMonitor>) {
+        let place_in = match &mut self.launch_phase {
+            LaunchPhase::Splash(state) => state.settle_placement(cursor_monitor),
+            _ => None,
+        };
+        if let Some(monitor) = place_in {
+            place_splash_on_cursor_monitor(ctx, monitor);
+        }
         let elapsed = match &self.launch_phase {
             LaunchPhase::Splash(state) => state.elapsed(),
             _ => None,

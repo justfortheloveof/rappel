@@ -20,6 +20,30 @@ fn viewport_commands(ctx: &Context) -> Vec<ViewportCommand> {
     ctx.viewport(|viewport| viewport.commands.clone())
 }
 
+fn seed_viewport_pixels_per_point(ctx: &Context, pixels_per_point: f32) {
+    ctx.input_mut(|input| {
+        let info = input
+            .raw
+            .viewports
+            .get_mut(&ViewportId::ROOT)
+            .expect("the headless root viewport");
+        info.native_pixels_per_point = Some(pixels_per_point);
+        input.pixels_per_point = pixels_per_point;
+    });
+}
+
+fn negative_cursor_monitor(scale_factor: f64) -> CursorMonitor {
+    CursorMonitor {
+        work_area: WorkArea {
+            left: -1920.0,
+            top: -200.0,
+            right: 0.0,
+            bottom: 880.0,
+        },
+        scale_factor,
+    }
+}
+
 #[derive(Clone, Copy)]
 struct FrameGeometry {
     inner_rect: Option<Rect>,
@@ -209,11 +233,161 @@ fn first_splash_logic_pass_does_not_summon_or_change_picker_state() {
         },
     );
 
-    assert!(viewport_commands(&ctx).is_empty());
+    assert_eq!(
+        viewport_commands(&ctx),
+        vec![ViewportCommand::OuterPosition(pos2(785.0, 424.0))]
+    );
     assert_eq!(shell.take_pending_visibility(), None);
     assert!(in_splash_phase(&shell));
     assert!(shell.is_hidden());
     assert_eq!(shell.settings(), &settings_before);
+}
+
+#[test]
+fn splash_placement_centers_in_cursor_monitor_work_area_at_each_dpi() {
+    let cases = [
+        (1.0_f64, pos2(-1135.0, 248.0)),
+        (1.25, pos2(-943.0, 180.0)),
+        (1.5, pos2(-815.0, 404.0 / 3.0)),
+        (2.0, pos2(-655.0, 78.0)),
+    ];
+
+    for (scale_factor, expected) in cases {
+        let mut shell = launch_shell();
+        let ctx = Context::default();
+        seed_viewport_pixels_per_point(&ctx, scale_factor as f32);
+
+        shell.logic(
+            &ctx,
+            FrameEvents {
+                cursor_monitor: Some(negative_cursor_monitor(scale_factor)),
+                ..Default::default()
+            },
+        );
+
+        let commands = viewport_commands(&ctx);
+        assert_eq!(commands.len(), 1, "scale {scale_factor}: {commands:?}");
+        match commands[0] {
+            ViewportCommand::OuterPosition(position) => {
+                assert_pos2_close(position, expected);
+            }
+            ref other => panic!("scale {scale_factor}: expected OuterPosition, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn splash_placement_runs_only_on_the_first_logic_pass() {
+    let mut shell = launch_shell();
+    let first = Context::default();
+    seed_viewport_pixels_per_point(&first, 1.0);
+
+    shell.logic(
+        &first,
+        FrameEvents {
+            cursor_monitor: Some(negative_cursor_monitor(1.0)),
+            ..Default::default()
+        },
+    );
+    assert_eq!(viewport_commands(&first).len(), 1);
+
+    let second = Context::default();
+    seed_viewport_pixels_per_point(&second, 2.0);
+    shell.logic(
+        &second,
+        FrameEvents {
+            cursor_monitor: Some(negative_cursor_monitor(2.0)),
+            ..Default::default()
+        },
+    );
+    assert!(viewport_commands(&second).is_empty());
+}
+
+#[test]
+fn splash_does_not_place_when_the_first_pass_had_no_cursor_monitor() {
+    let mut shell = launch_shell();
+    let first = Context::default();
+    shell.logic(&first, FrameEvents::default());
+    assert!(viewport_commands(&first).is_empty());
+
+    let second = Context::default();
+    shell.logic(
+        &second,
+        FrameEvents {
+            cursor_monitor: Some(negative_cursor_monitor(1.0)),
+            ..Default::default()
+        },
+    );
+    assert!(viewport_commands(&second).is_empty());
+}
+
+#[test]
+fn splash_without_a_cursor_monitor_sends_no_position_and_still_shows() {
+    let mut shell = launch_shell();
+    let ctx = frame_context();
+
+    let (commands, painted) = run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::splash(1.0),
+        FrameEvents::default(),
+    );
+
+    assert!(commands.is_empty());
+    assert_eq!(painted.texts, 0);
+    assert_eq!(painted.rects, 0);
+    assert_eq!(painted.others, 0);
+    assert_eq!(painted.meshes.len(), 1);
+    assert_eq!(
+        painted.meshes[0].rect,
+        Rect::from_min_size(pos2(0.0, 0.0), vec2(350.0, 184.0))
+    );
+    assert!(in_splash_phase(&shell));
+    assert_eq!(shell.take_pending_visibility(), None);
+}
+
+#[test]
+fn splash_placement_is_queued_by_logic_before_the_first_paint() {
+    let mut shell = launch_shell();
+    let ctx = frame_context();
+    let mut commands_before_paint = Vec::new();
+    let mut painted = PaintedShapes::default();
+
+    let output = ctx.run_ui(RawInput::default(), |ui| {
+        shell.logic(
+            ui.ctx(),
+            FrameEvents {
+                cursor_monitor: Some(negative_cursor_monitor(1.0)),
+                ..Default::default()
+            },
+        );
+        commands_before_paint = viewport_commands(ui.ctx());
+        shell.ui(ui);
+        painted = collect_painted_shapes(ui);
+    });
+    let commands: Vec<_> = output
+        .viewport_output
+        .get(&ViewportId::ROOT)
+        .map(|viewport| {
+            viewport
+                .commands
+                .iter()
+                .filter(|command| !matches!(command, ViewportCommand::SetTheme(_)))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    output.drop_without_applying_deltas();
+
+    assert_eq!(
+        commands_before_paint,
+        vec![ViewportCommand::OuterPosition(pos2(-1135.0, 248.0))]
+    );
+    assert_eq!(commands, commands_before_paint);
+    assert_eq!(painted.meshes.len(), 1);
+    assert_eq!(painted.texts, 0);
+    assert_eq!(painted.rects, 0);
+    assert_eq!(painted.others, 0);
 }
 
 #[test]
@@ -378,6 +552,50 @@ fn splash_logo_texture_is_rasterized_once_at_viewport_scale() {
     assert_eq!(
         splash_logo(&shell).expect("cached logo").texture().size(),
         [700, 368]
+    );
+}
+
+#[test]
+fn splash_logo_texture_uses_target_monitor_scale_when_present() {
+    let mut shell = launch_shell();
+    let ctx = frame_context();
+
+    let (commands, painted) = run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::splash(2.0),
+        FrameEvents {
+            cursor_monitor: Some(negative_cursor_monitor(1.25)),
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(commands.len(), 1, "{commands:?}");
+    assert_eq!(painted.meshes.len(), 1);
+    assert_eq!(
+        painted.meshes[0].rect,
+        Rect::from_min_size(pos2(0.0, 0.0), vec2(350.0, 184.0))
+    );
+    let logo = splash_logo(&shell).expect("logo loaded at target monitor scale");
+    assert_eq!(logo.texture().size(), [438, 230]);
+    let texture_id = logo.texture().id();
+    assert_eq!(painted.meshes[0].texture_id, texture_id);
+
+    let (second_commands, second) = run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::splash(2.0),
+        FrameEvents {
+            cursor_monitor: Some(negative_cursor_monitor(2.0)),
+            ..Default::default()
+        },
+    );
+    assert!(second_commands.is_empty());
+    assert_eq!(second.meshes.len(), 1);
+    assert_eq!(second.meshes[0].texture_id, texture_id);
+    assert_eq!(
+        splash_logo(&shell).expect("cached logo").texture().size(),
+        [438, 230]
     );
 }
 
