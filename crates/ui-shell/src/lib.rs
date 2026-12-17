@@ -37,7 +37,6 @@ use crate::line_window::LineGeometry;
 use crate::settings_form::SettingsForm;
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::splash::{LaunchPhase, SplashState};
-use crate::splash_logo::SplashLogo;
 use crate::view::{FilterRowReport, LeftPaneView, PaneEvent, PaneGesture, RightPaneView};
 use crate::viewport_units::ViewportUnits;
 use crate::visibility::{Step, Visibility};
@@ -329,10 +328,7 @@ impl UiShell {
 
     /// True while the root uses the transparent splash clear.
     pub fn uses_transparent_clear(&self) -> bool {
-        matches!(
-            self.launch_phase,
-            LaunchPhase::Splash(_) | LaunchPhase::Reconciling { .. }
-        )
+        self.launch_phase.uses_transparent_clear()
     }
 
     /// The delay to the next splash repaint, while a splash timeline is
@@ -341,13 +337,7 @@ impl UiShell {
         let LaunchPhase::Splash(state) = &self.launch_phase else {
             return None;
         };
-        let started = state.started?;
-        splash::repaint_delay(started.elapsed())
-    }
-
-    /// True only while the splash itself is the active launch phase.
-    pub fn is_splash_phase(&self) -> bool {
-        matches!(self.launch_phase, LaunchPhase::Splash(_))
+        splash::repaint_delay(state.elapsed()?)
     }
 
     pub fn settings(&self) -> &Settings {
@@ -840,18 +830,26 @@ impl UiShell {
             self.picker
                 .capture(Capture::from_content(content, self.now()));
         }
-        if matches!(self.launch_phase, LaunchPhase::Splash(_)) {
+        if self.launch_phase.is_splash() {
             self.splash_logic(ctx);
-        } else if matches!(self.launch_phase, LaunchPhase::Reconciling { .. }) {
-            self.reconciling_logic(ctx);
-        } else {
-            self.picker_logic(ctx, events, cursor_monitor);
+            return;
         }
+        if matches!(
+            self.launch_phase,
+            LaunchPhase::Reconciling { landed: false }
+        ) {
+            self.reconciling_logic(ctx);
+            return;
+        }
+        if matches!(self.launch_phase, LaunchPhase::Reconciling { landed: true }) {
+            self.launch_phase = LaunchPhase::Picker;
+        }
+        self.picker_logic(ctx, events, cursor_monitor);
     }
 
     fn splash_logic(&mut self, ctx: &egui::Context) {
         let elapsed = match &self.launch_phase {
-            LaunchPhase::Splash(state) => state.started.map(|started| started.elapsed()),
+            LaunchPhase::Splash(state) => state.elapsed(),
             _ => None,
         };
         if let Some(elapsed) = elapsed
@@ -864,14 +862,17 @@ impl UiShell {
     fn reconciling_logic(&mut self, ctx: &egui::Context) {
         let _ = self.observe_window_size(ctx);
         if !self.window_size_watch.waiting_for_expected_size() {
-            self.launch_phase = LaunchPhase::Picker;
+            self.launch_phase = LaunchPhase::Reconciling { landed: true };
         }
     }
 
     fn expire_splash(&mut self, ctx: &egui::Context) {
-        self.pending_visibility = Some(VisibilityCommand::Hide);
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-        self.launch_phase = LaunchPhase::Reconciling { summon: false };
+        self.launch_phase = LaunchPhase::Reconciling { landed: false };
+        self.hide_viewport(ctx);
+        self.reconfigure_hidden_picker(ctx);
+    }
+
+    fn reconfigure_hidden_picker(&mut self, ctx: &egui::Context) {
         let size = WindowSize {
             width: self.keeper.values().window_width,
             height: self.keeper.values().window_height,
@@ -890,7 +891,6 @@ impl UiShell {
         ));
         self.apply_interface_scale(ctx);
         self.close_settings();
-        self.capturing_keybind = false;
     }
 
     fn picker_logic(
@@ -941,7 +941,7 @@ impl UiShell {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        if matches!(self.launch_phase, LaunchPhase::Splash(_)) {
+        if self.launch_phase.is_splash() {
             self.paint_splash(ui);
             return;
         }
@@ -1096,24 +1096,14 @@ impl UiShell {
         };
         let first_paint = state.started.is_none();
         if first_paint {
-            let scale_factor = f64::from(ui.ctx().pixels_per_point());
-            state.logo = match SplashLogo::load(ui.ctx(), scale_factor) {
-                Ok(logo) => Some(logo),
-                Err(error) => {
-                    tracing::error!("could not load the splash logo: {error}");
-                    None
-                }
-            };
-            state.started = Some(Instant::now());
+            state.start_painting(ui.ctx());
         }
-        let Some(started) = state.started else {
-            return;
-        };
-        let opacity = if first_paint {
-            0.0
+        let elapsed = if first_paint {
+            Duration::ZERO
         } else {
-            splash::alpha_at(started.elapsed())
+            state.elapsed().unwrap_or(Duration::ZERO)
         };
+        let opacity = splash::alpha_at(elapsed);
         let rect = egui::Rect::from_min_size(
             ui.max_rect().min,
             egui::vec2(

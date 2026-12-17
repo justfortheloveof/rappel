@@ -2,6 +2,8 @@
 
 use std::time::{Duration, Instant};
 
+use eframe::egui;
+
 use crate::splash_logo::SplashLogo;
 
 const TOTAL_DURATION: Duration = Duration::from_millis(1300);
@@ -43,10 +45,21 @@ pub(crate) fn is_expired(elapsed: Duration) -> bool {
 pub(crate) enum LaunchPhase {
     Picker,
     Splash(SplashState),
-    Reconciling {
-        #[allow(dead_code)]
-        summon: bool,
-    },
+    Reconciling { landed: bool },
+}
+
+impl LaunchPhase {
+    pub(crate) fn is_splash(&self) -> bool {
+        matches!(self, Self::Splash(_))
+    }
+
+    pub(crate) fn uses_transparent_clear(&self) -> bool {
+        match self {
+            Self::Splash(_) => true,
+            Self::Reconciling { landed } => !landed,
+            Self::Picker => false,
+        }
+    }
 }
 
 pub(crate) struct SplashState {
@@ -60,6 +73,17 @@ impl SplashState {
             started: None,
             logo: None,
         }
+    }
+
+    pub(crate) fn elapsed(&self) -> Option<Duration> {
+        self.started.map(|started| started.elapsed())
+    }
+
+    /// Starts the timeline and loads the logo texture once, on the first paint.
+    pub(crate) fn start_painting(&mut self, ctx: &egui::Context) {
+        let scale_factor = f64::from(ctx.pixels_per_point());
+        self.logo = SplashLogo::load(ctx, scale_factor).ok();
+        self.started = Some(Instant::now());
     }
 }
 

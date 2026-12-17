@@ -37,7 +37,7 @@ impl SplashLogo {
         Ok(Self { texture })
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn texture(&self) -> &egui::TextureHandle {
         &self.texture
     }
