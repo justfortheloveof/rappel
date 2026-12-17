@@ -16,6 +16,12 @@ mod keybind;
 mod monitor;
 
 #[cfg(target_os = "windows")]
+mod window;
+
+#[cfg(target_os = "windows")]
+pub use window::enable_transparent_background;
+
+#[cfg(target_os = "windows")]
 use rappel_core::{CapturedContent, Keybind, KeybindChange, KeybindRegistration, SizeBudget};
 
 /// Wakes the UI thread after a capture is queued from the clipboard thread.

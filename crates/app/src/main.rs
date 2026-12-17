@@ -18,11 +18,17 @@ use rappel_core::{
 #[cfg(target_os = "linux")]
 use rappel_core::{WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE};
 use rappel_ui_shell::{FrameEvents, UiShell, VisibilityCommand};
+#[cfg(target_os = "windows")]
+use raw_window_handle::HasWindowHandle;
+#[cfg(any(target_os = "windows", test))]
+use raw_window_handle::RawWindowHandle;
 
 #[cfg(target_os = "linux")]
 use rappel_linux_shell::{LinuxShell, WakeSignal};
 #[cfg(target_os = "windows")]
 use rappel_windows_shell::{WakeSignal, WindowsShell};
+#[cfg(target_os = "windows")]
+use winit::platform::windows::WindowExtWindows as _;
 
 #[cfg(target_os = "windows")]
 mod tray;
@@ -71,6 +77,35 @@ fn splash_viewport() -> egui::ViewportBuilder {
         .with_inner_size(SPLASH_SIZE)
         .with_active(false)
         .with_window_level(egui::WindowLevel::AlwaysOnTop)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn win32_hwnd(handle: RawWindowHandle) -> Option<isize> {
+    match handle {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
+    }
+}
+
+/// Sets up the splash root once the OS window exists: drop the undecorated
+/// shadow and then re-apply the DWM per-pixel alpha opt-in, which the
+/// windowing layer never repeats after the hidden window is shown.
+#[cfg(any(target_os = "windows", test))]
+fn configure_splash_window(
+    handle: Result<RawWindowHandle, raw_window_handle::HandleError>,
+    disable_undecorated_shadow: impl FnOnce(),
+    enable_transparent_background: impl FnOnce(isize) -> Result<(), i32>,
+) {
+    disable_undecorated_shadow();
+    let Some(hwnd) = handle.ok().and_then(win32_hwnd) else {
+        return;
+    };
+    if let Err(code) = enable_transparent_background(hwnd) {
+        tracing::error!(
+            "could not enable transparent window background: HRESULT 0x{:08X}",
+            code as u32
+        );
+    }
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -434,6 +469,19 @@ fn main() -> eframe::Result {
         "Rappel",
         options,
         Box::new(move |cc| {
+            #[cfg(target_os = "windows")]
+            {
+                let window = cc.winit_window();
+                configure_splash_window(
+                    cc.window_handle().map(|handle| handle.as_raw()),
+                    || {
+                        if let Some(window) = window {
+                            window.set_undecorated_shadow(false);
+                        }
+                    },
+                    rappel_windows_shell::enable_transparent_background,
+                );
+            }
             rappel_ui_shell::install_fonts(&cc.egui_ctx);
             rappel_ui_shell::install_style(&cc.egui_ctx);
             rappel_ui_shell::install_input_options(&cc.egui_ctx);
@@ -483,11 +531,13 @@ mod tests {
     use std::time::Duration;
 
     use eframe::egui::{Event, WindowLevel, pos2, vec2};
+    use raw_window_handle::{AppKitWindowHandle, HandleError, RawWindowHandle, Win32WindowHandle};
 
     use super::paths::DIAGNOSTICS_FILE;
     use super::{
-        TRANSPARENT_CLEAR_COLOR, WindowExposure, focus_lost, install_panic_hook,
-        open_diagnostics_subscriber, picker_clear_color, repaint_delay, splash_viewport,
+        TRANSPARENT_CLEAR_COLOR, WindowExposure, configure_splash_window, focus_lost,
+        install_panic_hook, open_diagnostics_subscriber, picker_clear_color, repaint_delay,
+        splash_viewport,
     };
 
     #[test]
@@ -503,6 +553,58 @@ mod tests {
         assert_eq!(viewport.window_level, Some(WindowLevel::AlwaysOnTop));
         assert_eq!(viewport.min_inner_size, None);
         assert_eq!(viewport.mouse_passthrough, None);
+    }
+
+    #[test]
+    fn splash_window_setup_disables_shadow_before_reapplying_dwm_transparency() {
+        use std::cell::RefCell;
+        use std::num::NonZeroIsize;
+
+        let hwnd = NonZeroIsize::new(0x1234).expect("non-zero handle");
+        let events = RefCell::new(Vec::new());
+
+        configure_splash_window(
+            Ok(RawWindowHandle::Win32(Win32WindowHandle::new(hwnd))),
+            || events.borrow_mut().push("shadow"),
+            |received| {
+                events.borrow_mut().push(if received == hwnd.get() {
+                    "transparency"
+                } else {
+                    "unexpected handle"
+                });
+                Ok(())
+            },
+        );
+
+        assert_eq!(*events.borrow(), ["shadow", "transparency"]);
+    }
+
+    #[test]
+    fn splash_window_setup_skips_dwm_without_a_win32_handle() {
+        use std::cell::Cell;
+        use std::ptr::NonNull;
+
+        for handle in [
+            Ok(RawWindowHandle::AppKit(AppKitWindowHandle::new(
+                NonNull::dangling(),
+            ))),
+            Err(HandleError::NotSupported),
+        ] {
+            let shadow_disabled = Cell::new(false);
+            let transparency_called = Cell::new(false);
+
+            configure_splash_window(
+                handle,
+                || shadow_disabled.set(true),
+                |_| {
+                    transparency_called.set(true);
+                    Ok(())
+                },
+            );
+
+            assert!(shadow_disabled.get());
+            assert!(!transparency_called.get());
+        }
     }
 
     #[test]

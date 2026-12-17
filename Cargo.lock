@@ -2484,10 +2484,12 @@ dependencies = [
  "rappel-linux-shell",
  "rappel-ui-shell",
  "rappel-windows-shell",
+ "raw-window-handle",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
  "tray-icon",
+ "winit",
 ]
 
 [[package]]
