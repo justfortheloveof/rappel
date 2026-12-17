@@ -88,24 +88,96 @@ fn win32_hwnd(handle: RawWindowHandle) -> Option<isize> {
 }
 
 /// Sets up the splash root once the OS window exists: drop the undecorated
-/// shadow and then re-apply the DWM per-pixel alpha opt-in, which the
-/// windowing layer never repeats after the hidden window is shown.
+/// shadow, re-apply the DWM per-pixel alpha opt-in, and cloak the window from
+/// composition until the first presented frame and placement are ready.
 #[cfg(any(target_os = "windows", test))]
 fn configure_splash_window(
     handle: Result<RawWindowHandle, raw_window_handle::HandleError>,
     disable_undecorated_shadow: impl FnOnce(),
     enable_transparent_background: impl FnOnce(isize) -> Result<(), i32>,
-) {
+    cloak_for_first_frame: impl FnOnce(isize) -> Result<(), i32>,
+) -> Option<isize> {
     disable_undecorated_shadow();
-    let Some(hwnd) = handle.ok().and_then(win32_hwnd) else {
-        return;
-    };
+    let hwnd = handle.ok().and_then(win32_hwnd)?;
     if let Err(code) = enable_transparent_background(hwnd) {
         tracing::error!(
             "could not enable transparent window background: HRESULT 0x{:08X}",
             code as u32
         );
     }
+    match cloak_for_first_frame(hwnd) {
+        Ok(()) => Some(hwnd),
+        Err(code) => {
+            tracing::error!(
+                "could not cloak splash window: HRESULT 0x{:08X}",
+                code as u32
+            );
+            None
+        }
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+const SPLASH_REVEAL_FALLBACK_PASSES: u8 = 6;
+
+#[cfg(any(target_os = "windows", test))]
+const SPLASH_PLACEMENT_TOLERANCE_POINTS: f32 = 1.0;
+
+/// The splash root's cloak until its first frame is presented and its
+/// placement has landed.
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug)]
+struct CloakedSplash {
+    hwnd: isize,
+    logic_passes: u8,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl CloakedSplash {
+    fn new(hwnd: isize) -> Self {
+        Self {
+            hwnd,
+            logic_passes: 0,
+        }
+    }
+
+    /// Advances one logic pass. Returns the handle to reveal once the first
+    /// frame has been painted and the requested placement has landed, when no
+    /// placement remains to wait for, or after the fallback wait.
+    fn poll(
+        &mut self,
+        target: Option<egui::Pos2>,
+        outer_rect: Option<egui::Rect>,
+    ) -> Option<isize> {
+        self.logic_passes = self.logic_passes.saturating_add(1);
+        if splash_should_reveal(self.logic_passes, target, outer_rect) {
+            Some(self.hwnd)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn splash_should_reveal(
+    logic_passes: u8,
+    target: Option<egui::Pos2>,
+    outer_rect: Option<egui::Rect>,
+) -> bool {
+    if logic_passes <= 1 {
+        return false;
+    }
+    let Some(target) = target else {
+        return true;
+    };
+    let landed = outer_rect.is_some_and(|rect| placement_landed(rect.min, target));
+    landed || logic_passes >= SPLASH_REVEAL_FALLBACK_PASSES
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn placement_landed(observed: egui::Pos2, target: egui::Pos2) -> bool {
+    (observed.x - target.x).abs() <= SPLASH_PLACEMENT_TOLERANCE_POINTS
+        && (observed.y - target.y).abs() <= SPLASH_PLACEMENT_TOLERANCE_POINTS
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -159,6 +231,8 @@ struct App {
     // The icon is presence-only: dropping the adapter removes it on exit.
     #[cfg(target_os = "windows")]
     tray: Option<tray::TrayAdapter>,
+    #[cfg(target_os = "windows")]
+    cloaked_splash: Option<CloakedSplash>,
 }
 
 impl App {
@@ -259,6 +333,25 @@ impl App {
         self.flush_size_budget();
     }
 
+    #[cfg(target_os = "windows")]
+    fn reveal_cloaked_splash(&mut self, ctx: &egui::Context) {
+        let Some(splash) = self.cloaked_splash.as_mut() else {
+            return;
+        };
+        let target = self.shell.splash_placement_target();
+        let outer_rect = ctx.input(|input| input.viewport().outer_rect);
+        let Some(hwnd) = splash.poll(target, outer_rect) else {
+            return;
+        };
+        if let Err(code) = rappel_windows_shell::uncloak_window(hwnd) {
+            tracing::error!(
+                "could not reveal splash window: HRESULT 0x{:08X}",
+                code as u32
+            );
+        }
+        self.cloaked_splash = None;
+    }
+
     /// Schedules the next Windows frame: the splash timeline drives its fades
     /// and deadline, and a hidden window keeps polling so the global keybind is
     /// still checked.
@@ -339,6 +432,8 @@ impl eframe::App for App {
                 ..FrameEvents::default()
             },
         );
+        #[cfg(target_os = "windows")]
+        self.reveal_cloaked_splash(ctx);
         #[cfg(target_os = "windows")]
         self.schedule_repaint(ctx);
         self.flush_shell_commands(ctx);
@@ -470,7 +565,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             #[cfg(target_os = "windows")]
-            {
+            let cloaked_hwnd = {
                 let window = cc.winit_window();
                 configure_splash_window(
                     cc.window_handle().map(|handle| handle.as_raw()),
@@ -480,8 +575,9 @@ fn main() -> eframe::Result {
                         }
                     },
                     rappel_windows_shell::enable_transparent_background,
-                );
-            }
+                    rappel_windows_shell::cloak_window,
+                )
+            };
             rappel_ui_shell::install_fonts(&cc.egui_ctx);
             rappel_ui_shell::install_style(&cc.egui_ctx);
             rappel_ui_shell::install_input_options(&cc.egui_ctx);
@@ -517,6 +613,8 @@ fn main() -> eframe::Result {
                 queued_restore_outcomes: Vec::new(),
                 #[cfg(target_os = "windows")]
                 tray,
+                #[cfg(target_os = "windows")]
+                cloaked_splash: cloaked_hwnd.map(CloakedSplash::new),
             }))
         }),
     )
@@ -535,9 +633,9 @@ mod tests {
 
     use super::paths::DIAGNOSTICS_FILE;
     use super::{
-        TRANSPARENT_CLEAR_COLOR, WindowExposure, configure_splash_window, focus_lost,
-        install_panic_hook, open_diagnostics_subscriber, picker_clear_color, repaint_delay,
-        splash_viewport,
+        CloakedSplash, SPLASH_REVEAL_FALLBACK_PASSES, TRANSPARENT_CLEAR_COLOR, WindowExposure,
+        configure_splash_window, focus_lost, install_panic_hook, open_diagnostics_subscriber,
+        picker_clear_color, placement_landed, repaint_delay, splash_viewport,
     };
 
     #[test]
@@ -556,14 +654,14 @@ mod tests {
     }
 
     #[test]
-    fn splash_window_setup_disables_shadow_before_reapplying_dwm_transparency() {
+    fn splash_window_setup_disables_shadow_then_opts_in_transparency_then_cloaks() {
         use std::cell::RefCell;
         use std::num::NonZeroIsize;
 
         let hwnd = NonZeroIsize::new(0x1234).expect("non-zero handle");
         let events = RefCell::new(Vec::new());
 
-        configure_splash_window(
+        let cloaked = configure_splash_window(
             Ok(RawWindowHandle::Win32(Win32WindowHandle::new(hwnd))),
             || events.borrow_mut().push("shadow"),
             |received| {
@@ -574,9 +672,33 @@ mod tests {
                 });
                 Ok(())
             },
+            |received| {
+                events.borrow_mut().push(if received == hwnd.get() {
+                    "cloak"
+                } else {
+                    "unexpected handle"
+                });
+                Ok(())
+            },
         );
 
-        assert_eq!(*events.borrow(), ["shadow", "transparency"]);
+        assert_eq!(*events.borrow(), ["shadow", "transparency", "cloak"]);
+        assert_eq!(cloaked, Some(hwnd.get()));
+    }
+
+    #[test]
+    fn splash_window_setup_returns_no_handle_when_cloaking_fails() {
+        use std::num::NonZeroIsize;
+
+        let hwnd = NonZeroIsize::new(0x1234).expect("non-zero handle");
+        let cloaked = configure_splash_window(
+            Ok(RawWindowHandle::Win32(Win32WindowHandle::new(hwnd))),
+            || {},
+            |_| Ok(()),
+            |_| Err(-1),
+        );
+
+        assert_eq!(cloaked, None);
     }
 
     #[test]
@@ -592,19 +714,120 @@ mod tests {
         ] {
             let shadow_disabled = Cell::new(false);
             let transparency_called = Cell::new(false);
+            let cloak_called = Cell::new(false);
 
-            configure_splash_window(
+            let cloaked = configure_splash_window(
                 handle,
                 || shadow_disabled.set(true),
                 |_| {
                     transparency_called.set(true);
                     Ok(())
                 },
+                |_| {
+                    cloak_called.set(true);
+                    Ok(())
+                },
             );
 
             assert!(shadow_disabled.get());
             assert!(!transparency_called.get());
+            assert!(!cloak_called.get());
+            assert_eq!(cloaked, None);
         }
+    }
+
+    #[test]
+    fn cloaked_splash_waits_through_the_first_logic_pass() {
+        let mut splash = CloakedSplash::new(0x1234);
+
+        assert_eq!(splash.poll(None, None), None);
+    }
+
+    #[test]
+    fn cloaked_splash_reveals_on_the_next_pass_without_a_pending_placement() {
+        let mut splash = CloakedSplash::new(0x1234);
+
+        assert_eq!(splash.poll(None, None), None);
+        assert_eq!(splash.poll(None, None), Some(0x1234));
+    }
+
+    #[test]
+    fn cloaked_splash_waits_for_the_requested_placement_to_land() {
+        let mut splash = CloakedSplash::new(0x1234);
+        let target = pos2(300.0, 260.0);
+        let elsewhere = Some(eframe::egui::Rect::from_min_size(
+            pos2(0.0, 0.0),
+            vec2(350.0, 184.0),
+        ));
+        let landed = eframe::egui::Rect::from_min_size(target, vec2(350.0, 184.0));
+
+        assert_eq!(splash.poll(Some(target), elsewhere), None);
+        assert_eq!(splash.poll(Some(target), Some(landed)), Some(0x1234));
+    }
+
+    #[test]
+    fn cloaked_splash_reveals_after_the_fallback_when_placement_never_lands() {
+        let mut splash = CloakedSplash::new(0x1234);
+        let target = pos2(300.0, 260.0);
+        let elsewhere = Some(eframe::egui::Rect::from_min_size(
+            pos2(0.0, 0.0),
+            vec2(350.0, 184.0),
+        ));
+
+        assert_eq!(splash.poll(Some(target), elsewhere), None);
+        for _ in 2..SPLASH_REVEAL_FALLBACK_PASSES {
+            assert_eq!(splash.poll(Some(target), elsewhere), None);
+        }
+        assert_eq!(splash.poll(Some(target), elsewhere), Some(0x1234));
+    }
+
+    #[test]
+    fn placement_tolerance_accepts_rounding_but_not_a_different_position() {
+        let target = pos2(300.0, 260.0);
+
+        assert!(placement_landed(pos2(300.5, 259.5), target));
+        assert!(placement_landed(target, target));
+        assert!(!placement_landed(pos2(301.5, 260.0), target));
+        assert!(!placement_landed(pos2(300.0, 258.5), target));
+    }
+
+    #[test]
+    fn splash_placement_target_is_recorded_and_cleared_when_the_splash_ends() {
+        use rappel_core::SettingsKeeper;
+        use rappel_core::{CursorMonitor, WorkArea};
+        use rappel_ui_shell::{FrameEvents, UiShell};
+
+        let mut shell = UiShell::new(SettingsKeeper::load(None));
+        shell.begin_splash_launch();
+        assert_eq!(shell.splash_placement_target(), None);
+
+        let ctx = eframe::egui::Context::default();
+        shell.logic(
+            &ctx,
+            FrameEvents {
+                cursor_monitor: Some(CursorMonitor {
+                    work_area: WorkArea {
+                        left: 0.0,
+                        top: 0.0,
+                        right: 1920.0,
+                        bottom: 1032.0,
+                    },
+                    scale_factor: 1.0,
+                }),
+                ..Default::default()
+            },
+        );
+        assert_eq!(shell.splash_placement_target(), Some(pos2(785.0, 424.0)));
+
+        let cancel_ctx = eframe::egui::Context::default();
+        shell.logic(
+            &cancel_ctx,
+            FrameEvents {
+                keybind_pressed: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(shell.splash_placement_target(), None);
     }
 
     #[test]

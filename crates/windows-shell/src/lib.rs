@@ -19,7 +19,7 @@ mod monitor;
 mod window;
 
 #[cfg(target_os = "windows")]
-pub use window::enable_transparent_background;
+pub use window::{cloak_window, enable_transparent_background, uncloak_window};
 
 #[cfg(target_os = "windows")]
 use rappel_core::{CapturedContent, Keybind, KeybindChange, KeybindRegistration, SizeBudget};

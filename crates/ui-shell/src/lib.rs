@@ -276,11 +276,11 @@ fn send_placement(
     units: ViewportUnits,
     work_area: WorkArea,
     size: rappel_core::Size,
-) {
+) -> egui::Pos2 {
     let top_left = placement(work_area, size);
-    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(
-        units.outer_position_from_physical(top_left),
-    ));
+    let position = units.outer_position_from_physical(top_left);
+    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(position));
+    position
 }
 
 /// Centers the outer frame in the cursor monitor's work area before the
@@ -300,14 +300,17 @@ fn place_on_cursor_monitor(ctx: &egui::Context, cursor_monitor: CursorMonitor) {
 
 /// Centers the splash at its native logical size multiplied by the cursor
 /// monitor's scale in that monitor's work area.
-fn place_splash_on_cursor_monitor(ctx: &egui::Context, cursor_monitor: CursorMonitor) {
+fn place_splash_on_cursor_monitor(
+    ctx: &egui::Context,
+    cursor_monitor: CursorMonitor,
+) -> egui::Pos2 {
     let units = ViewportUnits::from_context(ctx);
     let scale_factor = cursor_monitor.scale_factor;
     let size = rappel_core::Size {
         width: splash_logo::LOGICAL_WIDTH * scale_factor,
         height: splash_logo::LOGICAL_HEIGHT * scale_factor,
     };
-    send_placement(ctx, units, cursor_monitor.work_area, size);
+    send_placement(ctx, units, cursor_monitor.work_area, size)
 }
 
 impl UiShell {
@@ -365,6 +368,15 @@ impl UiShell {
             return None;
         };
         splash::repaint_delay(state.elapsed()?)
+    }
+
+    /// The viewport points of the requested splash top-left, while the splash
+    /// has queued placement.
+    pub fn splash_placement_target(&self) -> Option<egui::Pos2> {
+        let LaunchPhase::Splash(state) = &self.launch_phase else {
+            return None;
+        };
+        state.placement_target
     }
 
     pub fn settings(&self) -> &Settings {
@@ -927,7 +939,8 @@ impl UiShell {
             return;
         }
         if settle_placement && let Some(monitor) = cursor_monitor {
-            place_splash_on_cursor_monitor(ctx, monitor);
+            let target = place_splash_on_cursor_monitor(ctx, monitor);
+            state.placement_target = Some(target);
         }
         let expired = state.elapsed().is_some_and(splash::is_expired);
         if expired {

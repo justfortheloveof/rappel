@@ -87,6 +87,7 @@ pub(crate) struct SplashState {
     pub(crate) started: Option<Instant>,
     pub(crate) logo: Option<SplashLogo>,
     placement: SplashPlacement,
+    pub(crate) placement_target: Option<egui::Pos2>,
     #[cfg(test)]
     logo_input: Option<Vec<u8>>,
 }
@@ -97,6 +98,7 @@ impl SplashState {
             started: None,
             logo: None,
             placement: SplashPlacement::Pending,
+            placement_target: None,
             #[cfg(test)]
             logo_input: None,
         }
