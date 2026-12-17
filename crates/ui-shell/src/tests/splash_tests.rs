@@ -233,6 +233,8 @@ fn first_splash_logic_pass_does_not_summon_or_change_picker_state() {
         },
     );
 
+    // Work area 1920x1032 has center (960, 516); the 350x184 splash at 1.0
+    // sits at top-left (960 - 175, 516 - 92).
     assert_eq!(
         viewport_commands(&ctx),
         vec![ViewportCommand::OuterPosition(pos2(785.0, 424.0))]
@@ -245,6 +247,9 @@ fn first_splash_logic_pass_does_not_summon_or_change_picker_state() {
 
 #[test]
 fn splash_placement_centers_in_cursor_monitor_work_area_at_each_dpi() {
+    // The work area has center (-960, 340). Each physical top-left is the
+    // center minus half the scaled 350x184 splash, converted to viewport
+    // points by the viewport's scale (equal to the monitor scale here).
     let cases = [
         (1.0_f64, pos2(-1135.0, 248.0)),
         (1.25, pos2(-943.0, 180.0)),

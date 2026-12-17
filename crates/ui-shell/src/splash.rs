@@ -6,6 +6,7 @@ use eframe::egui;
 use rappel_core::CursorMonitor;
 
 use crate::splash_logo::SplashLogo;
+use crate::viewport_units::ViewportUnits;
 
 const TOTAL_DURATION: Duration = Duration::from_millis(1300);
 const FADE_IN_DURATION: Duration = Duration::from_millis(150);
@@ -88,19 +89,16 @@ impl SplashState {
         self.started.map(|started| started.elapsed())
     }
 
-    /// Settles placement on the first logic pass and returns the monitor to
-    /// position in when one was available then.
-    pub(crate) fn settle_placement(
-        &mut self,
-        cursor_monitor: Option<CursorMonitor>,
-    ) -> Option<CursorMonitor> {
-        if !matches!(self.placement, SplashPlacement::Pending) {
-            return None;
-        }
+    pub(crate) fn placement_pending(&self) -> bool {
+        matches!(self.placement, SplashPlacement::Pending)
+    }
+
+    /// Records the first pass's cursor monitor as the placement target and
+    /// logo scale for the rest of the splash.
+    pub(crate) fn settle_placement(&mut self, cursor_monitor: Option<CursorMonitor>) {
         self.placement = SplashPlacement::Settled {
             target_scale: cursor_monitor.map(|monitor| monitor.scale_factor),
         };
-        cursor_monitor
     }
 
     /// Starts the timeline and loads the logo texture once, on the first paint.
@@ -116,7 +114,7 @@ impl SplashState {
                 target_scale: Some(scale_factor),
             } => scale_factor,
             SplashPlacement::Pending | SplashPlacement::Settled { target_scale: None } => {
-                f64::from(ctx.pixels_per_point()) / f64::from(ctx.zoom_factor())
+                ViewportUnits::from_context(ctx).native_scale()
             }
         }
     }

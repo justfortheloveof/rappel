@@ -27,6 +27,11 @@ impl ViewportUnits {
         Self::new(ctx.zoom_factor(), ctx.pixels_per_point())
     }
 
+    /// The viewport's native display scale with Interface Scale zoom removed.
+    pub(crate) fn native_scale(&self) -> f64 {
+        f64::from(self.pixels_per_point) / f64::from(self.zoom_factor)
+    }
+
     /// Converts a native logical pixel extent to egui viewport points.
     pub(crate) fn points_from_logical_pixels(&self, [width, height]: [f32; 2]) -> [f32; 2] {
         [width / self.zoom_factor, height / self.zoom_factor]
@@ -71,6 +76,13 @@ mod tests {
     use rappel_core::{Point, Size, WindowSize};
 
     use super::ViewportUnits;
+
+    #[test]
+    fn native_scale_removes_the_interface_scale_zoom() {
+        let units = ViewportUnits::new(1.5, 2.25);
+
+        assert!((units.native_scale() - 1.5).abs() < 1e-6);
+    }
 
     #[test]
     fn native_logical_pixels_convert_to_points_and_back_at_150_percent_interface_scale() {

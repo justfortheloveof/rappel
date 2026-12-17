@@ -26,7 +26,7 @@ use rappel_core::{
     AppAction, Capture, CapturedContent, CursorMonitor, EntryId, Focus, InterfaceScaleStep,
     KeyContext, Keybind, KeybindChange, KeybindRegistration, Keyboard, Picker, RecencyTime,
     RestoreOutcome, SelectionRequest, SettingChange, Settings, SettingsEffects, SettingsKeeper,
-    WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WindowSize, placement,
+    WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WindowSize, WorkArea, placement,
 };
 
 use crate::format::HighlightedEntry;
@@ -266,21 +266,23 @@ pub struct UiShell {
     launch_phase: LaunchPhase,
 }
 
-/// Centers the outer frame in the cursor monitor's work area before the
-/// window is shown. A minimized window reports no outer rect, so there is
-/// nothing to place and the summon shows it where it last sat.
-fn place_physical_on_cursor_monitor(
+/// Centers a physical window size in a work area and sends its top-left as
+/// the viewport's `OuterPosition`.
+fn send_placement(
     ctx: &egui::Context,
     units: ViewportUnits,
-    cursor_monitor: CursorMonitor,
+    work_area: WorkArea,
     size: rappel_core::Size,
 ) {
-    let top_left = placement(cursor_monitor.work_area, size);
+    let top_left = placement(work_area, size);
     ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(
         units.outer_position_from_physical(top_left),
     ));
 }
 
+/// Centers the outer frame in the cursor monitor's work area before the
+/// window is shown. A minimized window reports no outer rect, so there is
+/// nothing to place and the summon shows it where it last sat.
 fn place_on_cursor_monitor(ctx: &egui::Context, cursor_monitor: CursorMonitor) {
     let Some(outer_rect) = ctx.input(|input| input.viewport().outer_rect) else {
         return;
@@ -290,7 +292,7 @@ fn place_on_cursor_monitor(ctx: &egui::Context, cursor_monitor: CursorMonitor) {
         [outer_rect.width(), outer_rect.height()],
         cursor_monitor.scale_factor,
     );
-    place_physical_on_cursor_monitor(ctx, units, cursor_monitor, size);
+    send_placement(ctx, units, cursor_monitor.work_area, size);
 }
 
 /// Centers the splash at its native logical size multiplied by the cursor
@@ -302,7 +304,7 @@ fn place_splash_on_cursor_monitor(ctx: &egui::Context, cursor_monitor: CursorMon
         width: splash_logo::LOGICAL_WIDTH * scale_factor,
         height: splash_logo::LOGICAL_HEIGHT * scale_factor,
     };
-    place_physical_on_cursor_monitor(ctx, units, cursor_monitor, size);
+    send_placement(ctx, units, cursor_monitor.work_area, size);
 }
 
 impl UiShell {
@@ -869,20 +871,17 @@ impl UiShell {
     }
 
     fn splash_logic(&mut self, ctx: &egui::Context, cursor_monitor: Option<CursorMonitor>) {
-        let place_in = match &mut self.launch_phase {
-            LaunchPhase::Splash(state) => state.settle_placement(cursor_monitor),
-            _ => None,
+        let LaunchPhase::Splash(state) = &mut self.launch_phase else {
+            return;
         };
-        if let Some(monitor) = place_in {
-            place_splash_on_cursor_monitor(ctx, monitor);
+        if state.placement_pending() {
+            if let Some(monitor) = cursor_monitor {
+                place_splash_on_cursor_monitor(ctx, monitor);
+            }
+            state.settle_placement(cursor_monitor);
         }
-        let elapsed = match &self.launch_phase {
-            LaunchPhase::Splash(state) => state.elapsed(),
-            _ => None,
-        };
-        if let Some(elapsed) = elapsed
-            && splash::is_expired(elapsed)
-        {
+        let expired = state.elapsed().is_some_and(splash::is_expired);
+        if expired {
             self.expire_splash(ctx);
         }
     }
