@@ -8,14 +8,15 @@
 use std::fs::{self, OpenOptions};
 use std::path::Path;
 use std::sync::Arc;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 use std::time::Duration;
 
 use eframe::egui;
 use rappel_core::{
-    CapturedContent, KeybindRegistration, RestoreOutcome, SettingsKeeper, SettingsStore,
-    SizeBudget, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE,
+    CapturedContent, KeybindRegistration, RestoreOutcome, SettingsKeeper, SettingsStore, SizeBudget,
 };
+#[cfg(target_os = "linux")]
+use rappel_core::{WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE};
 use rappel_ui_shell::{FrameEvents, UiShell, VisibilityCommand};
 
 #[cfg(target_os = "linux")]
@@ -46,6 +47,42 @@ fn report_immediate_keybind(shell: &mut UiShell, registration: Option<KeybindReg
 #[cfg(target_os = "windows")]
 fn report_immediate_keybind(shell: &mut UiShell, registration: KeybindRegistration) {
     shell.report_keybind_registration(registration);
+}
+
+/// The Windows root starts as the transparent, non-activating splash viewport
+/// and is reconfigured in place once hidden, never recreated.
+#[cfg(any(target_os = "windows", test))]
+fn splash_viewport() -> egui::ViewportBuilder {
+    egui::ViewportBuilder::default()
+        .with_title("Rappel")
+        .with_decorations(false)
+        .with_taskbar(false)
+        .with_transparent(true)
+        .with_inner_size([350.0, 184.0])
+        .with_active(false)
+        .with_window_level(egui::WindowLevel::AlwaysOnTop)
+}
+
+/// Returns the Windows root clear: transparent while the splash or hidden
+/// handoff owns the viewport, opaque picker panel once it is configured.
+#[cfg(any(target_os = "windows", test))]
+fn windows_clear_color(transparent: bool, visuals: &egui::Visuals) -> [f32; 4] {
+    if transparent {
+        return [0.0, 0.0, 0.0, 0.0];
+    }
+    let [red, green, blue, _alpha] = visuals.panel_fill.to_normalized_gamma_f32();
+    [red, green, blue, 1.0]
+}
+
+#[cfg(any(target_os = "windows", test))]
+const HIDDEN_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
+
+/// The next Windows frame delay: an active splash timeline wins; otherwise a
+/// hidden window keeps polling at the throttled rate so the global keybind is
+/// still polled.
+#[cfg(any(target_os = "windows", test))]
+fn repaint_delay(splash: Option<Duration>, hidden: bool) -> Option<Duration> {
+    splash.or_else(|| hidden.then_some(HIDDEN_REPAINT_INTERVAL))
 }
 
 /// The OS window-deactivation edge, read from this frame's events rather than
@@ -167,9 +204,26 @@ impl App {
         self.flush_visibility();
         self.flush_size_budget();
     }
+
+    /// Schedules the next Windows frame: the splash timeline drives its fades
+    /// and deadline, and a hidden window keeps polling so the global keybind is
+    /// still checked.
+    #[cfg(target_os = "windows")]
+    fn schedule_repaint(&self, ctx: &egui::Context) {
+        if let Some(delay) =
+            repaint_delay(self.shell.splash_repaint_delay(), self.shell.is_hidden())
+        {
+            ctx.request_repaint_after(delay);
+        }
+    }
 }
 
 impl eframe::App for App {
+    #[cfg(target_os = "windows")]
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        windows_clear_color(self.shell.uses_transparent_clear(), visuals)
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let restore_outcomes = self.take_restore_outcomes();
         // Both shells hand over the whole capture they observed.
@@ -225,16 +279,14 @@ impl eframe::App for App {
             },
         );
         #[cfg(target_os = "windows")]
-        if self.shell.is_hidden() {
-            // Hidden windows are painted at a throttled rate; keep asking
-            // for frames so the global keybind is still polled.
-            ctx.request_repaint_after(Duration::from_millis(100));
-        }
+        self.schedule_repaint(ctx);
         self.flush_shell_commands(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.shell.ui(ui);
+        #[cfg(target_os = "windows")]
+        self.schedule_repaint(ui.ctx());
         self.flush_shell_commands(ui.ctx());
     }
 
@@ -329,22 +381,27 @@ fn main() -> eframe::Result {
         .as_ref()
         .map(|paths| SettingsStore::at(paths.settings()));
     let keeper = SettingsKeeper::load(store);
-    let settings = keeper.values();
 
-    let viewport = egui::ViewportBuilder::default()
-        .with_title("Rappel")
-        // The window is frameless on every platform: no OS title bar, move or resize.
-        .with_decorations(false)
-        // Applied at window creation only; a later change recreates the window.
-        .with_taskbar(false)
-        // Eframe creates the window while zoom_factor is still 1.0 and the
-        // saved Interface Scale is applied before the first rendered pass, so
-        // these stored values are already native logical pixels at creation.
-        .with_inner_size([settings.window_width as f32, settings.window_height as f32])
-        .with_min_inner_size([
-            *WINDOW_WIDTH_RANGE.start() as f32,
-            *WINDOW_HEIGHT_RANGE.start() as f32,
-        ]);
+    #[cfg(target_os = "linux")]
+    let viewport = {
+        let settings = keeper.values();
+        egui::ViewportBuilder::default()
+            .with_title("Rappel")
+            // The window is frameless on every platform: no OS title bar, move or resize.
+            .with_decorations(false)
+            // Applied at window creation only; a later change recreates the window.
+            .with_taskbar(false)
+            // Eframe creates the window while zoom_factor is still 1.0 and the
+            // saved Interface Scale is applied before the first rendered pass, so
+            // these stored values are already native logical pixels at creation.
+            .with_inner_size([settings.window_width as f32, settings.window_height as f32])
+            .with_min_inner_size([
+                *WINDOW_WIDTH_RANGE.start() as f32,
+                *WINDOW_HEIGHT_RANGE.start() as f32,
+            ])
+    };
+    #[cfg(target_os = "windows")]
+    let viewport = splash_viewport();
     let options = eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Glow,
@@ -369,7 +426,10 @@ fn main() -> eframe::Result {
             }
             let registration = native.start_keybind(&keeper.values().keybind);
             let mut shell = UiShell::new(keeper);
+            #[cfg(target_os = "linux")]
             shell.apply_interface_scale(&cc.egui_ctx);
+            #[cfg(target_os = "windows")]
+            shell.begin_splash_launch();
             report_immediate_keybind(&mut shell, registration);
 
             #[cfg(target_os = "windows")]
@@ -399,11 +459,67 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard};
+    use std::time::Duration;
 
-    use eframe::egui::{Event, pos2};
+    use eframe::egui::{Event, WindowLevel, pos2, vec2};
 
     use super::paths::DIAGNOSTICS_FILE;
-    use super::{focus_lost, install_panic_hook, open_diagnostics_subscriber};
+    use super::{
+        focus_lost, install_panic_hook, open_diagnostics_subscriber, repaint_delay,
+        splash_viewport, windows_clear_color,
+    };
+
+    #[test]
+    fn windows_splash_viewport_is_transparent_frameless_and_non_activating_at_splash_size() {
+        let viewport = splash_viewport();
+
+        assert_eq!(viewport.title.as_deref(), Some("Rappel"));
+        assert_eq!(viewport.decorations, Some(false));
+        assert_eq!(viewport.taskbar, Some(false));
+        assert_eq!(viewport.transparent, Some(true));
+        assert_eq!(viewport.inner_size, Some(vec2(350.0, 184.0)));
+        assert_eq!(viewport.active, Some(false));
+        assert_eq!(viewport.window_level, Some(WindowLevel::AlwaysOnTop));
+        assert_eq!(viewport.min_inner_size, None);
+        assert_eq!(viewport.mouse_passthrough, None);
+    }
+
+    #[test]
+    fn transparent_windows_clear_color_is_fully_transparent() {
+        let visuals = eframe::egui::Visuals::default();
+
+        assert_eq!(windows_clear_color(true, &visuals), [0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn opaque_windows_clear_color_uses_panel_fill_with_opaque_alpha() {
+        let visuals = eframe::egui::Visuals {
+            panel_fill: eframe::egui::Color32::from_rgba_premultiplied(10, 20, 30, 128),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            windows_clear_color(false, &visuals),
+            [10.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0, 1.0]
+        );
+    }
+
+    #[test]
+    fn splash_repaint_delay_wins_over_hidden_poll() {
+        let splash = Duration::from_millis(16);
+
+        assert_eq!(repaint_delay(Some(splash), true), Some(splash));
+    }
+
+    #[test]
+    fn hidden_window_repaints_at_the_poll_interval_without_a_splash() {
+        assert_eq!(repaint_delay(None, true), Some(Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn visible_picker_without_a_splash_delay_requests_no_repaint() {
+        assert_eq!(repaint_delay(None, false), None);
+    }
 
     #[test]
     fn window_deactivation_is_a_focus_loss() {
