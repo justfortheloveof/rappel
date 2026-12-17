@@ -8,9 +8,9 @@ use rappel_core::CursorMonitor;
 use crate::splash_logo::SplashLogo;
 use crate::viewport_units::ViewportUnits;
 
-const TOTAL_DURATION: Duration = Duration::from_millis(1300);
+const TOTAL_DURATION: Duration = Duration::from_millis(2000);
 const FADE_IN_DURATION: Duration = Duration::from_millis(150);
-const FADE_OUT_START: Duration = Duration::from_millis(1150);
+const FADE_OUT_START: Duration = Duration::from_millis(1850);
 const FRAME_DELAY: Duration = Duration::from_millis(16);
 
 pub(crate) fn alpha_at(elapsed: Duration) -> f32 {
@@ -171,31 +171,32 @@ mod tests {
         assert!((alpha_at(ms(30)) - 0.2).abs() < 1e-6);
         assert_eq!(alpha_at(ms(150)), 1.0);
         assert_eq!(alpha_at(ms(600)), 1.0);
-        assert_eq!(alpha_at(ms(1150)), 1.0);
-        assert!((alpha_at(ms(1225)) - 0.5).abs() < 1e-6);
-        assert!((alpha_at(ms(1270)) - 0.2).abs() < 1e-6);
-        assert_eq!(alpha_at(ms(1300)), 0.0);
-        assert_eq!(alpha_at(ms(1400)), 0.0);
+        assert_eq!(alpha_at(ms(1000)), 1.0);
+        assert_eq!(alpha_at(ms(1850)), 1.0);
+        assert!((alpha_at(ms(1925)) - 0.5).abs() < 1e-6);
+        assert!((alpha_at(ms(1970)) - 0.2).abs() < 1e-6);
+        assert_eq!(alpha_at(ms(2000)), 0.0);
+        assert_eq!(alpha_at(ms(2100)), 0.0);
     }
 
     #[test]
     fn repaint_delay_follows_fade_hold_and_deadline_boundaries() {
         assert_eq!(repaint_delay(ms(0)), Some(ms(16)));
         assert_eq!(repaint_delay(ms(75)), Some(ms(16)));
-        assert_eq!(repaint_delay(ms(150)), Some(ms(1000)));
-        assert_eq!(repaint_delay(ms(600)), Some(ms(550)));
-        assert_eq!(repaint_delay(ms(1150)), Some(ms(16)));
-        assert_eq!(repaint_delay(ms(1225)), Some(ms(16)));
-        assert_eq!(repaint_delay(ms(1290)), Some(ms(10)));
-        assert_eq!(repaint_delay(ms(1300)), None);
-        assert_eq!(repaint_delay(ms(1400)), None);
+        assert_eq!(repaint_delay(ms(150)), Some(ms(1700)));
+        assert_eq!(repaint_delay(ms(600)), Some(ms(1250)));
+        assert_eq!(repaint_delay(ms(1850)), Some(ms(16)));
+        assert_eq!(repaint_delay(ms(1925)), Some(ms(16)));
+        assert_eq!(repaint_delay(ms(1990)), Some(ms(10)));
+        assert_eq!(repaint_delay(ms(2000)), None);
+        assert_eq!(repaint_delay(ms(2100)), None);
     }
 
     #[test]
     fn expiry_happens_at_the_total_duration() {
         assert!(!is_expired(ms(0)));
-        assert!(!is_expired(ms(1299)));
-        assert!(is_expired(ms(1300)));
-        assert!(is_expired(ms(1400)));
+        assert!(!is_expired(ms(1999)));
+        assert!(is_expired(ms(2000)));
+        assert!(is_expired(ms(2100)));
     }
 }

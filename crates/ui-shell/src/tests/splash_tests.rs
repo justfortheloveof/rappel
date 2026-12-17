@@ -748,7 +748,7 @@ fn natural_expiry_hides_then_reconfigures_the_hidden_root() {
         splash_logo(&shell).expect("logo loaded").texture().size(),
         [350, 184]
     );
-    set_splash_started(&mut shell, Instant::now() - ms(1300));
+    set_splash_started(&mut shell, Instant::now() - ms(2000));
 
     let (commands, painted) = run_shell_frame(
         &mut shell,
@@ -806,7 +806,7 @@ fn splash_uses_zoom_one_until_handoff_then_applies_stored_interface_scale() {
     run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
     assert_eq!(ctx.zoom_factor(), 1.0);
 
-    set_splash_started(&mut shell, Instant::now() - ms(1300));
+    set_splash_started(&mut shell, Instant::now() - ms(2000));
     let (expiry_commands, _) =
         run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
     assert_expiry_commands(&expiry_commands);
@@ -842,7 +842,7 @@ fn natural_expiry_closes_settings_opened_during_splash_without_saving() {
         FrameGeometry::native_logical(350.0, 184.0, 1.0),
         FrameEvents::default(),
     );
-    set_splash_started(&mut shell, Instant::now() - ms(1300));
+    set_splash_started(&mut shell, Instant::now() - ms(2000));
 
     let (commands, painted) = run_shell_frame(
         &mut shell,
@@ -874,7 +874,7 @@ fn reconciling_does_not_treat_splash_geometry_clamped_to_the_minimum_as_landed()
         FrameGeometry::native_logical(350.0, 184.0, 1.0),
         FrameEvents::default(),
     );
-    set_splash_started(&mut shell, Instant::now() - ms(1300));
+    set_splash_started(&mut shell, Instant::now() - ms(2000));
     run_shell_frame(
         &mut shell,
         &ctx,
@@ -916,7 +916,7 @@ fn reconciling_waits_for_stored_geometry_before_entering_hidden_picker() {
         FrameGeometry::native_logical(350.0, 184.0, 1.0),
         FrameEvents::default(),
     );
-    set_splash_started(&mut shell, Instant::now() - ms(1300));
+    set_splash_started(&mut shell, Instant::now() - ms(2000));
     let (expiry_commands, expiry_painted) = run_shell_frame(
         &mut shell,
         &ctx,
@@ -1410,7 +1410,7 @@ fn assert_splash_cancel_handoff(trigger: SplashCancelTrigger, elapsed: Option<Du
 #[test]
 fn keybind_and_tray_click_cancel_splash_during_fade_in_hold_and_fade_out() {
     for trigger in [SplashCancelTrigger::Keybind, SplashCancelTrigger::TrayClick] {
-        for elapsed in [ms(75), ms(600), ms(1225)] {
+        for elapsed in [ms(75), ms(600), ms(1925)] {
             assert_splash_cancel_handoff(trigger, Some(elapsed));
         }
     }
@@ -1434,7 +1434,7 @@ fn cancel_takes_precedence_over_splash_expiry_on_the_same_pass() {
             FrameGeometry::native_logical(350.0, 184.0, 1.0),
             FrameEvents::default(),
         );
-        set_splash_started(&mut shell, Instant::now() - ms(1300));
+        set_splash_started(&mut shell, Instant::now() - ms(2000));
 
         let (commands, painted) = run_shell_frame(
             &mut shell,
@@ -1610,7 +1610,7 @@ fn advance_expired_splash_to_landed_reconciling(shell: &mut UiShell, ctx: &Conte
         run_shell_frame(shell, ctx, splash_geometry, FrameEvents::default());
     assert!(first_commands.is_empty());
     assert_eq!(first_painted.meshes.len(), 1);
-    set_splash_started(shell, Instant::now() - ms(1300));
+    set_splash_started(shell, Instant::now() - ms(2000));
 
     let (expiry_commands, expiry_painted) =
         run_shell_frame(shell, ctx, splash_geometry, FrameEvents::default());
