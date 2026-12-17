@@ -23,6 +23,11 @@ impl WindowSizeWatch {
         self.expected = Some(ExpectedSize::new(size));
     }
 
+    /// True while a requested size is still expected to land.
+    pub(crate) fn waiting_for_expected_size(&self) -> bool {
+        self.expected.is_some()
+    }
+
     /// Feeds one frame's inner-rect and viewport-fallback extents, both in
     /// native logical pixels, and returns a resize the user made, if any.
     pub(crate) fn observe(
@@ -35,11 +40,12 @@ impl WindowSizeWatch {
         if !settled {
             return None;
         }
-        let size = whole_window_size(native.unwrap_or(viewport))?;
+        let observed = rounded_window_size(native.unwrap_or(viewport))?;
         if let Some(expected) = self.expected.take() {
-            self.expected = expected.after(size);
+            self.expected = expected.after(observed);
             return None;
         }
+        let size = clamped_window_size(observed);
         match self.baseline.replace(size) {
             Some(baseline) if baseline != size => Some(size),
             _ => None,
@@ -75,16 +81,23 @@ impl ExpectedSize {
     }
 }
 
-/// Rounds a positive native logical pixel size to whole pixels, clamped up to
-/// the smallest window.
-fn whole_window_size([width, height]: [f32; 2]) -> Option<WindowSize> {
+/// Rounds a positive native logical pixel size to whole pixels.
+fn rounded_window_size([width, height]: [f32; 2]) -> Option<WindowSize> {
     if width <= 0.0 || height <= 0.0 {
         return None;
     }
     Some(WindowSize {
-        width: (width.round() as u32).max(*WINDOW_WIDTH_RANGE.start()),
-        height: (height.round() as u32).max(*WINDOW_HEIGHT_RANGE.start()),
+        width: width.round() as u32,
+        height: height.round() as u32,
     })
+}
+
+/// Clamps a window size up to the smallest window.
+fn clamped_window_size(size: WindowSize) -> WindowSize {
+    WindowSize {
+        width: size.width.max(*WINDOW_WIDTH_RANGE.start()),
+        height: size.height.max(*WINDOW_HEIGHT_RANGE.start()),
+    }
 }
 
 #[cfg(test)]
@@ -175,6 +188,17 @@ mod tests {
     }
 
     #[test]
+    fn an_expected_minimum_size_is_not_matched_by_a_smaller_size_clamped_to_the_minimum() {
+        let mut watch = WindowSizeWatch::default();
+        watch.expect(size(500, 300));
+
+        assert_eq!(watch.observe(Some([350.0, 184.0]), MONITOR), None);
+        assert!(watch.waiting_for_expected_size());
+        assert_eq!(watch.observe(Some([500.0, 300.0]), MONITOR), None);
+        assert!(!watch.waiting_for_expected_size());
+    }
+
+    #[test]
     fn an_observed_size_below_the_smallest_window_is_reported_at_the_smallest_window() {
         let mut watch = settled_at([800.0, 600.0]);
         assert_eq!(
@@ -217,5 +241,24 @@ mod tests {
         assert_eq!(watch.observe(Some([0.0, 600.0]), MONITOR), None);
         assert_eq!(watch.observe(Some([800.0, -1.0]), MONITOR), None);
         assert_eq!(watch.observe(Some([800.0, 600.0]), MONITOR), None);
+    }
+
+    #[test]
+    fn waiting_for_expected_size_tracks_the_requested_size() {
+        let mut watch = WindowSizeWatch::default();
+        assert!(!watch.waiting_for_expected_size());
+
+        watch.expect(size(1000, 700));
+        assert!(watch.waiting_for_expected_size());
+        assert_eq!(watch.observe(Some([800.0, 600.0]), MONITOR), None);
+        assert!(watch.waiting_for_expected_size());
+        assert_eq!(watch.observe(Some([1000.0, 700.0]), MONITOR), None);
+        assert!(!watch.waiting_for_expected_size());
+
+        watch.expect(size(1000, 700));
+        for _ in 0..60 {
+            assert_eq!(watch.observe(Some([800.0, 600.0]), MONITOR), None);
+        }
+        assert!(!watch.waiting_for_expected_size());
     }
 }

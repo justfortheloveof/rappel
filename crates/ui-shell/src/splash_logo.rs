@@ -3,8 +3,8 @@
 use eframe::egui;
 
 const LOGO_SVG: &[u8] = include_bytes!("../assets/splash-logo.svg");
-const LOGICAL_WIDTH: f64 = 350.0;
-const LOGICAL_HEIGHT: f64 = 184.0;
+pub(crate) const LOGICAL_WIDTH: f64 = 350.0;
+pub(crate) const LOGICAL_HEIGHT: f64 = 184.0;
 
 pub(crate) fn load_logo_image(width: u32, height: u32) -> Result<egui::ColorImage, String> {
     egui_extras::image::load_svg_bytes_with_size(
@@ -37,6 +37,7 @@ impl SplashLogo {
         Ok(Self { texture })
     }
 
+    #[allow(dead_code)]
     pub(crate) fn texture(&self) -> &egui::TextureHandle {
         &self.texture
     }

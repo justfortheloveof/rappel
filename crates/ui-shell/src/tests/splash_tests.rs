@@ -1,0 +1,742 @@
+//! Launch splash shell behavior tests.
+
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    Color32, Context, Event, RawInput, Rect, Shape, TextureId, ViewportCommand, ViewportId,
+    WindowLevel, pos2, vec2,
+};
+
+use rappel_core::{CapturedContent, RestoreOutcome, Settings, SettingsKeeper, SettingsStore};
+
+use super::harness::{click_at, frame_context};
+use super::*;
+
+fn ms(millis: u64) -> Duration {
+    Duration::from_millis(millis)
+}
+
+fn viewport_commands(ctx: &Context) -> Vec<ViewportCommand> {
+    ctx.viewport(|viewport| viewport.commands.clone())
+}
+
+#[derive(Clone, Copy)]
+struct FrameGeometry {
+    inner_rect: Option<Rect>,
+    native_pixels_per_point: f32,
+}
+
+impl FrameGeometry {
+    fn splash(scale: f32) -> Self {
+        Self {
+            inner_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(350.0, 184.0))),
+            native_pixels_per_point: scale,
+        }
+    }
+
+    fn native_logical(width: f32, height: f32, interface_scale: f32) -> Self {
+        let rect = Rect::from_min_size(
+            pos2(0.0, 0.0),
+            vec2(width / interface_scale, height / interface_scale),
+        );
+        Self {
+            inner_rect: Some(rect),
+            native_pixels_per_point: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PaintedMesh {
+    texture_id: TextureId,
+    rect: Rect,
+    vertex_colors: Vec<Color32>,
+}
+
+#[derive(Default)]
+struct PaintedShapes {
+    meshes: Vec<PaintedMesh>,
+    texts: usize,
+    rects: usize,
+    others: usize,
+}
+
+fn collect_painted_shapes(ui: &mut eframe::egui::Ui) -> PaintedShapes {
+    let mut painted = PaintedShapes::default();
+    ui.painter().for_each_shape(|clipped| match &clipped.shape {
+        Shape::Mesh(mesh) => {
+            let positions: Vec<_> = mesh.vertices.iter().map(|vertex| vertex.pos).collect();
+            painted.meshes.push(PaintedMesh {
+                texture_id: mesh.texture_id,
+                rect: Rect::from_points(&positions),
+                vertex_colors: mesh.vertices.iter().map(|vertex| vertex.color).collect(),
+            });
+        }
+        Shape::Text(_) => painted.texts += 1,
+        Shape::Rect(_) => painted.rects += 1,
+        _ => painted.others += 1,
+    });
+    painted
+}
+
+fn run_shell_frame(
+    shell: &mut UiShell,
+    ctx: &Context,
+    geometry: FrameGeometry,
+    events: FrameEvents,
+) -> (Vec<ViewportCommand>, PaintedShapes) {
+    let mut raw = RawInput {
+        screen_rect: geometry.inner_rect,
+        ..Default::default()
+    };
+    if let Some(info) = raw.viewports.get_mut(&ViewportId::ROOT) {
+        info.inner_rect = geometry.inner_rect;
+        info.outer_rect = geometry.inner_rect;
+        info.native_pixels_per_point = Some(geometry.native_pixels_per_point);
+    }
+    let mut events = Some(events);
+    let mut painted = PaintedShapes::default();
+    let output = ctx.run_ui(raw, |ui| {
+        shell.logic(ui.ctx(), events.take().unwrap_or_default());
+        shell.ui(ui);
+        painted = collect_painted_shapes(ui);
+    });
+    let commands = output
+        .viewport_output
+        .get(&ViewportId::ROOT)
+        .map(|viewport| {
+            viewport
+                .commands
+                .iter()
+                .filter(|command| !matches!(command, ViewportCommand::SetTheme(_)))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    output.drop_without_applying_deltas();
+    (commands, painted)
+}
+
+fn splash_logo(shell: &UiShell) -> Option<&crate::splash_logo::SplashLogo> {
+    match &shell.launch_phase {
+        crate::splash::LaunchPhase::Splash(state) => state.logo.as_ref(),
+        _ => None,
+    }
+}
+
+fn launch_shell() -> UiShell {
+    let mut shell = UiShell::new(SettingsKeeper::load(None));
+    shell.begin_splash_launch();
+    shell
+}
+
+fn result_texts(shell: &UiShell) -> Vec<&str> {
+    shell
+        .picker
+        .results()
+        .map(|result| result.entry().display_text())
+        .collect()
+}
+
+fn push_key(ctx: &Context, key: eframe::egui::Key) {
+    ctx.input_mut(|input| {
+        input.events.push(Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+    });
+}
+
+#[test]
+fn linux_fresh_shell_starts_in_picker_phase_with_normal_first_frame_summon() {
+    let mut shell = UiShell::new(SettingsKeeper::load(None));
+    assert!(!shell.is_splash_phase());
+    assert!(!shell.uses_transparent_clear());
+    let ctx = Context::default();
+
+    shell.logic(&ctx, FrameEvents::default());
+
+    assert!(!shell.is_splash_phase());
+    assert!(!shell.uses_transparent_clear());
+    assert!(!shell.is_hidden());
+    assert_eq!(
+        viewport_commands(&ctx),
+        vec![ViewportCommand::Visible(true), ViewportCommand::Focus]
+    );
+}
+
+#[test]
+fn begin_splash_launch_enters_splash_phase_hidden_with_no_commands() {
+    let mut shell = UiShell::new(SettingsKeeper::load(None));
+    let ctx = Context::default();
+
+    shell.begin_splash_launch();
+
+    assert!(shell.is_splash_phase());
+    assert!(shell.uses_transparent_clear());
+    assert!(shell.is_hidden());
+    assert_eq!(shell.splash_repaint_delay(), None);
+    assert!(viewport_commands(&ctx).is_empty());
+    assert_eq!(shell.take_pending_visibility(), None);
+    assert_eq!(shell.splash_repaint_delay(), None);
+    let _ = ms(0);
+}
+
+#[test]
+fn first_splash_logic_pass_does_not_summon_or_change_picker_state() {
+    let mut shell = launch_shell();
+    let ctx = Context::default();
+    let settings_before = shell.settings().clone();
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            cursor_monitor: Some(CursorMonitor {
+                work_area: WorkArea {
+                    left: 0.0,
+                    top: 0.0,
+                    right: 1920.0,
+                    bottom: 1032.0,
+                },
+                scale_factor: 1.0,
+            }),
+            ..Default::default()
+        },
+    );
+
+    assert!(viewport_commands(&ctx).is_empty());
+    assert_eq!(shell.take_pending_visibility(), None);
+    assert!(shell.is_splash_phase());
+    assert!(shell.is_hidden());
+    assert_eq!(shell.settings(), &settings_before);
+}
+
+#[test]
+fn splash_ignores_interaction_window_and_keybind_events_without_commands() {
+    let mut shell = launch_shell();
+    shell.query = "kept".to_owned();
+    focus_gear_for_test(&mut shell);
+    let ctx = Context::default();
+    ctx.input_mut(|input| {
+        input.events.push(Event::Text("typed".to_owned()));
+    });
+    push_key(&ctx, eframe::egui::Key::Escape);
+    push_key(&ctx, eframe::egui::Key::Enter);
+    ctx.input_mut(|input| input.events.extend(click_at(pos2(40.0, 40.0))));
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            keybind_pressed: true,
+            tray_clicked: true,
+            focus_lost: true,
+            workspace_changed: true,
+            window_exposed: true,
+            window_concealed: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(viewport_commands(&ctx).is_empty());
+    assert_eq!(shell.take_pending_visibility(), None);
+    assert!(shell.is_splash_phase());
+    assert!(shell.is_hidden());
+    assert_eq!(shell.query, "kept");
+    assert_eq!(shell.keyboard.focus(), Focus::Gear);
+    assert!(!shell.settings_open());
+}
+
+fn focus_gear_for_test(shell: &mut UiShell) {
+    shell.keyboard.handle(
+        rappel_core::Key::Tab,
+        rappel_core::Modifiers::default(),
+        rappel_core::KeyContext {
+            has_highlight: true,
+        },
+    );
+    assert_eq!(shell.keyboard.focus(), Focus::Gear);
+}
+
+#[test]
+fn captures_and_restore_outcomes_land_during_splash() {
+    let mut shell = launch_shell();
+    let ctx = Context::default();
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            captures: vec![
+                CapturedContent::text("alpha"),
+                CapturedContent::text("beta"),
+            ],
+            ..Default::default()
+        },
+    );
+    assert_eq!(result_texts(&shell), ["beta", "alpha"]);
+    assert!(viewport_commands(&ctx).is_empty());
+
+    shell.picker.highlight_rank(1);
+    shell.begin_selection(None);
+    assert!(shell.take_pending_write().is_some());
+    let outcome_ctx = Context::default();
+    shell.logic(
+        &outcome_ctx,
+        FrameEvents {
+            restore_outcomes: vec![RestoreOutcome::Accepted],
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(result_texts(&shell), ["alpha", "beta"]);
+    assert_eq!(shell.picker.highlight(), Some(0));
+    assert!(viewport_commands(&outcome_ctx).is_empty());
+    assert_eq!(shell.take_pending_visibility(), None);
+    assert!(shell.is_splash_phase());
+}
+
+#[test]
+fn quit_during_splash_sends_close() {
+    let mut shell = launch_shell();
+    let ctx = Context::default();
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            quit_requested: true,
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(viewport_commands(&ctx), vec![ViewportCommand::Close]);
+}
+
+#[test]
+fn first_splash_ui_pass_starts_timeline_and_paints_only_logo_at_alpha_zero() {
+    let mut shell = launch_shell();
+    let ctx = frame_context();
+    let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+    let geometry = FrameGeometry {
+        inner_rect: Some(window),
+        native_pixels_per_point: 1.0,
+    };
+
+    let (commands, painted) = run_shell_frame(&mut shell, &ctx, geometry, FrameEvents::default());
+
+    assert!(commands.is_empty());
+    assert_eq!(painted.texts, 0);
+    assert_eq!(painted.rects, 0);
+    assert_eq!(painted.others, 0);
+    assert_eq!(painted.meshes.len(), 1);
+    let mesh = &painted.meshes[0];
+    assert_eq!(
+        mesh.rect,
+        Rect::from_min_size(pos2(0.0, 0.0), vec2(350.0, 184.0))
+    );
+    assert!(mesh.vertex_colors.iter().all(|color| color.a() == 0));
+    let logo = splash_logo(&shell).expect("logo loaded on first painted splash pass");
+    assert_eq!(mesh.texture_id, logo.texture().id());
+    assert_eq!(logo.texture().size(), [350, 184]);
+    assert_eq!(shell.splash_repaint_delay(), Some(ms(16)));
+    assert!(shell.is_splash_phase());
+}
+
+#[test]
+fn splash_logo_texture_is_rasterized_once_at_viewport_scale() {
+    let mut shell = launch_shell();
+    let ctx = frame_context();
+
+    let (_, painted) = run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::splash(2.0),
+        FrameEvents::default(),
+    );
+
+    assert_eq!(painted.meshes.len(), 1);
+    assert_eq!(
+        painted.meshes[0].rect,
+        Rect::from_min_size(pos2(0.0, 0.0), vec2(350.0, 184.0))
+    );
+    let logo = splash_logo(&shell).expect("logo loaded at 2.0 scale");
+    assert_eq!(logo.texture().size(), [700, 368]);
+    let texture_id = logo.texture().id();
+    assert_eq!(painted.meshes[0].texture_id, texture_id);
+
+    let (_, second) = run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::splash(2.0),
+        FrameEvents::default(),
+    );
+    assert_eq!(second.meshes.len(), 1);
+    assert_eq!(second.meshes[0].texture_id, texture_id);
+    assert_eq!(
+        splash_logo(&shell).expect("cached logo").texture().size(),
+        [700, 368]
+    );
+}
+
+#[test]
+fn splash_fade_tint_follows_the_timeline_elapsed_time() {
+    let mut shell = launch_shell();
+    let ctx = frame_context();
+    run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::splash(1.0),
+        FrameEvents::default(),
+    );
+    set_splash_started(&mut shell, Instant::now() - ms(75));
+
+    let (_, painted) = run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::splash(1.0),
+        FrameEvents::default(),
+    );
+
+    assert_eq!(painted.meshes.len(), 1);
+    let colors = &painted.meshes[0].vertex_colors;
+    assert!(!colors.is_empty());
+    let alpha = colors[0].a();
+    assert!(
+        (126..=129).contains(&alpha),
+        "unexpected fade alpha {alpha}"
+    );
+    assert!(colors.iter().all(|color| color.a() == alpha));
+}
+
+fn set_splash_started(shell: &mut UiShell, started: Instant) {
+    match &mut shell.launch_phase {
+        crate::splash::LaunchPhase::Splash(state) => state.started = Some(started),
+        _ => panic!("shell is not in the splash phase"),
+    }
+}
+
+fn saved_splash_shell(settings: Settings) -> (tempfile::TempDir, SettingsStore, UiShell) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path().join("settings.toml"));
+    store.save(&settings).unwrap();
+    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    shell.begin_splash_launch();
+    (dir, store, shell)
+}
+
+fn assert_no_paint(painted: &PaintedShapes) {
+    assert_eq!(painted.meshes.len(), 0);
+    assert_eq!(painted.texts, 0);
+    assert_eq!(painted.rects, 0);
+    assert_eq!(painted.others, 0);
+}
+
+fn assert_vec2_close(actual: eframe::egui::Vec2, expected: eframe::egui::Vec2) {
+    assert!(
+        (actual.x - expected.x).abs() < 1e-3 && (actual.y - expected.y).abs() < 1e-3,
+        "expected {expected:?}, got {actual:?}"
+    );
+}
+
+fn assert_pos2_close(actual: eframe::egui::Pos2, expected: eframe::egui::Pos2) {
+    assert!(
+        (actual.x - expected.x).abs() < 1e-3 && (actual.y - expected.y).abs() < 1e-3,
+        "expected {expected:?}, got {actual:?}"
+    );
+}
+
+fn assert_expiry_commands(commands: &[ViewportCommand]) {
+    assert_eq!(commands.len(), 4, "unexpected commands: {commands:?}");
+    assert_eq!(commands[0], ViewportCommand::Visible(false));
+    match commands[1] {
+        ViewportCommand::InnerSize(size) => assert_vec2_close(size, vec2(900.0, 700.0)),
+        ref other => panic!("expected InnerSize, got {other:?}"),
+    }
+    match commands[2] {
+        ViewportCommand::MinInnerSize(size) => assert_vec2_close(size, vec2(500.0, 300.0)),
+        ref other => panic!("expected MinInnerSize, got {other:?}"),
+    }
+    match commands[3] {
+        ViewportCommand::WindowLevel(level) => assert_eq!(level, WindowLevel::Normal),
+        ref other => panic!("expected WindowLevel, got {other:?}"),
+    }
+}
+
+fn stored_splash_settings() -> Settings {
+    Settings {
+        window_width: 900,
+        window_height: 700,
+        interface_scale_percent: 150,
+        ..Settings::default()
+    }
+}
+
+#[test]
+fn natural_expiry_hides_then_reconfigures_the_hidden_root() {
+    let (dir, store, mut shell) = saved_splash_shell(stored_splash_settings());
+    let settings_path = dir.path().join("settings.toml");
+    let saved_file = std::fs::read_to_string(&settings_path).unwrap();
+    let ctx = frame_context();
+    run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::native_logical(350.0, 184.0, 1.0),
+        FrameEvents::default(),
+    );
+    assert_eq!(ctx.zoom_factor(), 1.0);
+    assert_eq!(
+        splash_logo(&shell).expect("logo loaded").texture().size(),
+        [350, 184]
+    );
+    set_splash_started(&mut shell, Instant::now() - ms(1300));
+
+    let (commands, painted) = run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::native_logical(350.0, 184.0, 1.0),
+        FrameEvents::default(),
+    );
+
+    assert_expiry_commands(&commands);
+    assert_eq!(
+        shell.take_pending_visibility(),
+        Some(VisibilityCommand::Hide)
+    );
+    assert!(!shell.is_splash_phase());
+    assert!(shell.uses_transparent_clear());
+    assert!(shell.is_hidden());
+    assert_eq!(shell.splash_repaint_delay(), None);
+    assert_no_paint(&painted);
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+
+    let (next_commands, next_painted) = run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::native_logical(350.0, 184.0, 1.5),
+        FrameEvents::default(),
+    );
+    assert_eq!(ctx.zoom_factor(), 1.5);
+    assert!(shell.uses_transparent_clear());
+    assert!(next_commands.is_empty());
+    assert_no_paint(&next_painted);
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+    assert_eq!(store.load().window_width, 900);
+    assert_eq!(store.load().window_height, 700);
+    assert_eq!(store.load().interface_scale_percent, 150);
+}
+
+#[test]
+fn splash_uses_zoom_one_until_handoff_then_applies_stored_interface_scale() {
+    let (dir, store, mut shell) = saved_splash_shell(stored_splash_settings());
+    let settings_path = dir.path().join("settings.toml");
+    let saved_file = std::fs::read_to_string(&settings_path).unwrap();
+    let ctx = frame_context();
+    let splash_geometry = FrameGeometry {
+        inner_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(350.0, 184.0))),
+        native_pixels_per_point: 2.0,
+    };
+
+    run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
+    assert_eq!(ctx.zoom_factor(), 1.0);
+    assert_eq!(
+        splash_logo(&shell).expect("logo loaded").texture().size(),
+        [700, 368]
+    );
+
+    run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
+    assert_eq!(ctx.zoom_factor(), 1.0);
+
+    set_splash_started(&mut shell, Instant::now() - ms(1300));
+    let (expiry_commands, _) =
+        run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
+    assert_expiry_commands(&expiry_commands);
+    assert!(shell.uses_transparent_clear());
+
+    run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::native_logical(900.0, 700.0, 1.5),
+        FrameEvents::default(),
+    );
+    assert_eq!(ctx.zoom_factor(), 1.5);
+    assert!(!shell.uses_transparent_clear());
+    assert!(!shell.is_splash_phase());
+    assert!(splash_logo(&shell).is_none());
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+    assert_eq!(store.load().interface_scale_percent, 150);
+}
+
+#[test]
+fn natural_expiry_closes_settings_opened_during_splash_without_saving() {
+    let (dir, _store, mut shell) = saved_splash_shell(stored_splash_settings());
+    let settings_path = dir.path().join("settings.toml");
+    let saved_file = std::fs::read_to_string(&settings_path).unwrap();
+    let ctx = frame_context();
+    shell.report_keybind_registration(KeybindRegistration::Failed);
+    shell.start_capture();
+    assert!(shell.settings_open());
+    assert!(shell.capturing_keybind);
+    run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::native_logical(350.0, 184.0, 1.0),
+        FrameEvents::default(),
+    );
+    set_splash_started(&mut shell, Instant::now() - ms(1300));
+
+    let (commands, painted) = run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::native_logical(350.0, 184.0, 1.0),
+        FrameEvents::default(),
+    );
+
+    assert_expiry_commands(&commands);
+    assert_no_paint(&painted);
+    assert!(!shell.settings_open());
+    assert!(!shell.capturing_keybind);
+    assert!(shell.uses_transparent_clear());
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+}
+
+#[test]
+fn reconciling_does_not_treat_splash_geometry_clamped_to_the_minimum_as_landed() {
+    let settings = Settings {
+        window_width: *rappel_core::WINDOW_WIDTH_RANGE.start(),
+        window_height: *rappel_core::WINDOW_HEIGHT_RANGE.start(),
+        ..Settings::default()
+    };
+    let (_dir, _store, mut shell) = saved_splash_shell(settings);
+    let ctx = frame_context();
+    run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::native_logical(350.0, 184.0, 1.0),
+        FrameEvents::default(),
+    );
+    set_splash_started(&mut shell, Instant::now() - ms(1300));
+    run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::native_logical(350.0, 184.0, 1.0),
+        FrameEvents::default(),
+    );
+
+    let (commands, painted) = run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::native_logical(350.0, 184.0, 1.0),
+        FrameEvents::default(),
+    );
+
+    assert!(commands.is_empty());
+    assert_no_paint(&painted);
+    assert!(shell.uses_transparent_clear());
+
+    let (land_commands, _) = run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::native_logical(500.0, 300.0, 1.0),
+        FrameEvents::default(),
+    );
+    assert!(land_commands.is_empty());
+    assert!(!shell.uses_transparent_clear());
+    assert!(shell.is_hidden());
+}
+
+#[test]
+fn reconciling_waits_for_stored_geometry_before_entering_hidden_picker() {
+    let (dir, store, mut shell) = saved_splash_shell(stored_splash_settings());
+    let settings_path = dir.path().join("settings.toml");
+    let saved_file = std::fs::read_to_string(&settings_path).unwrap();
+    let ctx = frame_context();
+    run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::native_logical(350.0, 184.0, 1.0),
+        FrameEvents::default(),
+    );
+    set_splash_started(&mut shell, Instant::now() - ms(1300));
+    let (expiry_commands, expiry_painted) = run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::native_logical(350.0, 184.0, 1.0),
+        FrameEvents::default(),
+    );
+    assert_expiry_commands(&expiry_commands);
+    assert_eq!(
+        shell.take_pending_visibility(),
+        Some(VisibilityCommand::Hide)
+    );
+    assert_no_paint(&expiry_painted);
+
+    let (still_commands, still_painted) = run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::native_logical(350.0, 184.0, 1.5),
+        FrameEvents::default(),
+    );
+    assert!(still_commands.is_empty());
+    assert!(shell.uses_transparent_clear());
+    assert!(!shell.is_splash_phase());
+    assert!(shell.is_hidden());
+    assert_no_paint(&still_painted);
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+
+    let (land_commands, _) = run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::native_logical(900.0, 700.0, 1.5),
+        FrameEvents::default(),
+    );
+    assert!(land_commands.is_empty());
+    assert!(!shell.uses_transparent_clear());
+    assert!(!shell.is_splash_phase());
+    assert!(shell.is_hidden());
+    assert_eq!(shell.take_pending_visibility(), None);
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+    assert_eq!(store.load().window_width, 900);
+    assert_eq!(store.load().window_height, 700);
+
+    let monitor = CursorMonitor {
+        work_area: WorkArea {
+            left: 0.0,
+            top: 0.0,
+            right: 1920.0,
+            bottom: 1032.0,
+        },
+        scale_factor: 1.0,
+    };
+    let (summon_commands, _) = run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::native_logical(900.0, 700.0, 1.5),
+        FrameEvents {
+            keybind_pressed: true,
+            cursor_monitor: Some(monitor),
+            ..Default::default()
+        },
+    );
+    assert!(
+        summon_commands
+            .iter()
+            .all(|command| !matches!(command, ViewportCommand::InnerSize(_)))
+    );
+    assert_eq!(summon_commands.len(), 3, "{summon_commands:?}");
+    match summon_commands[0] {
+        ViewportCommand::OuterPosition(position) => {
+            assert_pos2_close(position, pos2(340.0, 166.0 / 1.5));
+        }
+        ref other => panic!("expected OuterPosition, got {other:?}"),
+    }
+    assert_eq!(summon_commands[1], ViewportCommand::Visible(true));
+    assert_eq!(summon_commands[2], ViewportCommand::Focus);
+    assert!(!shell.is_hidden());
+    assert!(!shell.uses_transparent_clear());
+    assert_eq!(
+        shell.take_pending_visibility(),
+        Some(VisibilityCommand::Summon)
+    );
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+}

@@ -11,15 +11,14 @@ mod line_window;
 mod marked_label;
 mod settings_form;
 mod settings_view;
-// Wired to the Windows splash path separately from Linux launch.
-#[allow(dead_code)]
+mod splash;
 mod splash_logo;
 mod view;
 mod viewport_units;
 mod visibility;
 mod window_size;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui_extras::{Size, StripBuilder};
@@ -27,7 +26,7 @@ use rappel_core::{
     AppAction, Capture, CapturedContent, CursorMonitor, EntryId, Focus, InterfaceScaleStep,
     KeyContext, Keybind, KeybindChange, KeybindRegistration, Keyboard, Picker, RecencyTime,
     RestoreOutcome, SelectionRequest, SettingChange, Settings, SettingsEffects, SettingsKeeper,
-    WindowSize, placement,
+    WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WindowSize, placement,
 };
 
 use crate::format::HighlightedEntry;
@@ -37,6 +36,8 @@ use crate::layout::{PaneSplit, RowMeasure};
 use crate::line_window::LineGeometry;
 use crate::settings_form::SettingsForm;
 use crate::settings_view::{SettingsEvent, SettingsView};
+use crate::splash::{LaunchPhase, SplashState};
+use crate::splash_logo::SplashLogo;
 use crate::view::{FilterRowReport, LeftPaneView, PaneEvent, PaneGesture, RightPaneView};
 use crate::viewport_units::ViewportUnits;
 use crate::visibility::{Step, Visibility};
@@ -263,6 +264,7 @@ pub struct UiShell {
     /// window before its first painted frame.
     first_frame: bool,
     visibility: Visibility,
+    launch_phase: LaunchPhase,
 }
 
 /// Centers the outer frame in the cursor monitor's work area before the
@@ -312,7 +314,40 @@ impl UiShell {
             pending_keybind_change: None,
             first_frame: true,
             visibility: Visibility::new(),
+            launch_phase: LaunchPhase::Picker,
         }
+    }
+
+    /// Enters the splash launch phase before the first frame. The timeline
+    /// starts on the first painted splash pass; the picker starts hidden and
+    /// no viewport command is sent here.
+    pub fn begin_splash_launch(&mut self) {
+        self.launch_phase = LaunchPhase::Splash(SplashState::new());
+        self.first_frame = false;
+        self.visibility.request_hide();
+    }
+
+    /// True while the root uses the transparent splash clear.
+    pub fn uses_transparent_clear(&self) -> bool {
+        matches!(
+            self.launch_phase,
+            LaunchPhase::Splash(_) | LaunchPhase::Reconciling { .. }
+        )
+    }
+
+    /// The delay to the next splash repaint, while a splash timeline is
+    /// running and has not expired.
+    pub fn splash_repaint_delay(&self) -> Option<Duration> {
+        let LaunchPhase::Splash(state) = &self.launch_phase else {
+            return None;
+        };
+        let started = state.started?;
+        splash::repaint_delay(started.elapsed())
+    }
+
+    /// True only while the splash itself is the active launch phase.
+    pub fn is_splash_phase(&self) -> bool {
+        matches!(self.launch_phase, LaunchPhase::Splash(_))
     }
 
     pub fn settings(&self) -> &Settings {
@@ -605,13 +640,7 @@ impl UiShell {
 
     /// Records a user resize in the settings; no separate window state.
     fn sync_window_size(&mut self, ctx: &egui::Context) {
-        let units = ViewportUnits::from_context(ctx);
-        let inner = ctx.input(|input| input.viewport().inner_rect);
-        let viewport = ctx.viewport_rect().size();
-        let inner =
-            inner.map(|rect| units.logical_pixels_from_points([rect.width(), rect.height()]));
-        let viewport = units.logical_pixels_from_points([viewport.x, viewport.y]);
-        let Some(size) = self.window_size_watch.observe(inner, viewport) else {
+        let Some(size) = self.observe_window_size(ctx) else {
             return;
         };
 
@@ -626,6 +655,16 @@ impl UiShell {
         {
             tracing::error!("could not persist window size: {error}");
         }
+    }
+
+    fn observe_window_size(&mut self, ctx: &egui::Context) -> Option<WindowSize> {
+        let units = ViewportUnits::from_context(ctx);
+        let inner = ctx.input(|input| input.viewport().inner_rect);
+        let viewport = ctx.viewport_rect().size();
+        let inner =
+            inner.map(|rect| units.logical_pixels_from_points([rect.width(), rect.height()]));
+        let viewport = units.logical_pixels_from_points([viewport.x, viewport.y]);
+        self.window_size_watch.observe(inner, viewport)
     }
 
     /// Fully visible left-pane rows, used as the core's paging step.
@@ -801,6 +840,65 @@ impl UiShell {
             self.picker
                 .capture(Capture::from_content(content, self.now()));
         }
+        if matches!(self.launch_phase, LaunchPhase::Splash(_)) {
+            self.splash_logic(ctx);
+        } else if matches!(self.launch_phase, LaunchPhase::Reconciling { .. }) {
+            self.reconciling_logic(ctx);
+        } else {
+            self.picker_logic(ctx, events, cursor_monitor);
+        }
+    }
+
+    fn splash_logic(&mut self, ctx: &egui::Context) {
+        let elapsed = match &self.launch_phase {
+            LaunchPhase::Splash(state) => state.started.map(|started| started.elapsed()),
+            _ => None,
+        };
+        if let Some(elapsed) = elapsed
+            && splash::is_expired(elapsed)
+        {
+            self.expire_splash(ctx);
+        }
+    }
+
+    fn reconciling_logic(&mut self, ctx: &egui::Context) {
+        let _ = self.observe_window_size(ctx);
+        if !self.window_size_watch.waiting_for_expected_size() {
+            self.launch_phase = LaunchPhase::Picker;
+        }
+    }
+
+    fn expire_splash(&mut self, ctx: &egui::Context) {
+        self.pending_visibility = Some(VisibilityCommand::Hide);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.launch_phase = LaunchPhase::Reconciling { summon: false };
+        let size = WindowSize {
+            width: self.keeper.values().window_width,
+            height: self.keeper.values().window_height,
+        };
+        self.resize_window(ctx, size);
+        let min_size = WindowSize {
+            width: *WINDOW_WIDTH_RANGE.start(),
+            height: *WINDOW_HEIGHT_RANGE.start(),
+        };
+        let units = ViewportUnits::from_context(ctx);
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(
+            units.inner_size_points(min_size),
+        ));
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+            egui::WindowLevel::Normal,
+        ));
+        self.apply_interface_scale(ctx);
+        self.close_settings();
+        self.capturing_keybind = false;
+    }
+
+    fn picker_logic(
+        &mut self,
+        ctx: &egui::Context,
+        events: FrameEvents,
+        cursor_monitor: Option<CursorMonitor>,
+    ) {
         if self.first_frame {
             self.first_frame = false;
             self.apply_interface_scale(ctx);
@@ -843,6 +941,13 @@ impl UiShell {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        if matches!(self.launch_phase, LaunchPhase::Splash(_)) {
+            self.paint_splash(ui);
+            return;
+        }
+        if matches!(self.launch_phase, LaunchPhase::Reconciling { .. }) {
+            return;
+        }
         // The root Ui spans the window's inner area this frame.
         let panes_width = layout::panes_width(ui.max_rect().width());
         let stored_left_percent = self.keeper.values().left_pane_percent;
@@ -983,6 +1088,42 @@ impl UiShell {
         }
         self.scroll_left = false;
         self.scroll_right_top = false;
+    }
+
+    fn paint_splash(&mut self, ui: &mut egui::Ui) {
+        let LaunchPhase::Splash(state) = &mut self.launch_phase else {
+            return;
+        };
+        let first_paint = state.started.is_none();
+        if first_paint {
+            let scale_factor = f64::from(ui.ctx().pixels_per_point());
+            state.logo = match SplashLogo::load(ui.ctx(), scale_factor) {
+                Ok(logo) => Some(logo),
+                Err(error) => {
+                    tracing::error!("could not load the splash logo: {error}");
+                    None
+                }
+            };
+            state.started = Some(Instant::now());
+        }
+        let Some(started) = state.started else {
+            return;
+        };
+        let opacity = if first_paint {
+            0.0
+        } else {
+            splash::alpha_at(started.elapsed())
+        };
+        let rect = egui::Rect::from_min_size(
+            ui.max_rect().min,
+            egui::vec2(
+                splash_logo::LOGICAL_WIDTH as f32,
+                splash_logo::LOGICAL_HEIGHT as f32,
+            ),
+        );
+        if let Some(logo) = &state.logo {
+            logo.paint(ui.painter(), rect, opacity);
+        }
     }
 }
 
