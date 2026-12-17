@@ -50,6 +50,18 @@ pub(crate) enum LaunchPhase {
     Reconciling { landed: bool, summon: bool },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SplashEnd {
+    Expired,
+    Cancelled,
+}
+
+impl SplashEnd {
+    pub(crate) fn summons_picker(self) -> bool {
+        matches!(self, Self::Cancelled)
+    }
+}
+
 impl LaunchPhase {
     pub(crate) fn is_splash(&self) -> bool {
         matches!(self, Self::Splash(_))

@@ -13,6 +13,7 @@ const SETTLE_FRAMES: u8 = 2;
 pub(crate) struct WindowSizeWatch {
     baseline: Option<WindowSize>,
     expected: Option<ExpectedSize>,
+    expected_landed: bool,
     frames_seen: u8,
 }
 
@@ -21,11 +22,18 @@ impl WindowSizeWatch {
     pub(crate) fn expect(&mut self, size: WindowSize) {
         self.baseline = Some(size);
         self.expected = Some(ExpectedSize::new(size));
+        self.expected_landed = false;
     }
 
     /// True while a requested size is still expected to land.
     pub(crate) fn waiting_for_expected_size(&self) -> bool {
         self.expected.is_some()
+    }
+
+    /// True when the last expected size ended its wait by matching the
+    /// observed size rather than giving up.
+    pub(crate) fn expected_landed(&self) -> bool {
+        self.expected_landed
     }
 
     /// Feeds one frame's inner-rect and viewport-fallback extents, both in
@@ -42,6 +50,7 @@ impl WindowSizeWatch {
         }
         let observed = rounded_window_size(native.unwrap_or(viewport))?;
         if let Some(expected) = self.expected.take() {
+            self.expected_landed = observed == expected.size;
             self.expected = expected.after(observed);
             return None;
         }
@@ -241,6 +250,27 @@ mod tests {
         assert_eq!(watch.observe(Some([0.0, 600.0]), MONITOR), None);
         assert_eq!(watch.observe(Some([800.0, -1.0]), MONITOR), None);
         assert_eq!(watch.observe(Some([800.0, 600.0]), MONITOR), None);
+    }
+
+    #[test]
+    fn expected_landed_distinguishes_a_match_from_a_timeout() {
+        let mut watch = settled_at([800.0, 600.0]);
+        watch.expect(size(1000, 700));
+        assert!(!watch.expected_landed());
+
+        assert_eq!(watch.observe(Some([800.0, 600.0]), MONITOR), None);
+        assert!(!watch.expected_landed());
+        assert_eq!(watch.observe(Some([1000.0, 700.0]), MONITOR), None);
+        assert!(!watch.waiting_for_expected_size());
+        assert!(watch.expected_landed());
+
+        watch.expect(size(1000, 700));
+        assert!(!watch.expected_landed());
+        for _ in 0..60 {
+            assert_eq!(watch.observe(Some([800.0, 600.0]), MONITOR), None);
+        }
+        assert!(!watch.waiting_for_expected_size());
+        assert!(!watch.expected_landed());
     }
 
     #[test]

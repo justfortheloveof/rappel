@@ -100,8 +100,12 @@ impl Visibility {
     }
 
     /// Requests a show after the hidden splash handoff has landed.
-    pub(crate) fn request_show(&mut self) {
+    ///
+    /// Returns true on the transition to shown, mirroring `request_hide`.
+    pub(crate) fn request_show(&mut self) -> bool {
+        let transitioned = !self.shown;
         self.shown = true;
+        transitioned
     }
 }
 

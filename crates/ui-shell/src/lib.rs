@@ -36,7 +36,7 @@ use crate::layout::{PaneSplit, RowMeasure};
 use crate::line_window::LineGeometry;
 use crate::settings_form::SettingsForm;
 use crate::settings_view::{SettingsEvent, SettingsView};
-use crate::splash::{LaunchPhase, SplashState};
+use crate::splash::{LaunchPhase, SplashEnd, SplashState};
 use crate::view::{FilterRowReport, LeftPaneView, PaneEvent, PaneGesture, RightPaneView};
 use crate::viewport_units::ViewportUnits;
 use crate::visibility::{Step, Visibility};
@@ -854,8 +854,7 @@ impl UiShell {
                 .capture(Capture::from_content(content, self.now()));
         }
         if self.launch_phase.is_splash() {
-            let cancel = events.keybind_pressed || events.tray_clicked;
-            self.splash_logic(ctx, cancel, cursor_monitor);
+            self.splash_logic(ctx, &events, cursor_monitor);
             return;
         }
         if matches!(
@@ -875,12 +874,9 @@ impl UiShell {
             if summon {
                 self.visibility.request_show();
                 self.carry_out_step(ctx, Step::Summon, cursor_monitor);
-                events.keybind_pressed = false;
-                events.tray_clicked = false;
-                events.focus_lost = false;
-                events.workspace_changed = false;
-                events.window_exposed = false;
-                events.window_concealed = false;
+                // The frame began hidden and the pending summon consumes it;
+                // stale visibility edges must not undo the fresh summon.
+                events = FrameEvents::default();
             }
         }
         self.picker_logic(ctx, events, cursor_monitor);
@@ -889,11 +885,11 @@ impl UiShell {
     fn splash_logic(
         &mut self,
         ctx: &egui::Context,
-        cancel: bool,
+        events: &FrameEvents,
         cursor_monitor: Option<CursorMonitor>,
     ) {
-        if cancel {
-            self.finish_splash(ctx, true);
+        if events.keybind_pressed || events.tray_clicked {
+            self.finish_splash(ctx, SplashEnd::Cancelled);
             return;
         }
         let LaunchPhase::Splash(state) = &mut self.launch_phase else {
@@ -907,32 +903,34 @@ impl UiShell {
         }
         let expired = state.elapsed().is_some_and(splash::is_expired);
         if expired {
-            self.finish_splash(ctx, false);
+            self.finish_splash(ctx, SplashEnd::Expired);
         }
     }
 
     fn reconciling_logic(&mut self, ctx: &egui::Context) {
         let _ = self.observe_window_size(ctx);
         if !self.window_size_watch.waiting_for_expected_size() {
+            let landed = self.window_size_watch.expected_landed();
             // The ending wait does not report what is currently observed;
             // observing once more adopts it as the baseline so the handoff
             // cannot persist the splash geometry as a user resize.
             let _ = self.observe_window_size(ctx);
-            let summon = match &self.launch_phase {
-                LaunchPhase::Reconciling { summon, .. } => *summon,
-                _ => return,
-            };
+            let pending_summon = matches!(
+                self.launch_phase,
+                LaunchPhase::Reconciling { summon: true, .. }
+            );
+            // A timeout must not show the picker at the splash geometry.
             self.launch_phase = LaunchPhase::Reconciling {
                 landed: true,
-                summon,
+                summon: landed && pending_summon,
             };
         }
     }
 
-    fn finish_splash(&mut self, ctx: &egui::Context, summon: bool) {
+    fn finish_splash(&mut self, ctx: &egui::Context, end: SplashEnd) {
         self.launch_phase = LaunchPhase::Reconciling {
             landed: false,
-            summon,
+            summon: end.summons_picker(),
         };
         self.hide_viewport(ctx);
         self.reconfigure_hidden_picker(ctx);

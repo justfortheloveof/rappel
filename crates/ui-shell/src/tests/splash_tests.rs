@@ -986,9 +986,19 @@ fn reconciling_waits_for_stored_geometry_before_entering_hidden_picker() {
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
 }
 
-fn reconciling_phase(shell: &UiShell) -> Option<(bool, bool)> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReconcilingState {
+    Waiting { summon: bool },
+    Landed { summon: bool },
+}
+
+fn reconciling_phase(shell: &UiShell) -> Option<ReconcilingState> {
     match &shell.launch_phase {
-        crate::splash::LaunchPhase::Reconciling { landed, summon } => Some((*landed, *summon)),
+        crate::splash::LaunchPhase::Reconciling { landed, summon } => Some(if *landed {
+            ReconcilingState::Landed { summon: *summon }
+        } else {
+            ReconcilingState::Waiting { summon: *summon }
+        }),
         _ => None,
     }
 }
@@ -1013,13 +1023,6 @@ fn assert_summon_commands(commands: &[ViewportCommand]) {
         }
         ref other => panic!("expected OuterPosition, got {other:?}"),
     }
-    assert_eq!(commands[1], ViewportCommand::Visible(true));
-    assert_eq!(commands[2], ViewportCommand::Focus);
-}
-
-fn assert_summon_command_shape(commands: &[ViewportCommand]) {
-    assert_eq!(commands.len(), 3, "{commands:?}");
-    assert!(matches!(commands[0], ViewportCommand::OuterPosition(_)));
     assert_eq!(commands[1], ViewportCommand::Visible(true));
     assert_eq!(commands[2], ViewportCommand::Focus);
 }
@@ -1094,7 +1097,10 @@ fn assert_splash_cancel_handoff(trigger: SplashCancelTrigger, elapsed: Option<Du
         shell.take_pending_visibility(),
         Some(VisibilityCommand::Hide)
     );
-    assert_eq!(reconciling_phase(&shell), Some((false, true)));
+    assert_eq!(
+        reconciling_phase(&shell),
+        Some(ReconcilingState::Waiting { summon: true })
+    );
     assert!(!in_splash_phase(&shell));
     assert!(shell.uses_transparent_clear());
     assert!(shell.is_hidden());
@@ -1113,7 +1119,10 @@ fn assert_splash_cancel_handoff(trigger: SplashCancelTrigger, elapsed: Option<Du
     assert!(handoff.clear_after_logic);
     assert_no_paint(&handoff.painted);
     assert_eq!(ctx.zoom_factor(), 1.5);
-    assert_eq!(reconciling_phase(&shell), Some((false, true)));
+    assert_eq!(
+        reconciling_phase(&shell),
+        Some(ReconcilingState::Waiting { summon: true })
+    );
     assert!(shell.is_hidden());
     assert_eq!(shell.take_pending_visibility(), None);
     assert_eq!(shell.picker.highlight(), Some(1));
@@ -1125,7 +1134,10 @@ fn assert_splash_cancel_handoff(trigger: SplashCancelTrigger, elapsed: Option<Du
     assert!(land.clear_before_logic);
     assert!(!land.clear_after_logic);
     assert_no_paint(&land.painted);
-    assert_eq!(reconciling_phase(&shell), Some((true, true)));
+    assert_eq!(
+        reconciling_phase(&shell),
+        Some(ReconcilingState::Landed { summon: true })
+    );
     assert!(!shell.uses_transparent_clear());
     assert!(shell.is_hidden());
     assert_eq!(shell.take_pending_visibility(), None);
@@ -1203,7 +1215,10 @@ fn cancel_takes_precedence_over_splash_expiry_on_the_same_pass() {
 
         assert_expiry_commands(&commands);
         assert_no_paint(&painted);
-        assert_eq!(reconciling_phase(&shell), Some((false, true)));
+        assert_eq!(
+            reconciling_phase(&shell),
+            Some(ReconcilingState::Waiting { summon: true })
+        );
         assert_eq!(
             shell.take_pending_visibility(),
             Some(VisibilityCommand::Hide)
@@ -1229,7 +1244,10 @@ fn keybind_and_tray_click_in_one_splash_frame_cancel_once() {
 
     assert_expiry_commands(&commands);
     assert_no_paint(&painted);
-    assert_eq!(reconciling_phase(&shell), Some((false, true)));
+    assert_eq!(
+        reconciling_phase(&shell),
+        Some(ReconcilingState::Waiting { summon: true })
+    );
     assert_eq!(
         shell.take_pending_visibility(),
         Some(VisibilityCommand::Hide)
@@ -1263,7 +1281,10 @@ fn keybind_during_splash_is_cancellation_not_keybind_as_escape() {
 
     assert_expiry_commands(&commands);
     assert_no_paint(&painted);
-    assert_eq!(reconciling_phase(&shell), Some((false, true)));
+    assert_eq!(
+        reconciling_phase(&shell),
+        Some(ReconcilingState::Waiting { summon: true })
+    );
     assert_eq!(
         shell.take_pending_visibility(),
         Some(VisibilityCommand::Hide)
@@ -1273,7 +1294,7 @@ fn keybind_during_splash_is_cancellation_not_keybind_as_escape() {
 }
 
 #[test]
-fn cancellation_bounded_wait_lands_and_summons_without_persisting_splash_geometry() {
+fn cancellation_bounded_wait_gives_up_without_summoning_at_splash_geometry() {
     let (dir, store, mut shell) = saved_splash_shell(stored_splash_settings());
     let settings_path = dir.path().join("settings.toml");
     let saved_file = std::fs::read_to_string(&settings_path).unwrap();
@@ -1300,7 +1321,10 @@ fn cancellation_bounded_wait_lands_and_summons_without_persisting_splash_geometr
         shell.take_pending_visibility(),
         Some(VisibilityCommand::Hide)
     );
-    assert_eq!(reconciling_phase(&shell), Some((false, true)));
+    assert_eq!(
+        reconciling_phase(&shell),
+        Some(ReconcilingState::Waiting { summon: true })
+    );
 
     let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.5);
     for frame in 0..59 {
@@ -1314,7 +1338,7 @@ fn cancellation_bounded_wait_lands_and_summons_without_persisting_splash_geometr
         assert!(shell.uses_transparent_clear(), "frame {frame}");
         assert_eq!(
             reconciling_phase(&shell),
-            Some((false, true)),
+            Some(ReconcilingState::Waiting { summon: true }),
             "frame {frame}"
         );
         assert!(shell.is_hidden());
@@ -1326,39 +1350,20 @@ fn cancellation_bounded_wait_lands_and_summons_without_persisting_splash_geometr
         run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
     assert!(bound_commands.is_empty(), "{bound_commands:?}");
     assert_no_paint(&bound_painted);
-    assert_eq!(reconciling_phase(&shell), Some((true, true)));
+    assert_eq!(
+        reconciling_phase(&shell),
+        Some(ReconcilingState::Landed { summon: false })
+    );
     assert!(!shell.uses_transparent_clear());
     assert!(shell.is_hidden());
     assert_eq!(shell.take_pending_visibility(), None);
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
 
-    let summon = run_shell_frame_observing_clear(
-        &mut shell,
-        &ctx,
-        splash_geometry,
-        FrameEvents {
-            cursor_monitor: Some(primary_cursor_monitor()),
-            ..Default::default()
-        },
-    );
-    assert!(!summon.clear_before_logic);
-    assert_summon_command_shape(&summon.commands);
-    assert!(summon.painted.texts > 0);
-    assert!(matches!(
-        shell.launch_phase,
-        crate::splash::LaunchPhase::Picker
-    ));
-    assert_eq!(
-        shell.take_pending_visibility(),
-        Some(VisibilityCommand::Summon)
-    );
-    assert!(!shell.is_hidden());
-    assert!(!shell.uses_transparent_clear());
-    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
-
     let (next_commands, _) =
         run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
-    assert!(next_commands.is_empty());
+    assert!(next_commands.is_empty(), "{next_commands:?}");
+    assert!(shell.is_hidden());
+    assert_eq!(shell.take_pending_visibility(), None);
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
     assert_eq!(shell.settings().window_width, 900);
     assert_eq!(shell.settings().window_height, 700);
@@ -1384,7 +1389,10 @@ fn landing_summons_once_even_with_visibility_events_on_that_frame() {
         },
     );
     run_shell_frame(&mut shell, &ctx, stored_geometry, FrameEvents::default());
-    assert_eq!(reconciling_phase(&shell), Some((true, true)));
+    assert_eq!(
+        reconciling_phase(&shell),
+        Some(ReconcilingState::Landed { summon: true })
+    );
 
     let summon = run_shell_frame_observing_clear(
         &mut shell,
