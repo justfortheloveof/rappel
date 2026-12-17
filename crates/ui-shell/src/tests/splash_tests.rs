@@ -1220,6 +1220,38 @@ fn failed_splash_logo_hidden_picker_is_summoned_by_keybind_or_tray_click() {
 }
 
 #[test]
+fn failed_splash_logo_with_failed_keybind_opens_settings_on_first_summon() {
+    let (_dir, _store, mut shell) = saved_splash_shell_with_failing_logo(stored_splash_settings());
+    let ctx = frame_context();
+    shell.report_keybind_registration(KeybindRegistration::Failed);
+    assert!(!shell.settings_open());
+
+    advance_failed_splash_logo_to_hidden_picker(&mut shell, &ctx);
+    assert!(!shell.settings_open());
+
+    let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
+    let summon = run_shell_frame_observing_clear(
+        &mut shell,
+        &ctx,
+        stored_geometry,
+        FrameEvents {
+            keybind_pressed: true,
+            cursor_monitor: Some(primary_cursor_monitor()),
+            ..Default::default()
+        },
+    );
+    assert_summon_commands(&summon.commands);
+    assert!(summon.painted.texts > 0);
+    assert!(shell.settings_open());
+    assert_eq!(
+        shell.keeper.keybind_registration(),
+        KeybindRegistration::Failed
+    );
+    let texts = render_frame(&mut shell, &ctx, Vec::new());
+    find_text(&texts, "Required");
+}
+
+#[test]
 fn cancel_before_first_paint_with_broken_logo_input_still_summons_picker() {
     for trigger in [SplashCancelTrigger::Keybind, SplashCancelTrigger::TrayClick] {
         let (_dir, _store, mut shell) =

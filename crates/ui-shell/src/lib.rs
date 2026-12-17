@@ -258,9 +258,9 @@ pub struct UiShell {
     screen: Screen,
     settings_form: SettingsForm,
     capturing_keybind: bool,
-    /// A failed registration was reported during the splash launch; settings
-    /// opens once when the picker is first summoned.
-    pending_failed_keybind_settings: bool,
+    /// A failed keybind registration was reported during the launch splash;
+    /// settings opens once when the picker is first summoned.
+    open_settings_on_next_summon: bool,
     pending_keybind_change: Option<KeybindChange>,
     /// The first frame still needs the one-shot summon that places the
     /// window before its first painted frame.
@@ -336,7 +336,7 @@ impl UiShell {
             screen: Screen::Normal,
             settings_form,
             capturing_keybind: false,
-            pending_failed_keybind_settings: false,
+            open_settings_on_next_summon: false,
             pending_keybind_change: None,
             first_frame: true,
             visibility: Visibility::new(),
@@ -402,13 +402,13 @@ impl UiShell {
         self.keeper.report_registration(registration);
         if registration == KeybindRegistration::Failed {
             if matches!(self.launch_phase, LaunchPhase::Picker) {
-                self.pending_failed_keybind_settings = false;
+                self.open_settings_on_next_summon = false;
                 self.open_settings();
             } else {
-                self.pending_failed_keybind_settings = true;
+                self.open_settings_on_next_summon = true;
             }
         } else {
-            self.pending_failed_keybind_settings = false;
+            self.open_settings_on_next_summon = false;
         }
     }
 
@@ -416,8 +416,8 @@ impl UiShell {
     /// limits for this opening, then restores focus to the filter.
     fn summon(&mut self, ctx: &egui::Context, cursor_monitor: Option<CursorMonitor>) {
         self.close_settings();
-        if self.pending_failed_keybind_settings {
-            self.pending_failed_keybind_settings = false;
+        if self.open_settings_on_next_summon {
+            self.open_settings_on_next_summon = false;
             self.open_settings();
         }
         self.keyboard.focus_filter();

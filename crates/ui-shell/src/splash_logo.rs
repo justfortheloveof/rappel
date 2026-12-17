@@ -39,9 +39,7 @@ pub(crate) struct SplashLogo {
 
 impl SplashLogo {
     pub(crate) fn load(ctx: &egui::Context, scale_factor: f64) -> Result<Self, String> {
-        let [width, height] = physical_size(scale_factor);
-        let image = load_logo_image(width, height)?;
-        Ok(Self::from_image(ctx, image))
+        Self::load_with(ctx, scale_factor, load_logo_image)
     }
 
     #[cfg(test)]
@@ -50,14 +48,20 @@ impl SplashLogo {
         svg: &[u8],
         scale_factor: f64,
     ) -> Result<Self, String> {
-        let [width, height] = physical_size(scale_factor);
-        let image = load_logo_image_from_svg(svg, width, height)?;
-        Ok(Self::from_image(ctx, image))
+        Self::load_with(ctx, scale_factor, |width, height| {
+            load_logo_image_from_svg(svg, width, height)
+        })
     }
 
-    fn from_image(ctx: &egui::Context, image: egui::ColorImage) -> Self {
+    fn load_with(
+        ctx: &egui::Context,
+        scale_factor: f64,
+        load: impl FnOnce(u32, u32) -> Result<egui::ColorImage, String>,
+    ) -> Result<Self, String> {
+        let [width, height] = physical_size(scale_factor);
+        let image = load(width, height)?;
         let texture = ctx.load_texture("rappel-splash-logo", image, egui::TextureOptions::LINEAR);
-        Self { texture }
+        Ok(Self { texture })
     }
 
     #[cfg(test)]
