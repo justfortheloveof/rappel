@@ -11,6 +11,9 @@ mod line_window;
 mod marked_label;
 mod settings_form;
 mod settings_view;
+// Wired to the Windows splash path separately from Linux launch.
+#[allow(dead_code)]
+mod splash_logo;
 mod view;
 mod viewport_units;
 mod visibility;
