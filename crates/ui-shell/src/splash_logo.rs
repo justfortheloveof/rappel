@@ -71,23 +71,29 @@ mod tests {
         );
     }
 
+    const GRADIENT_STOPS: [(f32, [f32; 3]); 3] = [
+        (0.0, [120.0, 80.0, 239.0]),
+        (0.55, [106.0, 76.0, 227.0]),
+        (1.0, [87.0, 72.0, 210.0]),
+    ];
+
     fn expected_gradient_at(x: f32, y: f32) -> [f32; 3] {
-        const STOPS: [(f32, [f32; 3]); 3] = [
-            (0.0, [120.0, 80.0, 239.0]),
-            (0.55, [106.0, 76.0, 227.0]),
-            (1.0, [87.0, 72.0, 210.0]),
-        ];
         let length_squared = 350.0 * 350.0 + 184.0 * 184.0;
         let t = ((x * 350.0 + y * 184.0) / length_squared).clamp(0.0, 1.0);
-        let segment = if t <= STOPS[1].0 { 0 } else { 1 };
-        let (start_t, start) = STOPS[segment];
-        let (end_t, end) = STOPS[segment + 1];
-        let progress = (t - start_t) / (end_t - start_t);
-        [
-            start[0] + (end[0] - start[0]) * progress,
-            start[1] + (end[1] - start[1]) * progress,
-            start[2] + (end[2] - start[2]) * progress,
-        ]
+        for stops in GRADIENT_STOPS.windows(2) {
+            let (start_t, start) = stops[0];
+            let (end_t, end) = stops[1];
+            if t > end_t {
+                continue;
+            }
+            let progress = (t - start_t) / (end_t - start_t);
+            return [
+                start[0] + (end[0] - start[0]) * progress,
+                start[1] + (end[1] - start[1]) * progress,
+                start[2] + (end[2] - start[2]) * progress,
+            ];
+        }
+        GRADIENT_STOPS[GRADIENT_STOPS.len() - 1].1
     }
 
     #[test]
@@ -138,15 +144,19 @@ mod tests {
     fn logo_alpha_is_zero_at_sampled_cutout_cells_for_every_letter() {
         let image = load_logo_image(350, 184).expect("logo should load");
         let cutouts = [
-            (131, 68),
-            (172, 83),
-            (202, 83),
-            (239, 83),
-            (284, 83),
-            (318, 68),
+            ("R", 131, 68),
+            ("a", 172, 83),
+            ("first p", 202, 83),
+            ("second p", 239, 83),
+            ("e", 284, 83),
+            ("l stroke", 318, 68),
         ];
-        for (x, y) in cutouts {
-            assert_transparent(&image, x, y);
+        for (letter, x, y) in cutouts {
+            assert_eq!(
+                pixel_at(&image, x, y).a(),
+                0,
+                "expected transparent {letter} cutout at ({x}, {y})"
+            );
         }
     }
 
