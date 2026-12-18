@@ -47,14 +47,7 @@ pub struct FittedLogo {
 /// Rasterizes the Logo fitted inside the requested canvas and centers it,
 /// leaving unused canvas pixels fully transparent.
 pub fn rasterize_fitted_logo(canvas_width: u32, canvas_height: u32) -> Result<FittedLogo, String> {
-    if canvas_width == 0 || canvas_height == 0 {
-        return Err(format!(
-            "cannot fit logo into a {canvas_width}x{canvas_height} canvas: width and height must be non-zero"
-        ));
-    }
-    let scale = (canvas_width as f64 / LOGICAL_WIDTH).min(canvas_height as f64 / LOGICAL_HEIGHT);
-    let fitted_width = (LOGICAL_WIDTH * scale).round() as u32;
-    let fitted_height = (LOGICAL_HEIGHT * scale).round() as u32;
+    let [fitted_width, fitted_height] = fitted_dimensions(canvas_width, canvas_height)?;
     let image = load_image(fitted_width, fitted_height)?;
     let offset_x = (canvas_width - fitted_width) / 2;
     let offset_y = (canvas_height - fitted_height) / 2;
@@ -80,11 +73,26 @@ pub fn rasterize_fitted_logo(canvas_width: u32, canvas_height: u32) -> Result<Fi
     })
 }
 
+fn fitted_dimensions(canvas_width: u32, canvas_height: u32) -> Result<[u32; 2], String> {
+    if canvas_width == 0 || canvas_height == 0 {
+        return Err(format!(
+            "cannot fit Logo into a {canvas_width}x{canvas_height} canvas: width and height must be non-zero"
+        ));
+    }
+    let scale = (canvas_width as f64 / LOGICAL_WIDTH).min(canvas_height as f64 / LOGICAL_HEIGHT);
+    Ok([
+        (LOGICAL_WIDTH * scale).round() as u32,
+        (LOGICAL_HEIGHT * scale).round() as u32,
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use eframe::egui;
 
-    use super::{FittedLogo, load_image, physical_size, rasterize_fitted_logo};
+    use super::{
+        FittedLogo, LOGICAL_HEIGHT, LOGICAL_WIDTH, load_image, physical_size, rasterize_fitted_logo,
+    };
 
     fn pixel_at(image: &egui::ColorImage, x: usize, y: usize) -> egui::Color32 {
         image.pixels[y * image.size[0] + x]
@@ -103,6 +111,15 @@ mod tests {
         logo.rgba[index..index + 4].try_into().unwrap()
     }
 
+    const CUTOUTS: [(&str, usize, usize); 6] = [
+        ("R", 131, 68),
+        ("a", 172, 83),
+        ("first p", 202, 83),
+        ("second p", 239, 83),
+        ("e", 284, 83),
+        ("l stroke", 318, 68),
+    ];
+
     const GRADIENT_STOPS: [(f32, [f32; 3]); 3] = [
         (0.0, [120.0, 80.0, 239.0]),
         (0.55, [106.0, 76.0, 227.0]),
@@ -110,8 +127,10 @@ mod tests {
     ];
 
     fn expected_gradient_at(x: f32, y: f32) -> [f32; 3] {
-        let length_squared = 350.0 * 350.0 + 184.0 * 184.0;
-        let t = ((x * 350.0 + y * 184.0) / length_squared).clamp(0.0, 1.0);
+        let width = LOGICAL_WIDTH as f32;
+        let height = LOGICAL_HEIGHT as f32;
+        let length_squared = width * width + height * height;
+        let t = ((x * width + y * height) / length_squared).clamp(0.0, 1.0);
         for stops in GRADIENT_STOPS.windows(2) {
             let (start_t, start) = stops[0];
             let (end_t, end) = stops[1];
@@ -126,6 +145,15 @@ mod tests {
             ];
         }
         GRADIENT_STOPS[GRADIENT_STOPS.len() - 1].1
+    }
+
+    fn assert_rgb_near(actual: [u8; 3], expected: [f32; 3], tolerance: f32, context: &str) {
+        for channel in 0..3 {
+            assert!(
+                (actual[channel] as f32 - expected[channel]).abs() <= tolerance,
+                "{context}: channel {channel}: actual {actual:?}, expected {expected:?}"
+            );
+        }
     }
 
     #[test]
@@ -175,15 +203,7 @@ mod tests {
     #[test]
     fn logo_alpha_is_zero_at_sampled_cutout_cells_for_every_letter() {
         let image = load_image(350, 184).expect("logo should load");
-        let cutouts = [
-            ("R", 131, 68),
-            ("a", 172, 83),
-            ("first p", 202, 83),
-            ("second p", 239, 83),
-            ("e", 284, 83),
-            ("l stroke", 318, 68),
-        ];
-        for (letter, x, y) in cutouts {
+        for (letter, x, y) in CUTOUTS {
             assert_eq!(
                 pixel_at(&image, x, y).a(),
                 0,
@@ -215,13 +235,12 @@ mod tests {
             let pixel = pixel_at(&image, x, y);
             assert_eq!(pixel.a(), 255, "expected opaque pixel at ({x}, {y})");
             let expected = expected_gradient_at(x as f32 + 0.5, y as f32 + 0.5);
-            let actual = [pixel.r() as f32, pixel.g() as f32, pixel.b() as f32];
-            for channel in 0..3 {
-                assert!(
-                    (actual[channel] - expected[channel]).abs() <= tolerance,
-                    "channel {channel} at ({x}, {y}): actual {actual:?}, expected {expected:?}"
-                );
-            }
+            assert_rgb_near(
+                [pixel.r(), pixel.g(), pixel.b()],
+                expected,
+                tolerance,
+                &format!("({x}, {y})"),
+            );
         }
     }
 
@@ -307,23 +326,15 @@ mod tests {
         assert_eq!(alpha_bounds(&logo), (0, 118, 499, 380));
 
         let offset_y = 118u32;
-        let scale_x = 500.0 / 350.0;
-        let scale_y = 263.0 / 184.0;
-        let mapped = |sx: u32, sy: u32| -> (u32, u32) {
+        let scale_x = 500.0 / LOGICAL_WIDTH as f32;
+        let scale_y = 263.0 / LOGICAL_HEIGHT as f32;
+        let mapped = |sx: usize, sy: usize| -> (u32, u32) {
             (
                 ((sx as f32 + 0.5) * scale_x).floor() as u32,
                 offset_y + ((sy as f32 + 0.5) * scale_y).floor() as u32,
             )
         };
-        let cutouts = [
-            ("R", 131, 68),
-            ("a", 172, 83),
-            ("first p", 202, 83),
-            ("second p", 239, 83),
-            ("e", 284, 83),
-            ("l stroke", 318, 68),
-        ];
-        for (letter, sx, sy) in cutouts {
+        for (letter, sx, sy) in CUTOUTS {
             let (x, y) = mapped(sx, sy);
             assert_eq!(
                 fitted_pixel_at(&logo, x, y)[3],
@@ -332,7 +343,7 @@ mod tests {
             );
         }
 
-        let samples = [(10u32, 92u32), (214, 60), (325, 125)];
+        let samples = [(10usize, 92usize), (214, 60), (325, 125)];
         let tolerance = 3.0;
         for (sx, sy) in samples {
             let (x, y) = mapped(sx, sy);
@@ -341,13 +352,12 @@ mod tests {
             let source_x = (x as f32 + 0.5) / scale_x;
             let source_y = ((y - offset_y) as f32 + 0.5) / scale_y;
             let expected = expected_gradient_at(source_x, source_y);
-            let actual = [pixel[0] as f32, pixel[1] as f32, pixel[2] as f32];
-            for channel in 0..3 {
-                assert!(
-                    (actual[channel] - expected[channel]).abs() <= tolerance,
-                    "channel {channel} at ({x}, {y}): actual {actual:?}, expected {expected:?}"
-                );
-            }
+            assert_rgb_near(
+                [pixel[0], pixel[1], pixel[2]],
+                expected,
+                tolerance,
+                &format!("({x}, {y})"),
+            );
         }
     }
 
@@ -356,8 +366,8 @@ mod tests {
         let logo = rasterize_fitted_logo(500, 500).expect("fitted logo should rasterize");
         assert_eq!((logo.width, logo.height), (500, 500));
         let offset_y = 118u32;
-        let scale_x = 500.0 / 350.0;
-        let scale_y = 263.0 / 184.0;
+        let scale_x = 500.0 / LOGICAL_WIDTH as f32;
+        let scale_y = 263.0 / LOGICAL_HEIGHT as f32;
 
         let mut partial = None;
         for y in 0..logo.height {
@@ -378,16 +388,18 @@ mod tests {
         let source_x = (x as f32 + 0.5) / scale_x;
         let source_y = ((y - offset_y) as f32 + 0.5) / scale_y;
         let expected = expected_gradient_at(source_x, source_y);
-        let actual = [pixel[0] as f32, pixel[1] as f32, pixel[2] as f32];
+        assert_rgb_near(
+            [pixel[0], pixel[1], pixel[2]],
+            expected,
+            6.0,
+            &format!("({x}, {y}) with alpha {alpha}"),
+        );
         for channel in 0..3 {
-            assert!(
-                (actual[channel] - expected[channel]).abs() <= 6.0,
-                "channel {channel} at ({x}, {y}) with alpha {alpha}: actual {actual:?}, expected {expected:?}"
-            );
             let premultiplied = expected[channel] * alpha as f32 / 255.0;
+            let actual = f32::from(pixel[channel]);
             assert!(
-                (actual[channel] - premultiplied).abs() >= 20.0,
-                "channel {channel} at ({x}, {y}) with alpha {alpha} looks premultiplied: actual {actual:?}, premultiplied {premultiplied}"
+                (actual - premultiplied).abs() >= 20.0,
+                "channel {channel} at ({x}, {y}) with alpha {alpha} looks premultiplied: actual {actual}, premultiplied {premultiplied}"
             );
         }
 
