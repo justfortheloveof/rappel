@@ -779,6 +779,11 @@ fn assert_expiry_commands(commands: &[ViewportCommand]) {
     }
 }
 
+fn assert_shadow_restore_consumed_once(shell: &mut UiShell) {
+    assert!(shell.take_pending_shadow_restore());
+    assert!(!shell.take_pending_shadow_restore());
+}
+
 fn stored_splash_settings() -> Settings {
     Settings {
         window_width: 900,
@@ -864,8 +869,7 @@ fn natural_expiry_arms_shadow_restore_once_on_the_hidden_handoff_frame() {
         run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
     assert_expiry_commands(&expiry_commands);
     assert_no_paint(&painted);
-    assert!(shell.take_pending_shadow_restore());
-    assert!(!shell.take_pending_shadow_restore());
+    assert_shadow_restore_consumed_once(&mut shell);
 
     let (handoff_commands, _) =
         run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
@@ -1290,8 +1294,7 @@ fn logo_failure_arms_shadow_restore_once_on_the_hidden_handoff_frame() {
     assert!(!in_splash_phase(&shell));
     assert!(splash_logo(&shell).is_none());
     assert!(shell.is_hidden());
-    assert!(shell.take_pending_shadow_restore());
-    assert!(!shell.take_pending_shadow_restore());
+    assert_shadow_restore_consumed_once(&mut shell);
 
     let handoff =
         run_shell_frame_observing_clear(&mut shell, &ctx, handoff_geometry, FrameEvents::default());
@@ -1405,8 +1408,7 @@ fn cancel_before_first_paint_with_broken_logo_input_still_summons_picker() {
             shell.take_pending_visibility(),
             Some(VisibilityCommand::Hide)
         );
-        assert!(shell.take_pending_shadow_restore());
-        assert!(!shell.take_pending_shadow_restore());
+        assert_shadow_restore_consumed_once(&mut shell);
         assert_eq!(
             reconciling_phase(&shell),
             Some(ReconcilingState::Waiting { summon: true })
@@ -1463,8 +1465,7 @@ fn assert_splash_cancel_handoff(trigger: SplashCancelTrigger, elapsed: Option<Du
         shell.take_pending_visibility(),
         Some(VisibilityCommand::Hide)
     );
-    assert!(shell.take_pending_shadow_restore());
-    assert!(!shell.take_pending_shadow_restore());
+    assert_shadow_restore_consumed_once(&mut shell);
     assert_eq!(
         reconciling_phase(&shell),
         Some(ReconcilingState::Waiting { summon: true })

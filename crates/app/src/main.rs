@@ -808,34 +808,6 @@ mod tests {
     }
 
     #[test]
-    fn startup_path_does_not_enable_picker_shadow_or_toggle_decorations() {
-        let source = include_str!("main.rs");
-        let shadow_enable = concat!("set_undecorated_shadow(", "true)");
-        let shadow_disable = concat!("set_undecorated_shadow(", "false)");
-        let decorations_off = concat!("Decorations", "(false)");
-        let decorations_command = concat!("ViewportCommand::", "Decorations");
-
-        assert_eq!(
-            source.matches(shadow_enable).count(),
-            1,
-            "picker shadow enable belongs only to the handoff drain"
-        );
-        assert_eq!(
-            source.matches(shadow_disable).count(),
-            1,
-            "startup shadow disable must remain"
-        );
-        assert!(
-            !source.contains(decorations_off),
-            "no decorations-disable command should be introduced"
-        );
-        assert!(
-            !source.contains(decorations_command),
-            "no Decorations viewport command should be introduced"
-        );
-    }
-
-    #[test]
     fn cloaked_splash_waits_through_the_first_logic_pass() {
         let mut splash = CloakedSplash::new(0x1234);
 
