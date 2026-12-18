@@ -27,6 +27,7 @@ mod image_preview_tests;
 mod render_tests;
 mod shell_tests;
 mod splash_tests;
+mod style_tests;
 
 /// A shell past its first frame, so the one-shot summon cannot perturb
 /// the viewport commands a test is asserting.

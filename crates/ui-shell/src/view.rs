@@ -57,6 +57,13 @@ pub(crate) struct HighlightColors {
     pub ink: Color32,
 }
 
+/// The bright ink a Restorable highlighted row keeps over the accent wash:
+/// egui's dark and light theme hovered widget ink, decoupled from the app's
+/// widget visuals because the style freezes those to the inactive ink for the
+/// scroll bar.
+const RESTORABLE_INK_DARK: Color32 = Color32::from_gray(245);
+const RESTORABLE_INK_LIGHT: Color32 = Color32::BLACK;
+
 /// The highlighted row's colours: the accent for a Restorable entry, the
 /// theme neutral for a View-only one.
 ///
@@ -68,7 +75,12 @@ pub(crate) struct HighlightColors {
 pub(crate) fn highlight_colors(visuals: &egui::Visuals, restorable: bool) -> HighlightColors {
     let widgets = &visuals.widgets;
     let (tone, ink) = if restorable {
-        (ACCENT, widgets.hovered.fg_stroke.color)
+        let ink = if visuals.dark_mode {
+            RESTORABLE_INK_DARK
+        } else {
+            RESTORABLE_INK_LIGHT
+        };
+        (ACCENT, ink)
     } else {
         (
             widgets.noninteractive.fg_stroke.color,

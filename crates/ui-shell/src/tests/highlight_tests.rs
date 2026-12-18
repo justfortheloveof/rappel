@@ -28,8 +28,13 @@ fn a_restorable_highlighted_row_takes_the_accent_band_bar_and_brightened_ink() {
             expected_band(ACCENT),
             "the {theme} band is not the accent at the named alpha"
         );
+        let bright_ink = if visuals.dark_mode {
+            Color32::from_gray(245)
+        } else {
+            Color32::BLACK
+        };
         assert_eq!(
-            colors.ink, visuals.widgets.hovered.fg_stroke.color,
+            colors.ink, bright_ink,
             "the {theme} ink is not the brightened ink"
         );
     }

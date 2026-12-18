@@ -10,11 +10,14 @@ use crate::view::PaneGesture;
 pub(crate) const PANEL_MARGIN: f32 = 16.0;
 /// Neither pane may be squeezed below this width.
 const MIN_PANE_WIDTH: f32 = 160.0;
+/// The width of the floating scroll bar while hovered or dragged; a resting
+/// bar stays 2 px wide.
+pub(crate) const SCROLL_BAR_WIDTH: f32 = 8.0;
 /// The width a pane's content keeps free of its right edge, reserved for the
 /// floating scroll bar. The framework's own allocation reserves that space
 /// only while the bar is shown, so a constant band keeps every content width
 /// fixed in every state: no reflow when content crosses the overflow boundary.
-pub(crate) const SCROLL_BAR_BAND: f32 = 10.0;
+pub(crate) const SCROLL_BAR_BAND: f32 = SCROLL_BAR_WIDTH;
 /// The gap between the bar and the pane's content.
 pub(crate) const SCROLL_BAR_GAP: f32 = 2.0;
 /// The right content margin every scrollable region keeps: band plus gap.

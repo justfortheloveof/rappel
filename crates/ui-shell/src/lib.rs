@@ -124,16 +124,24 @@ pub fn install_fonts(ctx: &egui::Context) {
 const DORMANT_HANDLE_OPACITY: f32 = 0.5;
 
 /// Installs the application's egui style: the framework's floating scroll
-/// preset with exactly one field changed, the dormant thumb raised to 50% of
-/// the theme's neutral widget colour so an overflowing pane shows its 2 px
-/// thumb without a hover. Everything else stays the preset's: no track, the
-/// 10 px bar and its halo on hover, full opacity while dragged, and zero
-/// allocated width so the bar floats over the content.
+/// preset with the resting thumb at 50% of the theme's neutral widget colour
+/// so an overflowing pane shows its 2 px thumb without a hover, expanding on
+/// hover to the reserved 8 px band. Hovering or dragging keeps the same
+/// opacity as hovering the pane and the inactive widget ink, so the bar only
+/// widens; the halo, animation and zero allocated width stay the preset's.
+/// The hovered and active widget inks are frozen to the inactive ink because
+/// egui colours the scroll bar handle from those global widget visuals.
 pub fn install_style(ctx: &egui::Context) {
     // One pass over both theme styles: the scroll bar is theme-independent.
     ctx.all_styles_mut(|style| {
         style.spacing.scroll = egui::style::ScrollStyle::floating();
-        style.spacing.scroll.dormant_handle_opacity = DORMANT_HANDLE_OPACITY;
+        let scroll = &mut style.spacing.scroll;
+        scroll.bar_width = layout::SCROLL_BAR_WIDTH;
+        scroll.dormant_handle_opacity = DORMANT_HANDLE_OPACITY;
+        scroll.interact_handle_opacity = scroll.active_handle_opacity;
+        let inactive_ink = style.visuals.widgets.inactive.fg_stroke.color;
+        style.visuals.widgets.hovered.fg_stroke.color = inactive_ink;
+        style.visuals.widgets.active.fg_stroke.color = inactive_ink;
     });
 }
 
