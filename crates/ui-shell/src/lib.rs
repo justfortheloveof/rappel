@@ -8,6 +8,7 @@ mod image_preview;
 mod input;
 mod layout;
 mod line_window;
+mod logo;
 mod marked_label;
 mod settings_form;
 mod settings_view;
@@ -17,6 +18,8 @@ mod view;
 mod viewport_units;
 mod visibility;
 mod window_size;
+
+pub use logo::{FittedLogo, rasterize_fitted_logo};
 
 use std::time::{Duration, Instant};
 
@@ -310,8 +313,8 @@ fn place_splash_on_cursor_monitor(
     let units = ViewportUnits::from_context(ctx);
     let scale_factor = cursor_monitor.scale_factor;
     let size = rappel_core::Size {
-        width: splash_logo::LOGICAL_WIDTH * scale_factor,
-        height: splash_logo::LOGICAL_HEIGHT * scale_factor,
+        width: logo::LOGICAL_WIDTH * scale_factor,
+        height: logo::LOGICAL_HEIGHT * scale_factor,
     };
     send_placement(ctx, units, cursor_monitor.work_area, size)
 }
@@ -1222,10 +1225,7 @@ impl UiShell {
         let opacity = splash::alpha_at(elapsed);
         let rect = egui::Rect::from_min_size(
             ui.max_rect().min,
-            egui::vec2(
-                splash_logo::LOGICAL_WIDTH as f32,
-                splash_logo::LOGICAL_HEIGHT as f32,
-            ),
+            egui::vec2(logo::LOGICAL_WIDTH as f32, logo::LOGICAL_HEIGHT as f32),
         );
         if let Some(logo) = &state.logo {
             logo.paint(ui.painter(), rect, opacity);
