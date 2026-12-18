@@ -4,14 +4,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{
-    Color32, CornerRadius, Event, FontId, Id, Modifiers, MouseWheelUnit, Pos2, TextStyle,
+    Color32, CornerRadius, Event, FontId, Id, Modifiers, MouseWheelUnit, Pos2, Rect, TextStyle,
     TouchPhase, pos2, vec2,
 };
 use rappel_core::{
     Bundle, Capture, CapturedContent, ContentFingerprint, FormatRole, Kind, Representation,
 };
 
+use crate::FILTER_ROW_HEIGHT;
 use crate::accent_fill;
+use crate::layout::PANEL_MARGIN;
 use crate::view::{PANE_INSET, VIEW_ONLY_EXPLANATION};
 
 use super::harness::*;
@@ -29,14 +31,197 @@ fn shell_with_inventory_on(content: CapturedContent) -> UiShell {
 
 #[test]
 fn the_settings_title_is_painted_in_the_accent() {
+    let (_, _, frame) = settled_settings_frame();
+
+    let title = find_text(&frame.texts, "Settings");
+    assert_eq!(title.colour, ACCENT, "the title is not in the accent");
+    assert!(
+        !frame
+            .texts
+            .iter()
+            .any(|text| text.text == "Rappel Settings"),
+        "the settings screen still paints the old title"
+    );
+    // The bundled ExtraBold face lays out a 25 px galley at 19 px; the old
+    // 20 px title laid out 26 px, so this tolerance separates the two sizes.
+    let height = galley_height(title);
+    assert!(
+        (height - 25.0).abs() <= 0.1,
+        "the Settings galley is {height} px tall, not the 19 px face's 25 px"
+    );
+}
+
+/// The settings header's one textured rect: the Logo. Panics unless the frame
+/// paints exactly one textured rect.
+fn header_logo_rect(frame: &PaintedFrame) -> &PaintedRect {
+    let textured: Vec<&PaintedRect> = frame
+        .rects
+        .iter()
+        .filter(|rect| rect.brush.is_some())
+        .collect();
+    assert_eq!(
+        textured.len(),
+        1,
+        "the settings frame paints {} textured rects, not the one header Logo: {textured:?}",
+        textured.len()
+    );
+    textured[0]
+}
+
+/// The header Logo's logical geometry: full-UV canonical artwork 56 px tall
+/// at the 350:184 aspect ratio, starting at the panel margin, vertically
+/// centred on the title and Done, overflowing the 36 px band by 10 px each
+/// way, and visible rather than clipped.
+fn assert_header_logo_geometry(frame: &PaintedFrame) {
+    let logo = header_logo_rect(frame);
+    let brush = logo
+        .brush
+        .as_ref()
+        .expect("the Logo carries a texture brush");
+    assert_eq!(
+        brush.uv,
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        "the Logo does not cover the full texture"
+    );
+    assert!(
+        (logo.rect.height() - 56.0).abs() <= 0.01,
+        "the Logo is {} px tall, not 56 px",
+        logo.rect.height()
+    );
+    let expected_ratio = 350.0 / 184.0;
+    let ratio = logo.rect.width() / logo.rect.height();
+    assert!(
+        (ratio - expected_ratio).abs() <= 0.001,
+        "the Logo ratio {ratio} is not the canonical 350:184 ({expected_ratio})"
+    );
+    assert!(
+        (logo.rect.left() - PANEL_MARGIN).abs() <= 0.01,
+        "the Logo starts at {}, not the panel margin {PANEL_MARGIN}",
+        logo.rect.left()
+    );
+    let title = find_text(&frame.texts, "Settings");
+    let done = find_text(&frame.texts, "Done");
+    assert!(
+        (logo.rect.center().y - title.centre.y).abs() <= 1.0,
+        "the Logo centre {} is not on the Settings centre {}",
+        logo.rect.center().y,
+        title.centre.y
+    );
+    assert!(
+        (logo.rect.center().y - done.centre.y).abs() <= 1.0,
+        "the Logo centre {} is not on the Done centre {}",
+        logo.rect.center().y,
+        done.centre.y
+    );
+    let band_top = PANEL_MARGIN;
+    let band_bottom = band_top + FILTER_ROW_HEIGHT;
+    assert!(
+        (band_top - logo.rect.top() - 10.0).abs() <= 0.5,
+        "the Logo top {} does not overflow 10 px above the band top {band_top}",
+        logo.rect.top()
+    );
+    assert!(
+        (logo.rect.bottom() - band_bottom - 10.0).abs() <= 0.5,
+        "the Logo bottom {} does not overflow 10 px below the band bottom {band_bottom}",
+        logo.rect.bottom()
+    );
+    assert!(
+        logo.clip_rect.contains_rect(logo.rect),
+        "the Logo rect {:?} is clipped by {:?}",
+        logo.rect,
+        logo.clip_rect
+    );
+}
+
+#[test]
+fn the_settings_header_paints_one_logo_rect_in_the_band() {
+    let (_, _, frame) = settled_settings_frame();
+
+    assert_header_logo_geometry(&frame);
+}
+
+/// The title sits immediately after the Logo's right edge, not back at the
+/// panel margin.
+#[test]
+fn the_settings_title_starts_at_the_logo_right_edge() {
+    let (_, _, frame) = settled_settings_frame();
+    let logo = header_logo_rect(&frame);
+    let title = find_text(&frame.texts, "Settings");
+
+    assert!(
+        (title.left - logo.rect.right()).abs() <= 0.5,
+        "the Settings title starts at {} with a {} px gap after the Logo right edge {}",
+        title.left,
+        title.left - logo.rect.right(),
+        logo.rect.right()
+    );
+    assert!(
+        title.left > PANEL_MARGIN + 1.0,
+        "the Settings title starts at the panel margin {} instead of after the Logo",
+        title.left
+    );
+}
+
+/// At one pixel ratio the settled settings frames reuse the header Logo
+/// texture; a new pixel ratio rebuilds it, while the Logo's logical geometry
+/// stays the same.
+#[test]
+fn the_settings_header_logo_texture_is_cached_and_reloads_when_the_pixel_ratio_changes() {
     let mut shell = settled_shell();
     shell.open_settings();
+    let ctx = frame_context();
+    let window = window_rect();
 
-    assert_eq!(
-        painted_text(&mut shell, &frame_context(), "Rappel Settings").colour,
-        ACCENT,
-        "the title is not in the accent"
+    // The Grid's first frame is a sizing pass; settle it before reading the
+    // settled frames' shared texture id.
+    render_frame_shapes_in_window_with_pixels_per_point(window, 1.0, &mut shell, &ctx, Vec::new());
+
+    let first = render_frame_shapes_in_window_with_pixels_per_point(
+        window,
+        1.0,
+        &mut shell,
+        &ctx,
+        Vec::new(),
     );
+    let first_id = header_logo_rect(&first)
+        .brush
+        .as_ref()
+        .expect("the Logo carries a texture brush")
+        .texture_id;
+    let second = render_frame_shapes_in_window_with_pixels_per_point(
+        window,
+        1.0,
+        &mut shell,
+        &ctx,
+        Vec::new(),
+    );
+    let second_id = header_logo_rect(&second)
+        .brush
+        .as_ref()
+        .expect("the Logo carries a texture brush")
+        .texture_id;
+    assert_eq!(
+        second_id, first_id,
+        "two frames at one pixel ratio rebuilt the header Logo texture"
+    );
+
+    let scaled = render_frame_shapes_in_window_with_pixels_per_point(
+        window,
+        2.0,
+        &mut shell,
+        &ctx,
+        Vec::new(),
+    );
+    let scaled_id = header_logo_rect(&scaled)
+        .brush
+        .as_ref()
+        .expect("the Logo carries a texture brush")
+        .texture_id;
+    assert_ne!(
+        scaled_id, first_id,
+        "the header Logo texture was not rebuilt for the new pixel ratio"
+    );
+    assert_header_logo_geometry(&scaled);
 }
 
 /// The form reads top to bottom in one fixed order: Global Keybind first,
@@ -121,15 +306,37 @@ fn the_interface_scale_row_shows_its_percent_between_white_space_hints_and_windo
 /// History rows are not selectable; their drag-and-copy tests pin both.
 #[test]
 fn a_drag_across_settings_text_copies_nothing() {
-    let mut shell = settled_shell();
-    shell.open_settings();
-    // One context for the whole drag: egui hit-tests a frame's presses
-    // against the widgets the previous frame painted.
-    let ctx = frame_context();
-    let texts = render_frame(&mut shell, &ctx, Vec::new());
+    let (mut shell, ctx, frame) = settled_settings_frame();
 
-    for content in ["Rappel Settings", "Global Keybind", "MiB"] {
-        let text = find_text(&texts, content);
+    let logo = header_logo_rect(&frame).rect;
+    let settings = find_text(&frame.texts, "Settings");
+    let settings_rect = Rect::from_min_size(
+        pos2(settings.left, settings.top),
+        vec2(settings.width, galley_height(settings)),
+    );
+
+    for (content, rect) in [("Settings", settings_rect), ("Logo", logo)] {
+        let press = pos2(rect.left() + 1.0, rect.center().y);
+        let drag_to = pos2(rect.right() - 1.0, rect.center().y);
+        copied_texts(&mut shell, &ctx, press_at(press));
+        copied_texts(&mut shell, &ctx, vec![Event::PointerMoved(drag_to)]);
+        copied_texts(&mut shell, &ctx, release_at(drag_to));
+
+        let copied = copied_texts(&mut shell, &ctx, vec![Event::Copy]);
+        assert!(
+            copied.is_empty(),
+            "a drag over {content:?} copied {copied:?}"
+        );
+        let after = render_frame_shapes(&mut shell, &ctx, Vec::new());
+        let settings = find_text(&after.texts, "Settings");
+        assert!(
+            !settings.selection_highlight,
+            "the drag over {content:?} left a selection highlight on the header"
+        );
+    }
+
+    for content in ["Global Keybind", "MiB"] {
+        let text = find_text(&frame.texts, content);
         let press = pos2(text.centre.x - text.width / 2.0 + 1.0, text.centre.y);
         let drag_to = pos2(text.centre.x + text.width / 2.0 - 1.0, text.centre.y);
         copied_texts(&mut shell, &ctx, press_at(press));

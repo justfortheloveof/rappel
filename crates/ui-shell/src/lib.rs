@@ -4,6 +4,7 @@
 //! `rappel-core`. The shell owns no clipboard or keybind handles.
 
 mod format;
+mod header_logo;
 mod image_preview;
 mod input;
 mod layout;
@@ -33,6 +34,7 @@ use rappel_core::{
 };
 
 use crate::format::HighlightedEntry;
+use crate::header_logo::HeaderLogo;
 use crate::image_preview::ImagePreview;
 use crate::input::{CaptureOutcome, take_capture_key, take_zoom_shortcut};
 use crate::layout::{PaneSplit, RowMeasure};
@@ -260,6 +262,7 @@ pub struct UiShell {
     scroll_right_top: bool,
     screen: Screen,
     settings_form: SettingsForm,
+    header_logo: HeaderLogo,
     capturing_keybind: bool,
     /// A failed keybind registration was reported during the launch splash;
     /// settings opens once when the picker is first summoned.
@@ -344,6 +347,7 @@ impl UiShell {
             scroll_right_top: false,
             screen: Screen::Normal,
             settings_form,
+            header_logo: HeaderLogo::default(),
             capturing_keybind: false,
             open_settings_on_next_summon: false,
             pending_keybind_change: None,
@@ -1084,6 +1088,7 @@ impl UiShell {
                             keybind_registration: self.keeper.keybind_registration(),
                             capturing: self.capturing_keybind,
                             right_visible,
+                            header_logo: &mut self.header_logo,
                         },
                     )
                 });

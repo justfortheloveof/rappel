@@ -6,6 +6,7 @@ use eframe::egui::{
 };
 use rappel_core::{ClearFilterField, FilterMode, Keybind, KeybindRegistration, Settings};
 
+use crate::header_logo::{self, HeaderLogo};
 use crate::settings_form::{NumberField, SIZE_BUDGET_DECIMALS, SettingsForm};
 use crate::view::{PANE_INSET, pill_width};
 use crate::{ACCENT, BOLD_FONT_NAME, FILTER_ROW_HEIGHT, accent_fill, scroll_content_margin};
@@ -32,7 +33,7 @@ const SEGMENT_INSET: f32 = 2.0;
 // draw their top band first, so the Done button centers on the gear only while
 // the two bands are equal tall.
 const HEADER_HEIGHT: f32 = FILTER_ROW_HEIGHT;
-const HEADER_FONT_SIZE: f32 = 20.0;
+const HEADER_FONT_SIZE: f32 = 19.0;
 // The air above a section header. It lives inside the header row because a
 // spacer row cannot be shorter than the grid's 20 px minimum row height.
 const SECTION_HEADER_PAD: f32 = 10.0;
@@ -61,6 +62,7 @@ pub(crate) struct SettingsView<'a> {
     pub keybind_registration: KeybindRegistration,
     pub capturing: bool,
     pub right_visible: bool,
+    pub header_logo: &'a mut HeaderLogo,
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEvent> {
@@ -69,7 +71,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
     // the number fields still select their digits while editing.
     ui.style_mut().interaction.selectable_labels = false;
     let mut events = Vec::new();
-    header(ui, &mut events);
+    header(ui, view.header_logo, &mut events);
     // The top inset the panes keep below the filter row, so both screens start
     // their content the same distance from their band.
     ui.add_space(PANE_INSET);
@@ -234,8 +236,8 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
     events
 }
 
-/// The full-width band above the form: the screen title and the Done button.
-fn header(ui: &mut egui::Ui, events: &mut Vec<SettingsEvent>) {
+/// The full-width band above the form: the Logo, screen title and Done button.
+fn header(ui: &mut egui::Ui, header_logo: &mut HeaderLogo, events: &mut Vec<SettingsEvent>) {
     let rect = Rect::from_min_size(
         ui.cursor().min,
         Vec2::new(ui.available_width(), HEADER_HEIGHT),
@@ -246,8 +248,27 @@ fn header(ui: &mut egui::Ui, events: &mut Vec<SettingsEvent>) {
         // Cross-centred: the band is the Filter row's height, so the title and
         // the Done button must sit on its middle line.
         ui.horizontal_centered(|ui| {
+            // The Logo and title are one lockup, with no gap between the
+            // slot's right edge and the label.
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let pixels_per_point = ui.ctx().pixels_per_point();
+            if let Some(texture) = header_logo.texture(ui.ctx(), pixels_per_point) {
+                let logo_width = header_logo::logical_width();
+                // The slot holds only the band's height so the taller painted
+                // Logo cannot grow the row or move the Done button.
+                let (_, slot) = ui.allocate_space(Vec2::new(logo_width, HEADER_HEIGHT));
+                let image_rect = Rect::from_center_size(
+                    slot.center(),
+                    Vec2::new(logo_width, header_logo::LOGICAL_HEIGHT),
+                );
+                let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                ui.painter().add(
+                    egui::epaint::RectShape::filled(image_rect, 0.0, Color32::WHITE)
+                        .with_texture(texture.id(), uv),
+                );
+            }
             ui.label(
-                RichText::new("Rappel Settings")
+                RichText::new("Settings")
                     .font(FontId::new(
                         HEADER_FONT_SIZE,
                         FontFamily::Name(BOLD_FONT_NAME.into()),

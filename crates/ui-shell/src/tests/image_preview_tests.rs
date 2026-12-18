@@ -785,7 +785,14 @@ fn opening_settings_resets_the_preview_and_returning_repaints_it() {
 
     shell.open_settings();
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    assert!(textured_rects(&frame).is_empty());
+    // Settings paints its own header Logo; the preview paints nothing.
+    let split_x = panes_split_x_in_window(&shell, window_rect());
+    assert!(
+        textured_rects(&frame)
+            .iter()
+            .all(|rect| rect.rect.right() < split_x),
+        "the settings screen still paints the image preview"
+    );
     assert!(shell.image_preview.display().is_none());
     assert_eq!(calls.get(), initial_calls);
 
