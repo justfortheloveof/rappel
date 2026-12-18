@@ -1,18 +1,21 @@
-//! Settings-header Logo texture.
+//! Settings-header Logo texture cache and painting.
 
 use eframe::egui;
 
 use crate::logo;
 
-pub(crate) const LOGICAL_HEIGHT: f32 = 56.0;
+/// The Settings header Logo's logical paint height.
+pub(crate) const PAINT_HEIGHT: f32 = 56.0;
 
-pub(crate) fn logical_width() -> f32 {
-    (LOGICAL_HEIGHT as f64 * logo::LOGICAL_WIDTH / logo::LOGICAL_HEIGHT) as f32
+/// The Settings header Logo's logical paint width, derived from the canonical
+/// 350:184 aspect ratio.
+pub(crate) fn paint_width() -> f32 {
+    (PAINT_HEIGHT as f64 * logo::LOGICAL_WIDTH / logo::LOGICAL_HEIGHT) as f32
 }
 
-fn physical_size(pixels_per_point: f32) -> [u32; 2] {
-    let width = (logical_width() * pixels_per_point).round().max(1.0) as u32;
-    let height = (LOGICAL_HEIGHT * pixels_per_point).round().max(1.0) as u32;
+fn texture_size(pixels_per_point: f32) -> [u32; 2] {
+    let width = (paint_width() * pixels_per_point).round().max(1.0) as u32;
+    let height = (PAINT_HEIGHT * pixels_per_point).round().max(1.0) as u32;
     [width, height]
 }
 
@@ -33,15 +36,14 @@ enum LogoState {
 }
 
 impl HeaderLogo {
-    pub(crate) fn texture(
-        &mut self,
-        ctx: &egui::Context,
-        pixels_per_point: f32,
-    ) -> Option<&egui::TextureHandle> {
-        self.texture_with(ctx, pixels_per_point, logo::load_image)
+    /// Ensures the texture matches `pixels_per_point`, reporting whether a
+    /// texture is ready to paint.
+    pub(crate) fn ensure_texture(&mut self, ctx: &egui::Context, pixels_per_point: f32) -> bool {
+        self.ensure_texture_with(ctx, pixels_per_point, logo::load_image)
+            .is_some()
     }
 
-    fn texture_with(
+    fn ensure_texture_with(
         &mut self,
         ctx: &egui::Context,
         pixels_per_point: f32,
@@ -56,7 +58,7 @@ impl HeaderLogo {
             LogoState::NotLoaded | LogoState::Ready { .. } => true,
         };
         if needs_load {
-            let [width, height] = physical_size(pixels_per_point);
+            let [width, height] = texture_size(pixels_per_point);
             match load(width, height) {
                 Ok(image) => {
                     let texture = ctx.load_texture(
@@ -76,18 +78,26 @@ impl HeaderLogo {
                 }
             }
         }
+        self.ready_texture()
+    }
+
+    fn ready_texture(&self) -> Option<&egui::TextureHandle> {
         match &self.state {
             LogoState::Ready { texture, .. } => Some(texture),
             LogoState::NotLoaded | LogoState::Failed => None,
         }
     }
 
-    #[cfg(test)]
-    fn cached_texture(&self) -> Option<&egui::TextureHandle> {
-        match &self.state {
-            LogoState::Ready { texture, .. } => Some(texture),
-            LogoState::NotLoaded | LogoState::Failed => None,
-        }
+    /// Paints the cached texture over `rect` with full UV coverage and no tint.
+    pub(crate) fn paint(&self, painter: &egui::Painter, rect: egui::Rect) {
+        let Some(texture) = self.ready_texture() else {
+            return;
+        };
+        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        painter.add(
+            egui::epaint::RectShape::filled(rect, 0.0, egui::Color32::WHITE)
+                .with_texture(texture.id(), uv),
+        );
     }
 }
 
@@ -113,10 +123,10 @@ mod tests {
         {
             let ctx = egui::Context::default();
             let mut logo = HeaderLogo::default();
-            logo.texture_with(&ctx, pixels_per_point, solid_image)
+            logo.ensure_texture_with(&ctx, pixels_per_point, solid_image)
                 .expect("texture should load");
             assert_eq!(
-                logo.cached_texture().expect("ready logo").size(),
+                logo.ready_texture().expect("ready logo").size(),
                 expected,
                 "unexpected physical texture size at {pixels_per_point}"
             );
@@ -128,32 +138,29 @@ mod tests {
         let ctx = egui::Context::default();
         let mut logo = HeaderLogo::default();
         let mut requested = Vec::new();
-        logo.texture_with(&ctx, 1.0, |width, height| {
+        logo.ensure_texture_with(&ctx, 1.0, |width, height| {
             requested.push((width, height));
             solid_image(width, height)
         })
         .expect("texture should load at 1.0");
-        let first_id = logo.cached_texture().expect("ready logo").id();
+        let first_id = logo.ready_texture().expect("ready logo").id();
         assert_eq!(requested, [(107, 56)]);
 
-        logo.texture_with(&ctx, 1.0, |_, _| {
+        logo.ensure_texture_with(&ctx, 1.0, |_, _| {
             panic!("the same ratio should reuse the cached texture")
         })
         .expect("cached texture should be reused");
-        assert_eq!(logo.cached_texture().expect("ready logo").id(), first_id);
-        assert_eq!(logo.cached_texture().expect("ready logo").size(), [107, 56]);
+        assert_eq!(logo.ready_texture().expect("ready logo").id(), first_id);
+        assert_eq!(logo.ready_texture().expect("ready logo").size(), [107, 56]);
 
-        logo.texture_with(&ctx, 2.0, |width, height| {
+        logo.ensure_texture_with(&ctx, 2.0, |width, height| {
             requested.push((width, height));
             solid_image(width, height)
         })
         .expect("texture should reload at 2.0");
         assert_eq!(requested, [(107, 56), (213, 112)]);
-        assert_ne!(logo.cached_texture().expect("ready logo").id(), first_id);
-        assert_eq!(
-            logo.cached_texture().expect("ready logo").size(),
-            [213, 112]
-        );
+        assert_ne!(logo.ready_texture().expect("ready logo").id(), first_id);
+        assert_eq!(logo.ready_texture().expect("ready logo").size(), [213, 112]);
     }
 
     struct CountingSubscriber {
@@ -193,7 +200,7 @@ mod tests {
         };
         tracing::subscriber::with_default(subscriber, || {
             for pixels_per_point in [1.0, 1.0, 2.0] {
-                let outcome = logo.texture_with(&ctx, pixels_per_point, |_, _| {
+                let outcome = logo.ensure_texture_with(&ctx, pixels_per_point, |_, _| {
                     calls.fetch_add(1, Ordering::SeqCst);
                     Err("cannot rasterize".to_owned())
                 });
@@ -202,6 +209,6 @@ mod tests {
         });
         assert_eq!(calls.load(Ordering::SeqCst), 1, "failure should not retry");
         assert_eq!(events.load(Ordering::SeqCst), 1, "failure should log once");
-        assert!(logo.cached_texture().is_none());
+        assert!(logo.ready_texture().is_none());
     }
 }

@@ -252,20 +252,16 @@ fn header(ui: &mut egui::Ui, header_logo: &mut HeaderLogo, events: &mut Vec<Sett
             // slot's right edge and the label.
             ui.spacing_mut().item_spacing.x = 0.0;
             let pixels_per_point = ui.ctx().pixels_per_point();
-            if let Some(texture) = header_logo.texture(ui.ctx(), pixels_per_point) {
-                let logo_width = header_logo::logical_width();
+            if header_logo.ensure_texture(ui.ctx(), pixels_per_point) {
+                let logo_width = header_logo::paint_width();
                 // The slot holds only the band's height so the taller painted
                 // Logo cannot grow the row or move the Done button.
                 let (_, slot) = ui.allocate_space(Vec2::new(logo_width, HEADER_HEIGHT));
                 let image_rect = Rect::from_center_size(
                     slot.center(),
-                    Vec2::new(logo_width, header_logo::LOGICAL_HEIGHT),
+                    Vec2::new(logo_width, header_logo::PAINT_HEIGHT),
                 );
-                let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                ui.painter().add(
-                    egui::epaint::RectShape::filled(image_rect, 0.0, Color32::WHITE)
-                        .with_texture(texture.id(), uv),
-                );
+                header_logo.paint(ui.painter(), image_rect);
             }
             ui.label(
                 RichText::new("Settings")

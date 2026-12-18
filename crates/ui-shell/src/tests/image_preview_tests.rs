@@ -780,17 +780,22 @@ fn opening_settings_resets_the_preview_and_returning_repaints_it() {
     );
     let ctx = frame_context();
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    assert_eq!(textured_rects(&frame).len(), 1);
+    let textured = textured_rects(&frame);
+    assert_eq!(textured.len(), 1);
+    let preview_texture = textured[0]
+        .brush
+        .as_ref()
+        .expect("the preview carries a texture brush")
+        .texture_id;
     let initial_calls = calls.get();
 
     shell.open_settings();
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    // Settings paints its own header Logo; the preview paints nothing.
-    let split_x = panes_split_x_in_window(&shell, window_rect());
     assert!(
-        textured_rects(&frame)
-            .iter()
-            .all(|rect| rect.rect.right() < split_x),
+        textured_rects(&frame).iter().all(|rect| rect
+            .brush
+            .as_ref()
+            .is_some_and(|brush| brush.texture_id != preview_texture)),
         "the settings screen still paints the image preview"
     );
     assert!(shell.image_preview.display().is_none());
