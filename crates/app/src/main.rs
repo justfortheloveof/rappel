@@ -118,6 +118,22 @@ fn configure_splash_window(
 }
 
 #[cfg(any(target_os = "windows", test))]
+fn restore_picker_shadow_once<W>(
+    requested: bool,
+    window: Option<&W>,
+    enable_undecorated_shadow: impl FnOnce(&W),
+) {
+    if !requested {
+        return;
+    }
+    let Some(window) = window else {
+        tracing::error!("could not restore picker window shadow: root window unavailable");
+        return;
+    };
+    enable_undecorated_shadow(window);
+}
+
+#[cfg(any(target_os = "windows", test))]
 const SPLASH_REVEAL_FALLBACK_PASSES: u8 = 6;
 
 #[cfg(any(target_os = "windows", test))]
@@ -233,6 +249,8 @@ struct App {
     tray: Option<tray::TrayAdapter>,
     #[cfg(target_os = "windows")]
     cloaked_splash: Option<CloakedSplash>,
+    #[cfg(target_os = "windows")]
+    root_window: Option<Arc<winit::window::Window>>,
 }
 
 impl App {
@@ -334,6 +352,14 @@ impl App {
     }
 
     #[cfg(target_os = "windows")]
+    fn restore_picker_shadow(&mut self) {
+        let requested = self.shell.take_pending_shadow_restore();
+        restore_picker_shadow_once(requested, self.root_window.as_deref(), |window| {
+            window.set_undecorated_shadow(true)
+        });
+    }
+
+    #[cfg(target_os = "windows")]
     fn reveal_cloaked_splash(&mut self, ctx: &egui::Context) {
         let Some(splash) = self.cloaked_splash.as_mut() else {
             return;
@@ -379,6 +405,8 @@ impl eframe::App for App {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "windows")]
+        self.restore_picker_shadow();
         let restore_outcomes = self.take_restore_outcomes();
         // Both shells hand over the whole capture they observed.
         let mut captures: Vec<CapturedContent> = Vec::new();
@@ -565,9 +593,10 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             #[cfg(target_os = "windows")]
-            let cloaked_hwnd = {
+            let (cloaked_hwnd, root_window) = {
                 let window = cc.winit_window();
-                configure_splash_window(
+                let root_window = window.cloned();
+                let cloaked_hwnd = configure_splash_window(
                     cc.window_handle().map(|handle| handle.as_raw()),
                     || {
                         if let Some(window) = window {
@@ -576,7 +605,8 @@ fn main() -> eframe::Result {
                     },
                     rappel_windows_shell::enable_transparent_background,
                     rappel_windows_shell::cloak_window,
-                )
+                );
+                (cloaked_hwnd, root_window)
             };
             rappel_ui_shell::install_fonts(&cc.egui_ctx);
             rappel_ui_shell::install_style(&cc.egui_ctx);
@@ -615,6 +645,8 @@ fn main() -> eframe::Result {
                 tray,
                 #[cfg(target_os = "windows")]
                 cloaked_splash: cloaked_hwnd.map(CloakedSplash::new),
+                #[cfg(target_os = "windows")]
+                root_window,
             }))
         }),
     )
@@ -635,7 +667,8 @@ mod tests {
     use super::{
         CloakedSplash, SPLASH_REVEAL_FALLBACK_PASSES, TRANSPARENT_CLEAR_COLOR, WindowExposure,
         configure_splash_window, focus_lost, install_panic_hook, open_diagnostics_subscriber,
-        picker_clear_color, placement_landed, repaint_delay, splash_viewport,
+        picker_clear_color, placement_landed, repaint_delay, restore_picker_shadow_once,
+        splash_viewport,
     };
 
     #[test]
@@ -734,6 +767,72 @@ mod tests {
             assert!(!cloak_called.get());
             assert_eq!(cloaked, None);
         }
+    }
+
+    #[test]
+    fn picker_shadow_restore_is_skipped_when_not_requested() {
+        let mut toggles = 0;
+
+        restore_picker_shadow_once(false, Some(&()), |_| toggles += 1);
+
+        assert_eq!(toggles, 0);
+    }
+
+    #[test]
+    fn picker_shadow_restore_enables_shadow_once_when_requested_with_a_window() {
+        let mut toggles = 0;
+
+        restore_picker_shadow_once(true, Some(&()), |_| toggles += 1);
+
+        assert_eq!(toggles, 1);
+    }
+
+    #[test]
+    fn picker_shadow_restore_without_a_window_logs_one_error_and_continues() {
+        let dir = TempDir::new("shadow-restore-missing-window");
+        let (file, subscriber) = diagnostics_writer(&dir);
+        let mut toggles = 0;
+
+        tracing::subscriber::with_default(subscriber, || {
+            restore_picker_shadow_once::<()>(true, None, |_| toggles += 1);
+        });
+
+        assert_eq!(toggles, 0);
+        let text = fs::read_to_string(&file).unwrap();
+        let errors: Vec<_> = text.lines().filter(|line| line.contains("ERROR")).collect();
+        assert_eq!(errors.len(), 1, "{text}");
+        assert!(
+            errors[0].contains("could not restore picker window shadow: root window unavailable"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn startup_path_does_not_enable_picker_shadow_or_toggle_decorations() {
+        let source = include_str!("main.rs");
+        let shadow_enable = concat!("set_undecorated_shadow(", "true)");
+        let shadow_disable = concat!("set_undecorated_shadow(", "false)");
+        let decorations_off = concat!("Decorations", "(false)");
+        let decorations_command = concat!("ViewportCommand::", "Decorations");
+
+        assert_eq!(
+            source.matches(shadow_enable).count(),
+            1,
+            "picker shadow enable belongs only to the handoff drain"
+        );
+        assert_eq!(
+            source.matches(shadow_disable).count(),
+            1,
+            "startup shadow disable must remain"
+        );
+        assert!(
+            !source.contains(decorations_off),
+            "no decorations-disable command should be introduced"
+        );
+        assert!(
+            !source.contains(decorations_command),
+            "no Decorations viewport command should be introduced"
+        );
     }
 
     #[test]

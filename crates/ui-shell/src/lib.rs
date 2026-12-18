@@ -267,6 +267,9 @@ pub struct UiShell {
     first_frame: bool,
     visibility: Visibility,
     launch_phase: LaunchPhase,
+    /// Set when a splash ending enters the hidden picker handoff; consumed once
+    /// by the OS adapter.
+    pending_shadow_restore: bool,
 }
 
 /// Centers a physical window size in a work area and sends its top-left as
@@ -344,6 +347,7 @@ impl UiShell {
             first_frame: true,
             visibility: Visibility::new(),
             launch_phase: LaunchPhase::Picker,
+            pending_shadow_restore: false,
         }
     }
 
@@ -404,6 +408,12 @@ impl UiShell {
     /// A keybind change for the OS adapter to unregister and re-register.
     pub fn take_keybind_change(&mut self) -> Option<KeybindChange> {
         self.pending_keybind_change.take()
+    }
+
+    /// Whether the splash ended and the picker's native shadow needs restoring,
+    /// consumed once for the OS adapter.
+    pub fn take_pending_shadow_restore(&mut self) -> bool {
+        std::mem::take(&mut self.pending_shadow_restore)
     }
 
     /// Reports how registering the saved keybind went. A failure opens settings
@@ -969,6 +979,7 @@ impl UiShell {
     }
 
     fn finish_splash(&mut self, ctx: &egui::Context, end: SplashEnd) {
+        self.pending_shadow_restore = true;
         self.launch_phase = LaunchPhase::Reconciling {
             landed: false,
             summon: end.summons_picker(),

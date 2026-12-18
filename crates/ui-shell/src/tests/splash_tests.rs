@@ -238,6 +238,63 @@ fn begin_splash_launch_enters_splash_phase_hidden_with_no_commands() {
 }
 
 #[test]
+fn new_shell_and_begin_splash_launch_never_arm_shadow_restore() {
+    let mut shell = UiShell::new(SettingsKeeper::load(None));
+    assert!(!shell.take_pending_shadow_restore());
+
+    shell.begin_splash_launch();
+    assert!(!shell.take_pending_shadow_restore());
+    assert!(!shell.take_pending_shadow_restore());
+}
+
+#[test]
+fn normal_linux_shell_run_never_arms_shadow_restore() {
+    let mut shell = UiShell::new(SettingsKeeper::load(None));
+    let ctx = Context::default();
+
+    shell.logic(&ctx, FrameEvents::default());
+
+    assert_eq!(
+        viewport_commands(&ctx),
+        vec![ViewportCommand::Visible(true), ViewportCommand::Focus]
+    );
+    assert!(!shell.take_pending_shadow_restore());
+    assert!(!shell.take_pending_shadow_restore());
+
+    let second = Context::default();
+    shell.logic(&second, FrameEvents::default());
+    assert!(!shell.take_pending_shadow_restore());
+}
+
+#[test]
+fn running_splash_frames_never_arm_shadow_restore() {
+    let mut shell = launch_shell();
+    let ctx = frame_context();
+
+    let (first_commands, _) = run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::splash(1.0),
+        FrameEvents::default(),
+    );
+    assert!(first_commands.is_empty());
+    assert!(in_splash_phase(&shell));
+    assert!(!shell.take_pending_shadow_restore());
+
+    set_splash_started(&mut shell, Instant::now() - ms(600));
+    let (hold_commands, _) = run_shell_frame(
+        &mut shell,
+        &ctx,
+        FrameGeometry::splash(1.0),
+        FrameEvents::default(),
+    );
+    assert!(hold_commands.is_empty());
+    assert!(in_splash_phase(&shell));
+    assert!(!shell.take_pending_shadow_restore());
+    assert!(!shell.take_pending_shadow_restore());
+}
+
+#[test]
 fn first_splash_logic_pass_does_not_summon_or_change_picker_state() {
     let mut shell = launch_shell();
     let ctx = Context::default();
@@ -786,6 +843,37 @@ fn natural_expiry_hides_then_reconfigures_the_hidden_root() {
 }
 
 #[test]
+fn natural_expiry_arms_shadow_restore_once_on_the_hidden_handoff_frame() {
+    let (_dir, _store, mut shell) = saved_splash_shell(stored_splash_settings());
+    let ctx = frame_context();
+    let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.0);
+
+    let (first_commands, _) =
+        run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
+    assert!(first_commands.is_empty());
+    assert!(!shell.take_pending_shadow_restore());
+
+    set_splash_started(&mut shell, Instant::now() - ms(600));
+    let (hold_commands, _) =
+        run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
+    assert!(hold_commands.is_empty());
+    assert!(!shell.take_pending_shadow_restore());
+
+    set_splash_started(&mut shell, Instant::now() - ms(2000));
+    let (expiry_commands, painted) =
+        run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
+    assert_expiry_commands(&expiry_commands);
+    assert_no_paint(&painted);
+    assert!(shell.take_pending_shadow_restore());
+    assert!(!shell.take_pending_shadow_restore());
+
+    let (handoff_commands, _) =
+        run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
+    assert!(handoff_commands.is_empty());
+    assert!(!shell.take_pending_shadow_restore());
+}
+
+#[test]
 fn splash_uses_zoom_one_until_handoff_then_applies_stored_interface_scale() {
     let (dir, store, mut shell) = saved_splash_shell(stored_splash_settings());
     let settings_path = dir.path().join("settings.toml");
@@ -1181,6 +1269,52 @@ fn advance_failed_splash_logo_to_hidden_picker(shell: &mut UiShell, ctx: &Contex
 }
 
 #[test]
+fn logo_failure_arms_shadow_restore_once_on_the_hidden_handoff_frame() {
+    let (_dir, _store, mut shell) = saved_splash_shell_with_failing_logo(stored_splash_settings());
+    let ctx = frame_context();
+    let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.0);
+    let handoff_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.5);
+    let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
+
+    let failed = run_shell_frame_observing_clear(
+        &mut shell,
+        &ctx,
+        splash_geometry,
+        FrameEvents {
+            cursor_monitor: Some(primary_cursor_monitor()),
+            ..Default::default()
+        },
+    );
+    assert_expiry_commands(&failed.commands);
+    assert_no_paint(&failed.painted);
+    assert!(!in_splash_phase(&shell));
+    assert!(splash_logo(&shell).is_none());
+    assert!(shell.is_hidden());
+    assert!(shell.take_pending_shadow_restore());
+    assert!(!shell.take_pending_shadow_restore());
+
+    let handoff =
+        run_shell_frame_observing_clear(&mut shell, &ctx, handoff_geometry, FrameEvents::default());
+    assert!(handoff.commands.is_empty());
+    assert!(!shell.take_pending_shadow_restore());
+
+    let land =
+        run_shell_frame_observing_clear(&mut shell, &ctx, stored_geometry, FrameEvents::default());
+    assert!(land.commands.is_empty());
+    assert!(!shell.take_pending_shadow_restore());
+
+    let hidden_picker =
+        run_shell_frame_observing_clear(&mut shell, &ctx, stored_geometry, FrameEvents::default());
+    assert!(hidden_picker.commands.is_empty());
+    assert!(matches!(
+        shell.launch_phase,
+        crate::splash::LaunchPhase::Picker
+    ));
+    assert!(shell.is_hidden());
+    assert!(!shell.take_pending_shadow_restore());
+}
+
+#[test]
 fn failed_splash_logo_hidden_picker_is_summoned_by_keybind_or_tray_click() {
     for trigger in [SplashCancelTrigger::Keybind, SplashCancelTrigger::TrayClick] {
         let (dir, store, mut shell) =
@@ -1271,6 +1405,8 @@ fn cancel_before_first_paint_with_broken_logo_input_still_summons_picker() {
             shell.take_pending_visibility(),
             Some(VisibilityCommand::Hide)
         );
+        assert!(shell.take_pending_shadow_restore());
+        assert!(!shell.take_pending_shadow_restore());
         assert_eq!(
             reconciling_phase(&shell),
             Some(ReconcilingState::Waiting { summon: true })
@@ -1327,6 +1463,8 @@ fn assert_splash_cancel_handoff(trigger: SplashCancelTrigger, elapsed: Option<Du
         shell.take_pending_visibility(),
         Some(VisibilityCommand::Hide)
     );
+    assert!(shell.take_pending_shadow_restore());
+    assert!(!shell.take_pending_shadow_restore());
     assert_eq!(
         reconciling_phase(&shell),
         Some(ReconcilingState::Waiting { summon: true })
@@ -1355,6 +1493,7 @@ fn assert_splash_cancel_handoff(trigger: SplashCancelTrigger, elapsed: Option<Du
     );
     assert!(shell.is_hidden());
     assert_eq!(shell.take_pending_visibility(), None);
+    assert!(!shell.take_pending_shadow_restore());
     assert_eq!(shell.picker.highlight(), Some(1));
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
 
@@ -1371,6 +1510,7 @@ fn assert_splash_cancel_handoff(trigger: SplashCancelTrigger, elapsed: Option<Du
     assert!(!shell.uses_transparent_clear());
     assert!(shell.is_hidden());
     assert_eq!(shell.take_pending_visibility(), None);
+    assert!(!shell.take_pending_shadow_restore());
     assert_eq!(shell.picker.highlight(), Some(1));
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
 
@@ -1395,6 +1535,7 @@ fn assert_splash_cancel_handoff(trigger: SplashCancelTrigger, elapsed: Option<Du
         shell.take_pending_visibility(),
         Some(VisibilityCommand::Summon)
     );
+    assert!(!shell.take_pending_shadow_restore());
     assert!(!shell.is_hidden());
     assert!(!shell.uses_transparent_clear());
     assert_eq!(shell.picker.highlight(), Some(0));
