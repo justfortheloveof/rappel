@@ -34,6 +34,8 @@ const SEGMENT_INSET: f32 = 2.0;
 // the two bands are equal tall.
 const HEADER_HEIGHT: f32 = FILTER_ROW_HEIGHT;
 const HEADER_FONT_SIZE: f32 = 19.0;
+// The gap between the Logo's right edge and the Settings title.
+pub(crate) const HEADER_LOGO_GAP: f32 = 8.0;
 // The air above a section header. It lives inside the header row because a
 // spacer row cannot be shorter than the grid's 20 px minimum row height.
 const SECTION_HEADER_PAD: f32 = 10.0;
@@ -248,8 +250,8 @@ fn header(ui: &mut egui::Ui, header_logo: &mut HeaderLogo, events: &mut Vec<Sett
         // Cross-centred: the band is the Filter row's height, so the title and
         // the Done button must sit on its middle line.
         ui.horizontal_centered(|ui| {
-            // The Logo and title are one lockup, with no gap between the
-            // slot's right edge and the label.
+            // The Logo and title are one lockup, separated only by the
+            // header's fixed gap.
             ui.spacing_mut().item_spacing.x = 0.0;
             let pixels_per_point = ui.ctx().pixels_per_point();
             if header_logo.ensure_texture(ui.ctx(), pixels_per_point) {
@@ -263,6 +265,7 @@ fn header(ui: &mut egui::Ui, header_logo: &mut HeaderLogo, events: &mut Vec<Sett
                 );
                 header_logo.paint(ui.painter(), image_rect);
             }
+            ui.add_space(HEADER_LOGO_GAP);
             ui.label(
                 RichText::new("Settings")
                     .font(FontId::new(

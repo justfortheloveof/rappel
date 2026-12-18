@@ -140,16 +140,16 @@ fn the_settings_header_paints_one_logo_rect_in_the_band() {
     assert_header_logo_geometry(&frame);
 }
 
-/// The title sits immediately after the Logo's right edge, not back at the
-/// panel margin.
+/// The title sits after the Logo's right edge with the header's fixed gap, not
+/// back at the panel margin.
 #[test]
-fn the_settings_title_starts_at_the_logo_right_edge() {
+fn the_settings_title_starts_after_the_logo_gap() {
     let (_, _, frame) = settled_settings_frame();
     let logo = header_logo_rect(&frame);
     let title = find_text(&frame.texts, "Settings");
 
     assert!(
-        (title.left - logo.rect.right()).abs() <= 0.5,
+        (title.left - logo.rect.right() - crate::settings_view::HEADER_LOGO_GAP).abs() <= 0.5,
         "the Settings title starts at {} with a {} px gap after the Logo right edge {}",
         title.left,
         title.left - logo.rect.right(),
