@@ -1,6 +1,5 @@
 //! Permanent notification-area icon: created and held on the UI thread.
 
-use rappel_ui_shell::ACCENT;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -21,7 +20,9 @@ pub(crate) struct TrayAdapter {
 impl TrayAdapter {
     /// Creates the icon on the calling thread.
     pub(crate) fn start() -> Result<Self, String> {
-        let icon = Icon::from_rgba(arrow_rgba().to_vec(), ICON_WIDTH, ICON_HEIGHT)
+        let logo = rappel_ui_shell::rasterize_fitted_logo(ICON_WIDTH, ICON_HEIGHT)
+            .map_err(|error| format!("tray icon: {error}"))?;
+        let icon = Icon::from_rgba(logo.rgba, logo.width, logo.height)
             .map_err(|error| format!("tray icon: {error}"))?;
         // `&` is muda's accelerator marker: it makes Alt+Q pick the item while
         // the menu is open.
@@ -77,133 +78,3 @@ const ICON_HEIGHT: u32 = 32;
 
 /// The menu item's id, matched against the polled menu events.
 const QUIT_ID: &str = "quit";
-
-/// The ui-shell accent as the RGB byte triple `arrow_rgba()` writes.
-const ACCENT_RGB: [u8; 3] = [ACCENT.r(), ACCENT.g(), ACCENT.b()];
-
-/// The painted x-range of each row of the left-pointing arrow: a triangular
-/// head with its single-pixel tip at the left edge, a shaft reaching the
-/// right edge, and blank margin rows around it.
-const ARROW_ROWS: [(u8, u8); ICON_HEIGHT as usize] = [
-    (0, 0),
-    (0, 0),
-    (0, 0),
-    (0, 0),
-    (12, 13),
-    (11, 13),
-    (10, 13),
-    (9, 13),
-    (8, 13),
-    (7, 13),
-    (6, 13),
-    (5, 13),
-    (4, 32),
-    (3, 32),
-    (2, 32),
-    (1, 32),
-    (0, 32),
-    (1, 32),
-    (2, 32),
-    (3, 32),
-    (4, 32),
-    (5, 13),
-    (6, 13),
-    (7, 13),
-    (8, 13),
-    (9, 13),
-    (10, 13),
-    (11, 13),
-    (12, 13),
-    (0, 0),
-    (0, 0),
-    (0, 0),
-];
-
-/// The 32x32 RGBA buffer for the arrow, painted where `ARROW_ROWS` says.
-const fn arrow_rgba() -> [u8; 4096] {
-    let mut rgba = [0u8; 4096];
-    let mut row = 0;
-    while row < ICON_HEIGHT as usize {
-        let (start, end) = ARROW_ROWS[row];
-        let mut x = start;
-        while x < end {
-            let pixel = (row * ICON_WIDTH as usize + x as usize) * 4;
-            rgba[pixel] = ACCENT_RGB[0];
-            rgba[pixel + 1] = ACCENT_RGB[1];
-            rgba[pixel + 2] = ACCENT_RGB[2];
-            rgba[pixel + 3] = 0xFF;
-            x += 1;
-        }
-        row += 1;
-    }
-    rgba
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ARROW_ROWS, ICON_WIDTH, arrow_rgba};
-
-    /// The x positions of the painted pixels of one row.
-    fn painted(row: usize) -> Vec<usize> {
-        arrow_rgba()
-            .chunks(4)
-            .skip(row * ICON_WIDTH as usize)
-            .take(ICON_WIDTH as usize)
-            .enumerate()
-            .filter(|(_, pixel)| pixel[3] == 0xFF)
-            .map(|(x, _)| x)
-            .collect()
-    }
-
-    #[test]
-    fn the_arrow_points_left_with_its_tip_at_the_left_edge() {
-        // Blank margins above and below the glyph.
-        for row in [0, 1, 2, 3, 29, 30, 31] {
-            assert!(painted(row).is_empty());
-        }
-        // The head's corners are single pixels at its right end.
-        assert_eq!(painted(4), vec![12]);
-        assert_eq!(painted(28), vec![12]);
-        // The centre row spans the full width: tip at column 0, shaft to 31.
-        assert_eq!(painted(16), (0..32).collect::<Vec<_>>());
-        // Column 0 belongs to the tip alone.
-        for row in (0..16).chain(17..32) {
-            assert!(!painted(row).contains(&0));
-        }
-        // Every shaft row reaches the right edge.
-        for row in 12..=20 {
-            assert!(painted(row).contains(&31));
-        }
-    }
-
-    #[test]
-    fn the_design_table_matches_the_icon_dimensions() {
-        // The row count is pinned at compile time: the array's length is
-        // sized from `ICON_HEIGHT`. Here the x-ranges meet the width.
-        for (start, end) in ARROW_ROWS {
-            assert!(start <= end);
-            assert!(end <= ICON_WIDTH as u8);
-        }
-    }
-
-    #[test]
-    fn the_glyph_is_symmetric_about_its_centre_row() {
-        // Row r mirrors about the centre row 16 onto row 32 - r. Rows 1 to
-        // 16 cover every mirrored pair on the canvas once; row 0's mirror
-        // falls off the canvas, and its empty margins are pinned above.
-        for row in 1..=16 {
-            assert_eq!(painted(row), painted(32 - row));
-        }
-    }
-
-    #[test]
-    fn painted_pixels_are_the_accent_and_the_rest_is_transparency() {
-        for pixel in arrow_rgba().chunks(4) {
-            if pixel[3] == 0xFF {
-                assert_eq!(pixel, &[0x78, 0x50, 0xEF, 0xFF]);
-            } else {
-                assert_eq!(pixel, &[0, 0, 0, 0]);
-            }
-        }
-    }
-}
