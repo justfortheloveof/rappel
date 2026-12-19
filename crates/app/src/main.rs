@@ -56,7 +56,7 @@ fn report_immediate_keybind(shell: &mut UiShell, registration: KeybindRegistrati
 }
 
 #[cfg(any(target_os = "windows", test))]
-const SPLASH_SIZE: [f32; 2] = [350.0, 184.0];
+const SPLASH_SIZE: [f32; 2] = rappel_ui_shell::Logo::logical_size();
 
 /// The window is frameless on every platform: no OS title bar, move or resize.
 /// The taskbar flag applies at window creation only; a later change recreates

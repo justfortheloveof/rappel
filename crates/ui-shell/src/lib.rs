@@ -20,7 +20,7 @@ mod viewport_units;
 mod visibility;
 mod window_size;
 
-pub use logo::{FittedLogo, rasterize_fitted_logo};
+pub use logo::{FittedLogo, Logo, LogoError};
 
 use std::time::{Duration, Instant};
 

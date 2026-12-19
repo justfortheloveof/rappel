@@ -39,8 +39,10 @@ impl HeaderLogo {
     /// Ensures the texture matches `pixels_per_point`, reporting whether a
     /// texture is ready to paint.
     pub(crate) fn ensure_texture(&mut self, ctx: &egui::Context, pixels_per_point: f32) -> bool {
-        self.ensure_texture_with(ctx, pixels_per_point, logo::load_image)
-            .is_some()
+        self.ensure_texture_with(ctx, pixels_per_point, |width, height| {
+            logo::load_image(width, height).map_err(|error| error.to_string())
+        })
+        .is_some()
     }
 
     fn ensure_texture_with(

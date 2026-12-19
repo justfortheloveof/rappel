@@ -1,12 +1,37 @@
 //! Canonical embedded Logo asset, rasterization and fitted canvas rendering.
 
+use std::fmt;
+
 use eframe::egui;
 
 const LOGO_SVG: &[u8] = include_bytes!("../assets/logo.svg");
 pub(crate) const LOGICAL_WIDTH: f64 = 350.0;
 pub(crate) const LOGICAL_HEIGHT: f64 = 184.0;
 
-pub(crate) fn load_image(width: u32, height: u32) -> Result<egui::ColorImage, String> {
+/// Failure to load or rasterize the Logo.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LogoError {
+    /// A fitted canvas requested a zero width or height.
+    InvalidCanvasDimensions { width: u32, height: u32 },
+    /// The SVG loader could not produce an image.
+    LoadFailed(String),
+}
+
+impl fmt::Display for LogoError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidCanvasDimensions { width, height } => write!(
+                f,
+                "cannot fit Logo into a {width}x{height} canvas: width and height must be non-zero"
+            ),
+            Self::LoadFailed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for LogoError {}
+
+pub(crate) fn load_image(width: u32, height: u32) -> Result<egui::ColorImage, LogoError> {
     load_image_from_svg(LOGO_SVG, width, height)
 }
 
@@ -14,7 +39,7 @@ pub(crate) fn load_image_from_svg(
     svg: &[u8],
     width: u32,
     height: u32,
-) -> Result<egui::ColorImage, String> {
+) -> Result<egui::ColorImage, LogoError> {
     egui_extras::image::load_svg_bytes_with_size(
         svg,
         egui::SizeHint::Size {
@@ -24,6 +49,7 @@ pub(crate) fn load_image_from_svg(
         },
         &Default::default(),
     )
+    .map_err(LogoError::LoadFailed)
 }
 
 pub(crate) fn physical_size(scale_factor: f64) -> [u32; 2] {
@@ -31,6 +57,62 @@ pub(crate) fn physical_size(scale_factor: f64) -> [u32; 2] {
         (LOGICAL_WIDTH * scale_factor).round() as u32,
         (LOGICAL_HEIGHT * scale_factor).round() as u32,
     ]
+}
+
+/// The canonical Logo asset, its logical size and fitted-canvas rasterization.
+pub struct Logo {
+    svg: &'static [u8],
+}
+
+impl Logo {
+    const fn new() -> Self {
+        Self { svg: LOGO_SVG }
+    }
+
+    /// The canonical logical width and height of the Logo.
+    pub const fn logical_size() -> [f32; 2] {
+        [LOGICAL_WIDTH as f32, LOGICAL_HEIGHT as f32]
+    }
+
+    /// Rasterizes the Logo fitted inside the requested canvas and centers it,
+    /// leaving unused canvas pixels fully transparent.
+    pub fn rasterize_fitted(
+        canvas_width: u32,
+        canvas_height: u32,
+    ) -> Result<FittedLogo, LogoError> {
+        Self::new().rasterize_fitted_canvas(canvas_width, canvas_height)
+    }
+
+    fn rasterize_fitted_canvas(
+        &self,
+        canvas_width: u32,
+        canvas_height: u32,
+    ) -> Result<FittedLogo, LogoError> {
+        let [fitted_width, fitted_height] = fitted_dimensions(canvas_width, canvas_height)?;
+        let image = load_image_from_svg(self.svg, fitted_width, fitted_height)?;
+        let offset_x = (canvas_width - fitted_width) / 2;
+        let offset_y = (canvas_height - fitted_height) / 2;
+        let canvas_width_usize = canvas_width as usize;
+        let mut rgba = vec![0u8; canvas_width_usize * canvas_height as usize * 4];
+
+        for y in 0..fitted_height {
+            for x in 0..fitted_width {
+                let pixel = image.pixels[(y * image.size[0] as u32 + x) as usize];
+                if pixel.a() == 0 {
+                    continue;
+                }
+                let index =
+                    ((y + offset_y) as usize * canvas_width_usize + (x + offset_x) as usize) * 4;
+                rgba[index..index + 4].copy_from_slice(&pixel.to_srgba_unmultiplied());
+            }
+        }
+
+        Ok(FittedLogo {
+            width: canvas_width,
+            height: canvas_height,
+            rgba,
+        })
+    }
 }
 
 /// The Logo rendered at its aspect-preserving fit and centered on a
@@ -44,40 +126,12 @@ pub struct FittedLogo {
     pub rgba: Vec<u8>,
 }
 
-/// Rasterizes the Logo fitted inside the requested canvas and centers it,
-/// leaving unused canvas pixels fully transparent.
-pub fn rasterize_fitted_logo(canvas_width: u32, canvas_height: u32) -> Result<FittedLogo, String> {
-    let [fitted_width, fitted_height] = fitted_dimensions(canvas_width, canvas_height)?;
-    let image = load_image(fitted_width, fitted_height)?;
-    let offset_x = (canvas_width - fitted_width) / 2;
-    let offset_y = (canvas_height - fitted_height) / 2;
-    let canvas_width_usize = canvas_width as usize;
-    let mut rgba = vec![0u8; canvas_width_usize * canvas_height as usize * 4];
-
-    for y in 0..fitted_height {
-        for x in 0..fitted_width {
-            let pixel = image.pixels[(y * image.size[0] as u32 + x) as usize];
-            if pixel.a() == 0 {
-                continue;
-            }
-            let index =
-                ((y + offset_y) as usize * canvas_width_usize + (x + offset_x) as usize) * 4;
-            rgba[index..index + 4].copy_from_slice(&pixel.to_srgba_unmultiplied());
-        }
-    }
-
-    Ok(FittedLogo {
-        width: canvas_width,
-        height: canvas_height,
-        rgba,
-    })
-}
-
-fn fitted_dimensions(canvas_width: u32, canvas_height: u32) -> Result<[u32; 2], String> {
+fn fitted_dimensions(canvas_width: u32, canvas_height: u32) -> Result<[u32; 2], LogoError> {
     if canvas_width == 0 || canvas_height == 0 {
-        return Err(format!(
-            "cannot fit Logo into a {canvas_width}x{canvas_height} canvas: width and height must be non-zero"
-        ));
+        return Err(LogoError::InvalidCanvasDimensions {
+            width: canvas_width,
+            height: canvas_height,
+        });
     }
     let scale = (canvas_width as f64 / LOGICAL_WIDTH).min(canvas_height as f64 / LOGICAL_HEIGHT);
     Ok([
@@ -91,7 +145,8 @@ mod tests {
     use eframe::egui;
 
     use super::{
-        FittedLogo, LOGICAL_HEIGHT, LOGICAL_WIDTH, load_image, physical_size, rasterize_fitted_logo,
+        FittedLogo, LOGICAL_HEIGHT, LOGICAL_WIDTH, Logo, LogoError, load_image,
+        load_image_from_svg, physical_size,
     };
 
     fn pixel_at(image: &egui::ColorImage, x: usize, y: usize) -> egui::Color32 {
@@ -254,7 +309,7 @@ mod tests {
 
     #[test]
     fn fitted_32x32_canvas_has_transparent_padding_and_centered_artwork_bounds() {
-        let logo = rasterize_fitted_logo(32, 32).expect("fitted logo should rasterize");
+        let logo = Logo::rasterize_fitted(32, 32).expect("fitted logo should rasterize");
 
         assert_eq!((logo.width, logo.height), (32, 32));
         assert_eq!(logo.rgba.len(), 32 * 32 * 4);
@@ -305,7 +360,7 @@ mod tests {
 
     #[test]
     fn fitted_logo_preserves_aspect_and_centers_on_a_wide_canvas() {
-        let logo = rasterize_fitted_logo(100, 40).expect("fitted logo should rasterize");
+        let logo = Logo::rasterize_fitted(100, 40).expect("fitted logo should rasterize");
 
         assert_eq!((logo.width, logo.height), (100, 40));
         assert_eq!(logo.rgba.len(), 100 * 40 * 4);
@@ -320,7 +375,7 @@ mod tests {
 
     #[test]
     fn fitted_500x500_logo_preserves_cutouts_and_gradient_colours() {
-        let logo = rasterize_fitted_logo(500, 500).expect("fitted logo should rasterize");
+        let logo = Logo::rasterize_fitted(500, 500).expect("fitted logo should rasterize");
 
         assert_eq!((logo.width, logo.height), (500, 500));
         assert_eq!(alpha_bounds(&logo), (0, 118, 499, 380));
@@ -363,7 +418,7 @@ mod tests {
 
     #[test]
     fn fitted_logo_output_is_straight_alpha() {
-        let logo = rasterize_fitted_logo(500, 500).expect("fitted logo should rasterize");
+        let logo = Logo::rasterize_fitted(500, 500).expect("fitted logo should rasterize");
         assert_eq!((logo.width, logo.height), (500, 500));
         let offset_y = 118u32;
         let scale_x = 500.0 / LOGICAL_WIDTH as f32;
@@ -416,10 +471,38 @@ mod tests {
     #[test]
     fn fitted_logo_rejects_zero_canvas_dimensions() {
         for (width, height) in [(0, 32), (32, 0), (0, 0)] {
-            let error = rasterize_fitted_logo(width, height)
+            let error = Logo::rasterize_fitted(width, height)
                 .err()
                 .expect("a zero canvas dimension should be rejected");
-            assert!(!error.is_empty(), "expected a human-readable error");
+            assert_eq!(error, LogoError::InvalidCanvasDimensions { width, height });
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "cannot fit Logo into a {width}x{height} canvas: width and height must be non-zero"
+                )
+            );
         }
+    }
+
+    #[test]
+    fn loader_failure_displays_the_underlying_message() {
+        let error = load_image_from_svg(b"<svg", 16, 16).expect_err("malformed svg should fail");
+        let LogoError::LoadFailed(message) = error.clone() else {
+            panic!("expected a loader failure, got {error:?}");
+        };
+        assert!(!message.is_empty(), "expected a human-readable error");
+        assert_eq!(error.to_string(), message);
+    }
+
+    #[test]
+    fn logo_error_is_a_cloneable_std_error() {
+        fn assert_error<T: std::error::Error + Clone + 'static>() {}
+        assert_error::<LogoError>();
+    }
+
+    #[test]
+    fn logical_size_is_usable_in_a_const_expression() {
+        const SIZE: [f32; 2] = Logo::logical_size();
+        assert_eq!(SIZE, [350.0, 184.0]);
     }
 }

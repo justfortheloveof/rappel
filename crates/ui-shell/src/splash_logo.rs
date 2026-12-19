@@ -10,7 +10,9 @@ pub(crate) struct SplashLogo {
 
 impl SplashLogo {
     pub(crate) fn load(ctx: &egui::Context, scale_factor: f64) -> Result<Self, String> {
-        Self::load_with(ctx, scale_factor, logo::load_image)
+        Self::load_with(ctx, scale_factor, |width, height| {
+            logo::load_image(width, height).map_err(|error| error.to_string())
+        })
     }
 
     #[cfg(test)]
@@ -20,7 +22,7 @@ impl SplashLogo {
         scale_factor: f64,
     ) -> Result<Self, String> {
         Self::load_with(ctx, scale_factor, |width, height| {
-            logo::load_image_from_svg(svg, width, height)
+            logo::load_image_from_svg(svg, width, height).map_err(|error| error.to_string())
         })
     }
 

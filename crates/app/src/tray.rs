@@ -20,7 +20,7 @@ pub(crate) struct TrayAdapter {
 impl TrayAdapter {
     /// Creates the icon on the calling thread.
     pub(crate) fn start() -> Result<Self, String> {
-        let logo = rappel_ui_shell::rasterize_fitted_logo(ICON_WIDTH, ICON_HEIGHT)
+        let logo = rappel_ui_shell::Logo::rasterize_fitted(ICON_WIDTH, ICON_HEIGHT)
             .map_err(|error| format!("tray icon: {error}"))?;
         let icon = Icon::from_rgba(logo.rgba, logo.width, logo.height)
             .map_err(|error| format!("tray icon: {error}"))?;
