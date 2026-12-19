@@ -277,8 +277,32 @@ fn the_settings_header_logo_loads_lazily_and_is_reused() {
     let mut splash_shell = settled_shell();
     splash_shell.header_logo = counting_logo();
     splash_shell.begin_splash_launch();
+    let splash_requests = Arc::new(Mutex::new(Vec::new()));
+    let recorded_splash_requests = Arc::clone(&splash_requests);
+    let crate::splash::LaunchPhase::Splash(state) = &mut splash_shell.launch_phase else {
+        panic!("shell is not in the splash phase");
+    };
+    state.logo = Logo::with_loader(move |width, height| {
+        recorded_splash_requests
+            .lock()
+            .unwrap()
+            .push([width, height]);
+        Ok(eframe::egui::ColorImage::filled(
+            [width as usize, height as usize],
+            Color32::WHITE,
+        ))
+    });
     splash_shell.logic(&ctx, FrameEvents::default());
-    render_frame_shapes_in_window(window, &mut splash_shell, &ctx, Vec::new());
+    let splash_frame = render_frame_shapes_in_window(window, &mut splash_shell, &ctx, Vec::new());
+    assert_eq!(
+        *splash_requests.lock().unwrap(),
+        vec![[350, 184]],
+        "the splash did not load its own Logo texture"
+    );
+    assert!(
+        !splash_frame.meshes.is_empty(),
+        "the splash painted no Logo mesh"
+    );
     assert!(
         requests.lock().unwrap().is_empty(),
         "the splash loaded the header Logo: {:?}",

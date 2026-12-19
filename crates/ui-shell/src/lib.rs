@@ -13,7 +13,6 @@ mod marked_label;
 mod settings_form;
 mod settings_view;
 mod splash;
-mod splash_logo;
 mod view;
 mod viewport_units;
 mod visibility;
@@ -313,17 +312,18 @@ fn place_on_cursor_monitor(ctx: &egui::Context, cursor_monitor: CursorMonitor) {
     send_placement(ctx, units, cursor_monitor.work_area, size);
 }
 
-/// Centers the splash at its native logical size multiplied by the cursor
-/// monitor's scale in that monitor's work area.
+/// Centers the splash at the canonical Logo logical size multiplied by the
+/// cursor monitor's scale in that monitor's work area.
 fn place_splash_on_cursor_monitor(
     ctx: &egui::Context,
     cursor_monitor: CursorMonitor,
 ) -> egui::Pos2 {
     let units = ViewportUnits::from_context(ctx);
     let scale_factor = cursor_monitor.scale_factor;
+    let [logical_width, logical_height] = Logo::logical_size();
     let size = rappel_core::Size {
-        width: logo::LOGICAL_WIDTH * scale_factor,
-        height: logo::LOGICAL_HEIGHT * scale_factor,
+        width: f64::from(logical_width) * scale_factor,
+        height: f64::from(logical_height) * scale_factor,
     };
     send_placement(ctx, units, cursor_monitor.work_area, size)
 }
@@ -952,13 +952,12 @@ impl UiShell {
         if settle_placement {
             state.settle_placement(cursor_monitor);
         }
-        let logo_result = if state.logo.is_none() {
-            Some(state.load_logo(ctx))
+        let logo_result = if settle_placement {
+            Some(state.ensure_logo_texture(ctx))
         } else {
             None
         };
-        if let Some(Err(error)) = logo_result {
-            tracing::error!("could not load splash logo: {error}");
+        if let Some(Err(_error)) = logo_result {
             self.finish_splash(ctx, SplashEnd::LogoFailed);
             return;
         }
@@ -1235,13 +1234,10 @@ impl UiShell {
             state.elapsed().unwrap_or(Duration::ZERO)
         };
         let opacity = splash::alpha_at(elapsed);
-        let rect = egui::Rect::from_min_size(
-            ui.max_rect().min,
-            egui::vec2(logo::LOGICAL_WIDTH as f32, logo::LOGICAL_HEIGHT as f32),
-        );
-        if let Some(logo) = &state.logo {
-            logo.paint(ui.painter(), rect, opacity);
-        }
+        let [logical_width, logical_height] = Logo::logical_size();
+        let rect =
+            egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(logical_width, logical_height));
+        state.logo.paint(ui.painter(), rect, opacity);
     }
 }
 

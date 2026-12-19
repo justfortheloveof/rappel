@@ -1,15 +1,19 @@
 //! Launch splash shell behavior tests.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    Color32, Context, Event, RawInput, Rect, Shape, TextureId, ViewportCommand, ViewportId,
-    WindowLevel, pos2, vec2,
+    Color32, ColorImage, Context, Event, RawInput, Rect, Shape, TextureId, ViewportCommand,
+    ViewportId, WindowLevel, pos2, vec2,
 };
 
 use rappel_core::{CapturedContent, RestoreOutcome, Settings, SettingsKeeper, SettingsStore};
 
-use super::harness::{click_at, find_text, frame_context, render_frame};
+use crate::logo::{Logo, LogoError};
+
+use super::harness::{RecordingSubscriber, click_at, find_text, frame_context, render_frame};
 use super::*;
 
 fn ms(millis: u64) -> Duration {
@@ -167,11 +171,27 @@ fn run_shell_frame(
     (frame.commands, frame.painted)
 }
 
-fn splash_logo(shell: &UiShell) -> Option<&crate::splash_logo::SplashLogo> {
-    match &shell.launch_phase {
-        crate::splash::LaunchPhase::Splash(state) => state.logo.as_ref(),
-        _ => None,
-    }
+fn install_splash_loader(
+    shell: &mut UiShell,
+    loader: impl Fn(u32, u32) -> Result<ColorImage, LogoError> + 'static,
+) {
+    let crate::splash::LaunchPhase::Splash(state) = &mut shell.launch_phase else {
+        panic!("shell is not in the splash phase");
+    };
+    state.logo = Logo::with_loader(loader);
+}
+
+fn install_recording_splash_loader(shell: &mut UiShell) -> Arc<Mutex<Vec<[u32; 2]>>> {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&requests);
+    install_splash_loader(shell, move |width, height| {
+        recorded.lock().unwrap().push([width, height]);
+        Ok(ColorImage::filled(
+            [width as usize, height as usize],
+            Color32::WHITE,
+        ))
+    });
+    requests
 }
 
 fn launch_shell() -> UiShell {
@@ -362,6 +382,58 @@ fn splash_placement_centers_in_cursor_monitor_work_area_at_each_dpi() {
             ref other => panic!("scale {scale_factor}: expected OuterPosition, got {other:?}"),
         }
     }
+}
+
+#[test]
+fn splash_placement_and_paint_geometry_use_canonical_logo_logical_size() {
+    let [logical_width, logical_height] = Logo::logical_size();
+    assert_eq!([logical_width, logical_height], [350.0, 184.0]);
+    let mut shell = launch_shell();
+    let ctx = frame_context();
+    let cursor_monitor = CursorMonitor {
+        work_area: WorkArea {
+            left: 0.0,
+            top: 0.0,
+            right: 1000.0,
+            bottom: 600.0,
+        },
+        scale_factor: 1.0,
+    };
+    let expected_position = pos2(
+        ((1000.0 - f64::from(logical_width)) / 2.0) as f32,
+        ((600.0 - f64::from(logical_height)) / 2.0) as f32,
+    );
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            cursor_monitor: Some(cursor_monitor),
+            ..Default::default()
+        },
+    );
+
+    let commands = viewport_commands(&ctx);
+    assert_eq!(commands.len(), 1, "{commands:?}");
+    match commands[0] {
+        ViewportCommand::OuterPosition(position) => {
+            assert_pos2_close(position, expected_position);
+        }
+        ref other => panic!("expected OuterPosition, got {other:?}"),
+    }
+
+    let geometry = FrameGeometry {
+        inner_rect: Some(Rect::from_min_size(
+            pos2(0.0, 0.0),
+            vec2(logical_width, logical_height),
+        )),
+        native_pixels_per_point: 1.0,
+    };
+    let (_, painted) = run_shell_frame(&mut shell, &ctx, geometry, FrameEvents::default());
+    assert_eq!(painted.meshes.len(), 1);
+    assert_eq!(
+        painted.meshes[0].rect,
+        Rect::from_min_size(pos2(0.0, 0.0), vec2(logical_width, logical_height))
+    );
 }
 
 #[test]
@@ -578,6 +650,7 @@ fn quit_during_splash_sends_close() {
 #[test]
 fn first_splash_ui_pass_starts_timeline_and_paints_only_logo_at_alpha_zero() {
     let mut shell = launch_shell();
+    let requests = install_recording_splash_loader(&mut shell);
     let ctx = frame_context();
     let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
     let geometry = FrameGeometry {
@@ -598,16 +671,15 @@ fn first_splash_ui_pass_starts_timeline_and_paints_only_logo_at_alpha_zero() {
         Rect::from_min_size(pos2(0.0, 0.0), vec2(350.0, 184.0))
     );
     assert!(mesh.vertex_colors.iter().all(|color| color.a() == 0));
-    let logo = splash_logo(&shell).expect("logo loaded on first painted splash pass");
-    assert_eq!(mesh.texture_id, logo.texture().id());
-    assert_eq!(logo.texture().size(), [350, 184]);
+    assert_eq!(*requests.lock().unwrap(), vec![[350, 184]]);
     assert_eq!(shell.splash_repaint_delay(), Some(ms(16)));
     assert!(in_splash_phase(&shell));
 }
 
 #[test]
-fn splash_logo_texture_is_rasterized_once_at_viewport_scale() {
+fn splash_texture_is_rasterized_once_at_viewport_scale() {
     let mut shell = launch_shell();
+    let requests = install_recording_splash_loader(&mut shell);
     let ctx = frame_context();
 
     let (_, painted) = run_shell_frame(
@@ -622,10 +694,8 @@ fn splash_logo_texture_is_rasterized_once_at_viewport_scale() {
         painted.meshes[0].rect,
         Rect::from_min_size(pos2(0.0, 0.0), vec2(350.0, 184.0))
     );
-    let logo = splash_logo(&shell).expect("logo loaded at 2.0 scale");
-    assert_eq!(logo.texture().size(), [700, 368]);
-    let texture_id = logo.texture().id();
-    assert_eq!(painted.meshes[0].texture_id, texture_id);
+    assert_eq!(*requests.lock().unwrap(), vec![[700, 368]]);
+    let texture_id = painted.meshes[0].texture_id;
 
     let (_, second) = run_shell_frame(
         &mut shell,
@@ -635,15 +705,13 @@ fn splash_logo_texture_is_rasterized_once_at_viewport_scale() {
     );
     assert_eq!(second.meshes.len(), 1);
     assert_eq!(second.meshes[0].texture_id, texture_id);
-    assert_eq!(
-        splash_logo(&shell).expect("cached logo").texture().size(),
-        [700, 368]
-    );
+    assert_eq!(*requests.lock().unwrap(), vec![[700, 368]]);
 }
 
 #[test]
-fn splash_logo_texture_uses_target_monitor_scale_when_present() {
+fn splash_texture_uses_target_monitor_scale_when_present() {
     let mut shell = launch_shell();
+    let requests = install_recording_splash_loader(&mut shell);
     let ctx = frame_context();
 
     let (commands, painted) = run_shell_frame(
@@ -662,10 +730,8 @@ fn splash_logo_texture_uses_target_monitor_scale_when_present() {
         painted.meshes[0].rect,
         Rect::from_min_size(pos2(0.0, 0.0), vec2(350.0, 184.0))
     );
-    let logo = splash_logo(&shell).expect("logo loaded at target monitor scale");
-    assert_eq!(logo.texture().size(), [438, 230]);
-    let texture_id = logo.texture().id();
-    assert_eq!(painted.meshes[0].texture_id, texture_id);
+    assert_eq!(*requests.lock().unwrap(), vec![[438, 230]]);
+    let texture_id = painted.meshes[0].texture_id;
 
     let (second_commands, second) = run_shell_frame(
         &mut shell,
@@ -679,10 +745,7 @@ fn splash_logo_texture_uses_target_monitor_scale_when_present() {
     assert!(second_commands.is_empty());
     assert_eq!(second.meshes.len(), 1);
     assert_eq!(second.meshes[0].texture_id, texture_id);
-    assert_eq!(
-        splash_logo(&shell).expect("cached logo").texture().size(),
-        [438, 230]
-    );
+    assert_eq!(*requests.lock().unwrap(), vec![[438, 230]]);
 }
 
 #[test]
@@ -726,18 +789,21 @@ fn saved_splash_shell(settings: Settings) -> (tempfile::TempDir, SettingsStore, 
     (dir, store, shell)
 }
 
-fn set_failing_splash_logo(shell: &mut UiShell) {
-    let crate::splash::LaunchPhase::Splash(state) = &mut shell.launch_phase else {
-        panic!("shell is not in the splash phase");
-    };
-    state.set_logo_input(b"<svg");
+fn set_failing_logo(shell: &mut UiShell) -> Arc<AtomicUsize> {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&attempts);
+    install_splash_loader(shell, move |_, _| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Err(LogoError::LoadFailed("cannot rasterize".to_owned()))
+    });
+    attempts
 }
 
 fn saved_splash_shell_with_failing_logo(
     settings: Settings,
 ) -> (tempfile::TempDir, SettingsStore, UiShell) {
     let (dir, store, mut shell) = saved_splash_shell(settings);
-    set_failing_splash_logo(&mut shell);
+    set_failing_logo(&mut shell);
     (dir, store, shell)
 }
 
@@ -796,6 +862,7 @@ fn stored_splash_settings() -> Settings {
 #[test]
 fn natural_expiry_hides_then_reconfigures_the_hidden_root() {
     let (dir, store, mut shell) = saved_splash_shell(stored_splash_settings());
+    let requests = install_recording_splash_loader(&mut shell);
     let settings_path = dir.path().join("settings.toml");
     let saved_file = std::fs::read_to_string(&settings_path).unwrap();
     let ctx = frame_context();
@@ -806,10 +873,7 @@ fn natural_expiry_hides_then_reconfigures_the_hidden_root() {
         FrameEvents::default(),
     );
     assert_eq!(ctx.zoom_factor(), 1.0);
-    assert_eq!(
-        splash_logo(&shell).expect("logo loaded").texture().size(),
-        [350, 184]
-    );
+    assert_eq!(*requests.lock().unwrap(), vec![[350, 184]]);
     set_splash_started(&mut shell, Instant::now() - ms(2000));
 
     let (commands, painted) = run_shell_frame(
@@ -880,6 +944,7 @@ fn natural_expiry_arms_shadow_restore_once_on_the_hidden_handoff_frame() {
 #[test]
 fn splash_uses_zoom_one_until_handoff_then_applies_stored_interface_scale() {
     let (dir, store, mut shell) = saved_splash_shell(stored_splash_settings());
+    let requests = install_recording_splash_loader(&mut shell);
     let settings_path = dir.path().join("settings.toml");
     let saved_file = std::fs::read_to_string(&settings_path).unwrap();
     let ctx = frame_context();
@@ -890,10 +955,7 @@ fn splash_uses_zoom_one_until_handoff_then_applies_stored_interface_scale() {
 
     run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
     assert_eq!(ctx.zoom_factor(), 1.0);
-    assert_eq!(
-        splash_logo(&shell).expect("logo loaded").texture().size(),
-        [700, 368]
-    );
+    assert_eq!(*requests.lock().unwrap(), vec![[700, 368]]);
 
     run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
     assert_eq!(ctx.zoom_factor(), 1.0);
@@ -913,7 +975,6 @@ fn splash_uses_zoom_one_until_handoff_then_applies_stored_interface_scale() {
     assert_eq!(ctx.zoom_factor(), 1.5);
     assert!(!shell.uses_transparent_clear());
     assert!(!in_splash_phase(&shell));
-    assert!(splash_logo(&shell).is_none());
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
     assert_eq!(store.load().interface_scale_percent, 150);
 }
@@ -1157,7 +1218,8 @@ impl SplashCancelTrigger {
 
 #[test]
 fn logo_failure_skips_splash_and_reconfigures_hidden_picker_without_summon() {
-    let (dir, store, mut shell) = saved_splash_shell_with_failing_logo(stored_splash_settings());
+    let (dir, store, mut shell) = saved_splash_shell(stored_splash_settings());
+    let attempts = set_failing_logo(&mut shell);
     let settings_path = dir.path().join("settings.toml");
     let saved_file = std::fs::read_to_string(&settings_path).unwrap();
     let ctx = frame_context();
@@ -1166,16 +1228,19 @@ fn logo_failure_skips_splash_and_reconfigures_hidden_picker_without_summon() {
     let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
     shell.open_settings();
     assert!(shell.settings_open());
+    let (subscriber, messages) = RecordingSubscriber::new();
 
-    let failed = run_shell_frame_observing_clear(
-        &mut shell,
-        &ctx,
-        splash_geometry,
-        FrameEvents {
-            cursor_monitor: Some(primary_cursor_monitor()),
-            ..Default::default()
-        },
-    );
+    let failed = tracing::subscriber::with_default(subscriber, || {
+        run_shell_frame_observing_clear(
+            &mut shell,
+            &ctx,
+            splash_geometry,
+            FrameEvents {
+                cursor_monitor: Some(primary_cursor_monitor()),
+                ..Default::default()
+            },
+        )
+    });
 
     assert!(failed.clear_before_logic);
     assert!(failed.clear_after_logic);
@@ -1193,9 +1258,25 @@ fn logo_failure_skips_splash_and_reconfigures_hidden_picker_without_summon() {
     assert!(shell.uses_transparent_clear());
     assert!(shell.is_hidden());
     assert_eq!(shell.splash_repaint_delay(), None);
-    assert!(splash_logo(&shell).is_none());
     assert!(!shell.settings_open());
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        1,
+        "the failed Logo load should be attempted once"
+    );
+    {
+        let messages = messages.lock().unwrap();
+        assert_eq!(
+            messages.len(),
+            1,
+            "the failure should log once: {messages:?}"
+        );
+        assert_eq!(
+            messages[0], "could not load the Logo: cannot rasterize",
+            "the failure log is not the neutral Logo message"
+        );
+    }
 
     let handoff =
         run_shell_frame_observing_clear(&mut shell, &ctx, handoff_geometry, FrameEvents::default());
@@ -1238,14 +1319,14 @@ fn logo_failure_skips_splash_and_reconfigures_hidden_picker_without_summon() {
     ));
     assert!(shell.is_hidden());
     assert_eq!(shell.take_pending_visibility(), None);
-    assert!(splash_logo(&shell).is_none());
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
     assert_eq!(store.load().window_width, 900);
     assert_eq!(store.load().window_height, 700);
     assert_eq!(store.load().interface_scale_percent, 150);
 }
 
-fn advance_failed_splash_logo_to_hidden_picker(shell: &mut UiShell, ctx: &Context) {
+fn advance_failed_splash_to_hidden_picker(shell: &mut UiShell, ctx: &Context) {
     let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.0);
     let handoff_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.5);
     let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
@@ -1292,7 +1373,6 @@ fn logo_failure_arms_shadow_restore_once_on_the_hidden_handoff_frame() {
     assert_expiry_commands(&failed.commands);
     assert_no_paint(&failed.painted);
     assert!(!in_splash_phase(&shell));
-    assert!(splash_logo(&shell).is_none());
     assert!(shell.is_hidden());
     assert_shadow_restore_consumed_once(&mut shell);
 
@@ -1318,7 +1398,7 @@ fn logo_failure_arms_shadow_restore_once_on_the_hidden_handoff_frame() {
 }
 
 #[test]
-fn failed_splash_logo_hidden_picker_is_summoned_by_keybind_or_tray_click() {
+fn failed_logo_hidden_picker_is_summoned_by_keybind_or_tray_click() {
     for trigger in [SplashCancelTrigger::Keybind, SplashCancelTrigger::TrayClick] {
         let (dir, store, mut shell) =
             saved_splash_shell_with_failing_logo(stored_splash_settings());
@@ -1332,7 +1412,7 @@ fn failed_splash_logo_hidden_picker_is_summoned_by_keybind_or_tray_click() {
             .picker
             .capture(Capture::new("beta", RecencyTime::new(ms(2))));
 
-        advance_failed_splash_logo_to_hidden_picker(&mut shell, &ctx);
+        advance_failed_splash_to_hidden_picker(&mut shell, &ctx);
         let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
         let mut events = trigger.events();
         events.cursor_monitor = Some(primary_cursor_monitor());
@@ -1348,7 +1428,6 @@ fn failed_splash_logo_hidden_picker_is_summoned_by_keybind_or_tray_click() {
         );
         assert!(!shell.is_hidden());
         assert_eq!(shell.keyboard.focus(), Focus::Filter);
-        assert!(splash_logo(&shell).is_none());
         assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
         assert_eq!(store.load().window_width, 900);
         assert_eq!(store.load().window_height, 700);
@@ -1357,13 +1436,13 @@ fn failed_splash_logo_hidden_picker_is_summoned_by_keybind_or_tray_click() {
 }
 
 #[test]
-fn failed_splash_logo_with_failed_keybind_opens_settings_on_first_summon() {
+fn failed_logo_with_failed_keybind_opens_settings_on_first_summon() {
     let (_dir, _store, mut shell) = saved_splash_shell_with_failing_logo(stored_splash_settings());
     let ctx = frame_context();
     shell.report_keybind_registration(KeybindRegistration::Failed);
     assert!(!shell.settings_open());
 
-    advance_failed_splash_logo_to_hidden_picker(&mut shell, &ctx);
+    advance_failed_splash_to_hidden_picker(&mut shell, &ctx);
     assert!(!shell.settings_open());
 
     let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
@@ -1389,10 +1468,10 @@ fn failed_splash_logo_with_failed_keybind_opens_settings_on_first_summon() {
 }
 
 #[test]
-fn cancel_before_first_paint_with_broken_logo_input_still_summons_picker() {
+fn cancel_before_first_paint_with_failing_loader_still_summons_picker() {
     for trigger in [SplashCancelTrigger::Keybind, SplashCancelTrigger::TrayClick] {
-        let (_dir, _store, mut shell) =
-            saved_splash_shell_with_failing_logo(stored_splash_settings());
+        let (_dir, _store, mut shell) = saved_splash_shell(stored_splash_settings());
+        let attempts = set_failing_logo(&mut shell);
         let ctx = frame_context();
 
         let cancel = run_shell_frame_observing_clear(
@@ -1405,6 +1484,11 @@ fn cancel_before_first_paint_with_broken_logo_input_still_summons_picker() {
         assert_expiry_commands(&cancel.commands);
         assert_no_paint(&cancel.painted);
         assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            0,
+            "cancellation before the first paint must load no texture"
+        );
+        assert_eq!(
             shell.take_pending_visibility(),
             Some(VisibilityCommand::Hide)
         );
@@ -1416,8 +1500,50 @@ fn cancel_before_first_paint_with_broken_logo_input_still_summons_picker() {
     }
 }
 
+#[test]
+fn splash_failure_does_not_prevent_settings_header_logo_loading() {
+    let (_dir, _store, mut shell) = saved_splash_shell(stored_splash_settings());
+    let splash_attempts = set_failing_logo(&mut shell);
+    let header_requests = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&header_requests);
+    shell.header_logo = Logo::with_loader(move |width, height| {
+        recorded.lock().unwrap().push([width, height]);
+        Ok(ColorImage::filled(
+            [width as usize, height as usize],
+            Color32::WHITE,
+        ))
+    });
+    let ctx = frame_context();
+
+    advance_failed_splash_to_hidden_picker(&mut shell, &ctx);
+    assert_eq!(splash_attempts.load(Ordering::SeqCst), 1);
+    assert!(
+        header_requests.lock().unwrap().is_empty(),
+        "the splash loaded the header Logo: {:?}",
+        *header_requests.lock().unwrap()
+    );
+
+    shell.open_settings();
+    let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
+    let frame =
+        run_shell_frame_observing_clear(&mut shell, &ctx, stored_geometry, FrameEvents::default());
+    assert!(frame.painted.texts > 0);
+    assert!(!frame.painted.meshes.is_empty());
+    assert_eq!(
+        header_requests.lock().unwrap().len(),
+        1,
+        "settings did not load its own header Logo after the splash failed"
+    );
+    assert_eq!(
+        splash_attempts.load(Ordering::SeqCst),
+        1,
+        "loading the header Logo touched the failed splash loader"
+    );
+}
+
 fn assert_splash_cancel_handoff(trigger: SplashCancelTrigger, elapsed: Option<Duration>) {
     let (dir, store, mut shell) = saved_splash_shell(stored_splash_settings());
+    let requests = install_recording_splash_loader(&mut shell);
     let settings_path = dir.path().join("settings.toml");
     let saved_file = std::fs::read_to_string(&settings_path).unwrap();
     let ctx = frame_context();
@@ -1449,10 +1575,10 @@ fn assert_splash_cancel_handoff(trigger: SplashCancelTrigger, elapsed: Option<Du
         assert_eq!(first.painted.meshes.len(), 1);
         assert!(first.clear_before_logic);
         assert_eq!(ctx.zoom_factor(), 1.0);
-        assert!(splash_logo(&shell).is_some());
+        assert_eq!(*requests.lock().unwrap(), vec![[350, 184]]);
         set_splash_started(&mut shell, Instant::now() - elapsed);
     } else {
-        assert!(splash_logo(&shell).is_none());
+        assert!(requests.lock().unwrap().is_empty());
     }
 
     let cancel =
@@ -1474,7 +1600,11 @@ fn assert_splash_cancel_handoff(trigger: SplashCancelTrigger, elapsed: Option<Du
     assert!(shell.uses_transparent_clear());
     assert!(shell.is_hidden());
     assert_eq!(shell.splash_repaint_delay(), None);
-    assert!(splash_logo(&shell).is_none());
+    if elapsed.is_some() {
+        assert_eq!(*requests.lock().unwrap(), vec![[350, 184]]);
+    } else {
+        assert!(requests.lock().unwrap().is_empty());
+    }
     assert!(!shell.settings_open());
     assert!(!shell.capturing_keybind);
     assert_eq!(shell.picker.highlight(), Some(1));
@@ -1541,7 +1671,6 @@ fn assert_splash_cancel_handoff(trigger: SplashCancelTrigger, elapsed: Option<Du
     assert!(!shell.uses_transparent_clear());
     assert_eq!(shell.picker.highlight(), Some(0));
     assert_eq!(shell.keyboard.focus(), Focus::Filter);
-    assert!(splash_logo(&shell).is_none());
     assert_eq!(shell.splash_repaint_delay(), None);
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
     assert_eq!(store.load().window_width, 900);

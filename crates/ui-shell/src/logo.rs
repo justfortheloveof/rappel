@@ -5,8 +5,8 @@ use std::fmt;
 use eframe::egui;
 
 const LOGO_SVG: &[u8] = include_bytes!("../assets/logo.svg");
-pub(crate) const LOGICAL_WIDTH: f64 = 350.0;
-pub(crate) const LOGICAL_HEIGHT: f64 = 184.0;
+const LOGICAL_WIDTH: f64 = 350.0;
+const LOGICAL_HEIGHT: f64 = 184.0;
 
 /// Failure to load or rasterize the Logo.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -50,13 +50,6 @@ pub(crate) fn load_image_from_svg(
         &Default::default(),
     )
     .map_err(LogoError::LoadFailed)
-}
-
-pub(crate) fn physical_size(scale_factor: f64) -> [u32; 2] {
-    [
-        (LOGICAL_WIDTH * scale_factor).round() as u32,
-        (LOGICAL_HEIGHT * scale_factor).round() as u32,
-    ]
 }
 
 fn texture_physical_size(logical_size: [f32; 2], scale: f64) -> [u32; 2] {
@@ -235,7 +228,7 @@ mod tests {
 
     use super::{
         FittedLogo, LOGICAL_HEIGHT, LOGICAL_WIDTH, Logo, LogoError, load_image,
-        load_image_from_svg, physical_size,
+        load_image_from_svg, texture_physical_size,
     };
 
     fn solid_image(width: u32, height: u32) -> Result<egui::ColorImage, LogoError> {
@@ -331,10 +324,14 @@ mod tests {
 
     #[test]
     fn physical_size_rounds_for_monitor_scale_factors() {
-        assert_eq!(physical_size(1.0), [350, 184]);
-        assert_eq!(physical_size(1.25), [438, 230]);
-        assert_eq!(physical_size(1.5), [525, 276]);
-        assert_eq!(physical_size(2.0), [700, 368]);
+        for (scale, expected) in [
+            (1.0, [350, 184]),
+            (1.25, [438, 230]),
+            (1.5, [525, 276]),
+            (2.0, [700, 368]),
+        ] {
+            assert_eq!(texture_physical_size(Logo::logical_size(), scale), expected);
+        }
     }
 
     #[test]
@@ -573,11 +570,11 @@ mod tests {
 
     #[test]
     fn rasterized_logo_dimensions_match_requested_physical_size() {
-        let [width, height] = physical_size(1.0);
+        let [width, height] = texture_physical_size(Logo::logical_size(), 1.0);
         let image = load_image(width, height).expect("logo should load at 1.0");
         assert_eq!(image.size, [350, 184]);
 
-        let [width, height] = physical_size(2.0);
+        let [width, height] = texture_physical_size(Logo::logical_size(), 2.0);
         let image = load_image(width, height).expect("logo should load at 2.0");
         assert_eq!(image.size, [700, 368]);
     }

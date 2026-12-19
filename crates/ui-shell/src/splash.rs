@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use rappel_core::CursorMonitor;
 
-use crate::splash_logo::SplashLogo;
+use crate::logo::{Logo, LogoError};
 use crate::viewport_units::ViewportUnits;
 
 const TOTAL_DURATION: Duration = Duration::from_millis(2000);
@@ -85,28 +85,19 @@ enum SplashPlacement {
 
 pub(crate) struct SplashState {
     pub(crate) started: Option<Instant>,
-    pub(crate) logo: Option<SplashLogo>,
+    pub(crate) logo: Logo,
     placement: SplashPlacement,
     pub(crate) placement_target: Option<egui::Pos2>,
-    #[cfg(test)]
-    logo_input: Option<Vec<u8>>,
 }
 
 impl SplashState {
     pub(crate) fn new() -> Self {
         Self {
             started: None,
-            logo: None,
+            logo: Logo::new(),
             placement: SplashPlacement::Pending,
             placement_target: None,
-            #[cfg(test)]
-            logo_input: None,
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_logo_input(&mut self, svg: &[u8]) {
-        self.logo_input = Some(svg.to_vec());
     }
 
     pub(crate) fn elapsed(&self) -> Option<Duration> {
@@ -118,25 +109,18 @@ impl SplashState {
     }
 
     /// Records the first pass's cursor monitor as the placement target and
-    /// logo scale for the rest of the splash.
+    /// Logo scale for the rest of the splash.
     pub(crate) fn settle_placement(&mut self, cursor_monitor: Option<CursorMonitor>) {
         self.placement = SplashPlacement::Settled {
             target_scale: cursor_monitor.map(|monitor| monitor.scale_factor),
         };
     }
 
-    /// Loads the logo texture once, after placement is settled.
-    pub(crate) fn load_logo(&mut self, ctx: &egui::Context) -> Result<(), String> {
+    /// Ensures the Logo texture once, after placement is settled.
+    pub(crate) fn ensure_logo_texture(&mut self, ctx: &egui::Context) -> Result<(), LogoError> {
         let scale_factor = self.logo_scale(ctx);
-        #[cfg(test)]
-        let logo = match &self.logo_input {
-            Some(svg) => SplashLogo::load_from_svg(ctx, svg, scale_factor),
-            None => SplashLogo::load(ctx, scale_factor),
-        };
-        #[cfg(not(test))]
-        let logo = SplashLogo::load(ctx, scale_factor);
-        self.logo = Some(logo?);
-        Ok(())
+        self.logo
+            .ensure_texture(ctx, Logo::logical_size(), scale_factor)
     }
 
     /// Starts the timeline on the first paint.
