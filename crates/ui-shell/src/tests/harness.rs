@@ -37,6 +37,13 @@ pub(super) struct PaintedText {
     /// Label text selection paints its highlight into the row's mesh; this
     /// reads the rendered output rather than the selection state.
     pub(super) selection_highlight: bool,
+    /// The colours of the row meshes' glyph vertices, excluding selection
+    /// highlight background vertices. Text selection recolours these vertices
+    /// to the theme's selection stroke, so they show the painted digit colour.
+    pub(super) glyph_colours: Vec<Color32>,
+    /// The colours of row-mesh vertices outside glyph ranges, where egui
+    /// paints the selection highlight background.
+    pub(super) background_colours: Vec<Color32>,
     /// The number of visual rows the galley laid out.
     pub(super) rows: usize,
     /// Whether the galley elided its text at its layout width.
@@ -78,6 +85,8 @@ fn painted_texts(ui: &mut eframe::egui::Ui) -> Vec<PaintedText> {
                     .iter()
                     .any(|vertex| vertex.color == selection_fill)
             });
+            let glyph_colours = glyph_vertex_colours(&shape.galley);
+            let background_colours = background_vertex_colours(&shape.galley);
             // The galley rect is shape-local, so the pos translates it.
             let centre = shape.galley.rect.center();
             texts.push(PaintedText {
@@ -89,12 +98,47 @@ fn painted_texts(ui: &mut eframe::egui::Ui) -> Vec<PaintedText> {
                 colour,
                 clip_rect: clipped.clip_rect,
                 selection_highlight,
+                glyph_colours,
+                background_colours,
                 rows: shape.galley.rows.len(),
                 elided: shape.galley.elided,
             });
         }
     });
     texts
+}
+
+/// The colours of the galley's rendered glyph vertices.
+fn glyph_vertex_colours(galley: &eframe::egui::Galley) -> Vec<Color32> {
+    galley
+        .rows
+        .iter()
+        .flat_map(|placed| {
+            let visuals = &placed.row.visuals;
+            visuals.mesh.vertices[visuals.glyph_vertex_range.clone()]
+                .iter()
+                .map(|vertex| vertex.color)
+        })
+        .collect()
+}
+
+/// The colours of row-mesh vertices outside the glyph ranges, where egui paints
+/// selection highlight backgrounds.
+fn background_vertex_colours(galley: &eframe::egui::Galley) -> Vec<Color32> {
+    galley
+        .rows
+        .iter()
+        .flat_map(|placed| {
+            let visuals = &placed.row.visuals;
+            visuals
+                .mesh
+                .vertices
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !visuals.glyph_vertex_range.contains(index))
+                .map(|(_, vertex)| vertex.color)
+        })
+        .collect()
 }
 
 /// The texture brush a painted rect carries, if any.

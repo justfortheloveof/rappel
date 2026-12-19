@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use eframe::egui::{
     Color32, CornerRadius, CursorIcon, Event, FontId, Id, Modifiers, MouseWheelUnit, Pos2, Rect,
-    TextStyle, TouchPhase, pos2, vec2,
+    TextStyle, Theme, TouchPhase, Visuals, pos2, vec2,
 };
 use rappel_core::{
     Bundle, Capture, CapturedContent, ContentFingerprint, FormatRole, Kind, Representation,
@@ -373,6 +373,90 @@ fn a_focused_editing_number_field_emits_the_text_cursor_while_clicking_selects_a
     );
 }
 
+/// A focused settings number field paints its selected digits in the active
+/// theme's selection stroke colour over the theme's selection fill, never the
+/// accent or a hardcoded white, in both themes.
+#[test]
+fn a_focused_number_field_selects_digits_with_the_active_theme_selection_colours() {
+    for theme in [Theme::Dark, Theme::Light] {
+        let (mut shell, ctx, settled) = settled_settings_frame_in_theme(theme);
+        let style = ctx.style_of(theme);
+        let field = number_field_text(&settled, "Left-Pane Width", "35");
+        let pos = field.centre;
+
+        render_frame_shapes(&mut shell, &ctx, click_at(pos));
+        let editing = render_frame_shapes(&mut shell, &ctx, move_to(pos));
+        assert_selected_digits_use_theme_selection(&editing, theme, &style.visuals);
+    }
+}
+
+/// A focused settings number field paints one accent focus border at its
+/// existing rect and corner radius, with no selection-coloured active frame
+/// border, in both themes.
+#[test]
+fn a_focused_number_field_paints_one_accent_focus_border_without_shifting() {
+    for theme in [Theme::Dark, Theme::Light] {
+        let (mut shell, ctx, settled) = settled_settings_frame_in_theme(theme);
+        let style = ctx.style_of(theme);
+        let expected_radius = style.visuals.widgets.active.corner_radius;
+        let selection_colour = style.visuals.selection.stroke.color;
+        let field = number_field_text(&settled, "Left-Pane Width", "35");
+        let pos = field.centre;
+        let row = find_text(&settled.texts, "Left-Pane Width");
+        let band = row_band(row);
+        let settled_rect = number_field_rect_at(&settled, "Left-Pane Width", pos).rect;
+
+        render_frame_shapes(&mut shell, &ctx, click_at(pos));
+        let editing = render_frame_shapes(&mut shell, &ctx, move_to(pos));
+
+        let bordered: Vec<&PaintedRect> = rects_in_band(&editing.rects, band)
+            .into_iter()
+            .filter(|rect| rect.stroke_width > 0.0)
+            .collect();
+        assert_eq!(
+            bordered.len(),
+            1,
+            "{theme:?}: the focused row paints {} borders, not one: {bordered:?}",
+            bordered.len()
+        );
+        let border = bordered[0];
+        assert_eq!(
+            border.stroke_color, ACCENT,
+            "{theme:?}: the focused number field border is {:?}, not the accent",
+            border.stroke_color
+        );
+        assert_ne!(
+            border.stroke_color, selection_colour,
+            "{theme:?}: the focus border uses the selection stroke colour"
+        );
+        assert_eq!(
+            border.stroke_width, 1.0,
+            "{theme:?}: the focus border is {} px, not 1 px",
+            border.stroke_width
+        );
+        assert_eq!(
+            border.corner_radius, expected_radius,
+            "{theme:?}: the focus border corner radius is {:?}, not the active widget radius {expected_radius:?}",
+            border.corner_radius
+        );
+        let editing_rect = number_field_rect_at(&editing, "Left-Pane Width", pos).rect;
+        assert_eq!(
+            border.rect, editing_rect,
+            "{theme:?}: the focus border rect {:?} does not match the field rect {editing_rect:?}",
+            border.rect
+        );
+        assert!(
+            (editing_rect.left() - settled_rect.left()).abs() <= 0.01
+                && (editing_rect.top() - settled_rect.top()).abs() <= 0.01
+                && (editing_rect.width() - settled_rect.width()).abs() <= 0.01
+                && (editing_rect.bottom() - settled_rect.bottom()).abs() <= 0.5,
+            "{theme:?}: focusing shifted the number field rect from {settled_rect:?} to {editing_rect:?}"
+        );
+
+        assert_selected_digits_use_theme_selection(&editing, theme, &style.visuals);
+    }
+}
+
 #[test]
 fn dragging_an_unfocused_number_field_is_inert_and_keeps_the_default_cursor() {
     let (mut shell, ctx, settled) = settled_settings_frame();
@@ -603,10 +687,23 @@ fn settled_settings_frame() -> (UiShell, eframe::egui::Context, PaintedFrame) {
 fn settled_settings_frame_with(
     settings: Settings,
 ) -> (UiShell, eframe::egui::Context, PaintedFrame) {
+    settled_settings_frame_with_theme(settings, Theme::Dark)
+}
+
+/// A settled settings frame in `theme` under the shipped defaults.
+fn settled_settings_frame_in_theme(theme: Theme) -> (UiShell, eframe::egui::Context, PaintedFrame) {
+    settled_settings_frame_with_theme(Settings::default(), theme)
+}
+
+fn settled_settings_frame_with_theme(
+    settings: Settings,
+    theme: Theme,
+) -> (UiShell, eframe::egui::Context, PaintedFrame) {
     let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
     shell.first_frame = false;
     shell.open_settings();
     let ctx = frame_context();
+    ctx.set_theme(theme);
     // The grid's first frame is a sizing pass; the second is the settled one.
     render_frame(&mut shell, &ctx, Vec::new());
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
@@ -623,8 +720,8 @@ fn number_field_text<'a>(frame: &'a PaintedFrame, row_label: &str, value: &str) 
         .unwrap_or_else(|| panic!("the {row_label:?} row paints no number field value {value:?}"))
 }
 
-/// The number field's painted container rect in `row_label`'s row band,
-/// containing `pos`.
+/// The number field's filled frame rect in `row_label`'s row band, containing
+/// `pos`; transparent stroke overlays are not the field frame.
 fn number_field_rect_at<'a>(
     frame: &'a PaintedFrame,
     row_label: &str,
@@ -633,7 +730,7 @@ fn number_field_rect_at<'a>(
     let row = find_text(&frame.texts, row_label);
     let rects: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(row))
         .into_iter()
-        .filter(|rect| rect.rect.contains(pos))
+        .filter(|rect| rect.rect.contains(pos) && rect.fill != Color32::TRANSPARENT)
         .collect();
     assert_eq!(
         rects.len(),
@@ -642,6 +739,60 @@ fn number_field_rect_at<'a>(
         rects.len()
     );
     rects[0]
+}
+
+/// Asserts the focused field's selected digits use the active theme's selection
+/// stroke over its selection fill, never the accent or hardcoded white.
+fn assert_selected_digits_use_theme_selection(
+    frame: &PaintedFrame,
+    theme: Theme,
+    visuals: &Visuals,
+) {
+    let selected = number_field_text(frame, "Left-Pane Width", "35");
+    assert!(
+        selected.selection_highlight,
+        "{theme:?}: the selected number field paints no selection highlight"
+    );
+    assert!(
+        !selected.glyph_colours.is_empty(),
+        "{theme:?}: the selected number field paints no glyph vertices"
+    );
+    for colour in &selected.glyph_colours {
+        assert_eq!(
+            *colour, visuals.selection.stroke.color,
+            "{theme:?}: a selected glyph is painted {colour:?}, not the theme selection stroke {:?}",
+            visuals.selection.stroke.color
+        );
+        assert_ne!(
+            *colour, ACCENT,
+            "{theme:?}: selected digits are painted in the accent colour"
+        );
+        assert_ne!(
+            *colour,
+            Color32::WHITE,
+            "{theme:?}: selected digits are painted in hardcoded white"
+        );
+    }
+    assert!(
+        !selected.background_colours.is_empty(),
+        "{theme:?}: the selected number field paints no selection background vertices"
+    );
+    for colour in &selected.background_colours {
+        assert_eq!(
+            *colour, visuals.selection.bg_fill,
+            "{theme:?}: the selection highlight is painted {colour:?}, not the theme selection fill {:?}",
+            visuals.selection.bg_fill
+        );
+        assert_ne!(
+            *colour, ACCENT,
+            "{theme:?}: the selection highlight is painted in the accent colour"
+        );
+        assert_ne!(
+            *colour,
+            Color32::WHITE,
+            "{theme:?}: the selection highlight is painted in hardcoded white"
+        );
+    }
 }
 
 /// The one choice text named `choice_label`, read from `row_label`'s row band.
