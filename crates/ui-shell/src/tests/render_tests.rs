@@ -1,6 +1,7 @@
 //! The painted-output tests.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui::{
@@ -14,6 +15,7 @@ use rappel_core::{
 use crate::FILTER_ROW_HEIGHT;
 use crate::accent_fill;
 use crate::layout::{PANEL_MARGIN, SCROLL_CONTENT_MARGIN, pane_layout, panes_width};
+use crate::logo::{Logo, LogoError};
 use crate::view::{
     METADATA_FONT_SIZE, NO_CLIPBOARD_HISTORY, NO_MATCHES, PANE_INSET, VIEW_ONLY_EXPLANATION,
 };
@@ -79,19 +81,26 @@ fn the_settings_title_is_painted_in_the_accent() {
     );
 }
 
-/// The settings header's one textured rect: the Logo. Panics unless the frame
-/// paints exactly one textured rect.
-fn header_logo_rect(frame: &PaintedFrame) -> &PaintedRect {
-    let textured: Vec<&PaintedRect> = frame
-        .rects
+/// The frame's textured meshes: meshes whose vertices sample a non-empty part
+/// of their texture. Untextured meshes have a degenerate zero UV rect.
+fn textured_meshes(frame: &PaintedFrame) -> Vec<&PaintedMesh> {
+    frame
+        .meshes
         .iter()
-        .filter(|rect| rect.brush.is_some())
-        .collect();
+        .filter(|mesh| mesh.uv.width() > 0.0 || mesh.uv.height() > 0.0)
+        .collect()
+}
+
+/// The settings header's one textured mesh: the Logo. Panics unless the frame
+/// paints exactly one textured mesh.
+fn header_logo_mesh(frame: &PaintedFrame) -> &PaintedMesh {
+    let textured = textured_meshes(frame);
     assert_eq!(
         textured.len(),
         1,
-        "the settings frame paints {} textured rects, not the one header Logo: {textured:?}",
-        textured.len()
+        "the settings frame paints {} textured meshes, not the one header Logo: {:?}",
+        textured.len(),
+        textured
     );
     textured[0]
 }
@@ -101,15 +110,21 @@ fn header_logo_rect(frame: &PaintedFrame) -> &PaintedRect {
 /// centred on the title and Done, overflowing the 36 px band by 10 px each
 /// way, and visible rather than clipped.
 fn assert_header_logo_geometry(frame: &PaintedFrame) {
-    let logo = header_logo_rect(frame);
-    let brush = logo
-        .brush
-        .as_ref()
-        .expect("the Logo carries a texture brush");
+    let logo = header_logo_mesh(frame);
     assert_eq!(
-        brush.uv,
+        logo.uv,
         Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
         "the Logo does not cover the full texture"
+    );
+    let expected_tint = Color32::from_white_alpha(255);
+    assert!(
+        !logo.vertex_colours.is_empty()
+            && logo
+                .vertex_colours
+                .iter()
+                .all(|colour| *colour == expected_tint),
+        "the Logo does not paint a uniform full-opacity tint {expected_tint:?}: {:?}",
+        logo.vertex_colours
     );
     assert!(
         (logo.rect.height() - 56.0).abs() <= 0.01,
@@ -162,7 +177,7 @@ fn assert_header_logo_geometry(frame: &PaintedFrame) {
 }
 
 #[test]
-fn the_settings_header_paints_one_logo_rect_in_the_band() {
+fn the_settings_header_paints_one_logo_mesh_in_the_band() {
     let (_, _, frame) = settled_settings_frame();
 
     assert_header_logo_geometry(&frame);
@@ -173,7 +188,7 @@ fn the_settings_header_paints_one_logo_rect_in_the_band() {
 #[test]
 fn the_settings_title_starts_after_the_logo_gap() {
     let (_, _, frame) = settled_settings_frame();
-    let logo = header_logo_rect(&frame);
+    let logo = header_logo_mesh(&frame);
     let title = find_text(&frame.texts, "Settings");
 
     assert!(
@@ -211,11 +226,7 @@ fn the_settings_header_logo_texture_is_cached_and_reloads_when_the_pixel_ratio_c
         &ctx,
         Vec::new(),
     );
-    let first_id = header_logo_rect(&first)
-        .brush
-        .as_ref()
-        .expect("the Logo carries a texture brush")
-        .texture_id;
+    let first_id = header_logo_mesh(&first).texture_id;
     let second = render_frame_shapes_in_window_with_pixels_per_point(
         window,
         1.0,
@@ -223,11 +234,7 @@ fn the_settings_header_logo_texture_is_cached_and_reloads_when_the_pixel_ratio_c
         &ctx,
         Vec::new(),
     );
-    let second_id = header_logo_rect(&second)
-        .brush
-        .as_ref()
-        .expect("the Logo carries a texture brush")
-        .texture_id;
+    let second_id = header_logo_mesh(&second).texture_id;
     assert_eq!(
         second_id, first_id,
         "two frames at one pixel ratio rebuilt the header Logo texture"
@@ -240,16 +247,241 @@ fn the_settings_header_logo_texture_is_cached_and_reloads_when_the_pixel_ratio_c
         &ctx,
         Vec::new(),
     );
-    let scaled_id = header_logo_rect(&scaled)
-        .brush
-        .as_ref()
-        .expect("the Logo carries a texture brush")
-        .texture_id;
+    let scaled_id = header_logo_mesh(&scaled).texture_id;
     assert_ne!(
         scaled_id, first_id,
         "the header Logo texture was not rebuilt for the new pixel ratio"
     );
     assert_header_logo_geometry(&scaled);
+}
+
+/// Captures tracing events' `message` fields so failure-log assertions can
+/// inspect the exact logged messages.
+struct RecordingSubscriber {
+    messages: Arc<Mutex<Vec<String>>>,
+}
+
+impl tracing::Subscriber for RecordingSubscriber {
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct MessageVisitor(String);
+        impl tracing::field::Visit for MessageVisitor {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
+                }
+            }
+
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "message" {
+                    self.0 = value.to_owned();
+                }
+            }
+        }
+        let mut visitor = MessageVisitor(String::new());
+        event.record(&mut visitor);
+        self.messages.lock().unwrap().push(visitor.0);
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+/// The header Logo loads on the first settings frame, not while the normal
+/// screen or splash paints, and its texture is reused across frames and
+/// across closing and reopening settings.
+#[test]
+fn the_settings_header_logo_loads_lazily_and_is_reused() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let counting_logo = || {
+        let requests = Arc::clone(&requests);
+        Logo::with_loader(move |width, height| {
+            requests.lock().unwrap().push([width, height]);
+            Ok(eframe::egui::ColorImage::filled(
+                [width as usize, height as usize],
+                Color32::WHITE,
+            ))
+        })
+    };
+    let ctx = frame_context();
+    let window = window_rect();
+
+    let mut splash_shell = settled_shell();
+    splash_shell.header_logo = counting_logo();
+    splash_shell.begin_splash_launch();
+    splash_shell.logic(&ctx, FrameEvents::default());
+    render_frame_shapes_in_window(window, &mut splash_shell, &ctx, Vec::new());
+    assert!(
+        requests.lock().unwrap().is_empty(),
+        "the splash loaded the header Logo: {:?}",
+        *requests.lock().unwrap()
+    );
+
+    let mut shell = settled_shell();
+    shell.header_logo = counting_logo();
+    render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+    assert!(
+        requests.lock().unwrap().is_empty(),
+        "the normal screen loaded the header Logo: {:?}",
+        *requests.lock().unwrap()
+    );
+
+    shell.open_settings();
+    let sizing = render_frame_shapes_in_window_with_pixels_per_point(
+        window,
+        1.0,
+        &mut shell,
+        &ctx,
+        Vec::new(),
+    );
+    let first = render_frame_shapes_in_window_with_pixels_per_point(
+        window,
+        1.0,
+        &mut shell,
+        &ctx,
+        Vec::new(),
+    );
+    assert_eq!(
+        *requests.lock().unwrap(),
+        vec![[107, 56]],
+        "the first settings frame did not request the header physical size once"
+    );
+    let first_id = header_logo_mesh(&first).texture_id;
+    assert_eq!(header_logo_mesh(&sizing).texture_id, first_id);
+    assert_header_logo_geometry(&first);
+
+    let second = render_frame_shapes_in_window_with_pixels_per_point(
+        window,
+        1.0,
+        &mut shell,
+        &ctx,
+        Vec::new(),
+    );
+    assert_eq!(
+        header_logo_mesh(&second).texture_id,
+        first_id,
+        "a later settings frame rebuilt the header Logo texture"
+    );
+    assert_eq!(
+        requests.lock().unwrap().len(),
+        1,
+        "a later settings frame reloaded the header Logo"
+    );
+
+    shell.close_settings();
+    render_frame_shapes_in_window_with_pixels_per_point(window, 1.0, &mut shell, &ctx, Vec::new());
+    shell.open_settings();
+    let reopen_sizing = render_frame_shapes_in_window_with_pixels_per_point(
+        window,
+        1.0,
+        &mut shell,
+        &ctx,
+        Vec::new(),
+    );
+    let reopened = render_frame_shapes_in_window_with_pixels_per_point(
+        window,
+        1.0,
+        &mut shell,
+        &ctx,
+        Vec::new(),
+    );
+    assert_eq!(header_logo_mesh(&reopen_sizing).texture_id, first_id);
+    assert_eq!(
+        header_logo_mesh(&reopened).texture_id,
+        first_id,
+        "reopening settings rebuilt the header Logo texture"
+    );
+    assert_eq!(
+        *requests.lock().unwrap(),
+        vec![[107, 56]],
+        "reopening settings reloaded the header Logo"
+    );
+    assert_header_logo_geometry(&reopened);
+}
+
+/// A failed header Logo load is logged once with the neutral message and
+/// never retried, and the settings header still paints Settings and Done
+/// without a Logo or a panic.
+#[test]
+fn a_failed_settings_header_logo_logs_once_and_paints_settings_alone() {
+    let mut shell = settled_shell();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    shell.header_logo = Logo::with_loader({
+        let attempts = Arc::clone(&attempts);
+        move |_, _| {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            Err(LogoError::LoadFailed("cannot rasterize".to_owned()))
+        }
+    });
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = RecordingSubscriber {
+        messages: Arc::clone(&messages),
+    };
+    let ctx = frame_context();
+    let window = window_rect();
+
+    tracing::subscriber::with_default(subscriber, || {
+        shell.open_settings();
+        for pixels_per_point in [1.0_f32, 1.0, 2.0, 2.0] {
+            let frame = render_frame_shapes_in_window_with_pixels_per_point(
+                window,
+                pixels_per_point,
+                &mut shell,
+                &ctx,
+                Vec::new(),
+            );
+            let textured = textured_meshes(&frame);
+            assert!(
+                textured.is_empty(),
+                "a failed header Logo still painted a textured mesh at {pixels_per_point} ppi: {textured:?}"
+            );
+            let title = find_text(&frame.texts, "Settings");
+            let done = find_text(&frame.texts, "Done");
+            assert_eq!(
+                title.colour, ACCENT,
+                "the fallback title is not in the accent"
+            );
+            assert!(
+                (title.left - (PANEL_MARGIN + crate::settings_view::HEADER_LOGO_GAP)).abs() <= 0.5,
+                "the fallback title starts at {}, not the header's existing left edge",
+                title.left
+            );
+            assert!(
+                (title.centre.y - done.centre.y).abs() <= 1.0,
+                "the fallback title centre {} is not on the Done centre {}",
+                title.centre.y,
+                done.centre.y
+            );
+        }
+    });
+
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        1,
+        "the failed header Logo should be attempted once and never retried"
+    );
+    let messages = messages.lock().unwrap();
+    assert_eq!(
+        messages.len(),
+        1,
+        "the failure should log once: {messages:?}"
+    );
+    assert_eq!(
+        messages[0], "could not load the Logo: cannot rasterize",
+        "the failure log is not the neutral Logo message"
+    );
 }
 
 /// The form reads top to bottom in one fixed order: Global Keybind first,
@@ -684,7 +916,7 @@ fn a_number_field_keeps_its_width_geometry_and_hover_feedback() {
 fn a_drag_across_settings_text_copies_nothing() {
     let (mut shell, ctx, frame) = settled_settings_frame();
 
-    let logo = header_logo_rect(&frame).rect;
+    let logo = header_logo_mesh(&frame).rect;
     let settings = find_text(&frame.texts, "Settings");
     let settings_rect = Rect::from_min_size(
         pos2(settings.left, settings.top),

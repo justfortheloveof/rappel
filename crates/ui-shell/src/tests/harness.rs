@@ -185,13 +185,48 @@ fn painted_rects(ui: &mut eframe::egui::Ui) -> Vec<PaintedRect> {
     rects
 }
 
-/// One frame's painted shapes: its texts and rects, read from the same
-/// frame, since the shape assertions read both together, plus the cursor
+/// One painted mesh shape: its texture, the bounding rect of its vertex
+/// positions, the bounding rect of its vertex UVs, its vertex colours and its
+/// clip rect, for textured-image and Logo assertions.
+#[derive(Clone, Debug)]
+pub(super) struct PaintedMesh {
+    pub(super) texture_id: TextureId,
+    pub(super) rect: Rect,
+    pub(super) uv: Rect,
+    pub(super) vertex_colours: Vec<Color32>,
+    pub(super) clip_rect: Rect,
+}
+
+/// Every mesh shape the frame painted, in paint order.
+fn painted_meshes(ui: &mut eframe::egui::Ui) -> Vec<PaintedMesh> {
+    let mut meshes = Vec::new();
+    ui.painter().for_each_shape(|clipped| {
+        if let Shape::Mesh(shape) = &clipped.shape {
+            if shape.vertices.is_empty() {
+                return;
+            }
+            let positions: Vec<Pos2> = shape.vertices.iter().map(|vertex| vertex.pos).collect();
+            let uvs: Vec<Pos2> = shape.vertices.iter().map(|vertex| vertex.uv).collect();
+            meshes.push(PaintedMesh {
+                texture_id: shape.texture_id,
+                rect: Rect::from_points(&positions),
+                uv: Rect::from_points(&uvs),
+                vertex_colours: shape.vertices.iter().map(|vertex| vertex.color).collect(),
+                clip_rect: clipped.clip_rect,
+            });
+        }
+    });
+    meshes
+}
+
+/// One frame's painted shapes: its texts, rects and meshes, read from the
+/// same frame, since the shape assertions read them together, plus the cursor
 /// icon the frame emitted.
 #[derive(Default)]
 pub(super) struct PaintedFrame {
     pub(super) texts: Vec<PaintedText>,
     pub(super) rects: Vec<PaintedRect>,
+    pub(super) meshes: Vec<PaintedMesh>,
     pub(super) cursor_icon: CursorIcon,
 }
 
@@ -314,8 +349,12 @@ fn render_frame_shapes_in_window_at_time(
     let mut frame = PaintedFrame::default();
     let output = ctx.run_ui(raw, |ui| {
         shell.ui(ui);
-        frame.texts.extend(painted_texts(ui));
-        frame.rects.extend(painted_rects(ui));
+        frame = PaintedFrame {
+            texts: painted_texts(ui),
+            rects: painted_rects(ui),
+            meshes: painted_meshes(ui),
+            cursor_icon: CursorIcon::Default,
+        };
     });
     frame.cursor_icon = output.platform_output.cursor_icon;
     output.drop_without_applying_deltas();

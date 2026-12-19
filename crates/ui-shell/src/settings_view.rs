@@ -6,7 +6,7 @@ use eframe::egui::{
 };
 use rappel_core::{ClearFilterField, FilterMode, Keybind, KeybindRegistration, Settings};
 
-use crate::header_logo::{self, HeaderLogo};
+use crate::logo::Logo;
 use crate::settings_form::{NumberField, SIZE_BUDGET_DECIMALS, SettingsForm};
 use crate::view::{PANE_INSET, pill_width};
 use crate::{ACCENT, BOLD_FONT_NAME, FILTER_ROW_HEIGHT, accent_fill, scroll_content_margin};
@@ -34,6 +34,7 @@ const SEGMENT_INSET: f32 = 2.0;
 // the two bands are equal tall.
 const HEADER_HEIGHT: f32 = FILTER_ROW_HEIGHT;
 const HEADER_FONT_SIZE: f32 = 19.0;
+const LOGO_PAINT_HEIGHT: f32 = 56.0;
 // The gap between the Logo's right edge and the Settings title.
 pub(crate) const HEADER_LOGO_GAP: f32 = 8.0;
 // The air above a section header. It lives inside the header row because a
@@ -68,7 +69,7 @@ pub(crate) struct SettingsView<'a> {
     pub keybind_registration: KeybindRegistration,
     pub capturing: bool,
     pub right_visible: bool,
-    pub header_logo: &'a mut HeaderLogo,
+    pub header_logo: &'a mut Logo,
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEvent> {
@@ -248,8 +249,13 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
     events
 }
 
+fn logo_paint_width() -> f32 {
+    let [logical_width, logical_height] = Logo::logical_size();
+    LOGO_PAINT_HEIGHT * logical_width / logical_height
+}
+
 /// The full-width band above the form: the Logo, screen title and Done button.
-fn header(ui: &mut egui::Ui, header_logo: &mut HeaderLogo, events: &mut Vec<SettingsEvent>) {
+fn header(ui: &mut egui::Ui, header_logo: &mut Logo, events: &mut Vec<SettingsEvent>) {
     let rect = Rect::from_min_size(
         ui.cursor().min,
         Vec2::new(ui.available_width(), HEADER_HEIGHT),
@@ -263,17 +269,22 @@ fn header(ui: &mut egui::Ui, header_logo: &mut HeaderLogo, events: &mut Vec<Sett
             // The Logo and title are one lockup, separated only by the
             // header's fixed gap.
             ui.spacing_mut().item_spacing.x = 0.0;
+            let logo_width = logo_paint_width();
             let pixels_per_point = ui.ctx().pixels_per_point();
-            if header_logo.ensure_texture(ui.ctx(), pixels_per_point) {
-                let logo_width = header_logo::paint_width();
+            if header_logo
+                .ensure_texture(
+                    ui.ctx(),
+                    [logo_width, LOGO_PAINT_HEIGHT],
+                    f64::from(pixels_per_point),
+                )
+                .is_ok()
+            {
                 // The slot holds only the band's height so the taller painted
                 // Logo cannot grow the row or move the Done button.
                 let (_, slot) = ui.allocate_space(Vec2::new(logo_width, HEADER_HEIGHT));
-                let image_rect = Rect::from_center_size(
-                    slot.center(),
-                    Vec2::new(logo_width, header_logo::PAINT_HEIGHT),
-                );
-                header_logo.paint(ui.painter(), image_rect);
+                let image_rect =
+                    Rect::from_center_size(slot.center(), Vec2::new(logo_width, LOGO_PAINT_HEIGHT));
+                header_logo.paint(ui.painter(), image_rect, 1.0);
             }
             ui.add_space(HEADER_LOGO_GAP);
             ui.label(
