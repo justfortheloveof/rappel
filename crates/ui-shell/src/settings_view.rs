@@ -240,6 +240,8 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     ui.end_row();
                 });
         });
+    // An outside click while capturing cancels only: return just that intent so
+    // the same frame's other fall-through control events cannot also apply.
     if events.contains(&SettingsEvent::CancelCapture) {
         return vec![SettingsEvent::CancelCapture];
     }
@@ -398,7 +400,10 @@ fn keybind_field(
     if response.clicked() {
         events.push(SettingsEvent::StartCapture);
     }
-    if capturing && response.clicked_elsewhere() {
+    if capturing
+        && response.clicked_elsewhere()
+        && ui.ctx().input(|input| input.pointer.primary_clicked())
+    {
         events.push(SettingsEvent::CancelCapture);
     }
 }
