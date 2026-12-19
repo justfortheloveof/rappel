@@ -124,6 +124,12 @@ impl Picker {
         self.filter.set_history(&self.history);
     }
 
+    /// Whether History holds no Entries, independent of the query and Filter
+    /// mode.
+    pub fn is_history_empty(&self) -> bool {
+        self.history.is_empty()
+    }
+
     /// True under the Always choice, where hiding the window clears the query.
     pub fn clears_query_on_close(&self) -> bool {
         self.clear_filter_field == ClearFilterField::Always

@@ -2292,3 +2292,61 @@ fn entry_line_count_counts_adjacent_windows_line_breaks() {
 fn entry_line_count_does_not_count_a_trailing_carriage_return_as_a_break() {
     assert_eq!(new_entry("ab\r").line_count(), 1);
 }
+
+#[test]
+fn fresh_picker_has_an_empty_history() {
+    let picker = Picker::new(&Settings::default());
+
+    assert!(picker.is_history_empty());
+}
+
+#[test]
+fn storing_a_capture_makes_history_non_empty() {
+    let mut picker = Picker::new(&Settings::default());
+    picker.capture(Capture::new("alpha", at(1)));
+
+    assert!(!picker.is_history_empty());
+}
+
+#[test]
+fn history_emptiness_ignores_query_text_filter_mode_and_result_count() {
+    let mut empty = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+    assert!(empty.is_history_empty());
+    empty.set_query("zzz");
+    assert!(empty.is_history_empty());
+    empty.toggle_mode();
+    assert!(empty.is_history_empty());
+
+    let mut populated = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+    populated.capture(Capture::new("alpha", at(1)));
+    populated.set_query("zzz");
+    assert_eq!(populated.result_count(), 0);
+    assert!(!populated.is_history_empty());
+    populated.toggle_mode();
+    assert_eq!(populated.result_count(), 0);
+    assert!(!populated.is_history_empty());
+    populated.set_query("");
+    assert!(!populated.is_history_empty());
+}
+
+#[test]
+fn history_is_empty_again_after_the_last_entry_expires_on_window_open() {
+    let mut picker = Picker::new(&settings_with_limits(10, 1_000, 1));
+    picker.capture(Capture::new("solo", at(0)));
+    picker.open_window(at(DAY.as_secs() - 1));
+    assert!(!picker.is_history_empty());
+
+    picker.open_window(at(DAY.as_secs()));
+
+    assert!(picker.is_history_empty());
+}
+
+#[test]
+fn history_is_empty_again_after_applying_a_tighter_age_window() {
+    let mut picker = Picker::new(&settings_with_limits(10, 1_000, 10));
+    picker.capture(Capture::new("solo", at(0)));
+
+    picker.apply_settings(&settings_with_limits(10, 1_000, 1), at(DAY.as_secs()));
+
+    assert!(picker.is_history_empty());
+}

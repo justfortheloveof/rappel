@@ -404,6 +404,11 @@ impl History {
         &self.entries
     }
 
+    /// Whether History holds no Entries.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     /// Whether `content` repeats the newest entry.
     ///
     /// Two Kind Text contents compare by Display text with `\r\n` folded to

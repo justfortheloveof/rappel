@@ -19,7 +19,8 @@ use crate::{
     GEAR_SIZE, GEAR_X_OFFSET, MATCH_CHIP, MATCH_INK, accent_fill, scroll_content_margin,
 };
 
-const EMPTY_LEFT: &str = "No matches";
+pub(crate) const NO_CLIPBOARD_HISTORY: &str = "No clipboard history";
+pub(crate) const NO_MATCHES: &str = "No matches";
 /// Shared fixed band between a pane's content and the window/divider edges.
 pub(crate) const PANE_INSET: f32 = 8.0;
 /// The vertical gap between adjacent Entries in the history list. Zero: rows
@@ -289,7 +290,12 @@ pub(crate) fn left_pane(
             .content_margin(scroll_content_margin())
             .show_rows(ui, slot_height, result_count, |ui, rows| {
                 if result_count == 0 {
-                    ui.label(EMPTY_LEFT);
+                    let message = if picker.is_history_empty() {
+                        NO_CLIPBOARD_HISTORY
+                    } else {
+                        NO_MATCHES
+                    };
+                    ui.label(message);
                     return None;
                 }
                 // Only the rows in the window are laid out, starting at the

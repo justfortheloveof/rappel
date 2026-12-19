@@ -14,7 +14,7 @@ use rappel_core::{
 use crate::FILTER_ROW_HEIGHT;
 use crate::accent_fill;
 use crate::layout::PANEL_MARGIN;
-use crate::view::{PANE_INSET, VIEW_ONLY_EXPLANATION};
+use crate::view::{NO_CLIPBOARD_HISTORY, NO_MATCHES, PANE_INSET, VIEW_ONLY_EXPLANATION};
 
 use super::harness::*;
 use super::*;
@@ -27,6 +27,32 @@ fn shell_with_inventory_on(content: CapturedContent) -> UiShell {
         ..Settings::default()
     };
     shell_with_captured_content(content, settings)
+}
+
+fn history_text_count(frame: &PaintedFrame, shell: &UiShell, content: &str) -> usize {
+    let split_x = panes_split_x(shell);
+    frame
+        .texts
+        .iter()
+        .filter(|text| text.text == content && text.centre.x < split_x)
+        .count()
+}
+
+/// Asserts the History pane paints exactly `expected` of the two empty-state
+/// messages: one when expected is `Some`, neither when it is `None`.
+fn assert_history_paints_empty_state(
+    frame: &PaintedFrame,
+    shell: &UiShell,
+    expected: Option<&str>,
+) {
+    for message in [NO_CLIPBOARD_HISTORY, NO_MATCHES] {
+        let count = history_text_count(frame, shell, message);
+        let expected_count = usize::from(expected == Some(message));
+        assert_eq!(
+            count, expected_count,
+            "the History pane painted {count} copies of {message:?}, expected {expected_count}"
+        );
+    }
 }
 
 #[test]
@@ -4054,4 +4080,94 @@ fn a_long_history_row_stays_single_line_and_truncated() {
         "the History row reaches {} past the left pane's edge at {split_x}",
         row.left + row.width,
     );
+}
+
+#[test]
+fn empty_state_messages_keep_their_wording() {
+    assert_eq!(NO_CLIPBOARD_HISTORY, "No clipboard history");
+    assert_eq!(NO_MATCHES, "No matches");
+}
+
+#[test]
+fn empty_history_paints_the_empty_history_message() {
+    let mut shell = settled_shell();
+    let ctx = frame_context();
+    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+
+    assert_history_paints_empty_state(&frame, &shell, Some(NO_CLIPBOARD_HISTORY));
+}
+
+#[test]
+fn non_empty_history_with_no_filter_matches_paints_no_matches() {
+    let mut shell = shell_with_marked_entry("alpha");
+    shell.picker.set_query("does not match");
+    let ctx = frame_context();
+    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+
+    assert_history_paints_empty_state(&frame, &shell, Some(NO_MATCHES));
+}
+
+#[test]
+fn empty_history_with_a_query_or_toggled_filter_mode_keeps_the_empty_history_message() {
+    let mut shell = settled_shell();
+    shell.picker.set_query("does not match");
+    let ctx = frame_context();
+
+    let filtered = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    assert_history_paints_empty_state(&filtered, &shell, Some(NO_CLIPBOARD_HISTORY));
+
+    shell.picker.toggle_mode();
+    let toggled = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    assert_history_paints_empty_state(&toggled, &shell, Some(NO_CLIPBOARD_HISTORY));
+}
+
+#[test]
+fn non_empty_history_with_results_paints_neither_empty_state_message() {
+    let mut shell = shell_with_marked_entry("alpha");
+    let ctx = frame_context();
+
+    let unfiltered = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    assert_history_paints_empty_state(&unfiltered, &shell, None);
+
+    shell.picker.set_query("alp");
+    let matching = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    assert_history_paints_empty_state(&matching, &shell, None);
+}
+
+#[test]
+fn empty_history_reports_no_row_measure() {
+    let mut shell = settled_shell();
+    let ctx = frame_context();
+    render_frame_shapes(&mut shell, &ctx, Vec::new());
+
+    assert!(
+        shell.row_measure.is_none(),
+        "an empty History reported a row measure"
+    );
+}
+
+#[test]
+fn a_previous_row_measure_survives_history_becoming_empty() {
+    let mut shell = shell_with_marked_entry("alpha");
+    let ctx = frame_context();
+    render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let measure = shell
+        .row_measure
+        .expect("a non-empty History measured its rows");
+
+    shell
+        .picker
+        .open_window(RecencyTime::new(Duration::from_secs(31 * 24 * 60 * 60)));
+    assert!(
+        shell.picker.is_history_empty(),
+        "the last Entry did not age out"
+    );
+    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+
+    assert_eq!(
+        shell.row_measure,
+        Some(measure),
+        "an empty History replaced the cached row measure"
+    );
+    assert_history_paints_empty_state(&frame, &shell, Some(NO_CLIPBOARD_HISTORY));
 }
