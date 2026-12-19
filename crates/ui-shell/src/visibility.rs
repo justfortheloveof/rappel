@@ -34,7 +34,7 @@ impl Visibility {
         Self { shown: true }
     }
 
-    /// True while the window is on screen.
+    /// True while the window is hidden from screen.
     pub(crate) fn is_hidden(&self) -> bool {
         !self.shown
     }
