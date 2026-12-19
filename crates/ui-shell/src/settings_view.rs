@@ -57,6 +57,7 @@ pub(crate) enum SettingsEvent {
     ClearFilterField(ClearFilterField),
     WhiteSpaceHints(bool),
     StartCapture,
+    CancelCapture,
 }
 
 /// Everything the view needs for one frame, grouped to keep render calls short.
@@ -239,6 +240,9 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     ui.end_row();
                 });
         });
+    if events.contains(&SettingsEvent::CancelCapture) {
+        return vec![SettingsEvent::CancelCapture];
+    }
     events
 }
 
@@ -393,6 +397,9 @@ fn keybind_field(
     }
     if response.clicked() {
         events.push(SettingsEvent::StartCapture);
+    }
+    if capturing && response.clicked_elsewhere() {
+        events.push(SettingsEvent::CancelCapture);
     }
 }
 

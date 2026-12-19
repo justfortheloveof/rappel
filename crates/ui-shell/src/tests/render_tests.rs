@@ -5299,3 +5299,223 @@ fn the_left_pane_metadata_setting_changes_neither_empty_state_message() {
         );
     }
 }
+
+const KEYBIND_CAPTURE_PLACEHOLDER: &str = "Press a key combination…";
+
+/// A point in the empty stretch of the Settings header between the title and
+/// Done, clear of every control.
+fn empty_header_point(frame: &PaintedFrame) -> Pos2 {
+    let title = find_text(&frame.texts, "Settings");
+    let done = find_text(&frame.texts, "Done");
+    pos2((title.left + title.width + done.left) / 2.0, title.centre.y)
+}
+
+/// The point inside the Global Keybind field painted by `frame`, read from the
+/// field's painted text.
+fn keybind_field_point(frame: &PaintedFrame, content: &str) -> Pos2 {
+    let label = find_text(&frame.texts, "Global Keybind");
+    texts_in_band(&frame.texts, row_band(label))
+        .into_iter()
+        .find(|text| text.text == content)
+        .unwrap_or_else(|| panic!("the Global Keybind field paints no text {content:?}"))
+        .centre
+}
+
+fn key_event(key: eframe::egui::Key) -> Vec<Event> {
+    vec![Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]
+}
+
+/// Asserts a following settings frame paints the saved keybind text and no
+/// capture placeholder.
+fn assert_keybind_field_shows_saved(frame: &PaintedFrame, saved_keybind: Keybind) {
+    let text = saved_keybind.to_string();
+    find_text(&frame.texts, &text);
+    assert!(
+        !frame
+            .texts
+            .iter()
+            .any(|text| text.text == KEYBIND_CAPTURE_PLACEHOLDER),
+        "the capture-cancelled field still paints {KEYBIND_CAPTURE_PLACEHOLDER:?}"
+    );
+}
+
+#[test]
+fn an_outside_click_after_clicking_the_keybind_field_cancels_capture() {
+    let (mut shell, ctx, settled) = settled_settings_frame();
+    let saved_keybind = shell.settings().keybind;
+    let field = keybind_field_point(&settled, &saved_keybind.to_string());
+    let outside = empty_header_point(&settled);
+
+    render_frame_shapes(&mut shell, &ctx, click_at(field));
+    assert!(
+        shell.capturing_keybind,
+        "clicking the Global Keybind field did not start capture"
+    );
+    let capturing = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    keybind_field_point(&capturing, KEYBIND_CAPTURE_PLACEHOLDER);
+
+    render_frame_shapes(&mut shell, &ctx, click_at(outside));
+    assert!(
+        !shell.capturing_keybind,
+        "an outside click did not cancel keybind capture"
+    );
+    assert!(
+        shell.settings_open(),
+        "an outside click during keybind capture closed the settings screen"
+    );
+    assert_eq!(
+        shell.settings().keybind,
+        saved_keybind,
+        "an outside click during keybind capture changed the saved keybind"
+    );
+
+    let after = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    assert_keybind_field_shows_saved(&after, saved_keybind);
+}
+
+#[test]
+fn an_outside_click_after_keyboard_activation_cancels_capture() {
+    for key in [eframe::egui::Key::Enter, eframe::egui::Key::Space] {
+        let (mut shell, ctx, _) = settled_settings_frame();
+        let saved_keybind = shell.settings().keybind;
+        let keybind_id = Id::unique("rappel_settings_keybind");
+        ctx.memory_mut(|memory| memory.request_focus(keybind_id));
+        render_frame_shapes(&mut shell, &ctx, Vec::new());
+        assert!(
+            ctx.memory(|memory| memory.has_focus(keybind_id)),
+            "{key:?}: the Global Keybind field did not take focus"
+        );
+
+        render_frame_shapes(&mut shell, &ctx, key_event(key));
+        assert!(
+            shell.capturing_keybind,
+            "{key:?}: keyboard activation did not start keybind capture"
+        );
+        let capturing = render_frame_shapes(&mut shell, &ctx, Vec::new());
+        keybind_field_point(&capturing, KEYBIND_CAPTURE_PLACEHOLDER);
+
+        let outside = empty_header_point(&capturing);
+        render_frame_shapes(&mut shell, &ctx, click_at(outside));
+        assert!(
+            !shell.capturing_keybind,
+            "{key:?}: an outside click did not cancel keybind capture"
+        );
+        assert!(
+            shell.settings_open(),
+            "{key:?}: an outside click during keybind capture closed the settings screen"
+        );
+        assert_eq!(
+            shell.settings().keybind,
+            saved_keybind,
+            "{key:?}: an outside click during keybind capture changed the saved keybind"
+        );
+
+        let after = render_frame_shapes(&mut shell, &ctx, Vec::new());
+        assert_keybind_field_shows_saved(&after, saved_keybind);
+    }
+}
+
+#[test]
+fn clicking_another_control_while_capturing_cancels_only_capture() {
+    let (mut shell, ctx, settled) = settled_settings_frame();
+    let saved_keybind = shell.settings().keybind;
+    let saved_hints = shell.settings().white_space_hints;
+    let field = keybind_field_point(&settled, &saved_keybind.to_string());
+
+    render_frame_shapes(&mut shell, &ctx, click_at(field));
+    assert!(
+        shell.capturing_keybind,
+        "clicking the Global Keybind field did not start capture"
+    );
+    let capturing = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let container = settings_container(&capturing, "White-Space Hints");
+    let (_, hide_cell) = choice_cells(container);
+
+    render_frame_shapes(&mut shell, &ctx, click_at(hide_cell.center()));
+    assert!(
+        !shell.capturing_keybind,
+        "clicking the White-Space Hints Hide segment did not cancel keybind capture"
+    );
+    assert!(
+        shell.settings_open(),
+        "clicking a control during keybind capture closed the settings screen"
+    );
+    assert_eq!(
+        shell.settings().white_space_hints,
+        saved_hints,
+        "clicking the White-Space Hints Hide segment during capture changed that setting"
+    );
+    assert_eq!(
+        shell.settings().keybind,
+        saved_keybind,
+        "clicking another control during keybind capture changed the saved keybind"
+    );
+}
+
+#[test]
+fn clicking_done_while_capturing_cancels_only_capture() {
+    let (mut shell, ctx, settled) = settled_settings_frame();
+    let saved_keybind = shell.settings().keybind;
+    let field = keybind_field_point(&settled, &saved_keybind.to_string());
+
+    render_frame_shapes(&mut shell, &ctx, click_at(field));
+    assert!(
+        shell.capturing_keybind,
+        "clicking the Global Keybind field did not start capture"
+    );
+    let capturing = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let done = find_text(&capturing.texts, "Done").centre;
+
+    render_frame_shapes(&mut shell, &ctx, click_at(done));
+    assert!(
+        !shell.capturing_keybind,
+        "clicking Done did not cancel keybind capture"
+    );
+    assert!(
+        shell.settings_open(),
+        "clicking Done during keybind capture closed the settings screen"
+    );
+    assert_eq!(
+        shell.settings().keybind,
+        saved_keybind,
+        "clicking Done during keybind capture changed the saved keybind"
+    );
+}
+
+#[test]
+fn clicking_inside_the_keybind_field_while_capturing_keeps_capture_active() {
+    let (mut shell, ctx, settled) = settled_settings_frame();
+    let saved_keybind = shell.settings().keybind;
+    let field = keybind_field_point(&settled, &saved_keybind.to_string());
+
+    render_frame_shapes(&mut shell, &ctx, click_at(field));
+    assert!(
+        shell.capturing_keybind,
+        "clicking the Global Keybind field did not start capture"
+    );
+    let capturing = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let inside = keybind_field_point(&capturing, KEYBIND_CAPTURE_PLACEHOLDER);
+
+    render_frame_shapes(&mut shell, &ctx, click_at(inside));
+    assert!(
+        shell.capturing_keybind,
+        "clicking inside the Global Keybind field canceled keybind capture"
+    );
+    assert!(
+        shell.settings_open(),
+        "clicking inside the Global Keybind field closed the settings screen"
+    );
+    assert_eq!(
+        shell.settings().keybind,
+        saved_keybind,
+        "clicking inside the Global Keybind field changed the saved keybind"
+    );
+    let after = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    keybind_field_point(&after, KEYBIND_CAPTURE_PLACEHOLDER);
+}

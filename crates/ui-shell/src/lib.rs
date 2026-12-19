@@ -640,6 +640,7 @@ impl UiShell {
                 self.apply_setting(ctx, SettingChange::WhiteSpaceHints(hints));
             }
             SettingsEvent::StartCapture => self.start_capture(),
+            SettingsEvent::CancelCapture => self.cancel_capture(),
         }
     }
 
