@@ -14,6 +14,7 @@ use crate::ShellError;
 /// The dedicated special workspace this app owns: hide moves the window into
 /// it, the monitors reply reports its state through this exact name, and the
 /// event-socket lines announce it under this exact name.
+const SPECIAL_WORKSPACE_BARE_NAME: &str = "rappel";
 const SPECIAL_WORKSPACE_NAME: &str = "special:rappel";
 
 /// Hyprland IPC availability, judged from the environment: the instance
@@ -64,7 +65,7 @@ pub(crate) fn hide_command(pid: u32) -> String {
 /// workspace. The argument is the bare workspace name; the `special:` prefix
 /// is implied by the toggle.
 pub(crate) fn toggle_special_command() -> String {
-    r#"dispatch hl.dsp.workspace.toggle_special("rappel")"#.to_owned()
+    format!(r#"dispatch hl.dsp.workspace.toggle_special("{SPECIAL_WORKSPACE_BARE_NAME}")"#)
 }
 
 /// The query that reads every monitor as JSON; the `j/` prefix asks for the
@@ -278,10 +279,11 @@ mod tests {
     use crate::ShellError;
 
     use super::{
-        IpcAvailability, SpecialEvent, active_window_query, active_workspace_query,
-        app_window_workspace_is_special, classify_special_event, clients_query, hide_command,
-        is_special_workspace_open, judge_move_reply, monitors_query, parse_active_window_pid,
-        parse_active_workspace_id, summon_move_command, toggle_special_command,
+        IpcAvailability, SPECIAL_WORKSPACE_BARE_NAME, SPECIAL_WORKSPACE_NAME, SpecialEvent,
+        active_window_query, active_workspace_query, app_window_workspace_is_special,
+        classify_special_event, clients_query, hide_command, is_special_workspace_open,
+        judge_move_reply, monitors_query, parse_active_window_pid, parse_active_workspace_id,
+        summon_move_command, toggle_special_command,
     };
 
     #[test]
@@ -300,6 +302,14 @@ mod tests {
         assert_eq!(
             toggle_special_command(),
             r#"dispatch hl.dsp.workspace.toggle_special("rappel")"#
+        );
+    }
+
+    #[test]
+    fn the_special_workspace_name_is_the_prefixed_toggle_name() {
+        assert_eq!(
+            SPECIAL_WORKSPACE_NAME,
+            format!("special:{SPECIAL_WORKSPACE_BARE_NAME}")
         );
     }
 
