@@ -4614,9 +4614,10 @@ fn assert_no_history_content_beyond_results_viewport(
         if r.center().y < results_top {
             continue;
         }
-        // The divider's grip and the collapsed pane's edge grip hug the split
-        // edge; they are pane chrome, not scrollable History content.
-        if r.max.x >= split_x - 4.0 {
+        // The divider's grip and the collapsed pane's edge grip are 6 px wide
+        // rects hugging the split edge; they are pane chrome, not scrollable
+        // History content. Wider rects near the split are still checked.
+        if r.width() <= 6.0 && r.max.x > split_x - 4.0 && r.min.x < split_x + 4.0 {
             continue;
         }
         // The panel background contains the whole results viewport and spills
