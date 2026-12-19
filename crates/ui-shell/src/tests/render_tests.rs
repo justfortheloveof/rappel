@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{
-    Color32, CornerRadius, Event, FontId, Id, Modifiers, MouseWheelUnit, Pos2, Rect, TextStyle,
-    TouchPhase, pos2, vec2,
+    Color32, CornerRadius, CursorIcon, Event, FontId, Id, Modifiers, MouseWheelUnit, Pos2, Rect,
+    TextStyle, TouchPhase, pos2, vec2,
 };
 use rappel_core::{
     Bundle, Capture, CapturedContent, ContentFingerprint, FormatRole, Kind, Representation,
@@ -301,6 +301,165 @@ fn the_interface_scale_row_shows_its_percent_between_white_space_hints_and_windo
     );
 }
 
+#[test]
+fn hovering_an_unfocused_number_field_emits_the_default_cursor() {
+    let (mut shell, ctx, settled) = settled_settings_frame();
+    let field = number_field_text(&settled, "Left-Pane Width", "35");
+    let pos = field.centre;
+
+    let hovered = render_frame_shapes(&mut shell, &ctx, move_to(pos));
+
+    assert_eq!(
+        hovered.cursor_icon,
+        CursorIcon::Default,
+        "hovering an unfocused number field emitted {:?}, not the default arrow",
+        hovered.cursor_icon
+    );
+}
+
+#[test]
+fn a_focused_editing_number_field_emits_the_text_cursor_while_clicking_selects_all() {
+    let (mut shell, ctx, settled) = settled_settings_frame();
+    let field = number_field_text(&settled, "Left-Pane Width", "35");
+    let pos = field.centre;
+
+    let clicked = render_frame_shapes(&mut shell, &ctx, click_at(pos));
+    assert_eq!(
+        clicked.cursor_icon,
+        CursorIcon::Default,
+        "the click frame emitted {:?}, not the default arrow",
+        clicked.cursor_icon
+    );
+
+    let editing = render_frame_shapes(&mut shell, &ctx, move_to(pos));
+    assert_eq!(
+        editing.cursor_icon,
+        CursorIcon::Text,
+        "an editing number field emitted {:?}, not the text cursor",
+        editing.cursor_icon
+    );
+
+    let copied = copied_texts(&mut shell, &ctx, vec![Event::Copy]);
+    assert_eq!(
+        copied,
+        vec!["35".to_owned()],
+        "clicking the number field did not select its whole value"
+    );
+}
+
+#[test]
+fn dragging_an_unfocused_number_field_is_inert_and_keeps_the_default_cursor() {
+    let (mut shell, ctx, settled) = settled_settings_frame();
+    let field = number_field_text(&settled, "Window Width", "800");
+    let pos = field.centre;
+    let before_settings = shell.settings().clone();
+    let before_draft = shell.settings_form.draft(NumberField::WindowWidth);
+    let drag_to = pos2(pos.x + 20.0, pos.y);
+
+    let press = render_frame_shapes(&mut shell, &ctx, press_at(pos));
+    assert_eq!(
+        press.cursor_icon,
+        CursorIcon::Default,
+        "pressing an unfocused number field emitted {:?}, not the default arrow",
+        press.cursor_icon
+    );
+
+    let dragged = render_frame_shapes(&mut shell, &ctx, vec![Event::PointerMoved(drag_to)]);
+    assert_eq!(
+        dragged.cursor_icon,
+        CursorIcon::Default,
+        "dragging an unfocused number field emitted {:?}, not the default arrow",
+        dragged.cursor_icon
+    );
+    assert_eq!(
+        shell.settings_form.draft(NumberField::WindowWidth),
+        before_draft,
+        "dragging an unfocused number field changed the draft"
+    );
+    assert_eq!(
+        shell.settings(),
+        &before_settings,
+        "dragging an unfocused number field changed the settings"
+    );
+
+    let released = render_frame_shapes(&mut shell, &ctx, release_at(drag_to));
+    assert_eq!(
+        released.cursor_icon,
+        CursorIcon::Default,
+        "releasing an unfocused number field drag emitted {:?}, not the default arrow",
+        released.cursor_icon
+    );
+    assert_eq!(
+        shell.settings_form.draft(NumberField::WindowWidth),
+        before_draft,
+        "releasing a number field drag changed the draft"
+    );
+    assert_eq!(
+        shell.settings(),
+        &before_settings,
+        "releasing a number field drag changed the settings"
+    );
+}
+
+#[test]
+fn a_number_field_keeps_its_width_geometry_and_hover_feedback() {
+    let (mut shell, ctx, settled) = settled_settings_frame();
+    let field = number_field_text(&settled, "Left-Pane Width", "35");
+    let pos = field.centre;
+    let settled_rect = number_field_rect_at(&settled, "Left-Pane Width", pos).rect;
+    let settled_fill = number_field_rect_at(&settled, "Left-Pane Width", pos).fill;
+
+    assert!(
+        (settled_rect.width() - 92.0).abs() <= 0.01,
+        "the number field is {} px wide, not 92 px",
+        settled_rect.width()
+    );
+
+    let hovered = render_frame_shapes(&mut shell, &ctx, move_to(pos));
+    let hovered_field = number_field_rect_at(&hovered, "Left-Pane Width", pos);
+    assert_eq!(
+        hovered_field.rect, settled_rect,
+        "hovering moved or resized the number field"
+    );
+    assert_ne!(
+        hovered_field.fill, settled_fill,
+        "hovering no longer paints the number field's hover fill"
+    );
+    assert!(
+        hovered_field.stroke_width > 0.0,
+        "hovering no longer paints the number field's hover border"
+    );
+
+    let away = render_frame_shapes(&mut shell, &ctx, move_to(pos2(5.0, 5.0)));
+    let away_field = number_field_rect_at(&away, "Left-Pane Width", pos);
+    assert_eq!(
+        away_field.fill, settled_fill,
+        "leaving the number field did not clear its hover fill"
+    );
+    assert_eq!(
+        away_field.stroke_width, 0.0,
+        "leaving the number field did not clear its hover border"
+    );
+
+    let clicked = render_frame_shapes(&mut shell, &ctx, click_at(pos));
+    let clicked_rect = number_field_rect_at(&clicked, "Left-Pane Width", pos).rect;
+    let editing = render_frame_shapes(&mut shell, &ctx, move_to(pos));
+    let editing_rect = number_field_rect_at(&editing, "Left-Pane Width", pos).rect;
+    for (state, rect) in [("clicked", clicked_rect), ("editing", editing_rect)] {
+        assert!(
+            (rect.width() - 92.0).abs() <= 0.01,
+            "the {state} number field is {} px wide, not 92 px",
+            rect.width()
+        );
+        assert!(
+            (rect.left() - settled_rect.left()).abs() <= 0.01
+                && (rect.top() - settled_rect.top()).abs() <= 0.01
+                && (rect.bottom() - settled_rect.bottom()).abs() <= 0.5,
+            "the {state} number field rect {rect:?} shifted from {settled_rect:?}"
+        );
+    }
+}
+
 /// A drag over the settings screen's static text selects nothing, so the
 /// copy key copies nothing. The Details pane keeps its selection, while the
 /// History rows are not selectable; their drag-and-copy tests pin both.
@@ -426,6 +585,37 @@ fn settled_settings_frame_with(
     render_frame(&mut shell, &ctx, Vec::new());
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
     (shell, ctx, frame)
+}
+
+/// The number field's painted value text named `value`, read from
+/// `row_label`'s row band.
+fn number_field_text<'a>(frame: &'a PaintedFrame, row_label: &str, value: &str) -> &'a PaintedText {
+    let row = find_text(&frame.texts, row_label);
+    texts_in_band(&frame.texts, row_band(row))
+        .into_iter()
+        .find(|text| text.text == value)
+        .unwrap_or_else(|| panic!("the {row_label:?} row paints no number field value {value:?}"))
+}
+
+/// The number field's painted container rect in `row_label`'s row band,
+/// containing `pos`.
+fn number_field_rect_at<'a>(
+    frame: &'a PaintedFrame,
+    row_label: &str,
+    pos: Pos2,
+) -> &'a PaintedRect {
+    let row = find_text(&frame.texts, row_label);
+    let rects: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(row))
+        .into_iter()
+        .filter(|rect| rect.rect.contains(pos))
+        .collect();
+    assert_eq!(
+        rects.len(),
+        1,
+        "the {row_label:?} row paints {} number field rects containing {pos:?}, not one",
+        rects.len()
+    );
+    rects[0]
 }
 
 /// The one choice text named `choice_label`, read from `row_label`'s row band.

@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use eframe::egui::{
-    Color32, CornerRadius, Event, Modifiers, OutputCommand, PointerButton, Pos2, RawInput, Rect,
-    Shape, TextureId, pos2,
+    Color32, CornerRadius, CursorIcon, Event, Modifiers, OutputCommand, PointerButton, Pos2,
+    RawInput, Rect, Shape, TextureId, pos2,
 };
 
 use rappel_core::{Capture, CapturedContent, RecencyTime, Settings, SettingsKeeper};
@@ -142,11 +142,13 @@ fn painted_rects(ui: &mut eframe::egui::Ui) -> Vec<PaintedRect> {
 }
 
 /// One frame's painted shapes: its texts and rects, read from the same
-/// frame, since the shape assertions read both together.
+/// frame, since the shape assertions read both together, plus the cursor
+/// icon the frame emitted.
 #[derive(Default)]
 pub(super) struct PaintedFrame {
     pub(super) texts: Vec<PaintedText>,
     pub(super) rects: Vec<PaintedRect>,
+    pub(super) cursor_icon: CursorIcon,
 }
 
 /// A fresh context with the bundled faces, so the gear glyph resolves,
@@ -271,6 +273,7 @@ fn render_frame_shapes_in_window_at_time(
         frame.texts.extend(painted_texts(ui));
         frame.rects.extend(painted_rects(ui));
     });
+    frame.cursor_icon = output.platform_output.cursor_icon;
     output.drop_without_applying_deltas();
     frame
 }

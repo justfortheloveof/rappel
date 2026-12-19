@@ -396,9 +396,10 @@ fn number(
         let response = ui
             .scope(|ui| {
                 let id = ui.next_auto_id();
+                let focused = ui.memory(|m| m.has_focus(id));
                 // A focused DragValue paints either a Button (active.bg_stroke) or a
                 // TextEdit (selection.stroke); tint both so only one border shows.
-                if ui.memory(|m| m.has_focus(id)) {
+                if focused {
                     let width = ui.visuals().widgets.active.bg_stroke.width;
                     let accent = Stroke::new(width, ACCENT);
                     ui.visuals_mut().widgets.active.bg_stroke = accent;
@@ -410,11 +411,19 @@ fn number(
                     }
                     None => size_budget_input(form.size_budget_draft_mut()),
                 };
-                ui.add(
+                let response = ui.add(
                     input
                         .speed(0.0)
                         .min_size(Vec2::new(NUMBER_FIELD_WIDTH, 0.0)),
-                )
+                );
+                // DragValue sets a resize cursor on its button mode even at zero
+                // speed. Keep the default arrow while unfocused; focused editing
+                // keeps egui's text cursor.
+                if focused {
+                    response
+                } else {
+                    response.on_hover_and_drag_cursor(egui::CursorIcon::Default)
+                }
             })
             .inner;
         if response.changed() {
