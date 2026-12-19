@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui::{
-    Color32, CornerRadius, CursorIcon, Event, Modifiers, OutputCommand, PointerButton, Pos2,
-    RawInput, Rect, Shape, TextureId, pos2,
+    AreaState, Color32, CornerRadius, CursorIcon, Event, FontId, LayerId, Modifiers, Order,
+    OutputCommand, PointerButton, Pos2, RawInput, Rect, Shape, TextureId, pos2,
 };
 
 use rappel_core::{Capture, CapturedContent, RecencyTime, Settings, SettingsKeeper};
@@ -32,6 +32,7 @@ pub(super) struct PaintedText {
     pub(super) left: f32,
     pub(super) width: f32,
     pub(super) colour: Color32,
+    pub(super) font_id: Option<FontId>,
     /// The clip rect the shape was painted under: a scroll area's viewport
     /// narrows it, so shapes inside one share it.
     pub(super) clip_rect: Rect,
@@ -58,56 +59,114 @@ fn painted_texts(ui: &mut eframe::egui::Ui) -> Vec<PaintedText> {
     let mut texts = Vec::new();
     let selection_fill = ui.visuals().selection.bg_fill;
     ui.painter().for_each_shape(|clipped| {
-        if let Shape::Text(shape) = &clipped.shape {
-            // A colour-less RichText paints in the style colour, which the
-            // shape carries as its fallback; an explicit colour wins.
-            let colour = shape
-                .galley
-                .job
-                .sections
-                .first()
-                .map(|section| {
-                    if section.format.color == Color32::PLACEHOLDER {
-                        shape.fallback_color
-                    } else {
-                        section.format.color
-                    }
-                })
-                .unwrap_or(Color32::PLACEHOLDER);
-            // egui's label selection inserts a background rectangle into the
-            // selected row's mesh, coloured with the visuals' selection fill.
-            // Re-check this against egui's label selection painting when egui
-            // is upgraded.
-            let selection_highlight = shape.galley.rows.iter().any(|placed| {
-                placed
-                    .row
-                    .visuals
-                    .mesh
-                    .vertices
-                    .iter()
-                    .any(|vertex| vertex.color == selection_fill)
-            });
-            let glyph_colours = glyph_vertex_colours(&shape.galley);
-            let background_colours = background_vertex_colours(&shape.galley);
-            // The galley rect is shape-local, so the pos translates it.
-            let centre = shape.galley.rect.center();
-            texts.push(PaintedText {
-                text: shape.galley.job.text.clone(),
-                centre: pos2(shape.pos.x + centre.x, shape.pos.y + centre.y),
-                top: shape.pos.y + shape.galley.rect.top(),
-                left: shape.pos.x + shape.galley.rect.left(),
-                width: shape.galley.size().x,
-                colour,
-                clip_rect: clipped.clip_rect,
-                selection_highlight,
-                glyph_colours,
-                background_colours,
-                rows: shape.galley.rows.len(),
-                elided: shape.galley.elided,
-            });
+        if let Some(text) = painted_text_from_shape(clipped, selection_fill) {
+            texts.push(text);
         }
     });
     texts
+}
+
+/// One painted text shape, read from a clipped shape.
+fn painted_text_from_shape(
+    clipped: &eframe::egui::epaint::ClippedShape,
+    selection_fill: Color32,
+) -> Option<PaintedText> {
+    let Shape::Text(shape) = &clipped.shape else {
+        return None;
+    };
+    let section = shape.galley.job.sections.first();
+    // A colour-less RichText paints in the style colour, which the
+    // shape carries as its fallback; an explicit colour wins.
+    let colour = section
+        .map(|section| {
+            if section.format.color == Color32::PLACEHOLDER {
+                shape.fallback_color
+            } else {
+                section.format.color
+            }
+        })
+        .unwrap_or(Color32::PLACEHOLDER);
+    let font_id = section.map(|section| section.format.font_id.clone());
+    // egui's label selection inserts a background rectangle into the
+    // selected row's mesh, coloured with the visuals' selection fill.
+    // Re-check this against egui's label selection painting when egui
+    // is upgraded.
+    let selection_highlight = shape.galley.rows.iter().any(|placed| {
+        placed
+            .row
+            .visuals
+            .mesh
+            .vertices
+            .iter()
+            .any(|vertex| vertex.color == selection_fill)
+    });
+    let glyph_colours = glyph_vertex_colours(&shape.galley);
+    let background_colours = background_vertex_colours(&shape.galley);
+    // The galley rect is shape-local, so the pos translates it.
+    let centre = shape.galley.rect.center();
+    Some(PaintedText {
+        text: shape.galley.job.text.clone(),
+        centre: pos2(shape.pos.x + centre.x, shape.pos.y + centre.y),
+        top: shape.pos.y + shape.galley.rect.top(),
+        left: shape.pos.x + shape.galley.rect.left(),
+        width: shape.galley.size().x,
+        colour,
+        font_id,
+        clip_rect: clipped.clip_rect,
+        selection_highlight,
+        glyph_colours,
+        background_colours,
+        rows: shape.galley.rows.len(),
+        elided: shape.galley.elided,
+    })
+}
+
+/// One painted tooltip layer: its text shapes, area rect and whether the
+/// layer accepts pointer interaction.
+#[derive(Clone, Debug)]
+pub(super) struct PaintedTooltip {
+    pub(super) texts: Vec<PaintedText>,
+    pub(super) rect: Rect,
+    pub(super) interactable: bool,
+}
+
+/// The tooltip layers painted in this frame.
+fn painted_tooltips(ui: &mut eframe::egui::Ui) -> Vec<PaintedTooltip> {
+    let ctx = ui.ctx().clone();
+    let selection_fill = ui.visuals().selection.bg_fill;
+    let layer_ids: Vec<LayerId> = ctx.memory(|memory| {
+        memory
+            .areas()
+            .visible_layer_ids()
+            .into_iter()
+            .filter(|layer| layer.order == Order::Tooltip)
+            .collect()
+    });
+    let mut tooltips = Vec::new();
+    for layer_id in layer_ids {
+        let texts = ctx.graphics(|graphics| {
+            let mut texts = Vec::new();
+            if let Some(list) = graphics.get(layer_id) {
+                for clipped in list.all_entries() {
+                    if let Some(text) = painted_text_from_shape(clipped, selection_fill) {
+                        texts.push(text);
+                    }
+                }
+            }
+            texts
+        });
+        if texts.is_empty() {
+            continue;
+        }
+        if let Some(area) = AreaState::load(&ctx, layer_id.id) {
+            tooltips.push(PaintedTooltip {
+                texts,
+                rect: area.rect(),
+                interactable: area.interactable,
+            });
+        }
+    }
+    tooltips
 }
 
 /// The colours of the galley's rendered glyph vertices.
@@ -312,6 +371,7 @@ pub(super) struct PaintedFrame {
     pub(super) texts: Vec<PaintedText>,
     pub(super) rects: Vec<PaintedRect>,
     pub(super) meshes: Vec<PaintedMesh>,
+    pub(super) tooltips: Vec<PaintedTooltip>,
     pub(super) cursor_icon: CursorIcon,
 }
 
@@ -403,7 +463,7 @@ pub(super) fn render_frame_at_time(
     render_frame_shapes_at_time(shell, ctx, events, time).texts
 }
 
-fn render_frame_shapes_at_time(
+pub(super) fn render_frame_shapes_at_time(
     shell: &mut UiShell,
     ctx: &eframe::egui::Context,
     events: Vec<Event>,
@@ -438,6 +498,7 @@ fn render_frame_shapes_in_window_at_time(
             texts: painted_texts(ui),
             rects: painted_rects(ui),
             meshes: painted_meshes(ui),
+            tooltips: painted_tooltips(ui),
             cursor_icon: CursorIcon::Default,
         };
     });

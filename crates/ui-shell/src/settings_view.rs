@@ -2,7 +2,8 @@
 //! core values, validation and persistence belong to the shell.
 
 use eframe::egui::{
-    self, Align2, Color32, FontFamily, FontId, Id, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
+    self, Align2, Color32, FontFamily, FontId, Id, Rect, RichText, Sense, Stroke, StrokeKind,
+    TextStyle, Vec2,
 };
 use rappel_core::{ClearFilterField, FilterMode, Keybind, KeybindRegistration, Settings};
 
@@ -12,6 +13,8 @@ use crate::view::{PANE_INSET, pill_width};
 use crate::{ACCENT, BOLD_FONT_NAME, FILTER_ROW_HEIGHT, accent_fill, scroll_content_margin};
 
 const CAPTURE_PLACEHOLDER: &str = "Press a key combination…";
+const INFO_GLYPH: &str = "\u{f449}";
+const INFO_HIT_SIZE: f32 = 16.0;
 const NUMBER_FIELD_WIDTH: f32 = 92.0;
 const INLINE_GAP: f32 = 4.0;
 const VALIDATION_FONT_SIZE: f32 = 11.0;
@@ -43,6 +46,74 @@ const SECTION_HEADER_PAD: f32 = 10.0;
 // The step one setting row's label takes inside its section, matching the
 // form's own inset from the panel margin so header and row read as two levels.
 const SECTION_ROW_INDENT: f32 = PANE_INSET;
+
+/// A setting label and the help text presented beside its info glyph.
+#[derive(Clone, Copy)]
+struct LabelHelp {
+    label: &'static str,
+    tooltip: &'static str,
+}
+
+const GLOBAL_KEYBIND: LabelHelp = LabelHelp {
+    label: "Global Keybind",
+    tooltip: "Global shortcut that summons or hides Rappel. Escape also hides Rappel.",
+};
+const INTERFACE_SCALE: LabelHelp = LabelHelp {
+    label: "Interface Scale",
+    tooltip: "Scales the whole interface relative size.",
+};
+const LEFT_PANE_METADATA: LabelHelp = LabelHelp {
+    label: "Left-Pane Metadata",
+    tooltip: "Shows each entry's metadata line under its row in the left (history) pane.",
+};
+const LEFT_PANE_WIDTH: LabelHelp = LabelHelp {
+    label: "Left-Pane Width",
+    tooltip: "Width of the left (history) pane as a percentage of the window.",
+};
+const RIGHT_PANE_VISIBILITY: LabelHelp = LabelHelp {
+    label: "Right-Pane Visibility",
+    tooltip: "Shows or hides the details pane. Showing it again restores the previous left-pane width.",
+};
+const RIGHT_PANE_FORMAT_INVENTORY: LabelHelp = LabelHelp {
+    label: "Right-Pane Format Inventory",
+    tooltip: "Lists every recorded clipboard format in the right (details) pane.",
+};
+const RIGHT_PANE_LINE_NUMBERS: LabelHelp = LabelHelp {
+    label: "Right-Pane Line Numbers",
+    tooltip: "Shows a line-number gutter beside text entries in the right (details) pane.",
+};
+const WHITE_SPACE_HINTS: LabelHelp = LabelHelp {
+    label: "White-Space Hints",
+    tooltip: "Marks spaces and tabs in text entries in both left and right panes so whitespace is visible.",
+};
+const WINDOW_HEIGHT: LabelHelp = LabelHelp {
+    label: "Window Height",
+    tooltip: "Window height in logical pixels, independent of Interface Scale. Minimum 300 px.",
+};
+const WINDOW_WIDTH: LabelHelp = LabelHelp {
+    label: "Window Width",
+    tooltip: "Window width in logical pixels, independent of Interface Scale. Minimum 500 px.",
+};
+const FILTERING: LabelHelp = LabelHelp {
+    label: "Filtering",
+    tooltip: "\"Fuzzy\" matches characters in order and ranks by match quality. \"Substring\" matches the query as one contiguous run. Can be toggled with Ctrl+F from the main screen.",
+};
+const CLEAR_FILTER_FIELD: LabelHelp = LabelHelp {
+    label: "Clear Filter Field",
+    tooltip: "\"Always\" clears the filter when the window hides. \"On Selection\" keeps it across hides and clears it when you select an entry.",
+};
+const AGE_WINDOW: LabelHelp = LabelHelp {
+    label: "Age Window",
+    tooltip: "Entries older than this many days are removed from history.",
+};
+const MAXIMUM_ENTRY_COUNT: LabelHelp = LabelHelp {
+    label: "Maximum Entry Count",
+    tooltip: "Most entries kept in history; older entries are evicted beyond this count.",
+};
+const TOTAL_HISTORY_SIZE_BUDGET: LabelHelp = LabelHelp {
+    label: "Total History Size Budget",
+    tooltip: "Total size limit for held history data (RAM usage).",
+};
 
 /// An intent reported by a settings widget; never a state change itself.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -92,7 +163,13 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                 .striped(false)
                 .spacing(Vec2::new(8.0, 8.0))
                 .show(ui, |ui| {
-                    ui.label(RichText::new("Global Keybind").strong());
+                    ui.horizontal(|ui| {
+                        label_with_help(
+                            ui,
+                            RichText::new(GLOBAL_KEYBIND.label).strong(),
+                            GLOBAL_KEYBIND,
+                        );
+                    });
                     keybind_field(
                         ui,
                         view.keybind,
@@ -102,7 +179,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     );
                     ui.end_row();
 
-                    section_header(ui, "Display", |_| {});
+                    section_header(ui, "Display", None, |_| {});
 
                     number(
                         ui,
@@ -113,7 +190,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     );
                     ui.end_row();
 
-                    setting_row_label(ui, "Left-Pane Metadata");
+                    setting_row_label(ui, LEFT_PANE_METADATA);
                     if let Some(visible) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_metadata"),
@@ -133,7 +210,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     );
                     ui.end_row();
 
-                    setting_row_label(ui, "Right-Pane Visibility");
+                    setting_row_label(ui, RIGHT_PANE_VISIBILITY);
                     if let Some(visible) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_right_pane"),
@@ -144,7 +221,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     }
                     ui.end_row();
 
-                    setting_row_label(ui, "Right-Pane Format Inventory");
+                    setting_row_label(ui, RIGHT_PANE_FORMAT_INVENTORY);
                     if let Some(visible) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_right_pane_inventory"),
@@ -155,7 +232,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     }
                     ui.end_row();
 
-                    setting_row_label(ui, "Right-Pane Line Numbers");
+                    setting_row_label(ui, RIGHT_PANE_LINE_NUMBERS);
                     if let Some(visible) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_right_pane_line_numbers"),
@@ -166,7 +243,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     }
                     ui.end_row();
 
-                    setting_row_label(ui, "White-Space Hints");
+                    setting_row_label(ui, WHITE_SPACE_HINTS);
                     if let Some(hints) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_white_space_hints"),
@@ -182,7 +259,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     number(ui, view.form, NumberField::WindowWidth, "px", &mut events);
                     ui.end_row();
 
-                    section_header(ui, "Filtering", |ui| {
+                    section_header(ui, FILTERING.label, Some(FILTERING), |ui| {
                         if let Some(mode) = segmented_selector(
                             ui,
                             Id::unique("rappel_settings_filter_mode"),
@@ -196,7 +273,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                         }
                     });
 
-                    setting_row_label(ui, "Clear Filter Field");
+                    setting_row_label(ui, CLEAR_FILTER_FIELD);
                     if let Some(choice) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_clear_filter_field"),
@@ -210,7 +287,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     }
                     ui.end_row();
 
-                    section_header(ui, "History Limits", |_| {});
+                    section_header(ui, "History Limits", None, |_| {});
 
                     number(
                         ui,
@@ -313,11 +390,33 @@ fn spacer_row(ui: &mut egui::Ui, height: f32) {
 
 /// One setting row's label cell, indented by the section row step; the nested
 /// horizontal scope is what makes the leading space legal inside the grid.
-fn setting_row_label(ui: &mut egui::Ui, label: &str) {
+fn setting_row_label(ui: &mut egui::Ui, help: LabelHelp) {
     ui.horizontal(|ui| {
         ui.add_space(SECTION_ROW_INDENT);
-        ui.label(label);
+        label_with_help(ui, help.label, help);
     });
+}
+
+/// Paints a label followed by its inline info glyph and tooltip.
+fn label_with_help(ui: &mut egui::Ui, label: impl Into<egui::WidgetText>, help: LabelHelp) {
+    ui.spacing_mut().item_spacing.x = INLINE_GAP;
+    ui.label(label);
+    info_icon(ui, help.tooltip);
+}
+
+/// Paints the info glyph in the weak text colour after its label text and
+/// opens its tooltip while the 16 px hit box is hovered.
+fn info_icon(ui: &mut egui::Ui, tooltip: &str) {
+    let (id, rect) = ui.allocate_space(Vec2::splat(INFO_HIT_SIZE));
+    let response = ui.interact(rect, id, Sense::hover());
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        INFO_GLYPH,
+        TextStyle::Body.resolve(ui.style()),
+        ui.visuals().weak_text_color(),
+    );
+    response.on_hover_text(tooltip);
 }
 
 /// The form's content margin: the shared scrollbar band plus an 8 px inset on
@@ -344,12 +443,24 @@ fn header_cell(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 
 /// A section header row: the title on the left and an optional control on the
 /// right, both carrying the same top gap so they share one centre line.
-fn section_header(ui: &mut egui::Ui, title: &str, control: impl FnOnce(&mut egui::Ui)) {
+fn section_header(
+    ui: &mut egui::Ui,
+    title: &str,
+    help: Option<LabelHelp>,
+    control: impl FnOnce(&mut egui::Ui),
+) {
     header_cell(ui, |ui| {
         ui.allocate_ui_with_layout(
             Vec2::new(ui.available_width(), PILL_HEIGHT),
             egui::Layout::left_to_right(egui::Align::Center),
-            |ui| ui.label(RichText::new(title).strong()),
+            |ui| {
+                let title = RichText::new(title).strong();
+                if let Some(help) = help {
+                    label_with_help(ui, title, help);
+                } else {
+                    ui.label(title);
+                }
+            },
         );
     });
     header_cell(ui, control);
@@ -426,7 +537,7 @@ fn number(
     unit: &str,
     events: &mut Vec<SettingsEvent>,
 ) {
-    setting_row_label(ui, label_for(field));
+    setting_row_label(ui, label_help_for(field));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = INLINE_GAP;
         let response = ui
@@ -508,15 +619,15 @@ fn size_budget_input(draft: &mut f64) -> egui::DragValue<'_> {
         })
 }
 
-fn label_for(field: NumberField) -> &'static str {
+fn label_help_for(field: NumberField) -> LabelHelp {
     match field {
-        NumberField::LeftPanePercent => "Left-Pane Width",
-        NumberField::WindowWidth => "Window Width",
-        NumberField::WindowHeight => "Window Height",
-        NumberField::MaxEntries => "Maximum Entry Count",
-        NumberField::SizeBudgetMib => "Total History Size Budget",
-        NumberField::AgeWindowDays => "Age Window",
-        NumberField::InterfaceScalePercent => "Interface Scale",
+        NumberField::LeftPanePercent => LEFT_PANE_WIDTH,
+        NumberField::WindowWidth => WINDOW_WIDTH,
+        NumberField::WindowHeight => WINDOW_HEIGHT,
+        NumberField::MaxEntries => MAXIMUM_ENTRY_COUNT,
+        NumberField::SizeBudgetMib => TOTAL_HISTORY_SIZE_BUDGET,
+        NumberField::AgeWindowDays => AGE_WINDOW,
+        NumberField::InterfaceScalePercent => INTERFACE_SCALE,
     }
 }
 

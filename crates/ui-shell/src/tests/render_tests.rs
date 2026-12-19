@@ -23,6 +23,25 @@ use crate::view::{
 use super::harness::*;
 use super::*;
 
+const INFO_GLYPH: &str = "\u{f449}";
+const INFO_LABEL_LINES: [&str; 15] = [
+    "Global Keybind",
+    "Interface Scale",
+    "Left-Pane Metadata",
+    "Left-Pane Width",
+    "Right-Pane Visibility",
+    "Right-Pane Format Inventory",
+    "Right-Pane Line Numbers",
+    "White-Space Hints",
+    "Window Height",
+    "Window Width",
+    "Filtering",
+    "Clear Filter Field",
+    "Age Window",
+    "Maximum Entry Count",
+    "Total History Size Budget",
+];
+
 /// A shell whose one captured entry shows the format inventory, which ships
 /// hidden.
 fn shell_with_inventory_on(content: CapturedContent) -> UiShell {
@@ -593,6 +612,496 @@ fn the_standalone_settings_rows_and_filtering_selector_stay_unindented() {
     }
 }
 
+/// The fifteen named settings label lines each paint one info glyph in their
+/// row, and the Display and History Limits headers and Restore defaults paint
+/// none; no other text is the glyph.
+#[test]
+fn the_settings_screen_paints_info_glyphs_on_exactly_the_named_label_lines() {
+    const EXCLUDED_LINES: [&str; 3] = ["Display", "History Limits", "Restore defaults"];
+
+    let (_, _, frame) = settled_settings_frame();
+
+    let painted_glyphs = frame
+        .texts
+        .iter()
+        .filter(|text| text.text == INFO_GLYPH)
+        .count();
+    assert_eq!(
+        painted_glyphs, 15,
+        "the settings screen paints {painted_glyphs} info glyphs, not fifteen"
+    );
+
+    for line in INFO_LABEL_LINES {
+        let label = find_text(&frame.texts, line);
+        let glyphs: Vec<&PaintedText> = texts_in_band(&frame.texts, row_band(label))
+            .into_iter()
+            .filter(|text| text.text == INFO_GLYPH)
+            .collect();
+        assert_eq!(
+            glyphs.len(),
+            1,
+            "the {line:?} line paints {} info glyphs, not one",
+            glyphs.len()
+        );
+    }
+
+    for line in EXCLUDED_LINES {
+        let label = find_text(&frame.texts, line);
+        let glyphs: Vec<&PaintedText> = texts_in_band(&frame.texts, row_band(label))
+            .into_iter()
+            .filter(|text| text.text == INFO_GLYPH)
+            .collect();
+        assert!(
+            glyphs.is_empty(),
+            "the {line:?} line paints an info glyph it must not carry: {glyphs:?}"
+        );
+    }
+}
+
+/// Each info glyph sits on its label's line, immediately after the label
+/// text with a 4 px gap before its 16 px hit box, painted in the label's
+/// proportional family and size and the active theme's weak text colour.
+#[test]
+fn info_glyphs_sit_inline_after_their_labels_in_the_label_font_and_weak_colour() {
+    for theme in [Theme::Dark, Theme::Light] {
+        let (_, ctx, frame) = settled_settings_frame_in_theme(theme);
+        let weak = ctx.style_of(theme).visuals.weak_text_color();
+
+        for line in INFO_LABEL_LINES {
+            let glyph = info_glyph(&frame, line);
+            let label = find_text(&frame.texts, line);
+            assert!(
+                (glyph.centre.y - label.centre.y).abs() <= 1.0,
+                "{theme:?}: the {line:?} glyph centre {} is not on the label centre {}",
+                glyph.centre.y,
+                label.centre.y
+            );
+            let hit_left = glyph.centre.x - 8.0;
+            let gap = hit_left - (label.left + label.width);
+            assert!(
+                (gap - 4.0).abs() <= 0.5,
+                "{theme:?}: the {line:?} glyph hit box starts {gap} px after the label, not 4 px"
+            );
+            assert_eq!(
+                glyph.font_id, label.font_id,
+                "{theme:?}: the {line:?} glyph font {:?} is not the label font {:?}",
+                glyph.font_id, label.font_id
+            );
+            let font = glyph
+                .font_id
+                .as_ref()
+                .unwrap_or_else(|| panic!("{theme:?}: {line:?} glyph paints no font"));
+            assert_eq!(
+                font.family,
+                eframe::egui::FontFamily::Proportional,
+                "{theme:?}: the {line:?} glyph does not use the proportional family"
+            );
+            assert_eq!(
+                glyph.colour, weak,
+                "{theme:?}: the {line:?} glyph is {:?}, not the weak text colour {weak:?}",
+                glyph.colour
+            );
+        }
+    }
+}
+
+/// Hovering an info icon opens egui's anchored, non-interactive tooltip with
+/// the expected text only after the default half-second delay.
+#[test]
+fn hovering_an_info_icon_opens_its_tooltip_only_after_the_default_delay() {
+    let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
+    let settled = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
+    let glyph = info_glyph(&settled, "Interface Scale");
+    let hit_box = Rect::from_center_size(glyph.centre, vec2(16.0, 16.0));
+
+    let moved = render_frame_shapes_at_time(&mut shell, &ctx, move_to(glyph.centre), Some(1.0));
+    assert!(
+        moved.tooltips.is_empty(),
+        "moving onto the icon showed a tooltip before the delay: {:?}",
+        moved.tooltips
+    );
+    assert_eq!(
+        moved.cursor_icon,
+        CursorIcon::Default,
+        "hovering the icon emitted {:?}, not the arrow cursor",
+        moved.cursor_icon
+    );
+
+    let early = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(1.45));
+    assert!(
+        early.tooltips.is_empty(),
+        "the tooltip appeared 0.45 s after the move, before the default 0.5 s delay: {:?}",
+        early.tooltips
+    );
+
+    render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(1.6));
+    let shown = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(1.61));
+    assert_eq!(
+        shown.tooltips.len(),
+        1,
+        "hovering the icon after the delay painted {} tooltip layers, not one",
+        shown.tooltips.len()
+    );
+    let tooltip = &shown.tooltips[0];
+    assert_eq!(
+        tooltip
+            .texts
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Scales the whole interface relative size."],
+        "the Interface Scale tooltip text is not the expected string"
+    );
+    assert!(
+        !tooltip.interactable,
+        "the tooltip layer accepts pointer interaction"
+    );
+    assert!(
+        tooltip.texts.iter().all(|text| !text.selection_highlight),
+        "the tooltip text carries a selection highlight"
+    );
+    assert!(
+        tooltip.rect.top() >= hit_box.bottom()
+            && (tooltip.rect.top() - hit_box.bottom() - 4.0).abs() <= 1.0
+            && tooltip.rect.left() >= hit_box.left() - 1.0,
+        "the tooltip rect {:?} is not anchored beside the icon hit box {:?}",
+        tooltip.rect,
+        hit_box
+    );
+}
+
+/// Leaving the icon before the hover delay expires never shows its tooltip,
+/// while leaving after the tooltip is open closes it.
+#[test]
+fn leaving_the_info_icon_before_or_after_the_delay_hides_its_tooltip() {
+    let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
+    let settled = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
+    let glyph = info_glyph(&settled, "Interface Scale");
+
+    render_frame_shapes_at_time(&mut shell, &ctx, move_to(glyph.centre), Some(1.0));
+    let early = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(1.3));
+    assert!(
+        early.tooltips.is_empty(),
+        "the tooltip appeared before the delay: {:?}",
+        early.tooltips
+    );
+    render_frame_shapes_at_time(
+        &mut shell,
+        &ctx,
+        move_to(glyph.centre + vec2(0.0, 60.0)),
+        Some(1.3),
+    );
+    let after_leaving_early = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(2.0));
+    assert!(
+        after_leaving_early.tooltips.is_empty(),
+        "leaving before the delay still showed a tooltip later: {:?}",
+        after_leaving_early.tooltips
+    );
+
+    let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
+    let settled = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
+    let glyph = info_glyph(&settled, "Interface Scale");
+    render_frame_shapes_at_time(&mut shell, &ctx, move_to(glyph.centre), Some(1.0));
+    render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(1.6));
+    let shown = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(1.61));
+    assert_eq!(
+        shown.tooltips.len(),
+        1,
+        "the hovered icon did not show its tooltip after the delay"
+    );
+
+    let left = render_frame_shapes_at_time(
+        &mut shell,
+        &ctx,
+        move_to(glyph.centre + vec2(0.0, 60.0)),
+        Some(1.7),
+    );
+    assert!(
+        left.tooltips.is_empty(),
+        "leaving the icon after the tooltip opened did not close it: {:?}",
+        left.tooltips
+    );
+    let later = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(1.9));
+    assert!(
+        later.tooltips.is_empty(),
+        "the closed tooltip reappeared while the pointer was away: {:?}",
+        later.tooltips
+    );
+}
+
+/// Every named label line's tooltip carries its expected copy verbatim.
+#[test]
+fn each_info_icon_shows_the_expected_tooltip_copy_verbatim() {
+    // In INFO_LABEL_LINES order.
+    const EXPECTED_COPY: [&str; 15] = [
+        "Global shortcut that summons or hides Rappel. Escape also hides Rappel.",
+        "Scales the whole interface relative size.",
+        "Shows each entry's metadata line under its row in the left (history) pane.",
+        "Width of the left (history) pane as a percentage of the window.",
+        "Shows or hides the details pane. Showing it again restores the previous left-pane width.",
+        "Lists every recorded clipboard format in the right (details) pane.",
+        "Shows a line-number gutter beside text entries in the right (details) pane.",
+        "Marks spaces and tabs in text entries in both left and right panes so whitespace is visible.",
+        "Window height in logical pixels, independent of Interface Scale. Minimum 300 px.",
+        "Window width in logical pixels, independent of Interface Scale. Minimum 500 px.",
+        "\"Fuzzy\" matches characters in order and ranks by match quality. \"Substring\" matches the query as one contiguous run. Can be toggled with Ctrl+F from the main screen.",
+        "\"Always\" clears the filter when the window hides. \"On Selection\" keeps it across hides and clears it when you select an entry.",
+        "Entries older than this many days are removed from history.",
+        "Most entries kept in history; older entries are evicted beyond this count.",
+        "Total size limit for held history data (RAM usage).",
+    ];
+
+    for (line, expected) in INFO_LABEL_LINES.into_iter().zip(EXPECTED_COPY) {
+        let tooltip = settings_tooltip_for_line(line, Theme::Dark);
+        let painted: Vec<&str> = tooltip
+            .texts
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect();
+        assert_eq!(
+            painted,
+            vec![expected],
+            "the {line:?} tooltip does not carry the expected copy"
+        );
+    }
+}
+
+/// Hovering label text, row background, associated controls or elsewhere on
+/// the settings screen never opens an info tooltip.
+#[test]
+fn labels_rows_controls_and_other_areas_never_open_a_tooltip() {
+    let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
+    let settled = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
+
+    let keybind_label = find_text(&settled.texts, "Global Keybind");
+    let keybind_field = rects_in_band(&settled.rects, row_band(keybind_label))
+        .into_iter()
+        .find(|rect| rect.fill != Color32::TRANSPARENT)
+        .expect("Global Keybind paints no field rect");
+    let scale_label = find_text(&settled.texts, "Interface Scale");
+    let scale_glyph = info_glyph(&settled, "Interface Scale");
+    let scale_hit_box = Rect::from_center_size(scale_glyph.centre, vec2(16.0, 16.0));
+    let scale_value = number_field_text(&settled, "Interface Scale", "100");
+    let filtering = find_text(&settled.texts, "Filtering");
+    let fuzzy = choice_text(&settled, "Filtering", "Fuzzy");
+    let display = find_text(&settled.texts, "Display");
+    let history = find_text(&settled.texts, "History Limits");
+    let restore = find_text(&settled.texts, "Restore defaults");
+
+    let hover_points = [
+        ("Global Keybind label text", keybind_label.centre),
+        ("Global Keybind field", keybind_field.rect.center()),
+        ("Interface Scale label text", scale_label.centre),
+        (
+            "Interface Scale row background",
+            pos2(scale_hit_box.right() + 30.0, scale_label.centre.y),
+        ),
+        ("Interface Scale number field", scale_value.centre),
+        ("Display header", display.centre),
+        ("Filtering label text", filtering.centre),
+        ("Filtering selector", fuzzy.centre),
+        ("History Limits header", history.centre),
+        ("Restore defaults", restore.centre),
+        (
+            "settings header background",
+            find_text(&settled.texts, "Settings").centre,
+        ),
+        ("outside the settings content", pos2(5.0, 5.0)),
+    ];
+
+    let mut time = 1.0;
+    for (area, pos) in hover_points {
+        render_frame_shapes_at_time(&mut shell, &ctx, move_to(pos), Some(time));
+        let before = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(time + 0.3));
+        assert!(
+            before.tooltips.is_empty(),
+            "hovering the {area} opened a tooltip before the delay: {:?}",
+            before.tooltips
+        );
+        render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(time + 0.6));
+        let shown = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(time + 0.61));
+        assert!(
+            shown.tooltips.is_empty(),
+            "hovering the {area} opened a tooltip: {:?}",
+            shown.tooltips
+        );
+        time += 1.0;
+    }
+}
+
+/// The icon's pointer target is the padded 16 px square centred on the
+/// glyph: points inside it open the tooltip and points just outside do not.
+#[test]
+fn an_info_icon_hit_target_is_the_16_px_square_around_its_glyph() {
+    let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
+    let settled = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
+    let glyph = info_glyph(&settled, "Interface Scale");
+    let centre = glyph.centre;
+
+    let inside = [
+        centre,
+        centre + vec2(7.5, 0.0),
+        centre + vec2(-7.5, 0.0),
+        centre + vec2(0.0, 7.5),
+        centre + vec2(0.0, -7.5),
+        centre + vec2(7.5, 7.5),
+        centre + vec2(-7.5, -7.5),
+    ];
+    for point in inside {
+        let tooltips = settings_tooltips_after_hover_at(point, Theme::Dark);
+        assert_eq!(
+            tooltips.len(),
+            1,
+            "hovering {point:?}, inside the hit box around {centre:?}, painted {} tooltips, not one",
+            tooltips.len()
+        );
+    }
+
+    let outside = [
+        centre + vec2(8.5, 0.0),
+        centre + vec2(-8.5, 0.0),
+        centre + vec2(0.0, 8.5),
+        centre + vec2(0.0, -8.5),
+        centre + vec2(8.5, 8.5),
+        centre + vec2(-8.5, -8.5),
+    ];
+    for point in outside {
+        let tooltips = settings_tooltips_after_hover_at(point, Theme::Dark);
+        assert!(
+            tooltips.is_empty(),
+            "hovering {point:?}, outside the hit box around {centre:?}, painted a tooltip: {:?}",
+            tooltips
+        );
+    }
+}
+
+/// Hovering an icon keeps its weak text colour, paints no hover fill or
+/// accent, and leaves the cursor as the default arrow in both themes.
+#[test]
+fn hovering_an_info_icon_keeps_its_weak_colour_and_paints_no_hover_feedback() {
+    for theme in [Theme::Dark, Theme::Light] {
+        let (mut shell, ctx) = settled_settings_shell_in_theme(theme);
+        let settled = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
+        let weak = ctx.style_of(theme).visuals.weak_text_color();
+        let glyph = info_glyph(&settled, "Interface Scale");
+        let label = find_text(&settled.texts, "Interface Scale");
+        let hit_box = Rect::from_center_size(glyph.centre, vec2(16.0, 16.0));
+
+        let hovered =
+            render_frame_shapes_at_time(&mut shell, &ctx, move_to(glyph.centre), Some(1.0));
+        assert_eq!(
+            hovered.cursor_icon,
+            CursorIcon::Default,
+            "{theme:?}: hovering the icon emitted {:?}, not the arrow cursor",
+            hovered.cursor_icon
+        );
+        let hovered_glyph = info_glyph(&hovered, "Interface Scale");
+        assert_eq!(
+            hovered_glyph.colour, weak,
+            "{theme:?}: the hovered glyph is {:?}, not the weak text colour {weak:?}",
+            hovered_glyph.colour
+        );
+        assert_eq!(
+            hovered_glyph.colour, glyph.colour,
+            "{theme:?}: hovering changed the glyph colour"
+        );
+        assert_no_icon_hover_paint(&hovered, label, hit_box, theme);
+
+        render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(1.6));
+        let shown = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(1.61));
+        assert_eq!(
+            shown.tooltips.len(),
+            1,
+            "{theme:?}: the hovered icon did not show its tooltip"
+        );
+        let shown_glyph = info_glyph(&shown, "Interface Scale");
+        assert_eq!(
+            shown_glyph.colour, weak,
+            "{theme:?}: the glyph changed colour while its tooltip was open"
+        );
+        assert_no_icon_hover_paint(&shown, label, hit_box, theme);
+    }
+}
+
+/// The long Filtering tooltip wraps at egui's default 500 px maximum width.
+#[test]
+fn the_filtering_tooltip_wraps_at_the_default_maximum_width() {
+    let tooltip = settings_tooltip_for_line("Filtering", Theme::Dark);
+    assert!(
+        tooltip.rect.width() <= 500.0 + 16.0,
+        "the Filtering tooltip area is {} px wide, past the default 500 px maximum width plus its frame",
+        tooltip.rect.width()
+    );
+    let text = tooltip
+        .texts
+        .iter()
+        .find(|text| text.text.starts_with("\"Fuzzy\""))
+        .expect("the Filtering tooltip paints no expected Fuzzy text");
+    assert!(
+        text.width <= 500.0 + 0.5,
+        "the Filtering tooltip text is {} px wide, past the default 500 px maximum",
+        text.width
+    );
+    assert!(
+        text.width > 450.0,
+        "the Filtering tooltip text is only {} px wide, not wrapping near the default 500 px maximum",
+        text.width
+    );
+    assert!(
+        text.rows > 1,
+        "the long Filtering tooltip painted on one unwrapped row"
+    );
+    assert!(
+        !text.selection_highlight,
+        "the Filtering tooltip text carries a selection highlight"
+    );
+}
+
+/// Clicking, Enter or Space on an info icon changes no setting, draft,
+/// validation, persistence, capture or navigation, and settings stays open.
+#[test]
+fn activating_an_info_icon_is_inert() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    let store = rappel_core::SettingsStore::at(path.clone());
+    store.save(&Settings::default()).unwrap();
+
+    let mut shell = UiShell::new(SettingsKeeper::load(Some(store)));
+    shell.first_frame = false;
+    shell.open_settings();
+    let ctx = frame_context();
+    render_frame_shapes(&mut shell, &ctx, Vec::new());
+    render_frame_shapes(&mut shell, &ctx, Vec::new());
+    shell.settings_form.set_draft(NumberField::WindowWidth, 1);
+    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    assert!(
+        shell
+            .settings_form
+            .validation_message(NumberField::WindowWidth)
+            .is_some(),
+        "the invalid Window Width draft paints no validation message"
+    );
+    let before = settings_screen_state(&shell, &path);
+
+    for line in INFO_LABEL_LINES {
+        let glyph = info_glyph(&frame, line);
+        render_frame_shapes(&mut shell, &ctx, click_at(glyph.centre));
+        assert_eq!(
+            settings_screen_state(&shell, &path),
+            before,
+            "clicking the {line:?} info icon changed settings-screen state"
+        );
+        for key in [eframe::egui::Key::Enter, eframe::egui::Key::Space] {
+            render_frame_shapes(&mut shell, &ctx, key_event(key));
+            assert_eq!(
+                settings_screen_state(&shell, &path),
+                before,
+                "{key:?} on the {line:?} info icon changed settings-screen state"
+            );
+        }
+    }
+}
+
 /// The Interface Scale row shows its stored percent and unit between the
 /// Display header and Left-Pane Metadata.
 #[test]
@@ -987,6 +1496,119 @@ fn settled_settings_frame_with(
 /// A settled settings frame in `theme` under the shipped defaults.
 fn settled_settings_frame_in_theme(theme: Theme) -> (UiShell, eframe::egui::Context, PaintedFrame) {
     settled_settings_frame_with_theme(Settings::default(), theme)
+}
+
+/// The observable settings-screen state checked around inert interactions.
+#[derive(Debug, PartialEq)]
+struct SettingsScreenState {
+    open: bool,
+    settings: Settings,
+    form: crate::settings_form::SettingsForm,
+    validation: Option<String>,
+    capturing: bool,
+    persisted: String,
+}
+
+fn settings_screen_state(shell: &UiShell, path: &std::path::Path) -> SettingsScreenState {
+    SettingsScreenState {
+        open: shell.settings_open(),
+        settings: shell.settings().clone(),
+        form: shell.settings_form.clone(),
+        validation: shell
+            .settings_form
+            .validation_message(NumberField::WindowWidth),
+        capturing: shell.capturing_keybind,
+        persisted: std::fs::read_to_string(path).unwrap(),
+    }
+}
+
+/// Hovers `point` and advances past the default tooltip delay.
+fn hover_settings_icon_past_delay(
+    shell: &mut UiShell,
+    ctx: &eframe::egui::Context,
+    point: Pos2,
+) -> PaintedFrame {
+    render_frame_shapes_at_time(shell, ctx, move_to(point), Some(1.0));
+    render_frame_shapes_at_time(shell, ctx, Vec::new(), Some(1.6));
+    render_frame_shapes_at_time(shell, ctx, Vec::new(), Some(1.61))
+}
+
+/// The tooltip shown after hovering `line`'s info icon past the delay.
+fn settings_tooltip_for_line(line: &str, theme: Theme) -> PaintedTooltip {
+    let (mut shell, ctx) = settled_settings_shell_in_theme(theme);
+    let settled = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
+    let glyph = info_glyph(&settled, line);
+    let shown = hover_settings_icon_past_delay(&mut shell, &ctx, glyph.centre);
+    assert_eq!(
+        shown.tooltips.len(),
+        1,
+        "{line:?}: hovering the info icon painted {} tooltips, not one",
+        shown.tooltips.len()
+    );
+    shown.tooltips.into_iter().next().unwrap()
+}
+
+/// The tooltip layers painted after hovering `point` past the default delay,
+/// from a freshly settled settings screen.
+fn settings_tooltips_after_hover_at(point: Pos2, theme: Theme) -> Vec<PaintedTooltip> {
+    let (mut shell, ctx) = settled_settings_shell_in_theme(theme);
+    hover_settings_icon_past_delay(&mut shell, &ctx, point).tooltips
+}
+
+/// Asserts no painted row rect fills or outlines the icon hit box and no
+/// accent hover fill covers it.
+fn assert_no_icon_hover_paint(
+    frame: &PaintedFrame,
+    label: &PaintedText,
+    hit_box: Rect,
+    theme: Theme,
+) {
+    let painted: Vec<&PaintedRect> = row_local_rects(&frame.rects, row_band(label))
+        .into_iter()
+        .filter(|rect| {
+            rect.rect.intersects(hit_box)
+                && (rect.fill != Color32::TRANSPARENT || rect.stroke_width > 0.0)
+        })
+        .collect();
+    assert!(
+        painted.is_empty(),
+        "{theme:?}: hovering the icon painted row rects over its hit box: {painted:?}"
+    );
+    let accent: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
+        .into_iter()
+        .filter(|rect| {
+            rect.rect.intersects(hit_box)
+                && (rect.fill == ACCENT
+                    || rect.stroke_color == ACCENT
+                    || rect.fill.to_srgba_unmultiplied() == accent_fill().to_srgba_unmultiplied())
+        })
+        .collect();
+    assert!(
+        accent.is_empty(),
+        "{theme:?}: hovering the icon painted accent feedback over its hit box: {accent:?}"
+    );
+}
+
+/// The info glyph painted on `line`'s settings row.
+fn info_glyph<'a>(frame: &'a PaintedFrame, line: &str) -> &'a PaintedText {
+    let label = find_text(&frame.texts, line);
+    texts_in_band(&frame.texts, row_band(label))
+        .into_iter()
+        .find(|text| text.text == INFO_GLYPH)
+        .unwrap_or_else(|| panic!("{line:?} paints no info glyph"))
+}
+
+/// A settings shell and context settled past the grid's sizing pass at an
+/// explicit clock instant, for delayed hover tests.
+fn settled_settings_shell_in_theme(theme: Theme) -> (UiShell, eframe::egui::Context) {
+    let mut shell = UiShell::new(SettingsKeeper::new(Settings::default(), None));
+    shell.first_frame = false;
+    shell.open_settings();
+    let ctx = frame_context();
+    ctx.set_theme(theme);
+    render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
+    render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
+    (shell, ctx)
 }
 
 fn settled_settings_frame_with_theme(
