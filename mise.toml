@@ -12,35 +12,70 @@ run = "cargo fmt --all -- --check"
 
 [tasks.test]
 description = "Run the full Rust test suite"
-run = "cargo test --workspace --all-targets"
+run = "cargo test --workspace --all-targets --all-features --locked"
+
+[tasks.test-doc]
+description = "Run all Rust doctests"
+run = "cargo test --workspace --doc --all-features --locked"
+
+[tasks.doc]
+description = "Build documentation and deny rustdoc warnings"
+run = "RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --all-features --locked"
 
 [tasks.check]
 description = "Check that all workspace crates compile"
-run = "cargo check --workspace --all-targets"
+run = "cargo check --workspace --all-targets --locked"
 
 [tasks.check-windows]
 description = "Check the workspace for the Windows GNU target (needs the rustup target)"
-run = "cargo check --workspace --all-targets --target x86_64-pc-windows-gnu"
+run = "cargo check --workspace --all-targets --target x86_64-pc-windows-gnu --locked"
+
+[tasks.build-linux-release]
+description = "Build the Linux release binary"
+run = "cargo build -p rappel --release --locked"
+
+[tasks.filter-probe]
+description = "Check the deterministic filter memory and rejection budgets"
+run = "cargo run --locked -p rappel-core --release --example filter_probe -- --check"
 
 [tasks.build-windows-release]
 description = "Build the Windows release binary with the GNU cross target (needs the rustup target and a mingw-w64 linker)"
-run = "cargo build -p rappel --release --target x86_64-pc-windows-gnu"
+run = "cargo build -p rappel --release --target x86_64-pc-windows-gnu --locked"
+
+[tasks.build-windows-release-dev-console]
+description = "Build the Windows release binary with dev-console enabled (needs the rustup target and a mingw-w64 linker)"
+run = "cargo build -p rappel --release --target x86_64-pc-windows-gnu --features dev-console --locked"
 
 [tasks.build-windows-dev]
 description = "Build a Windows debug executable that launches a console for debugging/dev"
-run = "cargo build -p rappel --target x86_64-pc-windows-gnu --features dev-console"
+run = "cargo build -p rappel --target x86_64-pc-windows-gnu --features dev-console --locked"
 
 [tasks.lint]
 description = "Lint all Rust code with clippy"
-run = "cargo clippy --workspace --all-targets"
+run = "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings"
 
 [tasks.lint-windows]
 description = "Lint the workspace for the Windows GNU target (needs the rustup target)"
-run = "cargo clippy --workspace --target x86_64-pc-windows-gnu --all-targets"
+run = "cargo clippy --workspace --target x86_64-pc-windows-gnu --all-targets --all-features --locked -- -D warnings"
+
+[tasks.ci]
+description = "Run all checks, tests, docs, builds and probe that CI runs"
+depends = [
+  "fmt-check",
+  "lint",
+  "lint-windows",
+  "test",
+  "test-doc",
+  "doc",
+  "build-linux-release",
+  "filter-probe",
+  "build-windows-release",
+  "build-windows-release-dev-console",
+]
 
 [tasks.pre-commit]
-description = "Verify formatting, host and Windows lint and tests before committing"
-depends = ["fmt-check", "lint", "lint-windows", "test"]
+description = "Verify formatting, host and Windows lint, and tests before committing"
+depends = ["fmt-check", "lint", "lint-windows", "test", "test-doc"]
 
 [tasks.hooks-install]
 description = "Install the version-controlled pre-commit hook for this clone"
