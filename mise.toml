@@ -1,8 +1,6 @@
-[tools]
-rust = "stable"
-
 [settings]
 jobs = 1
+idiomatic_version_file_enable_tools = ["rust"] # rust-toolchain.toml
 
 [tasks.fmt]
 description = "Format all Rust code"
