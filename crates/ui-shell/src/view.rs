@@ -11,7 +11,7 @@ use crate::format::{
     RenderedLine, gutter_digit_count, history_window_chars,
 };
 use crate::image_preview::{PreviewDisplay, UnavailableReason};
-use crate::layout::{PaneLayout, RowMeasure, SCROLL_CONTENT_MARGIN};
+use crate::layout::{PaneLayout, RowMeasure};
 use crate::line_window::{LineGeometry, LineMetrics};
 use crate::marked_label::{LabelSelectability, clickable_label_with_marks};
 use crate::{
@@ -273,13 +273,15 @@ pub(crate) fn left_pane(
     let drawn = frame.show(ui, |ui| {
         ui.add_space(PANE_INSET);
         let result_count = picker.result_count();
+        let results_height = ui.available_height() - PANE_INSET;
         if result_count == 0 {
             let message = if picker.is_history_empty() {
                 NO_CLIPBOARD_HISTORY
             } else {
                 NO_MATCHES
             };
-            paint_empty_state(ui, message);
+            let viewport = results_viewport(ui, results_height);
+            paint_empty_state(ui, message, viewport);
             return None;
         }
         // Read once per frame, before any row is painted: the metadata setting
@@ -295,7 +297,7 @@ pub(crate) fn left_pane(
         let scroll = egui::ScrollArea::vertical()
             .id_salt("left_pane")
             .auto_shrink([false, false])
-            .max_height(ui.available_height() - PANE_INSET)
+            .max_height(results_height)
             .content_margin(scroll_content_margin())
             .show_rows(ui, slot_height, result_count, |ui, rows| {
                 // Only the rows in the window are laid out, starting at the
@@ -432,27 +434,25 @@ pub(crate) fn left_pane(
     (events, drawn.inner)
 }
 
+/// The History pane's results viewport: the space the row scroll area occupies,
+/// excluding the right scroll content margin and the pane's bottom inset. The
+/// pane frame has already removed the right pane inset and the cursor sits one
+/// top inset below the pane's top edge.
+fn results_viewport(ui: &egui::Ui, height: f32) -> Rect {
+    Rect::from_min_size(
+        ui.cursor().min,
+        Vec2::new(
+            ui.available_width() - scroll_content_margin().right as f32,
+            height,
+        ),
+    )
+}
+
 /// Paints one empty-state message centred in the History pane's results
 /// viewport. It replaces the row scroll area, so the empty state never grows
 /// scrollable content or paints a scrollbar; the label is non-selectable and
 /// carries no click or hover sense.
-fn paint_empty_state(ui: &mut egui::Ui, message: &str) {
-    // The enclosing vertical strip adds item spacing between the filter row
-    // and the panes strip; the results viewport begins one pane inset below
-    // the filter row, not below that inter-cell gap.
-    let strip_spacing = ui.spacing().item_spacing.y;
-    ui.spacing_mut().item_spacing.y = 0.0;
-    // The same viewport the row scroll area occupies: the pane frame already
-    // removes the right inset, the scroll content margin reserves the
-    // scrollbar band, and the pane keeps its bottom inset.
-    let left = ui.cursor().min.x;
-    let viewport = Rect::from_min_max(
-        egui::pos2(left, ui.max_rect().top() - strip_spacing + PANE_INSET),
-        egui::pos2(
-            left + ui.available_width() - SCROLL_CONTENT_MARGIN,
-            ui.max_rect().bottom() - PANE_INSET,
-        ),
-    );
+fn paint_empty_state(ui: &mut egui::Ui, message: &str, viewport: Rect) {
     // Justify the horizontal main axis to fill the viewport width while
     // centring on the vertical cross axis keeps the label's own height; the
     // label's centre alignment then lands its galley on the viewport centre.

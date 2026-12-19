@@ -4385,16 +4385,21 @@ fn history_pane_right(shell: &UiShell, window: Rect) -> f32 {
 }
 
 /// The History results viewport derived independently from the window and
-/// layout constants: the panel margin, fixed filter row, pane split, the outer
-/// pane frame's right inset, the pane's top and bottom insets, and the scroll
-/// area's reserved right content margin.
-fn expected_history_results_viewport(window: Rect, left_percent: u8) -> Rect {
+/// layout constants: the panel margin, fixed filter row, the vertical strip's
+/// inter-cell gap, pane split, the outer pane frame's right inset, the pane's
+/// top and bottom insets, and the scroll area's reserved right content margin.
+fn expected_history_results_viewport(
+    ctx: &eframe::egui::Context,
+    window: Rect,
+    left_percent: u8,
+) -> Rect {
     let pane_left = window.left() + PANEL_MARGIN;
+    let strip_gap = ctx.style_of(ctx.theme()).spacing.item_spacing.y;
     let layout = pane_layout(panes_width(window.width()), left_percent);
     Rect::from_min_max(
         pos2(
             pane_left,
-            window.top() + PANEL_MARGIN + FILTER_ROW_HEIGHT + PANE_INSET,
+            window.top() + PANEL_MARGIN + FILTER_ROW_HEIGHT + strip_gap + PANE_INSET,
         ),
         pos2(
             pane_left + layout.left - PANE_INSET - SCROLL_CONTENT_MARGIN,
@@ -4419,13 +4424,14 @@ fn painted_text_bounds(painted: &PaintedText) -> Rect {
 fn assert_message_centred_in_history_viewport(
     frame: &PaintedFrame,
     shell: &UiShell,
+    ctx: &eframe::egui::Context,
     window: Rect,
     state: EmptyState,
 ) {
     let message = state.message();
     assert_history_paints_empty_state(frame, shell, Some(message));
     let left_percent = shell.settings().left_pane_percent;
-    let viewport = expected_history_results_viewport(window, left_percent);
+    let viewport = expected_history_results_viewport(ctx, window, left_percent);
     let painted = find_history_text(&frame.texts, shell, message);
     let bounds = painted_text_bounds(painted);
     assert!(
@@ -4526,13 +4532,15 @@ fn rect_signatures(rects: &[&PaintedRect]) -> Vec<String> {
 fn history_scrollbar_rects<'a>(
     frame: &'a PaintedFrame,
     shell: &UiShell,
+    ctx: &eframe::egui::Context,
     window: Rect,
 ) -> Vec<&'a PaintedRect> {
     let pane_right = history_pane_right(shell, window);
     let scroll_outer_right = pane_right - PANE_INSET;
     let band_left = scroll_outer_right - SCROLL_CONTENT_MARGIN;
     let band_right = scroll_outer_right;
-    let viewport = expected_history_results_viewport(window, shell.settings().left_pane_percent);
+    let viewport =
+        expected_history_results_viewport(ctx, window, shell.settings().left_pane_percent);
     frame
         .rects
         .iter()
@@ -4550,8 +4558,14 @@ fn history_scrollbar_rects<'a>(
 
 /// Asserts the History pane paints no scrollbar-shaped rect in its reserved
 /// right band.
-fn assert_no_history_scrollbar(frame: &PaintedFrame, shell: &UiShell, window: Rect, context: &str) {
-    let scrollbars = history_scrollbar_rects(frame, shell, window);
+fn assert_no_history_scrollbar(
+    frame: &PaintedFrame,
+    shell: &UiShell,
+    ctx: &eframe::egui::Context,
+    window: Rect,
+    context: &str,
+) {
+    let scrollbars = history_scrollbar_rects(frame, shell, ctx, window);
     assert!(
         scrollbars.is_empty(),
         "{context}: the History pane painted scrollbar rects {scrollbars:?}"
@@ -4564,12 +4578,17 @@ fn assert_no_history_scrollbar(frame: &PaintedFrame, shell: &UiShell, window: Re
 fn assert_no_history_content_beyond_results_viewport(
     frame: &PaintedFrame,
     shell: &UiShell,
+    ctx: &eframe::egui::Context,
     window: Rect,
     context: &str,
 ) {
-    let viewport = expected_history_results_viewport(window, shell.settings().left_pane_percent);
+    let viewport =
+        expected_history_results_viewport(ctx, window, shell.settings().left_pane_percent);
     let split_x = history_pane_right(shell, window);
-    let results_top = window.top() + PANEL_MARGIN + FILTER_ROW_HEIGHT;
+    let results_top = window.top()
+        + PANEL_MARGIN
+        + FILTER_ROW_HEIGHT
+        + ctx.style_of(ctx.theme()).spacing.item_spacing.y;
     let inside = |bounds: Rect| {
         bounds.min.x >= viewport.min.x - 0.5
             && bounds.max.x <= viewport.max.x + 0.5
@@ -4589,6 +4608,9 @@ fn assert_no_history_content_beyond_results_viewport(
     }
     for rect in &frame.rects {
         let r = rect.rect;
+        if rect.fill == Color32::TRANSPARENT && rect.stroke_width == 0.0 && rect.brush.is_none() {
+            continue;
+        }
         if r.center().y < results_top {
             continue;
         }
@@ -4597,9 +4619,11 @@ fn assert_no_history_content_beyond_results_viewport(
         if r.max.x >= split_x - 4.0 {
             continue;
         }
-        // The panel background contains the whole results viewport; it is a
-        // window surface, not scrollable History content.
-        if r.contains_rect(viewport) {
+        // The panel background contains the whole results viewport and spills
+        // past the History pane into the Details side; it is a window surface,
+        // not scrollable History content. A History content rect that merely
+        // grew past the viewport stays left of the split and is still checked.
+        if r.contains_rect(viewport) && r.max.x > split_x {
             continue;
         }
         assert!(
@@ -4624,7 +4648,7 @@ fn both_empty_state_messages_are_centred_in_the_history_results_viewport() {
         let mut shell = shell_in_empty_state(state, Settings::default());
         let ctx = frame_context();
         let frame = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
-        assert_message_centred_in_history_viewport(&frame, &shell, window, state);
+        assert_message_centred_in_history_viewport(&frame, &shell, &ctx, window, state);
     }
 }
 
@@ -4636,14 +4660,14 @@ fn empty_state_messages_stay_centred_after_a_window_resize() {
         let ctx = frame_context();
 
         let first = render_frame_shapes_in_window(default_window, &mut shell, &ctx, Vec::new());
-        assert_message_centred_in_history_viewport(&first, &shell, default_window, state);
+        assert_message_centred_in_history_viewport(&first, &shell, &ctx, default_window, state);
 
         for resized in [
             Rect::from_min_size(pos2(0.0, 0.0), vec2(1040.0, 720.0)),
             Rect::from_min_size(pos2(0.0, 0.0), vec2(660.0, 500.0)),
         ] {
             let frame = render_frame_shapes_in_window(resized, &mut shell, &ctx, Vec::new());
-            assert_message_centred_in_history_viewport(&frame, &shell, resized, state);
+            assert_message_centred_in_history_viewport(&frame, &shell, &ctx, resized, state);
         }
     }
 }
@@ -4656,7 +4680,7 @@ fn empty_state_messages_stay_centred_when_the_details_pane_collapses_or_the_divi
         let mut shell = shell_in_empty_state(state, Settings::default());
         let ctx = frame_context();
         let before = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
-        assert_message_centred_in_history_viewport(&before, &shell, window, state);
+        assert_message_centred_in_history_viewport(&before, &shell, &ctx, window, state);
 
         // Collapse the Details pane on the same shell, then show it again.
         shell.handle_settings_event(&ctx, SettingsEvent::RightPane(false), panes_width);
@@ -4667,24 +4691,32 @@ fn empty_state_messages_stay_centred_when_the_details_pane_collapses_or_the_divi
             state.label(),
         );
         let collapsed = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
-        assert_message_centred_in_history_viewport(&collapsed, &shell, window, state);
+        assert_message_centred_in_history_viewport(&collapsed, &shell, &ctx, window, state);
 
         shell.handle_settings_event(&ctx, SettingsEvent::RightPane(true), panes_width);
         let shown = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
-        assert_message_centred_in_history_viewport(&shown, &shell, window, state);
+        assert_message_centred_in_history_viewport(&shown, &shell, &ctx, window, state);
 
-        // A moved divider changes the left pane's width while both panes stay
-        // visible.
-        let mut moved_shell = shell_in_empty_state(
-            state,
-            Settings {
-                left_pane_percent: 50,
-                ..Settings::default()
-            },
+        // Drag the divider to the middle; the moved left pane stays centred
+        // while both panes remain visible.
+        let panes_left = window.left() + PANEL_MARGIN;
+        let middle = panes_left + panes_width / 2.0;
+        shell.handle_gesture(&ctx, PaneGesture::DividerDragStart, panes_left, panes_width);
+        shell.handle_gesture(
+            &ctx,
+            PaneGesture::DividerDrag(middle),
+            panes_left,
+            panes_width,
         );
-        let moved_ctx = frame_context();
-        let moved = render_frame_shapes_in_window(window, &mut moved_shell, &moved_ctx, Vec::new());
-        assert_message_centred_in_history_viewport(&moved, &moved_shell, window, state);
+        shell.handle_gesture(&ctx, PaneGesture::DividerDragEnd, panes_left, panes_width);
+        assert_eq!(
+            shell.settings().left_pane_percent,
+            50,
+            "{}: dragging the divider did not move it to the middle",
+            state.label(),
+        );
+        let moved = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        assert_message_centred_in_history_viewport(&moved, &shell, &ctx, window, state);
     }
 }
 
@@ -4714,8 +4746,10 @@ fn neither_empty_state_paints_a_scrollbar_or_content_beyond_the_results_viewport
             let frame = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
             assert_history_paints_empty_state(&frame, &shell, Some(state.message()));
             let context = format!("{} / {layout}", state.label());
-            assert_no_history_scrollbar(&frame, &shell, window, &context);
-            assert_no_history_content_beyond_results_viewport(&frame, &shell, window, &context);
+            assert_no_history_scrollbar(&frame, &shell, &ctx, window, &context);
+            assert_no_history_content_beyond_results_viewport(
+                &frame, &shell, &ctx, window, &context,
+            );
         }
     }
 }
@@ -4732,12 +4766,14 @@ fn a_populated_overflowing_history_paints_a_scrollbar_in_the_reserved_band() {
             RecencyTime::new(Duration::from_secs(index + 1)),
         ));
     }
+    const SCROLLBAR_SETTLE_FRAMES: usize = 60;
     let ctx = frame_context();
     let mut frame = PaintedFrame::default();
-    for _ in 0..60 {
+    // A floating scroll bar fades in over several frames.
+    for _ in 0..SCROLLBAR_SETTLE_FRAMES {
         frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
     }
-    let scrollbars = history_scrollbar_rects(&frame, &shell, window_rect());
+    let scrollbars = history_scrollbar_rects(&frame, &shell, &ctx, window_rect());
     assert!(
         !scrollbars.is_empty(),
         "a populated overflowing History painted no scrollbar rect in the reserved band"
@@ -4745,7 +4781,7 @@ fn a_populated_overflowing_history_paints_a_scrollbar_in_the_reserved_band() {
 }
 
 #[test]
-fn neither_empty_state_reports_a_row_measure_and_a_no_match_keeps_the_cached_measure() {
+fn neither_empty_state_reports_a_row_measure() {
     for state in EmptyState::ALL {
         let mut shell = shell_in_empty_state(state, Settings::default());
         let ctx = frame_context();
@@ -4758,7 +4794,10 @@ fn neither_empty_state_reports_a_row_measure_and_a_no_match_keeps_the_cached_mea
             shell.row_measure,
         );
     }
+}
 
+#[test]
+fn a_no_match_keeps_the_cached_row_measure() {
     let mut shell = shell_with_marked_entry("alpha");
     let ctx = frame_context();
     render_frame_shapes(&mut shell, &ctx, Vec::new());
@@ -4812,6 +4851,95 @@ fn neither_empty_state_message_is_selectable_or_copyable() {
     }
 }
 
+/// The picker and query state an empty-state click must leave alone.
+struct EmptyStateBaseline {
+    highlight: Option<usize>,
+    query: String,
+    result_count: usize,
+}
+
+impl EmptyStateBaseline {
+    fn of(shell: &UiShell) -> Self {
+        Self {
+            highlight: shell.picker.highlight(),
+            query: shell.query.clone(),
+            result_count: shell.picker.result_count(),
+        }
+    }
+}
+
+/// A click on an empty-state message leaves its paint, selection, highlight,
+/// query, result count, pending actions and window state untouched.
+fn assert_empty_state_click_is_inert(
+    shell: &mut UiShell,
+    ctx: &eframe::egui::Context,
+    state: EmptyState,
+    initial: &PaintedText,
+    action: &str,
+    baseline: &EmptyStateBaseline,
+) {
+    let frame = render_frame_shapes(shell, ctx, click_at(initial.centre));
+    assert_eq!(
+        frame.cursor_icon,
+        CursorIcon::Default,
+        "{}: {action} {:?} emitted {:?}",
+        state.label(),
+        state.message(),
+        frame.cursor_icon,
+    );
+    assert_same_painted_message(
+        initial,
+        find_history_text(&frame.texts, shell, state.message()),
+        &format!("{} {action}", state.label()),
+    );
+    assert_no_history_selection_highlight(&frame, shell);
+    assert_eq!(
+        shell.picker.highlight(),
+        baseline.highlight,
+        "{}: {action} {:?} changed the highlight",
+        state.label(),
+        state.message(),
+    );
+    assert_eq!(
+        shell.query,
+        baseline.query,
+        "{}: {action} {:?} changed the query",
+        state.label(),
+        state.message(),
+    );
+    assert_eq!(
+        shell.picker.result_count(),
+        baseline.result_count,
+        "{}: {action} {:?} changed the result count",
+        state.label(),
+        state.message(),
+    );
+    assert!(
+        shell.pending_selection.is_none(),
+        "{}: {action} {:?} staged a selection",
+        state.label(),
+        state.message(),
+    );
+    assert!(
+        shell.take_pending_write().is_none(),
+        "{}: {action} {:?} staged a write",
+        state.label(),
+        state.message(),
+    );
+    assert!(
+        shell.take_pending_visibility().is_none(),
+        "{}: {action} {:?} staged a visibility change",
+        state.label(),
+        state.message(),
+    );
+    assert!(
+        !shell.is_hidden(),
+        "{}: {action} {:?} hid the window",
+        state.label(),
+        state.message(),
+    );
+}
+
 #[test]
 fn neither_empty_state_message_shows_a_hover_or_click_affordance_and_never_selects_an_entry() {
     for state in EmptyState::ALL {
@@ -4846,123 +4974,14 @@ fn neither_empty_state_message_shows_a_hover_or_click_affordance_and_never_selec
             state.message(),
         );
 
-        let before_highlight = shell.picker.highlight();
-        let before_query = shell.query.clone();
-        let before_count = shell.picker.result_count();
+        let baseline = EmptyStateBaseline::of(&shell);
 
-        let clicked = render_frame_shapes(&mut shell, &ctx, click_at(initial.centre));
-        assert_eq!(
-            clicked.cursor_icon,
-            CursorIcon::Default,
-            "{}: clicking {:?} emitted {:?}",
-            state.label(),
-            state.message(),
-            clicked.cursor_icon,
-        );
-        assert_same_painted_message(
-            &initial,
-            find_history_text(&clicked.texts, &shell, state.message()),
-            &format!("{} clicked", state.label()),
-        );
-        assert_no_history_selection_highlight(&clicked, &shell);
-        assert_eq!(
-            shell.picker.highlight(),
-            before_highlight,
-            "{}: clicking {:?} changed the highlight",
-            state.label(),
-            state.message(),
-        );
-        assert_eq!(
-            shell.query,
-            before_query,
-            "{}: clicking {:?} changed the query",
-            state.label(),
-            state.message(),
-        );
-        assert_eq!(
-            shell.picker.result_count(),
-            before_count,
-            "{}: clicking {:?} changed the result count",
-            state.label(),
-            state.message(),
-        );
-        assert!(
-            shell.pending_selection.is_none(),
-            "{}: clicking {:?} staged a selection",
-            state.label(),
-            state.message(),
-        );
-        assert!(
-            shell.take_pending_write().is_none(),
-            "{}: clicking {:?} staged a write",
-            state.label(),
-            state.message(),
-        );
-        assert!(
-            shell.take_pending_visibility().is_none(),
-            "{}: clicking {:?} staged a visibility change",
-            state.label(),
-            state.message(),
-        );
-        assert!(
-            !shell.is_hidden(),
-            "{}: clicking {:?} hid the window",
-            state.label(),
-            state.message(),
-        );
-
-        let double_clicked = render_frame_shapes(&mut shell, &ctx, click_at(initial.centre));
-        assert_same_painted_message(
-            &initial,
-            find_history_text(&double_clicked.texts, &shell, state.message()),
-            &format!("{} double-clicked", state.label()),
-        );
-        assert_no_history_selection_highlight(&double_clicked, &shell);
-        assert_eq!(
-            shell.picker.highlight(),
-            before_highlight,
-            "{}: double-clicking {:?} changed the highlight",
-            state.label(),
-            state.message(),
-        );
-        assert_eq!(
-            shell.query,
-            before_query,
-            "{}: double-clicking {:?} changed the query",
-            state.label(),
-            state.message(),
-        );
-        assert_eq!(
-            shell.picker.result_count(),
-            before_count,
-            "{}: double-clicking {:?} changed the result count",
-            state.label(),
-            state.message(),
-        );
-        assert!(
-            shell.pending_selection.is_none(),
-            "{}: double-clicking {:?} staged a selection",
-            state.label(),
-            state.message(),
-        );
-        assert!(
-            shell.take_pending_write().is_none(),
-            "{}: double-clicking {:?} staged a write",
-            state.label(),
-            state.message(),
-        );
-        assert!(
-            shell.take_pending_visibility().is_none(),
-            "{}: double-clicking {:?} staged a visibility change",
-            state.label(),
-            state.message(),
-        );
-        assert!(
-            !shell.is_hidden(),
-            "{}: double-clicking {:?} hid the window",
-            state.label(),
-            state.message(),
-        );
+        // A click, then a second click within the double-click delay: neither
+        // emits an Entry click or double-click, changes the query, or stages
+        // a Selection or Restore.
+        for action in ["clicking", "double-clicking"] {
+            assert_empty_state_click_is_inert(&mut shell, &ctx, state, &initial, action, &baseline);
+        }
     }
 }
 
@@ -5013,6 +5032,61 @@ fn a_click_on_either_empty_state_message_returns_focus_to_the_filter_field() {
 }
 
 #[test]
+fn neither_empty_state_answers_navigation_or_selection_keys() {
+    let keys = [
+        eframe::egui::Key::ArrowDown,
+        eframe::egui::Key::PageDown,
+        eframe::egui::Key::Enter,
+    ];
+    for state in EmptyState::ALL {
+        let mut shell = shell_in_empty_state(state, Settings::default());
+        let ctx = frame_context();
+        let before_query = shell.query.clone();
+        let before_count = shell.picker.result_count();
+        render_frame_with_logic(&mut shell, &ctx, Vec::new());
+
+        for key in keys {
+            render_frame_with_logic(
+                &mut shell,
+                &ctx,
+                vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+            let context = format!("{}: {key:?}", state.label());
+            assert_eq!(
+                shell.picker.highlight(),
+                None,
+                "{context} changed the highlight"
+            );
+            assert_eq!(shell.query, before_query, "{context} changed the query");
+            assert_eq!(
+                shell.picker.result_count(),
+                before_count,
+                "{context} changed the result count",
+            );
+            assert!(
+                shell.pending_selection.is_none(),
+                "{context} staged a selection",
+            );
+            assert!(
+                shell.take_pending_write().is_none(),
+                "{context} staged a write",
+            );
+            assert!(
+                shell.take_pending_visibility().is_none(),
+                "{context} staged a visibility change",
+            );
+            assert!(!shell.is_hidden(), "{context} hid the window");
+        }
+    }
+}
+
+#[test]
 fn both_empty_state_messages_keep_the_default_label_ink_and_line_height_in_both_themes() {
     for theme in [Theme::Dark, Theme::Light] {
         for state in EmptyState::ALL {
@@ -5035,6 +5109,23 @@ fn both_empty_state_messages_keep_the_default_label_ink_and_line_height_in_both_
 
             let body = TextStyle::Body.resolve(&style);
             let body_height = rounded_font_row_height(&ctx, &body);
+            let expected_width = ctx.fonts_mut(|fonts| {
+                fonts
+                    .layout_no_wrap(
+                        state.message().to_owned(),
+                        body.clone(),
+                        Color32::PLACEHOLDER,
+                    )
+                    .size()
+                    .x
+            });
+            assert!(
+                (message.width - expected_width).abs() <= 0.5,
+                "{theme:?} / {}: {:?} painted {} px wide, not the default Body face's {expected_width} px",
+                state.label(),
+                state.message(),
+                message.width,
+            );
             let metadata_font = FontId::new(METADATA_FONT_SIZE, body.family);
             let metadata_height = rounded_font_row_height(&ctx, &metadata_font);
             let height = galley_height(message);
@@ -5068,27 +5159,32 @@ fn both_empty_state_messages_keep_the_default_label_ink_and_line_height_in_both_
     }
 }
 
+/// Renders `state`'s empty state under `settings` and returns its painted
+/// message and the rect signatures over it.
+fn render_empty_state_message(state: EmptyState, settings: Settings) -> (PaintedText, Vec<String>) {
+    let mut shell = shell_in_empty_state(state, settings);
+    let ctx = frame_context();
+    let frame = render_frame_shapes_in_window(window_rect(), &mut shell, &ctx, Vec::new());
+    assert_history_paints_empty_state(&frame, &shell, Some(state.message()));
+    assert_message_centred_in_history_viewport(&frame, &shell, &ctx, window_rect(), state);
+    let message = find_history_text(&frame.texts, &shell, state.message()).clone();
+    let bounds = painted_text_bounds(&message);
+    let rects = rect_signatures(&rects_intersecting(&frame, bounds));
+    (message, rects)
+}
+
 #[test]
 fn the_left_pane_metadata_setting_changes_neither_empty_state_message() {
     for state in EmptyState::ALL {
-        let render = |metadata: bool| -> (PaintedText, Vec<String>) {
-            let settings = Settings {
-                left_pane_metadata: metadata,
+        let (metadata_hidden, hidden_rects) =
+            render_empty_state_message(state, Settings::default());
+        let (metadata_shown, shown_rects) = render_empty_state_message(
+            state,
+            Settings {
+                left_pane_metadata: true,
                 ..Settings::default()
-            };
-            let mut shell = shell_in_empty_state(state, settings);
-            let ctx = frame_context();
-            let frame = render_frame_shapes_in_window(window_rect(), &mut shell, &ctx, Vec::new());
-            assert_history_paints_empty_state(&frame, &shell, Some(state.message()));
-            assert_message_centred_in_history_viewport(&frame, &shell, window_rect(), state);
-            let message = find_history_text(&frame.texts, &shell, state.message()).clone();
-            let bounds = painted_text_bounds(&message);
-            let rects = rect_signatures(&rects_intersecting(&frame, bounds));
-            (message, rects)
-        };
-
-        let (metadata_hidden, hidden_rects) = render(false);
-        let (metadata_shown, shown_rects) = render(true);
+            },
+        );
         let context = format!("{} with Left-Pane Metadata shown", state.label());
         assert_same_painted_message(&metadata_hidden, &metadata_shown, &context);
         assert_eq!(
