@@ -353,7 +353,7 @@ impl UiShell {
             scroll_right_top: false,
             screen: Screen::Normal,
             settings_form,
-            header_logo: Logo::default(),
+            header_logo: Logo::new(),
             capturing_keybind: false,
             open_settings_on_next_summon: false,
             pending_keybind_change: None,

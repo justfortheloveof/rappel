@@ -255,50 +255,6 @@ fn the_settings_header_logo_texture_is_cached_and_reloads_when_the_pixel_ratio_c
     assert_header_logo_geometry(&scaled);
 }
 
-/// Captures tracing events' `message` fields so failure-log assertions can
-/// inspect the exact logged messages.
-struct RecordingSubscriber {
-    messages: Arc<Mutex<Vec<String>>>,
-}
-
-impl tracing::Subscriber for RecordingSubscriber {
-    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct MessageVisitor(String);
-        impl tracing::field::Visit for MessageVisitor {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                if field.name() == "message" {
-                    self.0 = format!("{value:?}");
-                }
-            }
-
-            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-                if field.name() == "message" {
-                    self.0 = value.to_owned();
-                }
-            }
-        }
-        let mut visitor = MessageVisitor(String::new());
-        event.record(&mut visitor);
-        self.messages.lock().unwrap().push(visitor.0);
-    }
-
-    fn enter(&self, _span: &tracing::span::Id) {}
-
-    fn exit(&self, _span: &tracing::span::Id) {}
-}
-
 /// The header Logo loads on the first settings frame, not while the normal
 /// screen or splash paints, and its texture is reused across frames and
 /// across closing and reopening settings.
@@ -425,10 +381,7 @@ fn a_failed_settings_header_logo_logs_once_and_paints_settings_alone() {
             Err(LogoError::LoadFailed("cannot rasterize".to_owned()))
         }
     });
-    let messages = Arc::new(Mutex::new(Vec::new()));
-    let subscriber = RecordingSubscriber {
-        messages: Arc::clone(&messages),
-    };
+    let (subscriber, messages) = RecordingSubscriber::new();
     let ctx = frame_context();
     let window = window_rect();
 

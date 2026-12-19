@@ -2,7 +2,7 @@
 
 use eframe::egui;
 
-use crate::logo::{self, Logo};
+use crate::logo;
 
 pub(crate) struct SplashLogo {
     texture: egui::TextureHandle,
@@ -31,7 +31,7 @@ impl SplashLogo {
         scale_factor: f64,
         load: impl FnOnce(u32, u32) -> Result<egui::ColorImage, String>,
     ) -> Result<Self, String> {
-        let [width, height] = logo::physical_size(Logo::logical_size(), scale_factor);
+        let [width, height] = logo::physical_size(scale_factor);
         let image = load(width, height)?;
         let texture = ctx.load_texture("rappel-splash-logo", image, egui::TextureOptions::LINEAR);
         Ok(Self { texture })

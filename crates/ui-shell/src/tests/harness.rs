@@ -1,5 +1,6 @@
 //! Render one frame, read the painted shapes and copy commands.
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui::{
@@ -189,16 +190,16 @@ fn painted_rects(ui: &mut eframe::egui::Ui) -> Vec<PaintedRect> {
 /// positions, the bounding rect of its vertex UVs, its vertex colours and its
 /// clip rect, for textured-image and Logo assertions.
 #[derive(Clone, Debug)]
-pub(super) struct PaintedMesh {
-    pub(super) texture_id: TextureId,
-    pub(super) rect: Rect,
-    pub(super) uv: Rect,
-    pub(super) vertex_colours: Vec<Color32>,
-    pub(super) clip_rect: Rect,
+pub(crate) struct PaintedMesh {
+    pub(crate) texture_id: TextureId,
+    pub(crate) rect: Rect,
+    pub(crate) uv: Rect,
+    pub(crate) vertex_colours: Vec<Color32>,
+    pub(crate) clip_rect: Rect,
 }
 
 /// Every mesh shape the frame painted, in paint order.
-fn painted_meshes(ui: &mut eframe::egui::Ui) -> Vec<PaintedMesh> {
+pub(crate) fn painted_meshes(ui: &mut eframe::egui::Ui) -> Vec<PaintedMesh> {
     let mut meshes = Vec::new();
     ui.painter().for_each_shape(|clipped| {
         if let Shape::Mesh(shape) = &clipped.shape {
@@ -217,6 +218,62 @@ fn painted_meshes(ui: &mut eframe::egui::Ui) -> Vec<PaintedMesh> {
         }
     });
     meshes
+}
+
+/// Captures tracing events' `message` fields so failure-log assertions can
+/// inspect the exact logged messages.
+pub(crate) struct RecordingSubscriber {
+    messages: Arc<Mutex<Vec<String>>>,
+}
+
+impl RecordingSubscriber {
+    pub(crate) fn new() -> (Self, Arc<Mutex<Vec<String>>>) {
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        (
+            Self {
+                messages: Arc::clone(&messages),
+            },
+            messages,
+        )
+    }
+}
+
+impl tracing::Subscriber for RecordingSubscriber {
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct MessageVisitor(String);
+        impl tracing::field::Visit for MessageVisitor {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
+                }
+            }
+
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "message" {
+                    self.0 = value.to_owned();
+                }
+            }
+        }
+        let mut visitor = MessageVisitor(String::new());
+        event.record(&mut visitor);
+        self.messages.lock().unwrap().push(visitor.0);
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
 }
 
 /// One frame's painted shapes: its texts, rects and meshes, read from the

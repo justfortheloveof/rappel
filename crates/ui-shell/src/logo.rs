@@ -52,7 +52,14 @@ pub(crate) fn load_image_from_svg(
     .map_err(LogoError::LoadFailed)
 }
 
-pub(crate) fn physical_size(logical_size: [f32; 2], scale: f64) -> [u32; 2] {
+pub(crate) fn physical_size(scale_factor: f64) -> [u32; 2] {
+    [
+        (LOGICAL_WIDTH * scale_factor).round() as u32,
+        (LOGICAL_HEIGHT * scale_factor).round() as u32,
+    ]
+}
+
+fn texture_physical_size(logical_size: [f32; 2], scale: f64) -> [u32; 2] {
     let width = (f64::from(logical_size[0]) * scale).round().max(1.0) as u32;
     let height = (f64::from(logical_size[1]) * scale).round().max(1.0) as u32;
     [width, height]
@@ -76,12 +83,6 @@ pub struct Logo {
     svg: &'static [u8],
     loader: LogoLoader,
     texture: TextureState,
-}
-
-impl Default for Logo {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl Logo {
@@ -115,7 +116,7 @@ impl Logo {
         logical_size: [f32; 2],
         scale: f64,
     ) -> Result<(), LogoError> {
-        let physical_size = physical_size(logical_size, scale);
+        let physical_size = texture_physical_size(logical_size, scale);
         match &self.texture {
             TextureState::Ready {
                 physical_size: ready_size,
@@ -225,61 +226,17 @@ fn fitted_dimensions(canvas_width: u32, canvas_height: u32) -> Result<[u32; 2], 
 mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
 
     use eframe::egui;
+
+    use crate::tests::harness::{PaintedMesh, RecordingSubscriber, painted_meshes};
 
     use super::{
         FittedLogo, LOGICAL_HEIGHT, LOGICAL_WIDTH, Logo, LogoError, load_image,
         load_image_from_svg, physical_size,
     };
-
-    struct RecordingSubscriber {
-        messages: Arc<Mutex<Vec<String>>>,
-    }
-
-    impl tracing::Subscriber for RecordingSubscriber {
-        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
-            true
-        }
-
-        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-
-        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
-
-        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
-
-        fn event(&self, event: &tracing::Event<'_>) {
-            struct MessageVisitor(String);
-            impl tracing::field::Visit for MessageVisitor {
-                fn record_debug(
-                    &mut self,
-                    field: &tracing::field::Field,
-                    value: &dyn std::fmt::Debug,
-                ) {
-                    if field.name() == "message" {
-                        self.0 = format!("{value:?}");
-                    }
-                }
-
-                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-                    if field.name() == "message" {
-                        self.0 = value.to_owned();
-                    }
-                }
-            }
-            let mut visitor = MessageVisitor(String::new());
-            event.record(&mut visitor);
-            self.messages.lock().unwrap().push(visitor.0);
-        }
-
-        fn enter(&self, _span: &tracing::span::Id) {}
-
-        fn exit(&self, _span: &tracing::span::Id) {}
-    }
 
     fn solid_image(width: u32, height: u32) -> Result<egui::ColorImage, LogoError> {
         Ok(egui::ColorImage::filled(
@@ -288,40 +245,17 @@ mod tests {
         ))
     }
 
-    struct PaintedLogo {
-        texture_id: egui::TextureId,
-        rect: egui::Rect,
-        uv: egui::Rect,
-        colours: Vec<egui::Color32>,
-    }
-
     fn painted_logo(
         ctx: &egui::Context,
         logo: &Logo,
         rect: egui::Rect,
         opacity: f32,
-    ) -> Option<PaintedLogo> {
+    ) -> Option<PaintedMesh> {
+        let mut painted = None;
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
             logo.paint(ui.painter(), rect, opacity);
+            painted = painted_meshes(ui).into_iter().next();
         });
-        let painted = output
-            .shapes
-            .iter()
-            .find_map(|clipped| match &clipped.shape {
-                egui::Shape::Mesh(mesh) => {
-                    let positions: Vec<egui::Pos2> =
-                        mesh.vertices.iter().map(|vertex| vertex.pos).collect();
-                    let uvs: Vec<egui::Pos2> =
-                        mesh.vertices.iter().map(|vertex| vertex.uv).collect();
-                    Some(PaintedLogo {
-                        texture_id: mesh.texture_id,
-                        rect: egui::Rect::from_points(&positions),
-                        uv: egui::Rect::from_points(&uvs),
-                        colours: mesh.vertices.iter().map(|vertex| vertex.color).collect(),
-                    })
-                }
-                _ => None,
-            });
         output.drop_without_applying_deltas();
         painted
     }
@@ -397,10 +331,10 @@ mod tests {
 
     #[test]
     fn physical_size_rounds_for_monitor_scale_factors() {
-        assert_eq!(physical_size(Logo::logical_size(), 1.0), [350, 184]);
-        assert_eq!(physical_size(Logo::logical_size(), 1.25), [438, 230]);
-        assert_eq!(physical_size(Logo::logical_size(), 1.5), [525, 276]);
-        assert_eq!(physical_size(Logo::logical_size(), 2.0), [700, 368]);
+        assert_eq!(physical_size(1.0), [350, 184]);
+        assert_eq!(physical_size(1.25), [438, 230]);
+        assert_eq!(physical_size(1.5), [525, 276]);
+        assert_eq!(physical_size(2.0), [700, 368]);
     }
 
     #[test]
@@ -520,7 +454,7 @@ mod tests {
     #[test]
     fn paint_does_nothing_before_a_texture_is_ready() {
         let ctx = egui::Context::default();
-        let logo = Logo::default();
+        let logo = Logo::new();
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(350.0, 184.0));
 
         assert!(painted_logo(&ctx, &logo, rect, 1.0).is_none());
@@ -546,12 +480,15 @@ mod tests {
                 painted.rect, rect,
                 "opacity {opacity} moved the painted rect"
             );
-            assert_eq!(painted.colours.len(), 4);
+            assert_eq!(painted.vertex_colours.len(), 4);
             let expected = egui::Color32::from_white_alpha(alpha);
             assert!(
-                painted.colours.iter().all(|colour| *colour == expected),
+                painted
+                    .vertex_colours
+                    .iter()
+                    .all(|colour| *colour == expected),
                 "opacity {opacity} did not paint a uniform tint {expected:?}: {:?}",
-                painted.colours
+                painted.vertex_colours
             );
         }
     }
@@ -567,10 +504,7 @@ mod tests {
                 Err(LogoError::LoadFailed("cannot rasterize".to_owned()))
             }
         });
-        let messages = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = RecordingSubscriber {
-            messages: Arc::clone(&messages),
-        };
+        let (subscriber, messages) = RecordingSubscriber::new();
         tracing::subscriber::with_default(subscriber, || {
             for (logical_size, scale) in [
                 (Logo::logical_size(), 1.0_f64),
@@ -605,10 +539,7 @@ mod tests {
                 }
             }
         });
-        let messages = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = RecordingSubscriber {
-            messages: Arc::clone(&messages),
-        };
+        let (subscriber, messages) = RecordingSubscriber::new();
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(350.0, 184.0));
         tracing::subscriber::with_default(subscriber, || {
             logo.ensure_texture(&ctx, Logo::logical_size(), 1.0)
@@ -642,11 +573,11 @@ mod tests {
 
     #[test]
     fn rasterized_logo_dimensions_match_requested_physical_size() {
-        let [width, height] = physical_size(Logo::logical_size(), 1.0);
+        let [width, height] = physical_size(1.0);
         let image = load_image(width, height).expect("logo should load at 1.0");
         assert_eq!(image.size, [350, 184]);
 
-        let [width, height] = physical_size(Logo::logical_size(), 2.0);
+        let [width, height] = physical_size(2.0);
         let image = load_image(width, height).expect("logo should load at 2.0");
         assert_eq!(image.size, [700, 368]);
     }

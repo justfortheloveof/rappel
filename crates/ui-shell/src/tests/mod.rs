@@ -21,7 +21,7 @@ use super::{
 };
 
 mod accent_tests;
-mod harness;
+pub(crate) mod harness;
 mod highlight_tests;
 mod image_preview_tests;
 mod render_tests;
