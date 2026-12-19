@@ -261,37 +261,15 @@ fn the_settings_header_logo_texture_is_cached_and_reloads_when_the_pixel_ratio_c
 #[test]
 fn the_settings_header_logo_loads_lazily_and_is_reused() {
     let requests = Arc::new(Mutex::new(Vec::new()));
-    let counting_logo = || {
-        let requests = Arc::clone(&requests);
-        Logo::with_loader(move |width, height| {
-            requests.lock().unwrap().push([width, height]);
-            Ok(eframe::egui::ColorImage::filled(
-                [width as usize, height as usize],
-                Color32::WHITE,
-            ))
-        })
-    };
+    let counting_logo = || recording_logo_into(Arc::clone(&requests));
     let ctx = frame_context();
     let window = window_rect();
 
     let mut splash_shell = settled_shell();
     splash_shell.header_logo = counting_logo();
     splash_shell.begin_splash_launch();
-    let splash_requests = Arc::new(Mutex::new(Vec::new()));
-    let recorded_splash_requests = Arc::clone(&splash_requests);
-    let crate::splash::LaunchPhase::Splash(state) = &mut splash_shell.launch_phase else {
-        panic!("shell is not in the splash phase");
-    };
-    state.logo = Logo::with_loader(move |width, height| {
-        recorded_splash_requests
-            .lock()
-            .unwrap()
-            .push([width, height]);
-        Ok(eframe::egui::ColorImage::filled(
-            [width as usize, height as usize],
-            Color32::WHITE,
-        ))
-    });
+    let (splash_own_logo, splash_requests) = recording_logo();
+    install_splash_logo(&mut splash_shell, splash_own_logo);
     splash_shell.logic(&ctx, FrameEvents::default());
     let splash_frame = render_frame_shapes_in_window(window, &mut splash_shell, &ctx, Vec::new());
     assert_eq!(

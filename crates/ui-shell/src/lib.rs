@@ -952,12 +952,8 @@ impl UiShell {
         if settle_placement {
             state.settle_placement(cursor_monitor);
         }
-        let logo_result = if settle_placement {
-            Some(state.ensure_logo_texture(ctx))
-        } else {
-            None
-        };
-        if let Some(Err(_error)) = logo_result {
+        let logo_failed = settle_placement && state.ensure_logo_texture(ctx).is_err();
+        if logo_failed {
             self.finish_splash(ctx, SplashEnd::LogoFailed);
             return;
         }

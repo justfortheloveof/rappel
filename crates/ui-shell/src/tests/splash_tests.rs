@@ -13,7 +13,10 @@ use rappel_core::{CapturedContent, RestoreOutcome, Settings, SettingsKeeper, Set
 
 use crate::logo::{Logo, LogoError};
 
-use super::harness::{RecordingSubscriber, click_at, find_text, frame_context, render_frame};
+use super::harness::{
+    RecordingSubscriber, click_at, find_text, frame_context, install_splash_logo, recording_logo,
+    render_frame,
+};
 use super::*;
 
 fn ms(millis: u64) -> Duration {
@@ -175,22 +178,12 @@ fn install_splash_loader(
     shell: &mut UiShell,
     loader: impl Fn(u32, u32) -> Result<ColorImage, LogoError> + 'static,
 ) {
-    let crate::splash::LaunchPhase::Splash(state) = &mut shell.launch_phase else {
-        panic!("shell is not in the splash phase");
-    };
-    state.logo = Logo::with_loader(loader);
+    install_splash_logo(shell, Logo::with_loader(loader));
 }
 
 fn install_recording_splash_loader(shell: &mut UiShell) -> Arc<Mutex<Vec<[u32; 2]>>> {
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let recorded = Arc::clone(&requests);
-    install_splash_loader(shell, move |width, height| {
-        recorded.lock().unwrap().push([width, height]);
-        Ok(ColorImage::filled(
-            [width as usize, height as usize],
-            Color32::WHITE,
-        ))
-    });
+    let (logo, requests) = recording_logo();
+    install_splash_logo(shell, logo);
     requests
 }
 
@@ -1504,15 +1497,8 @@ fn cancel_before_first_paint_with_failing_loader_still_summons_picker() {
 fn splash_failure_does_not_prevent_settings_header_logo_loading() {
     let (_dir, _store, mut shell) = saved_splash_shell(stored_splash_settings());
     let splash_attempts = set_failing_logo(&mut shell);
-    let header_requests = Arc::new(Mutex::new(Vec::new()));
-    let recorded = Arc::clone(&header_requests);
-    shell.header_logo = Logo::with_loader(move |width, height| {
-        recorded.lock().unwrap().push([width, height]);
-        Ok(ColorImage::filled(
-            [width as usize, height as usize],
-            Color32::WHITE,
-        ))
-    });
+    let (header_logo, header_requests) = recording_logo();
+    shell.header_logo = header_logo;
     let ctx = frame_context();
 
     advance_failed_splash_to_hidden_picker(&mut shell, &ctx);

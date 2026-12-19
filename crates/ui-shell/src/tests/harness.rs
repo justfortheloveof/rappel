@@ -11,6 +11,7 @@ use eframe::egui::{
 use rappel_core::{Capture, CapturedContent, RecencyTime, Settings, SettingsKeeper};
 
 use crate::layout::{PANEL_MARGIN, pane_layout, panes_width};
+use crate::logo::Logo;
 use crate::{UiShell, install_fonts, install_input_options};
 
 use super::window_rect;
@@ -218,6 +219,33 @@ pub(crate) fn painted_meshes(ui: &mut eframe::egui::Ui) -> Vec<PaintedMesh> {
         }
     });
     meshes
+}
+
+/// A Logo whose injected loader records each requested physical size into
+/// `requests` and returns a solid image of that size.
+pub(crate) fn recording_logo_into(requests: Arc<Mutex<Vec<[u32; 2]>>>) -> Logo {
+    Logo::with_loader(move |width, height| {
+        requests.lock().unwrap().push([width, height]);
+        Ok(eframe::egui::ColorImage::filled(
+            [width as usize, height as usize],
+            Color32::WHITE,
+        ))
+    })
+}
+
+/// A Logo whose injected loader records each requested physical size and
+/// returns a solid image of that size.
+pub(crate) fn recording_logo() -> (Logo, Arc<Mutex<Vec<[u32; 2]>>>) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    (recording_logo_into(Arc::clone(&requests)), requests)
+}
+
+/// Replaces the launch splash's Logo with the given instance.
+pub(crate) fn install_splash_logo(shell: &mut UiShell, logo: Logo) {
+    let crate::splash::LaunchPhase::Splash(state) = &mut shell.launch_phase else {
+        panic!("shell is not in the splash phase");
+    };
+    state.logo = logo;
 }
 
 /// Captures tracing events' `message` fields so failure-log assertions can
