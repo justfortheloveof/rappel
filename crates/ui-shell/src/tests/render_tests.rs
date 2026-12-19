@@ -301,6 +301,111 @@ fn the_settings_rows_run_in_section_order() {
     }
 }
 
+/// Every setting row under a section header starts one 8 px step to the right
+/// of its section's title, while the section titles themselves share the
+/// form's left edge.
+#[test]
+fn setting_rows_are_indented_past_their_section_headers() {
+    let (_, _, frame) = settled_settings_frame();
+
+    for (header, rows) in [
+        (
+            "Display",
+            &[
+                "Left-Pane Metadata",
+                "Left-Pane Width",
+                "Right-Pane Format Inventory",
+                "Right-Pane Line Numbers",
+                "Right-Pane Visibility",
+                "White-Space Hints",
+                "Interface Scale",
+                "Window Height",
+                "Window Width",
+            ][..],
+        ),
+        ("Filtering", &["Clear Filter Field"][..]),
+        (
+            "History Limits",
+            &[
+                "Age Window",
+                "Maximum Entry Count",
+                "Total History Size Budget",
+            ][..],
+        ),
+    ] {
+        let title = find_text(&frame.texts, header);
+        for row in rows {
+            let label = find_text(&frame.texts, row);
+            assert!(
+                (label.left - title.left - 8.0).abs() <= 0.5,
+                "the {row:?} label starts at {}, not 8 px inside its {header:?} title at {}",
+                label.left,
+                title.left,
+            );
+        }
+    }
+}
+
+/// The section titles share the form's left edge, while Global Keybind's label
+/// and the Restore defaults button stay there too, outside any section. The
+/// Filtering selector remains on the header row rather than becoming a row.
+#[test]
+fn the_standalone_settings_rows_and_filtering_selector_stay_unindented() {
+    let (_, _, frame) = settled_settings_frame();
+
+    let display = find_text(&frame.texts, "Display");
+    let filtering = find_text(&frame.texts, "Filtering");
+    let history = find_text(&frame.texts, "History Limits");
+    for title in [display, filtering, history] {
+        assert!(
+            (title.left - display.left).abs() <= 0.5,
+            "the {:?} section title starts at {}, not the form's left edge {}",
+            title.text,
+            title.left,
+            display.left,
+        );
+    }
+
+    let keybind = find_text(&frame.texts, "Global Keybind");
+    assert!(
+        (keybind.left - display.left).abs() <= 0.5,
+        "the Global Keybind label starts at {}, not the section titles' left edge {}",
+        keybind.left,
+        display.left,
+    );
+
+    let restore = find_text(&frame.texts, "Restore defaults");
+    let outlines: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(restore))
+        .into_iter()
+        .filter(|rect| rect.stroke_width > 0.0)
+        .collect();
+    assert_eq!(
+        outlines.len(),
+        1,
+        "the Restore defaults row paints {} button outlines, not one: {outlines:?}",
+        outlines.len(),
+    );
+    let button = outlines[0];
+    assert!(
+        (button.rect.left() - display.left).abs() <= 0.5,
+        "the Restore defaults button starts at {}, not the section titles' left edge {}",
+        button.rect.left(),
+        display.left,
+    );
+    assert!(
+        (restore.centre.x - button.rect.center().x).abs() <= 0.5,
+        "the Restore defaults text is no longer centred in its button",
+    );
+
+    let filter_header_texts = texts_in_band(&frame.texts, row_band(filtering));
+    for choice in ["Fuzzy", "Substring"] {
+        assert!(
+            filter_header_texts.iter().any(|text| text.text == choice),
+            "the {choice:?} filter mode choice is no longer on the Filtering header row",
+        );
+    }
+}
+
 /// The Interface Scale row shows its stored percent and unit between the
 /// White-Space Hints and Window Height rows.
 #[test]

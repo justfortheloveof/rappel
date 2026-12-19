@@ -39,6 +39,9 @@ pub(crate) const HEADER_LOGO_GAP: f32 = 8.0;
 // The air above a section header. It lives inside the header row because a
 // spacer row cannot be shorter than the grid's 20 px minimum row height.
 const SECTION_HEADER_PAD: f32 = 10.0;
+// The step one setting row's label takes inside its section, matching the
+// form's own inset from the panel margin so header and row read as two levels.
+const SECTION_ROW_INDENT: f32 = PANE_INSET;
 
 /// An intent reported by a settings widget; never a state change itself.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -99,7 +102,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
 
                     section_header(ui, "Display", |_| {});
 
-                    ui.label("Left-Pane Metadata");
+                    setting_row_label(ui, "Left-Pane Metadata");
                     if let Some(visible) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_metadata"),
@@ -119,7 +122,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     );
                     ui.end_row();
 
-                    ui.label("Right-Pane Format Inventory");
+                    setting_row_label(ui, "Right-Pane Format Inventory");
                     if let Some(visible) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_right_pane_inventory"),
@@ -130,7 +133,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     }
                     ui.end_row();
 
-                    ui.label("Right-Pane Line Numbers");
+                    setting_row_label(ui, "Right-Pane Line Numbers");
                     if let Some(visible) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_right_pane_line_numbers"),
@@ -141,7 +144,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     }
                     ui.end_row();
 
-                    ui.label("Right-Pane Visibility");
+                    setting_row_label(ui, "Right-Pane Visibility");
                     if let Some(visible) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_right_pane"),
@@ -152,7 +155,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     }
                     ui.end_row();
 
-                    ui.label("White-Space Hints");
+                    setting_row_label(ui, "White-Space Hints");
                     if let Some(hints) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_white_space_hints"),
@@ -190,7 +193,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                         }
                     });
 
-                    ui.label("Clear Filter Field");
+                    setting_row_label(ui, "Clear Filter Field");
                     if let Some(choice) = segmented_selector(
                         ui,
                         Id::unique("rappel_settings_clear_filter_field"),
@@ -288,6 +291,15 @@ fn header(ui: &mut egui::Ui, header_logo: &mut HeaderLogo, events: &mut Vec<Sett
 fn spacer_row(ui: &mut egui::Ui, height: f32) {
     ui.allocate_space(Vec2::new(0.0, height));
     ui.end_row();
+}
+
+/// One setting row's label cell, indented by the section row step; the nested
+/// horizontal scope is what makes the leading space legal inside the grid.
+fn setting_row_label(ui: &mut egui::Ui, label: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(SECTION_ROW_INDENT);
+        ui.label(label);
+    });
 }
 
 /// The form's content margin: the shared scrollbar band plus an 8 px inset on
@@ -390,7 +402,7 @@ fn number(
     unit: &str,
     events: &mut Vec<SettingsEvent>,
 ) {
-    ui.label(label_for(field));
+    setting_row_label(ui, label_for(field));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = INLINE_GAP;
         let response = ui
