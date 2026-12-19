@@ -22,7 +22,7 @@ run = "cargo check --workspace --all-targets"
 
 [tasks.check-windows]
 description = "Check the workspace for the Windows GNU target (needs the rustup target)"
-run = "cargo check --workspace --target x86_64-pc-windows-gnu"
+run = "cargo check --workspace --all-targets --target x86_64-pc-windows-gnu"
 
 [tasks.build-windows-release]
 description = "Build the Windows release binary with the GNU cross target (needs the rustup target and a mingw-w64 linker)"
@@ -41,8 +41,8 @@ description = "Lint the workspace for the Windows GNU target (needs the rustup t
 run = "cargo clippy --workspace --target x86_64-pc-windows-gnu --all-targets"
 
 [tasks.pre-commit]
-description = "Verify formatting, host and Windows lint, Linux build, Windows build and tests before committing"
-depends = ["fmt-check", "lint", "lint-windows", "check", "check-windows", "test"]
+description = "Verify formatting, host and Windows lint and tests before committing"
+depends = ["fmt-check", "lint", "lint-windows", "test"]
 
 [tasks.hooks-install]
 description = "Install the version-controlled pre-commit hook for this clone"
