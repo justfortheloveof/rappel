@@ -254,9 +254,9 @@ fn the_settings_header_logo_texture_is_cached_and_reloads_when_the_pixel_ratio_c
 
 /// The form reads top to bottom in one fixed order: Global Keybind first,
 /// section headers in their fixed order, rows in their fixed order inside
-/// each section with Interface Scale following White-Space Hints, and Restore
-/// defaults last. Every label in `order` is painted exactly once on the
-/// settings screen.
+/// each section with Interface Scale directly under the Display header, and
+/// Restore defaults last. Every label in `order` is painted exactly once on
+/// the settings screen.
 #[test]
 fn the_settings_rows_run_in_section_order() {
     let mut shell = settled_shell();
@@ -270,13 +270,13 @@ fn the_settings_rows_run_in_section_order() {
     let order = [
         "Global Keybind",
         "Display",
+        "Interface Scale",
         "Left-Pane Metadata",
         "Left-Pane Width",
+        "Right-Pane Visibility",
         "Right-Pane Format Inventory",
         "Right-Pane Line Numbers",
-        "Right-Pane Visibility",
         "White-Space Hints",
-        "Interface Scale",
         "Window Height",
         "Window Width",
         "Filtering",
@@ -407,9 +407,9 @@ fn the_standalone_settings_rows_and_filtering_selector_stay_unindented() {
 }
 
 /// The Interface Scale row shows its stored percent and unit between the
-/// White-Space Hints and Window Height rows.
+/// Display header and Left-Pane Metadata.
 #[test]
-fn the_interface_scale_row_shows_its_percent_between_white_space_hints_and_window_height() {
+fn the_interface_scale_row_shows_its_percent_between_display_and_left_pane_metadata() {
     let (_, _, frame) = settled_settings_frame();
 
     let label = find_text(&frame.texts, "Interface Scale");
@@ -423,14 +423,14 @@ fn the_interface_scale_row_shows_its_percent_between_white_space_hints_and_windo
         "the Interface Scale row paints no default 100 value: {row_texts:?}"
     );
 
-    let hints = find_text(&frame.texts, "White-Space Hints");
-    let height = find_text(&frame.texts, "Window Height");
+    let display = find_text(&frame.texts, "Display");
+    let metadata = find_text(&frame.texts, "Left-Pane Metadata");
     assert!(
-        hints.centre.y < label.centre.y && label.centre.y < height.centre.y,
-        "Interface Scale at {} is not between White-Space Hints at {} and Window Height at {}",
+        display.centre.y < label.centre.y && label.centre.y < metadata.centre.y,
+        "Interface Scale at {} is not between Display at {} and Left-Pane Metadata at {}",
         label.centre.y,
-        hints.centre.y,
-        height.centre.y,
+        display.centre.y,
+        metadata.centre.y,
     );
 }
 

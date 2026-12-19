@@ -102,6 +102,15 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
 
                     section_header(ui, "Display", |_| {});
 
+                    number(
+                        ui,
+                        view.form,
+                        NumberField::InterfaceScalePercent,
+                        "%",
+                        &mut events,
+                    );
+                    ui.end_row();
+
                     setting_row_label(ui, "Left-Pane Metadata");
                     if let Some(visible) = segmented_selector(
                         ui,
@@ -120,6 +129,17 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                         "%",
                         &mut events,
                     );
+                    ui.end_row();
+
+                    setting_row_label(ui, "Right-Pane Visibility");
+                    if let Some(visible) = segmented_selector(
+                        ui,
+                        Id::unique("rappel_settings_right_pane"),
+                        &[(true, "Show"), (false, "Hide")],
+                        view.right_visible,
+                    ) {
+                        events.push(SettingsEvent::RightPane(visible));
+                    }
                     ui.end_row();
 
                     setting_row_label(ui, "Right-Pane Format Inventory");
@@ -144,17 +164,6 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     }
                     ui.end_row();
 
-                    setting_row_label(ui, "Right-Pane Visibility");
-                    if let Some(visible) = segmented_selector(
-                        ui,
-                        Id::unique("rappel_settings_right_pane"),
-                        &[(true, "Show"), (false, "Hide")],
-                        view.right_visible,
-                    ) {
-                        events.push(SettingsEvent::RightPane(visible));
-                    }
-                    ui.end_row();
-
                     setting_row_label(ui, "White-Space Hints");
                     if let Some(hints) = segmented_selector(
                         ui,
@@ -166,14 +175,6 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
                     }
                     ui.end_row();
 
-                    number(
-                        ui,
-                        view.form,
-                        NumberField::InterfaceScalePercent,
-                        "%",
-                        &mut events,
-                    );
-                    ui.end_row();
                     number(ui, view.form, NumberField::WindowHeight, "px", &mut events);
                     ui.end_row();
                     number(ui, view.form, NumberField::WindowWidth, "px", &mut events);
