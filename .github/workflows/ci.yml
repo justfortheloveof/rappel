@@ -1,0 +1,153 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [main, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - &install-rust
+        name: Install and verify pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          expected="$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')"
+          rustup toolchain install
+          actual="$(rustc --version | awk '{print $2}')"
+          if [ "$expected" != "$actual" ]; then
+            echo "Active Rust ($actual) does not match rust-toolchain.toml ($expected)" >&2
+            exit 1
+          fi
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace --all-targets --all-features --locked
+
+      - name: Doctests
+        run: cargo test --workspace --doc --all-features --locked
+
+      - name: Rustdoc
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps --all-features --locked
+
+      - name: Clippy (Windows GNU target)
+        run: cargo clippy --workspace --target x86_64-pc-windows-gnu --all-targets --all-features --locked -- -D warnings
+
+  linux-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - *install-rust
+
+      - name: Build Linux release binary
+        run: cargo build -p rappel --release --locked
+
+      - name: Run deterministic filter probe
+        run: cargo run --locked -p rappel-core --release --example filter_probe -- --check
+
+  windows-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - *install-rust
+
+      - name: Install MinGW-w64 linker
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+
+      - name: Build release Windows executable and verify GUI subsystem
+        run: |
+          set -euo pipefail
+          cargo build -p rappel --release --target x86_64-pc-windows-gnu --locked
+          python3 - target/x86_64-pc-windows-gnu/release/rappel.exe 2 <<'PY'
+          import struct, sys
+          path, expected = sys.argv[1], int(sys.argv[2])
+          with open(path, "rb") as f:
+              data = f.read()
+          assert data[:2] == b"MZ", "not a PE file"
+          pe = struct.unpack_from("<I", data, 0x3C)[0]
+          assert data[pe:pe + 4] == b"PE\0\0", "not a PE file"
+          subsystem = struct.unpack_from("<H", data, pe + 24 + 68)[0]
+          if subsystem != expected:
+              raise SystemExit(f"{path}: expected PE Subsystem {expected}, got {subsystem}")
+          print(f"{path}: PE Subsystem {subsystem} (as expected)")
+          PY
+
+      - name: Build release Windows executable with dev-console and verify CUI subsystem
+        run: |
+          set -euo pipefail
+          cargo build -p rappel --release --target x86_64-pc-windows-gnu --features dev-console --locked
+          python3 - target/x86_64-pc-windows-gnu/release/rappel.exe 3 <<'PY'
+          import struct, sys
+          path, expected = sys.argv[1], int(sys.argv[2])
+          with open(path, "rb") as f:
+              data = f.read()
+          assert data[:2] == b"MZ", "not a PE file"
+          pe = struct.unpack_from("<I", data, 0x3C)[0]
+          assert data[pe:pe + 4] == b"PE\0\0", "not a PE file"
+          subsystem = struct.unpack_from("<H", data, pe + 24 + 68)[0]
+          if subsystem != expected:
+              raise SystemExit(f"{path}: expected PE Subsystem {expected}, got {subsystem}")
+          print(f"{path}: PE Subsystem {subsystem} (as expected)")
+          PY
+
+  ci-passed:
+    needs:
+      - checks
+      - linux-build
+      - windows-build
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify all jobs succeeded
+        env:
+          JOB_RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          set -euo pipefail
+          if [ -z "$JOB_RESULTS" ]; then
+            echo "No dependency results were provided" >&2
+            exit 1
+          fi
+          failed=0
+          for result in $JOB_RESULTS; do
+            if [ "$result" != "success" ]; then
+              echo "Dependency result was not a success: $result" >&2
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi

@@ -44,10 +44,10 @@ One-time setup:
 mise install
 sudo apt update
 sudo apt install mingw-w64
-rustup target add x86_64-pc-windows-gnu
 ```
 
-The repository pins Rust in `mise.toml`. If `mise run` reports the config is
+Rust is pinned in the repository's `rust-toolchain.toml` toolchain file, which
+mise reads as an idiomatic version file. If `mise run` reports the config is
 untrusted, trust it locally with `mise trust`. The usual checks are:
 
 ```bash
