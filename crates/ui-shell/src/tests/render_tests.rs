@@ -1725,6 +1725,60 @@ fn clicking_a_number_field_preserves_the_hovered_fill_without_turning_black() {
     }
 }
 
+/// Pressing a hovered number field drops to the resting fill and keeps the
+/// 1 px accent border instead of the theme's active fill and outline, in both
+/// themes.
+#[test]
+fn pressing_a_number_field_reverts_to_the_resting_fill_with_an_accent_border_in_both_themes() {
+    for theme in [Theme::Dark, Theme::Light] {
+        let (mut shell, ctx, settled) = settled_settings_frame_in_theme(theme);
+        let visuals = ctx.style_of(theme).visuals.clone();
+        let field = number_field_text(&settled, "Left-Pane Width", "35");
+        let pos = field.centre;
+
+        let hovered = render_frame_shapes(&mut shell, &ctx, move_to(pos));
+        let hovered_fill = number_field_rect_at(&hovered, "Left-Pane Width", pos).fill;
+        assert_eq!(
+            hovered_fill, visuals.widgets.hovered.weak_bg_fill,
+            "{theme:?}: the hovered field fill is {hovered_fill:?}, not the hovered widget fill"
+        );
+
+        let pressed = render_frame_shapes(&mut shell, &ctx, press_at(pos));
+        let pressed_field = number_field_rect_at(&pressed, "Left-Pane Width", pos);
+        assert_eq!(
+            pressed_field.fill, visuals.widgets.inactive.weak_bg_fill,
+            "{theme:?}: pressing the hovered field painted {:?}, not the resting inactive fill",
+            pressed_field.fill
+        );
+        assert_ne!(
+            pressed_field.fill, visuals.widgets.active.weak_bg_fill,
+            "{theme:?}: pressing painted the theme's active fill"
+        );
+        let row = find_text(&pressed.texts, "Left-Pane Width");
+        let bordered: Vec<&PaintedRect> = rects_in_band(&pressed.rects, row_band(row))
+            .into_iter()
+            .filter(|rect| rect.stroke_width > 0.0)
+            .collect();
+        assert_eq!(
+            bordered.len(),
+            1,
+            "{theme:?}: the pressed row paints {} borders, not one: {bordered:?}",
+            bordered.len()
+        );
+        assert_eq!(
+            bordered[0].stroke_color, ACCENT,
+            "{theme:?}: the pressed field border is {:?}, not the accent",
+            bordered[0].stroke_color
+        );
+        assert_one_accent_border(
+            &pressed,
+            "Left-Pane Width",
+            pressed_field.rect,
+            &format!("{theme:?}: pressed field"),
+        );
+    }
+}
+
 /// Tabbing to a number field with the pointer elsewhere keeps its resting
 /// fill instead of the text-edit extreme background and paints the 1 px
 /// accent focus border, in both themes.

@@ -571,10 +571,17 @@ fn number(
                     ui.visuals_mut().text_edit_bg_color = Some(fill);
                 } else {
                     // Hovering keeps the stock hovered fill but outlines the field
-                    // in the accent, matching the focused border.
+                    // in the accent, matching the focused border. Pressing the
+                    // unfocused button drops back to the pre-hover inactive fill
+                    // and keeps the accent border rather than the theme's active
+                    // fill and outline.
                     let (stroke, corner_radius) = accent_field_border(ui);
+                    let inactive_fill = ui.visuals().widgets.inactive.weak_bg_fill;
                     ui.visuals_mut().widgets.hovered.bg_stroke = stroke;
                     ui.visuals_mut().widgets.hovered.corner_radius = corner_radius;
+                    ui.visuals_mut().widgets.active.weak_bg_fill = inactive_fill;
+                    ui.visuals_mut().widgets.active.bg_stroke = stroke;
+                    ui.visuals_mut().widgets.active.corner_radius = corner_radius;
                 }
                 let input = match form.draft_mut(field) {
                     Some(draft) => {
