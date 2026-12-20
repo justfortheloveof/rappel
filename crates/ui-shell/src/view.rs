@@ -1032,10 +1032,46 @@ pub(crate) fn pane_grip(
     }
 }
 
+/// The visible grip handle shared by the divider and the collapsed-details edge.
+const GRIP_SIZE: Vec2 = Vec2::new(6.0, 26.0);
+/// The corner rounding of both grip handles.
+const GRIP_CORNER_RADIUS: f32 = 3.0;
+
+fn grip_rect(centre: egui::Pos2) -> Rect {
+    Rect::from_center_size(centre, GRIP_SIZE)
+}
+
+/// Paints a grip handle, Accent only while it is hovered or its drag is active.
+fn paint_grip(ui: &egui::Ui, grip: Rect, highlighted: bool) {
+    let neutral = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    ui.painter().rect_filled(
+        grip,
+        GRIP_CORNER_RADIUS,
+        if highlighted { ACCENT } else { neutral },
+    );
+}
+
+fn divider_gestures() -> GestureKinds {
+    GestureKinds {
+        double_click: PaneGesture::DividerDoubleClick,
+        drag_start: PaneGesture::DividerDragStart,
+        drag: PaneGesture::DividerDrag,
+        drag_end: PaneGesture::DividerDragEnd,
+    }
+}
+
+fn grip_gestures() -> GestureKinds {
+    GestureKinds {
+        double_click: PaneGesture::GripDoubleClick,
+        drag_start: PaneGesture::GripDragStart,
+        drag: PaneGesture::GripDrag,
+        drag_end: PaneGesture::GripDragEnd,
+    }
+}
+
 fn divider(ui: &mut egui::Ui, area: Rect, left_width: f32, drag: DragState) -> Option<PaneGesture> {
     let x = area.left() + left_width;
-    let neutral = ui.visuals().widgets.noninteractive.bg_stroke.color;
-    let grip = Rect::from_center_size(egui::pos2(x, area.center().y), Vec2::new(6.0, 26.0));
+    let grip = grip_rect(egui::pos2(x, area.center().y));
     // An edge-grip drag that restores the Details pane switches to this handle
     // mid-drag; keeping the edge grip's id and gestures lets egui keep routing
     // the drag and its release to the handle that started it.
@@ -1046,62 +1082,31 @@ fn divider(ui: &mut egui::Ui, area: Rect, left_width: f32, drag: DragState) -> O
         ui.scope_id().with("divider")
     };
     let response = ui.interact(grip, id, Sense::click_and_drag());
-    let active = drag != DragState::None;
-    let filled = response.hovered() || active;
+    let highlighted = response.hovered() || drag != DragState::None;
     // The line is painted decoration in every state; only the handle responds.
     ui.painter().line_segment(
         [egui::pos2(x, area.top()), egui::pos2(x, area.bottom())],
-        Stroke::new(1.0, neutral),
+        Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
     );
-    ui.painter()
-        .rect_filled(grip, 3.0, if filled { ACCENT } else { neutral });
+    paint_grip(ui, grip, highlighted);
     let kinds = if edge_drag {
-        GestureKinds {
-            double_click: PaneGesture::GripDoubleClick,
-            drag_start: PaneGesture::GripDragStart,
-            drag: PaneGesture::GripDrag,
-            drag_end: PaneGesture::GripDragEnd,
-        }
+        grip_gestures()
     } else {
-        GestureKinds {
-            double_click: PaneGesture::DividerDoubleClick,
-            drag_start: PaneGesture::DividerDragStart,
-            drag: PaneGesture::DividerDrag,
-            drag_end: PaneGesture::DividerDragEnd,
-        }
+        divider_gestures()
     };
     gesture(&response, kinds, ui, area)
 }
 
 fn edge_grip(ui: &mut egui::Ui, area: Rect, drag: DragState) -> Option<PaneGesture> {
-    let x = area.right();
-    let grip = Rect::from_center_size(egui::pos2(x - 3.0, area.center().y), Vec2::new(6.0, 26.0));
+    let grip = grip_rect(egui::pos2(area.right() - 3.0, area.center().y));
     let response = ui.interact(
         grip,
         ui.scope_id().with("edge_grip"),
         Sense::click_and_drag(),
     );
-    let active = drag == DragState::Grip;
-    ui.painter().rect_filled(
-        grip,
-        3.0,
-        if response.hovered() || active {
-            ACCENT
-        } else {
-            ui.visuals().widgets.noninteractive.bg_stroke.color
-        },
-    );
-    gesture(
-        &response,
-        GestureKinds {
-            double_click: PaneGesture::GripDoubleClick,
-            drag_start: PaneGesture::GripDragStart,
-            drag: PaneGesture::GripDrag,
-            drag_end: PaneGesture::GripDragEnd,
-        },
-        ui,
-        area,
-    )
+    let highlighted = response.hovered() || drag == DragState::Grip;
+    paint_grip(ui, grip, highlighted);
+    gesture(&response, grip_gestures(), ui, area)
 }
 
 fn gesture(

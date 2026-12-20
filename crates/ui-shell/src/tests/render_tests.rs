@@ -6345,6 +6345,12 @@ fn the_divider_line_is_neutral_and_inert_while_only_its_handle_drives_hover_drag
             split_x,
             "hovering the line away from the handle",
         );
+        assert_eq!(
+            line_hovered.cursor_icon,
+            CursorIcon::Default,
+            "{theme:?}: hovering the divider line emitted {:?}, not the arrow cursor",
+            line_hovered.cursor_icon
+        );
         let handle_fill = painted_divider_handle(&line_hovered, split_x).fill;
         assert_eq!(
             handle_fill, neutral,
@@ -6359,6 +6365,12 @@ fn the_divider_line_is_neutral_and_inert_while_only_its_handle_drives_hover_drag
             theme,
             split_x,
             "hovering the handle",
+        );
+        assert_eq!(
+            handle_hovered.cursor_icon,
+            CursorIcon::Default,
+            "{theme:?}: hovering the divider handle emitted {:?}, not the arrow cursor",
+            handle_hovered.cursor_icon
         );
         assert_eq!(
             painted_divider_handle(&handle_hovered, split_x).fill,
@@ -6622,6 +6634,12 @@ fn the_collapsed_details_edge_strip_is_inert_while_only_its_handle_drives_hover_
             &strip_hovered,
             "hovering the edge strip away from the handle",
         );
+        assert_eq!(
+            strip_hovered.cursor_icon,
+            CursorIcon::Default,
+            "{theme:?}: hovering the collapsed edge strip emitted {:?}, not the arrow cursor",
+            strip_hovered.cursor_icon
+        );
         let handle_fill = painted_edge_handle(&strip_hovered, edge_x).fill;
         assert_eq!(
             handle_fill, neutral,
@@ -6631,6 +6649,12 @@ fn the_collapsed_details_edge_strip_is_inert_while_only_its_handle_drives_hover_
         let handle_hovered =
             render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(handle_centre));
         assert_no_edge_line(&handle_hovered, "hovering the collapsed edge handle");
+        assert_eq!(
+            handle_hovered.cursor_icon,
+            CursorIcon::Default,
+            "{theme:?}: hovering the collapsed edge handle emitted {:?}, not the arrow cursor",
+            handle_hovered.cursor_icon
+        );
         assert_eq!(
             painted_edge_handle(&handle_hovered, edge_x).fill,
             ACCENT,
@@ -6678,7 +6702,18 @@ fn the_collapsed_details_edge_strip_is_inert_while_only_its_handle_drives_hover_
         let initial_split_x = panes_split_x_in_window(&shell, window);
         let drag_to = pos2(panes_left + panes_width / 2.0, strip_point.y);
 
-        render_frame_shapes_in_window(window, &mut shell, &ctx, press_at(strip_point));
+        let pressed =
+            render_frame_shapes_in_window(window, &mut shell, &ctx, press_at(strip_point));
+        assert_no_edge_line(
+            &pressed,
+            "pressing the collapsed edge strip away from the handle",
+        );
+        assert_eq!(
+            painted_edge_handle(&pressed, edge_x).fill,
+            neutral,
+            "pressing the collapsed edge strip away from the handle filled the handle {:?}, not neutral {neutral:?}",
+            painted_edge_handle(&pressed, edge_x).fill
+        );
         render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(drag_to));
         render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
         let released = render_frame_shapes_in_window(window, &mut shell, &ctx, release_at(drag_to));
