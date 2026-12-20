@@ -1113,8 +1113,8 @@ fn activating_an_info_icon_is_inert() {
 
 /// Keyboard Tab walks every info icon and then its own row's control, in
 /// label-line order: the keybind field, each number field, and each segmented
-/// selector. Focusing an icon shows its accent outline and tooltip; moving to
-/// the control focuses the control and closes the tooltip.
+/// selector. Focusing an icon paints its glyph in the accent and shows its
+/// tooltip; moving to the control focuses the control and closes the tooltip.
 #[test]
 fn keyboard_tab_order_visits_each_info_icon_immediately_before_its_control() {
     let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
@@ -1157,7 +1157,7 @@ fn keyboard_tab_order_visits_each_info_icon_immediately_before_its_control() {
             "tabbing from the {line:?} icon to its control left its tooltip open: {:?}",
             control_frame.tooltips
         );
-        assert_row_control_focused(&control_frame, line, control);
+        assert_row_control_focused(&control_frame, &ctx, line, control);
 
         if matches!(control, RowControl::Segmented) {
             let (second_segment, next) = tab_and_settle(&mut shell, &ctx, time);
@@ -1167,16 +1167,15 @@ fn keyboard_tab_order_visits_each_info_icon_immediately_before_its_control() {
                 focused_icons.is_empty(),
                 "Tab within the {line:?} selector focused an info icon: {focused_icons:?}"
             );
-            assert_row_control_focused(&second_segment, line, control);
+            assert_row_control_focused(&second_segment, &ctx, line, control);
         }
     }
 }
 
-/// Focusing an info icon paints one 1 px accent outline around its padded
-/// 16 px hit box while keeping the glyph in the theme's weak text colour, in
-/// both light and dark themes.
+/// Focusing an info icon paints its glyph in the accent colour and draws no
+/// outline or fill over its padded 16 px hit box, in both light and dark themes.
 #[test]
-fn focusing_an_info_icon_paints_one_accent_outline_in_both_themes() {
+fn focusing_an_info_icon_paints_its_glyph_in_the_accent_without_an_outline_in_both_themes() {
     for theme in [Theme::Dark, Theme::Light] {
         let (mut shell, ctx) = settled_settings_shell_in_theme(theme);
         let settled = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
@@ -1193,39 +1192,19 @@ fn focusing_an_info_icon_paints_one_accent_outline_in_both_themes() {
 
         let focused_glyph = info_glyph(&focused, "Global Keybind");
         assert_eq!(
-            focused_glyph.colour, weak,
-            "{theme:?}: the focused glyph is {:?}, not the weak text colour {weak:?}",
+            focused_glyph.colour, ACCENT,
+            "{theme:?}: the focused glyph is {:?}, not the accent {ACCENT:?}",
             focused_glyph.colour
+        );
+        assert_ne!(
+            focused_glyph.colour, weak,
+            "{theme:?}: the focused glyph kept the weak text colour {weak:?}"
         );
 
         let painted = icon_painted_rects(&focused, "Global Keybind");
-        assert_eq!(
-            painted.len(),
-            1,
-            "{theme:?}: focusing the icon painted {} rects over its hit box, not one outline: {painted:?}",
-            painted.len()
-        );
-        let outline = painted[0];
-        assert_eq!(
-            outline.fill,
-            Color32::TRANSPARENT,
-            "{theme:?}: the focus outline paints a fill: {outline:?}"
-        );
-        assert_eq!(
-            outline.stroke_width, 1.0,
-            "{theme:?}: the focus outline is {} px, not 1 px",
-            outline.stroke_width
-        );
-        assert_eq!(
-            outline.stroke_color, ACCENT,
-            "{theme:?}: the focus outline is {:?}, not the accent",
-            outline.stroke_color
-        );
         assert!(
-            outline.rect.min.distance(hit_box.min) <= 0.01
-                && outline.rect.max.distance(hit_box.max) <= 0.01,
-            "{theme:?}: the focus outline rect {:?} does not match the icon hit box {hit_box:?}",
-            outline.rect
+            painted.is_empty(),
+            "{theme:?}: focusing the icon painted rects over its hit box {hit_box:?}: {painted:?}"
         );
     }
 }
@@ -1308,7 +1287,7 @@ fn focusing_an_info_icon_opens_its_tooltip_immediately_and_keeps_it_until_focus_
         "tabbing to the next control did not close the focus tooltip: {:?}",
         tabbed_away.tooltips
     );
-    assert_row_control_focused(&tabbed_away, "Global Keybind", RowControl::Keybind);
+    assert_row_control_focused(&tabbed_away, &ctx, "Global Keybind", RowControl::Keybind);
 
     let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
     let (_, time) = tab_and_settle(&mut shell, &ctx, 0.0);
@@ -1632,9 +1611,11 @@ fn a_number_field_keeps_its_width_geometry_and_hover_feedback() {
         hovered_field.fill, settled_fill,
         "hovering no longer paints the number field's hover fill"
     );
-    assert!(
-        hovered_field.stroke_width > 0.0,
-        "hovering no longer paints the number field's hover border"
+    assert_one_accent_border(
+        &hovered,
+        "Left-Pane Width",
+        hovered_field.rect,
+        "hovering the number field",
     );
 
     let away = render_frame_shapes(&mut shell, &ctx, move_to(pos2(5.0, 5.0)));
@@ -1663,6 +1644,118 @@ fn a_number_field_keeps_its_width_geometry_and_hover_feedback() {
                 && (rect.top() - settled_rect.top()).abs() <= 0.01
                 && (rect.bottom() - settled_rect.bottom()).abs() <= 0.5,
             "the {state} number field rect {rect:?} shifted from {settled_rect:?}"
+        );
+    }
+}
+
+/// Hovering a number field keeps the theme's lighter hovered fill, paints a
+/// 1 px accent border, and never uses the text-edit extreme background, in
+/// both themes.
+#[test]
+fn hovering_a_number_field_uses_the_hover_fill_with_an_accent_border_in_both_themes() {
+    for theme in [Theme::Dark, Theme::Light] {
+        let (mut shell, ctx, settled) = settled_settings_frame_in_theme(theme);
+        let visuals = ctx.style_of(theme).visuals.clone();
+        let field = number_field_text(&settled, "Left-Pane Width", "35");
+        let pos = field.centre;
+        let settled_fill = number_field_rect_at(&settled, "Left-Pane Width", pos).fill;
+        assert_eq!(
+            settled_fill, visuals.widgets.inactive.weak_bg_fill,
+            "{theme:?}: the resting field fill is {settled_fill:?}, not the inactive widget fill"
+        );
+
+        let hovered = render_frame_shapes(&mut shell, &ctx, move_to(pos));
+        let hovered_field = number_field_rect_at(&hovered, "Left-Pane Width", pos);
+        assert_eq!(
+            hovered_field.fill, visuals.widgets.hovered.weak_bg_fill,
+            "{theme:?}: the hovered field fill is {:?}, not the hovered widget fill",
+            hovered_field.fill
+        );
+        assert_ne!(
+            hovered_field.fill,
+            visuals.text_edit_bg_color(),
+            "{theme:?}: hovering painted the text-edit extreme background"
+        );
+        assert_one_accent_border(
+            &hovered,
+            "Left-Pane Width",
+            hovered_field.rect,
+            &format!("{theme:?}: hovered field"),
+        );
+    }
+}
+
+/// Clicking a hovered number field keeps its hovered fill through focus and
+/// paints the 1 px accent border instead of the text-edit extreme background,
+/// in both themes.
+#[test]
+fn clicking_a_number_field_preserves_the_hovered_fill_without_turning_black() {
+    for theme in [Theme::Dark, Theme::Light] {
+        let (mut shell, ctx, settled) = settled_settings_frame_in_theme(theme);
+        let visuals = ctx.style_of(theme).visuals.clone();
+        let field = number_field_text(&settled, "Left-Pane Width", "35");
+        let pos = field.centre;
+
+        let hovered = render_frame_shapes(&mut shell, &ctx, move_to(pos));
+        let hovered_fill = number_field_rect_at(&hovered, "Left-Pane Width", pos).fill;
+        assert_eq!(
+            hovered_fill, visuals.widgets.hovered.weak_bg_fill,
+            "{theme:?}: the hovered field fill is {hovered_fill:?}, not the hovered widget fill"
+        );
+
+        render_frame_shapes(&mut shell, &ctx, click_at(pos));
+        let editing = render_frame_shapes(&mut shell, &ctx, move_to(pos));
+        let editing_field = number_field_rect_at(&editing, "Left-Pane Width", pos);
+        assert_eq!(
+            editing_field.fill, hovered_fill,
+            "{theme:?}: clicking the hovered field changed its fill to {:?}",
+            editing_field.fill
+        );
+        assert_ne!(
+            editing_field.fill,
+            visuals.text_edit_bg_color(),
+            "{theme:?}: focusing painted the text-edit extreme background"
+        );
+        assert_one_accent_border(
+            &editing,
+            "Left-Pane Width",
+            editing_field.rect,
+            &format!("{theme:?}: clicked field"),
+        );
+    }
+}
+
+/// Tabbing to a number field with the pointer elsewhere keeps its resting
+/// fill instead of the text-edit extreme background and paints the 1 px
+/// accent focus border, in both themes.
+#[test]
+fn tabbing_to_a_number_field_preserves_the_resting_fill_without_turning_black() {
+    for theme in [Theme::Dark, Theme::Light] {
+        let (mut shell, ctx, _) = settled_settings_frame_in_theme(theme);
+        let visuals = ctx.style_of(theme).visuals.clone();
+        let mut time = 0.0;
+        for _ in 0..4 {
+            let (_, next) = tab_and_settle(&mut shell, &ctx, time);
+            time = next;
+        }
+        let (tabbed, _) = tab_and_settle(&mut shell, &ctx, time);
+        let scale_value = number_field_text(&tabbed, "Interface Scale", "100");
+        let tabbed_field = number_field_rect_at(&tabbed, "Interface Scale", scale_value.centre);
+        assert_eq!(
+            tabbed_field.fill, visuals.widgets.inactive.weak_bg_fill,
+            "{theme:?}: Tab focus changed the field fill to {:?}",
+            tabbed_field.fill
+        );
+        assert_ne!(
+            tabbed_field.fill,
+            visuals.text_edit_bg_color(),
+            "{theme:?}: Tab focus painted the text-edit extreme background"
+        );
+        assert_one_accent_border(
+            &tabbed,
+            "Interface Scale",
+            tabbed_field.rect,
+            &format!("{theme:?}: Tab-focused field"),
         );
     }
 }
@@ -1992,16 +2085,12 @@ fn icon_painted_rects<'a>(frame: &'a PaintedFrame, line: &str) -> Vec<&'a Painte
         .collect()
 }
 
-/// The info icon label lines whose hit box carries an accent focus outline.
+/// The info icon label lines whose glyph is painted in the accent on focus.
 fn focused_info_lines(frame: &PaintedFrame) -> Vec<&'static str> {
     INFO_LABEL_LINES
         .iter()
         .copied()
-        .filter(|line| {
-            icon_painted_rects(frame, line)
-                .into_iter()
-                .any(|rect| rect.stroke_width > 0.0 && rect.stroke_color == ACCENT)
-        })
+        .filter(|line| info_glyph(frame, line).colour == ACCENT)
         .collect()
 }
 
@@ -2014,8 +2103,35 @@ fn accent_stroked_rects_in_row<'a>(frame: &'a PaintedFrame, line: &str) -> Vec<&
         .collect()
 }
 
+/// Asserts `line`'s row paints exactly one 1 px accent border matching `rect`.
+fn assert_one_accent_border(frame: &PaintedFrame, line: &str, rect: Rect, context: &str) {
+    let borders = accent_stroked_rects_in_row(frame, line);
+    assert_eq!(
+        borders.len(),
+        1,
+        "{context}: the row paints {} accent borders, not one: {borders:?}",
+        borders.len()
+    );
+    let border = borders[0];
+    assert_eq!(
+        border.stroke_width, 1.0,
+        "{context}: the accent border is {} px, not 1 px",
+        border.stroke_width
+    );
+    assert_eq!(
+        border.rect, rect,
+        "{context}: the accent border {:?} does not match the field rect {rect:?}",
+        border.rect
+    );
+}
+
 /// Asserts `line`'s row paints the focus styling of its associated control.
-fn assert_row_control_focused(frame: &PaintedFrame, line: &str, control: RowControl) {
+fn assert_row_control_focused(
+    frame: &PaintedFrame,
+    ctx: &eframe::egui::Context,
+    line: &str,
+    control: RowControl,
+) {
     let outlined = accent_stroked_rects_in_row(frame, line);
     match control {
         RowControl::Keybind | RowControl::Number => {
@@ -2045,19 +2161,48 @@ fn assert_row_control_focused(frame: &PaintedFrame, line: &str, control: RowCont
         RowControl::Segmented => {
             let thick: Vec<&PaintedRect> = outlined
                 .into_iter()
-                .filter(|rect| rect.stroke_width == 2.0)
+                .filter(|rect| rect.stroke_width > 1.0)
                 .collect();
-            assert_eq!(
-                thick.len(),
-                1,
-                "{line:?}: the focused segmented selector paints {} 2 px accent outlines, not one: {thick:?}",
-                thick.len()
+            assert!(
+                thick.is_empty(),
+                "{line:?}: the focused segmented selector still paints an accent focus outline: {thick:?}"
             );
-            assert_eq!(
-                thick[0].stroke_color, ACCENT,
-                "{line:?}: the focused segment outline is {:?}, not the accent",
-                thick[0].stroke_color
+            let focused_id = ctx
+                .memory(|memory| memory.focused())
+                .unwrap_or_else(|| panic!("{line:?}: no control has keyboard focus"));
+            let focused_rect = ctx
+                .read_response(focused_id)
+                .map(|response| response.rect)
+                .unwrap_or_else(|| panic!("{line:?}: the focused control has no painted rect"));
+            let container = settings_container(frame, line);
+            assert!(
+                container.rect.contains(focused_rect.center()),
+                "{line:?}: the focused control rect {focused_rect:?} is not inside its segmented container {:?}",
+                container.rect
             );
+            let label = find_text(&frame.texts, line);
+            let focused_lit = rects_in_band(&frame.rects, row_band(label))
+                .into_iter()
+                .any(|rect| rect.fill == ACCENT && rect.rect.contains(focused_rect.center()));
+            let fills = accent_fill_rects(frame, line);
+            if focused_lit {
+                assert!(
+                    fills.is_empty(),
+                    "{line:?}: focusing the lit segment paints a translucent hover fill: {fills:?}"
+                );
+            } else {
+                assert_eq!(
+                    fills.len(),
+                    1,
+                    "{line:?}: focusing an unlit segment paints {} translucent accent fills, not one",
+                    fills.len()
+                );
+                assert!(
+                    fills[0].rect.contains(focused_rect.center()),
+                    "{line:?}: the hover fill at {:?} is not over the focused segment {focused_rect:?}",
+                    fills[0].rect
+                );
+            }
         }
     }
 }
@@ -2462,51 +2607,93 @@ fn hovering_a_white_space_choice_fills_its_segment_and_leaving_clears_the_fill()
     );
 }
 
-/// The focused choice paints a 2 px accent outline on its own cell while the
-/// container keeps its thin 1 px outline: focus thickens the focused segment,
-/// not the whole container, and it does not replace the container's outline.
+/// Focusing an unselected choice paints the same translucent accent fill as
+/// hovering it, with no focus outline, while the container keeps its thin
+/// 1 px outline. Focusing the already-lit choice leaves its solid fill and
+/// white text unchanged, matching hover on a lit segment.
 ///
 /// egui does not focus a clicked `interact` widget, and keyboard automation
-/// remains a known gap, so the test grants the Hide segment the focus Tab
-/// would leave behind and pins only the painted contract.
+/// remains a known gap, so the test grants a segment the focus Tab would leave
+/// behind and pins only the painted contract.
 #[test]
-fn the_focused_white_space_choice_shows_a_thicker_outline_while_the_container_stays_thin() {
+fn a_focused_choice_matches_hover_styling_without_a_focus_outline() {
     let (mut shell, ctx, settled) = settled_settings_frame();
     let container = settings_container(&settled, "White-Space Hints");
+    let (show_cell, hide_cell) = choice_cells(container);
 
-    // Give the Hide segment keyboard focus — the state Tab leaves behind.
+    // Give the unselected Hide segment keyboard focus — the state Tab leaves
+    // behind.
     let hide_id = Id::unique("rappel_settings_white_space_hints").with("Hide");
     ctx.memory_mut(|m| m.request_focus(hide_id));
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
 
     let label = find_text(&frame.texts, "White-Space Hints");
     let row_rects = rects_in_band(&frame.rects, row_band(label));
-
-    // Exactly one 2 px accent outline: the focused Hide segment's ring.
     let thick: Vec<&PaintedRect> = row_rects
         .into_iter()
-        .filter(|rect| rect.stroke_width == 2.0 && rect.stroke_color == ACCENT)
+        .filter(|rect| rect.stroke_width > 1.0 && rect.stroke_color == ACCENT)
         .collect();
-    assert_eq!(
-        thick.len(),
-        1,
-        "the row paints {} 2 px accent outlines, not one",
-        thick.len()
-    );
-    // The ring sits over the Hide segment's cell, not the Show one.
     assert!(
-        thick[0].rect.center().x > container.rect.left() + CHOICE_WIDTH
-            && thick[0].rect.center().x < container.rect.right(),
-        "the 2 px outline at {:?} is not over the Hide cell",
-        thick[0].rect,
+        thick.is_empty(),
+        "the focused row paints an accent focus outline: {thick:?}"
     );
 
-    // The container keeps its thin 1 px accent outline, unmoved: the focus
-    // ring thickened the segment, it did not replace the container.
+    let fills = accent_fill_rects(&frame, "White-Space Hints");
+    assert_eq!(
+        fills.len(),
+        1,
+        "focusing the unselected Hide segment paints {} translucent accent fills, not one",
+        fills.len()
+    );
+    assert_eq!(
+        fills[0].rect, hide_cell,
+        "the focus fill at {:?} does not fill the whole Hide cell",
+        fills[0].rect,
+    );
     let container_after = settings_container(&frame, "White-Space Hints");
     assert_eq!(
         container_after.rect, container.rect,
         "the container's outline moved when a segment was focused"
+    );
+
+    // Focusing the lit Show segment paints no extra fill or outline on top of
+    // its solid accent fill and white text.
+    let show_id = Id::unique("rappel_settings_white_space_hints").with("Show");
+    ctx.memory_mut(|m| m.request_focus(show_id));
+    let lit_frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let lit_text = choice_text(&lit_frame, "White-Space Hints", "Show");
+    assert_eq!(
+        lit_text.colour,
+        Color32::WHITE,
+        "the focused lit Show choice lost its white text"
+    );
+    assert!(
+        accent_fill_rects(&lit_frame, "White-Space Hints").is_empty(),
+        "focusing the lit Show choice added a translucent hover fill"
+    );
+    let lit_row_rects = rects_in_band(
+        &lit_frame.rects,
+        row_band(find_text(&lit_frame.texts, "White-Space Hints")),
+    );
+    let lit_outline: Vec<&PaintedRect> = lit_row_rects
+        .into_iter()
+        .filter(|rect| rect.stroke_width > 1.0 && rect.stroke_color == ACCENT)
+        .collect();
+    assert!(
+        lit_outline.is_empty(),
+        "focusing the lit Show choice paints an accent focus outline: {lit_outline:?}"
+    );
+    let lit_fill = rects_in_band(
+        &lit_frame.rects,
+        row_band(find_text(&lit_frame.texts, "White-Space Hints")),
+    )
+    .into_iter()
+    .find(|rect| rect.fill == ACCENT)
+    .expect("the lit Show choice paints no solid accent fill");
+    assert!(
+        show_cell.contains(lit_fill.rect.center()),
+        "the solid accent fill at {:?} is not over the Show cell",
+        lit_fill.rect
     );
 }
 
@@ -7325,6 +7512,69 @@ fn keybind_field_text<'a>(frame: &'a PaintedFrame, content: &str) -> &'a Painted
         .into_iter()
         .find(|text| text.text == content)
         .unwrap_or_else(|| panic!("the Global Keybind field paints no text {content:?}"))
+}
+
+/// Hovering the Global Keybind field paints the same 1 px accent border that
+/// keyboard focus does while keeping its background fill unchanged; leaving
+/// clears the border again.
+#[test]
+fn hovering_the_keybind_field_paints_the_focus_border_without_changing_its_background() {
+    let (mut shell, ctx, settled) = settled_settings_frame();
+    let band = row_band(find_text(&settled.texts, "Global Keybind"));
+    let field_fill = |frame: &PaintedFrame| -> PaintedRect {
+        let rects: Vec<&PaintedRect> = rects_in_band(&frame.rects, band)
+            .into_iter()
+            .filter(|rect| rect.fill != Color32::TRANSPARENT)
+            .collect();
+        assert_eq!(
+            rects.len(),
+            1,
+            "the Global Keybind row paints {} filled field rects, not one",
+            rects.len()
+        );
+        rects[0].clone()
+    };
+    let settled_fill = field_fill(&settled);
+    let centre = keybind_field_text(&settled, &shell.settings().keybind.to_string()).centre;
+
+    let hovered = render_frame_shapes(&mut shell, &ctx, move_to(centre));
+    let hovered_fill = field_fill(&hovered);
+    assert_eq!(
+        hovered_fill.rect, settled_fill.rect,
+        "hovering moved or resized the Global Keybind field"
+    );
+    assert_eq!(
+        hovered_fill.fill, settled_fill.fill,
+        "hovering changed the Global Keybind field background"
+    );
+    assert_one_accent_border(
+        &hovered,
+        "Global Keybind",
+        hovered_fill.rect,
+        "hovering the Global Keybind field",
+    );
+
+    let away = render_frame_shapes(&mut shell, &ctx, move_to(pos2(5.0, 5.0)));
+    let away_accent = accent_stroked_rects_in_row(&away, "Global Keybind");
+    assert!(
+        away_accent.is_empty(),
+        "leaving the Global Keybind field left its accent border: {away_accent:?}"
+    );
+
+    let keybind_id = Id::unique("rappel_settings_keybind");
+    ctx.memory_mut(|memory| memory.request_focus(keybind_id));
+    let focused = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let focused_fill = field_fill(&focused);
+    assert_eq!(
+        focused_fill.fill, settled_fill.fill,
+        "keyboard focus changed the Global Keybind field background"
+    );
+    assert_one_accent_border(
+        &focused,
+        "Global Keybind",
+        focused_fill.rect,
+        "the focused Global Keybind field",
+    );
 }
 
 fn key_event(key: eframe::egui::Key) -> Vec<Event> {

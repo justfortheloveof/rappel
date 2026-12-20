@@ -402,21 +402,25 @@ fn label_with_help(ui: &mut egui::Ui, label: impl Into<egui::WidgetText>, help: 
 }
 
 /// Paints the info glyph in the weak text colour after its label text. It is
-/// a keyboard focus stop: focusing it outlines its 16 px hit box and opens its
-/// tooltip immediately, while pointer hover keeps the delayed tooltip.
+/// a keyboard focus stop: focusing it paints the glyph in the accent colour and
+/// opens its tooltip immediately, while pointer hover keeps the weak colour and
+/// the delayed tooltip.
 fn info_icon(ui: &mut egui::Ui, tooltip: &str) {
     let (id, rect) = ui.allocate_space(Vec2::splat(INFO_HIT_SIZE));
     let response = ui.interact(rect, id, Sense::focusable_noninteractive());
+    let color = if response.has_focus() {
+        ACCENT
+    } else {
+        ui.visuals().weak_text_color()
+    };
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
         INFO_GLYPH,
         TextStyle::Body.resolve(ui.style()),
-        ui.visuals().weak_text_color(),
+        color,
     );
     if response.has_focus() {
-        ui.painter()
-            .rect_stroke(rect, 0.0, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
         egui::Tooltip::for_widget(&response).show(|ui| {
             ui.set_max_width(ui.spacing().tooltip_width);
             ui.add(egui::Label::new(tooltip));
@@ -484,7 +488,7 @@ fn keybind_field(
     let rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 28.0));
     let response = ui.interact(rect, Id::unique("rappel_settings_keybind"), Sense::click());
     ui.advance_cursor_after_rect(rect);
-    let stroke = if capturing || response.has_focus() {
+    let stroke = if capturing || response.has_focus() || response.hovered() {
         Stroke::new(1.0, ACCENT)
     } else {
         ui.visuals().widgets.inactive.bg_stroke
@@ -552,11 +556,25 @@ fn number(
                 let id = ui.next_auto_id();
                 let focused = ui.memory(|m| m.has_focus(id));
                 // The active text-edit frame outlines itself in the selection
-                // colour. Zero only that outline's width so selected digits keep
-                // the theme's selection colour while the field paints its own
-                // accent focus border.
+                // colour and fills itself with the extreme background. Zero only
+                // that outline's width so selected digits keep the theme's
+                // selection colour while the field paints its own accent focus
+                // border, and keep the field's pre-focus fill: the hovered fill
+                // while the pointer rests over it, the inactive fill otherwise.
                 if focused {
                     ui.visuals_mut().selection.stroke.width = 0.0;
+                    let fill = if pointer_over_widget(ui, id) {
+                        ui.visuals().widgets.hovered.weak_bg_fill
+                    } else {
+                        ui.visuals().widgets.inactive.weak_bg_fill
+                    };
+                    ui.visuals_mut().text_edit_bg_color = Some(fill);
+                } else {
+                    // Hovering keeps the stock hovered fill but outlines the field
+                    // in the accent, matching the focused border.
+                    let (stroke, corner_radius) = accent_field_border(ui);
+                    ui.visuals_mut().widgets.hovered.bg_stroke = stroke;
+                    ui.visuals_mut().widgets.hovered.corner_radius = corner_radius;
                 }
                 let input = match form.draft_mut(field) {
                     Some(draft) => {
@@ -598,15 +616,29 @@ fn number(
     });
 }
 
+/// The accent border shared by a hovered and a focused number field: the
+/// active widget's stroke width and corner radius.
+fn accent_field_border(ui: &egui::Ui) -> (Stroke, CornerRadius) {
+    let active = ui.visuals().widgets.active;
+    (
+        Stroke::new(active.bg_stroke.width, ACCENT),
+        active.corner_radius,
+    )
+}
+
+/// Whether the pointer rests over the widget `id`, read from its previous-frame
+/// rect because its response is not known until after the widget is added.
+fn pointer_over_widget(ui: &egui::Ui, id: Id) -> bool {
+    ui.ctx()
+        .read_response(id)
+        .is_some_and(|previous| ui.rect_contains_pointer(previous.rect))
+}
+
 /// Paints the field's single rounded focus border in the accent colour.
 fn paint_accent_focus_border(ui: &egui::Ui, rect: Rect) {
-    let active = ui.visuals().widgets.active;
-    ui.painter().rect_stroke(
-        rect,
-        active.corner_radius,
-        Stroke::new(active.bg_stroke.width, ACCENT),
-        StrokeKind::Inside,
-    );
+    let (stroke, corner_radius) = accent_field_border(ui);
+    ui.painter()
+        .rect_stroke(rect, corner_radius, stroke, StrokeKind::Inside);
 }
 
 /// Input above the cap is clamped to it rather than shown as out of range.
@@ -666,9 +698,10 @@ fn segment_fill_radius(index: usize, count: usize) -> CornerRadius {
 /// adjacent cells, with no gap between them, and reports the index of the
 /// segment that was clicked. A lit segment's accent fill spans its whole cell,
 /// flush with the container's outline, rounding only its outer end; the others
-/// show accent text on the container's transparent fill. Each segment is its
-/// own click widget, so Tab order and Space/Enter behave as they do with the
-/// pills.
+/// show accent text on the container's transparent fill. Hovering or focusing
+/// an unlit segment fills its cell with the accent's translucent hover fill.
+/// Each segment is its own click widget, so Tab order and Space/Enter behave as
+/// they do with the pills.
 fn segmented_container(ui: &mut egui::Ui, id: Id, segments: &[Segment]) -> Option<usize> {
     // The container is allocated in one space, so it never wraps internally.
     let width: f32 = segments
@@ -696,16 +729,10 @@ fn segmented_container(ui: &mut egui::Ui, id: Id, segments: &[Segment]) -> Optio
         if segment.lit {
             ui.painter()
                 .rect_filled(cell, segment_fill_radius(index, segments.len()), ACCENT);
-        } else if response.hovered() {
-            // The hovered segment's cell fills with the accent's translucent
-            // hover fill — the same feedback the pills gave on hover.
+        } else if response.hovered() || response.has_focus() {
+            // The hovered or focused segment's cell fills with the accent's
+            // translucent hover fill — the same feedback the pills gave on hover.
             ui.painter().rect_filled(cell, radius, accent_fill());
-        }
-        if response.has_focus() {
-            // The focused segment's outline thickens to 2 px on its cell
-            // boundary; the container keeps its thin 1 px outline.
-            ui.painter()
-                .rect_stroke(cell, radius, Stroke::new(2.0, ACCENT), StrokeKind::Middle);
         }
         ui.painter().text(
             cell.center(),
