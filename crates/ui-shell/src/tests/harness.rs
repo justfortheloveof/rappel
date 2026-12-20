@@ -246,6 +246,30 @@ fn painted_rects(ui: &mut eframe::egui::Ui) -> Vec<PaintedRect> {
     rects
 }
 
+/// One painted line segment: its endpoints, stroke width and colour, for
+/// divider-line assertions.
+#[derive(Clone, Debug)]
+pub(super) struct PaintedLineSegment {
+    pub(super) points: [Pos2; 2],
+    pub(super) stroke_width: f32,
+    pub(super) stroke_color: Color32,
+}
+
+/// Every line segment shape the frame painted, in paint order.
+fn painted_line_segments(ui: &mut eframe::egui::Ui) -> Vec<PaintedLineSegment> {
+    let mut lines = Vec::new();
+    ui.painter().for_each_shape(|clipped| {
+        if let Shape::LineSegment { points, stroke } = &clipped.shape {
+            lines.push(PaintedLineSegment {
+                points: *points,
+                stroke_width: stroke.width,
+                stroke_color: stroke.color,
+            });
+        }
+    });
+    lines
+}
+
 /// One painted mesh shape: its texture, the bounding rect of its vertex
 /// positions, the bounding rect of its vertex UVs, its vertex colours and its
 /// clip rect, for textured-image and Logo assertions.
@@ -363,13 +387,14 @@ impl tracing::Subscriber for RecordingSubscriber {
     fn exit(&self, _span: &tracing::span::Id) {}
 }
 
-/// One frame's painted shapes: its texts, rects and meshes, read from the
-/// same frame, since the shape assertions read them together, plus the cursor
-/// icon the frame emitted.
+/// One frame's painted shapes: its texts, rects, line segments and meshes, read
+/// from the same frame, since the shape assertions read them together, plus
+/// the cursor icon the frame emitted.
 #[derive(Default)]
 pub(super) struct PaintedFrame {
     pub(super) texts: Vec<PaintedText>,
     pub(super) rects: Vec<PaintedRect>,
+    pub(super) lines: Vec<PaintedLineSegment>,
     pub(super) meshes: Vec<PaintedMesh>,
     pub(super) tooltips: Vec<PaintedTooltip>,
     pub(super) cursor_icon: CursorIcon,
@@ -497,6 +522,7 @@ fn render_frame_shapes_in_window_at_time(
         frame = PaintedFrame {
             texts: painted_texts(ui),
             rects: painted_rects(ui),
+            lines: painted_line_segments(ui),
             meshes: painted_meshes(ui),
             tooltips: painted_tooltips(ui),
             cursor_icon: CursorIcon::Default,
