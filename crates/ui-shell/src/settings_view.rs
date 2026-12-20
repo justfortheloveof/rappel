@@ -2,8 +2,8 @@
 //! core values, validation and persistence belong to the shell.
 
 use eframe::egui::{
-    self, Align2, Color32, FontFamily, FontId, Id, Rect, RichText, Sense, Stroke, StrokeKind,
-    TextStyle, Vec2,
+    self, Align2, Color32, CornerRadius, FontFamily, FontId, Id, Rect, RichText, Sense, Stroke,
+    StrokeKind, TextStyle, Vec2,
 };
 use rappel_core::{ClearFilterField, FilterMode, Keybind, KeybindRegistration, Settings};
 
@@ -29,9 +29,6 @@ const BUTTON_FOCUS_WIDTH: f32 = 2.0;
 // The height of a pill row. A header title that shares its row with pills
 // takes the same height, so the two keep one centre line.
 const PILL_HEIGHT: f32 = 20.0;
-// The active segment's fill sits this far inside its cell, clear of the
-// container's outline.
-const SEGMENT_INSET: f32 = 2.0;
 // Must stay the Filter row's height: both screens share one panel margin and
 // draw their top band first, so the Done button centers on the gear only while
 // the two bands are equal tall.
@@ -648,12 +645,30 @@ struct Segment {
     lit: bool,
 }
 
+/// The corner rounding of a lit segment's fill: its outer end follows the
+/// container's capsule curve while the edges where options meet stay square,
+/// so the fill reaches the outline with no gap.
+fn segment_fill_radius(index: usize, count: usize) -> CornerRadius {
+    let outer = (PILL_HEIGHT / 2.0) as u8;
+    let mut radius = CornerRadius::ZERO;
+    if index == 0 {
+        radius.nw = outer;
+        radius.sw = outer;
+    }
+    if index + 1 == count {
+        radius.ne = outer;
+        radius.se = outer;
+    }
+    radius
+}
+
 /// The shared segmented painting: one rounded container holds the segments as
 /// adjacent cells, with no gap between them, and reports the index of the
-/// segment that was clicked. A lit segment is an accent chip inset inside its
-/// segment; the others show accent text on the container's transparent fill.
-/// Each segment is its own click widget, so Tab order and Space/Enter behave
-/// as they do with the pills.
+/// segment that was clicked. A lit segment's accent fill spans its whole cell,
+/// flush with the container's outline, rounding only its outer end; the others
+/// show accent text on the container's transparent fill. Each segment is its
+/// own click widget, so Tab order and Space/Enter behave as they do with the
+/// pills.
 fn segmented_container(ui: &mut egui::Ui, id: Id, segments: &[Segment]) -> Option<usize> {
     // The container is allocated in one space, so it never wraps internally.
     let width: f32 = segments
@@ -679,10 +694,8 @@ fn segmented_container(ui: &mut egui::Ui, id: Id, segments: &[Segment]) -> Optio
         );
         let response = ui.interact(cell, id.with(segment.label), Sense::click());
         if segment.lit {
-            // The chip sits inset inside its cell, clear of the container's outline.
-            let chip = cell.shrink(SEGMENT_INSET);
             ui.painter()
-                .rect_filled(chip, radius - SEGMENT_INSET, ACCENT);
+                .rect_filled(cell, segment_fill_radius(index, segments.len()), ACCENT);
         } else if response.hovered() {
             // The hovered segment's cell fills with the accent's translucent
             // hover fill — the same feedback the pills gave on hover.

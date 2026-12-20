@@ -1742,6 +1742,42 @@ const SEGMENTED_CONTAINER_WIDTH: f32 = CHOICE_WIDTH * 2.0;
 // Fully rounded ends: half the 20 px settings row height.
 const PILL_CORNER_RADIUS: CornerRadius = CornerRadius::same(10);
 
+/// The fill corners of a two-choice selector's lit segment: the outer end
+/// follows the container's capsule ends while the split edge stays square.
+fn lit_fill_corners(lit_left: bool) -> CornerRadius {
+    let round = PILL_CORNER_RADIUS.nw;
+    if lit_left {
+        CornerRadius {
+            nw: round,
+            sw: round,
+            ne: 0,
+            se: 0,
+        }
+    } else {
+        CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: round,
+            se: round,
+        }
+    }
+}
+
+/// Asserts `fill` spans `lit_cell` edge to edge — flush against the container
+/// outline with no gap — and rounds only its outer end.
+fn assert_fill_flush_with_lit_cell(fill: &PaintedRect, lit_cell: Rect, lit_left: bool) {
+    assert_eq!(
+        fill.rect, lit_cell,
+        "the accent fill {:?} is not flush with the lit cell {:?}",
+        fill.rect, lit_cell,
+    );
+    assert_eq!(
+        fill.corner_radius,
+        lit_fill_corners(lit_left),
+        "the accent fill corners do not round only the outer end",
+    );
+}
+
 /// A settings row's one rounded container: its single 1 px accent outline,
 /// read from the row named `row_label`. Panics on any other count of
 /// outlines, so the old painting's per-pill outlines cannot pass unnoticed.
@@ -2233,9 +2269,9 @@ fn the_white_space_hints_row_paints_one_rounded_container_across_both_choices() 
 }
 
 /// With the default white-space setting, the active Show choice's segment is
-/// filled with the accent inset inside the container over its cell and painted
-/// in white, while the other choice shows accent text on a transparent fill:
-/// no accent fill — translucent or otherwise — covers the Hide cell.
+/// filled edge to edge in the accent, flush with the container outline and
+/// painted in white, while the other choice shows accent text on a transparent
+/// fill: no accent fill — translucent or otherwise — covers the Hide cell.
 #[test]
 fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain() {
     let (shell, _, frame) = settled_settings_frame();
@@ -2248,8 +2284,8 @@ fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain(
     let container = settings_container(&frame, "White-Space Hints");
     let label = find_text(&frame.texts, "White-Space Hints");
 
-    // The active choice: white text on an accent fill inset inside the
-    // container, over the Show cell.
+    // The active choice: white text on an accent fill flush with the
+    // container's outline, over the Show cell.
     let show = choice_text(&frame, "White-Space Hints", "Show");
     assert_eq!(
         show.colour,
@@ -2267,14 +2303,13 @@ fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain(
         fills.len()
     );
     let fill = fills[0];
-    assert!(
-        container.rect.left() < fill.rect.left()
-            && fill.rect.right() < container.rect.right()
-            && container.rect.top() < fill.rect.top()
-            && fill.rect.bottom() < container.rect.bottom(),
-        "the accent fill {:?} is not inset inside the container {:?}",
-        fill.rect,
-        container.rect,
+    assert_fill_flush_with_lit_cell(
+        fill,
+        Rect::from_x_y_ranges(
+            container.rect.left()..=(container.rect.left() + CHOICE_WIDTH),
+            container.rect.top()..=container.rect.bottom(),
+        ),
+        true,
     );
     assert!(
         fill.rect.center().x < container.rect.left() + CHOICE_WIDTH,
@@ -2292,7 +2327,9 @@ fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain(
     let band = row_band(label);
     let filled_over_hide: Vec<&PaintedRect> = row_local_rects(&frame.rects, band)
         .into_iter()
-        .filter(|rect| rect.fill != Color32::TRANSPARENT && rect.rect.intersects(hide_cell))
+        .filter(|rect| {
+            rect.fill != Color32::TRANSPARENT && rect.rect.intersect(hide_cell).area() > 0.0
+        })
         .collect();
     assert!(
         filled_over_hide.is_empty(),
@@ -2521,9 +2558,9 @@ fn the_right_pane_visibility_row_paints_one_rounded_container_across_both_choice
 }
 
 /// The right pane's visibility is derived, and the default derives Show:
-/// the active choice's segment is filled with the accent inset inside the
-/// container over its cell and painted in white, while the other choice shows
-/// accent text on a transparent fill: no accent fill — translucent or
+/// the active choice's segment is filled edge to edge in the accent, flush
+/// with the container outline and painted in white, while the other choice
+/// shows accent text on a transparent fill: no accent fill — translucent or
 /// otherwise — covers the Hide cell.
 #[test]
 fn the_right_pane_visibility_row_fills_the_active_choice_and_leaves_the_other_plain() {
@@ -2532,8 +2569,8 @@ fn the_right_pane_visibility_row_fills_the_active_choice_and_leaves_the_other_pl
     let container = settings_container(&frame, "Right-Pane Visibility");
     let label = find_text(&frame.texts, "Right-Pane Visibility");
 
-    // The active choice: white text on an accent fill inset inside the
-    // container, over the Show cell.
+    // The active choice: white text on an accent fill flush with the
+    // container's outline, over the Show cell.
     let show = choice_text(&frame, "Right-Pane Visibility", "Show");
     assert_eq!(
         show.colour,
@@ -2551,14 +2588,13 @@ fn the_right_pane_visibility_row_fills_the_active_choice_and_leaves_the_other_pl
         fills.len()
     );
     let fill = fills[0];
-    assert!(
-        container.rect.left() < fill.rect.left()
-            && fill.rect.right() < container.rect.right()
-            && container.rect.top() < fill.rect.top()
-            && fill.rect.bottom() < container.rect.bottom(),
-        "the accent fill {:?} is not inset inside the container {:?}",
-        fill.rect,
-        container.rect,
+    assert_fill_flush_with_lit_cell(
+        fill,
+        Rect::from_x_y_ranges(
+            container.rect.left()..=(container.rect.left() + CHOICE_WIDTH),
+            container.rect.top()..=container.rect.bottom(),
+        ),
+        true,
     );
     assert!(
         fill.rect.center().x < container.rect.left() + CHOICE_WIDTH,
@@ -2575,7 +2611,9 @@ fn the_right_pane_visibility_row_fills_the_active_choice_and_leaves_the_other_pl
     );
     let filled_over_hide: Vec<&PaintedRect> = row_local_rects(&frame.rects, row_band(label))
         .into_iter()
-        .filter(|rect| rect.fill != Color32::TRANSPARENT && rect.rect.intersects(hide_cell))
+        .filter(|rect| {
+            rect.fill != Color32::TRANSPARENT && rect.rect.intersect(hide_cell).area() > 0.0
+        })
         .collect();
     assert!(
         filled_over_hide.is_empty(),
@@ -2632,7 +2670,7 @@ fn the_right_pane_line_numbers_row_paints_one_rounded_container_across_both_choi
 }
 
 /// The default setting shows line numbers, so Show is active: its segment
-/// is filled with the accent inset inside the container over its cell and
+/// is filled edge to edge in the accent, flush with the container outline and
 /// painted in white, while the other choice shows accent text on a
 /// transparent fill: no accent fill — translucent or otherwise — covers the
 /// Hide cell.
@@ -2643,8 +2681,8 @@ fn the_right_pane_line_numbers_row_fills_the_active_choice_and_leaves_the_other_
     let container = settings_container(&frame, "Right-Pane Line Numbers");
     let label = find_text(&frame.texts, "Right-Pane Line Numbers");
 
-    // The active choice: white text on an accent fill inset inside the
-    // container, over the Show cell.
+    // The active choice: white text on an accent fill flush with the
+    // container's outline, over the Show cell.
     let show = choice_text(&frame, "Right-Pane Line Numbers", "Show");
     assert_eq!(
         show.colour,
@@ -2662,14 +2700,13 @@ fn the_right_pane_line_numbers_row_fills_the_active_choice_and_leaves_the_other_
         fills.len()
     );
     let fill = fills[0];
-    assert!(
-        container.rect.left() < fill.rect.left()
-            && fill.rect.right() < container.rect.right()
-            && container.rect.top() < fill.rect.top()
-            && fill.rect.bottom() < container.rect.bottom(),
-        "the accent fill {:?} is not inset inside the container {:?}",
-        fill.rect,
-        container.rect,
+    assert_fill_flush_with_lit_cell(
+        fill,
+        Rect::from_x_y_ranges(
+            container.rect.left()..=(container.rect.left() + CHOICE_WIDTH),
+            container.rect.top()..=container.rect.bottom(),
+        ),
+        true,
     );
     assert!(
         fill.rect.center().x < container.rect.left() + CHOICE_WIDTH,
@@ -2686,7 +2723,9 @@ fn the_right_pane_line_numbers_row_fills_the_active_choice_and_leaves_the_other_
     );
     let filled_over_hide: Vec<&PaintedRect> = row_local_rects(&frame.rects, row_band(label))
         .into_iter()
-        .filter(|rect| rect.fill != Color32::TRANSPARENT && rect.rect.intersects(hide_cell))
+        .filter(|rect| {
+            rect.fill != Color32::TRANSPARENT && rect.rect.intersect(hide_cell).area() > 0.0
+        })
         .collect();
     assert!(
         filled_over_hide.is_empty(),
@@ -2753,7 +2792,7 @@ fn the_filter_mode_control_paints_one_rounded_container_in_the_filtering_header_
 }
 
 /// The default setting filters Fuzzy, so the active choice's segment is filled
-/// with the accent inset inside the container over its cell and painted in
+/// edge to edge in the accent, flush with the container outline and painted in
 /// white, while the other choice shows accent text on a transparent fill: no
 /// accent fill — translucent or otherwise — covers the Substring cell.
 #[test]
@@ -2763,8 +2802,8 @@ fn the_filter_mode_row_fills_the_active_choice_and_leaves_the_other_plain() {
     let container = settings_container(&frame, "Filtering");
     let label = find_text(&frame.texts, "Filtering");
 
-    // The active choice: white text on an accent fill inset inside the
-    // container, over the Fuzzy cell.
+    // The active choice: white text on an accent fill flush with the
+    // container's outline, over the Fuzzy cell.
     let fuzzy = choice_text(&frame, "Filtering", "Fuzzy");
     assert_eq!(
         fuzzy.colour,
@@ -2782,14 +2821,13 @@ fn the_filter_mode_row_fills_the_active_choice_and_leaves_the_other_plain() {
         fills.len()
     );
     let fill = fills[0];
-    assert!(
-        container.rect.left() < fill.rect.left()
-            && fill.rect.right() < container.rect.right()
-            && container.rect.top() < fill.rect.top()
-            && fill.rect.bottom() < container.rect.bottom(),
-        "the accent fill {:?} is not inset inside the container {:?}",
-        fill.rect,
-        container.rect,
+    assert_fill_flush_with_lit_cell(
+        fill,
+        Rect::from_x_y_ranges(
+            container.rect.left()..=(container.rect.left() + FUZZY_CHOICE_WIDTH),
+            container.rect.top()..=container.rect.bottom(),
+        ),
+        true,
     );
     assert!(
         fill.rect.center().x < container.rect.left() + FUZZY_CHOICE_WIDTH,
@@ -2810,7 +2848,9 @@ fn the_filter_mode_row_fills_the_active_choice_and_leaves_the_other_plain() {
     );
     let filled_over_substring: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
         .into_iter()
-        .filter(|rect| rect.fill != Color32::TRANSPARENT && rect.rect.intersects(substring_cell))
+        .filter(|rect| {
+            rect.fill != Color32::TRANSPARENT && rect.rect.intersect(substring_cell).area() > 0.0
+        })
         .collect();
     assert!(
         filled_over_substring.is_empty(),
@@ -2875,10 +2915,10 @@ fn the_clear_filter_field_row_paints_one_rounded_container_across_both_choices()
 }
 
 /// The default setting clears the field on every selection, so the active
-/// choice's segment is filled with the accent inset inside the container over
-/// its cell and painted in white, while the other choice shows accent text on
-/// a transparent fill: no accent fill — translucent or otherwise — covers the
-/// On Selection cell.
+/// choice's segment is filled edge to edge in the accent, flush with the
+/// container outline and painted in white, while the other choice shows accent
+/// text on a transparent fill: no accent fill — translucent or otherwise —
+/// covers the On Selection cell.
 #[test]
 fn the_clear_filter_field_row_fills_the_active_choice_and_leaves_the_other_plain() {
     let (_, _, frame) = settled_settings_frame();
@@ -2886,8 +2926,8 @@ fn the_clear_filter_field_row_fills_the_active_choice_and_leaves_the_other_plain
     let container = settings_container(&frame, "Clear Filter Field");
     let label = find_text(&frame.texts, "Clear Filter Field");
 
-    // The active choice: white text on an accent fill inset inside the
-    // container, over the Always cell.
+    // The active choice: white text on an accent fill flush with the
+    // container's outline, over the Always cell.
     let always = choice_text(&frame, "Clear Filter Field", "Always");
     assert_eq!(
         always.colour,
@@ -2905,14 +2945,13 @@ fn the_clear_filter_field_row_fills_the_active_choice_and_leaves_the_other_plain
         fills.len()
     );
     let fill = fills[0];
-    assert!(
-        container.rect.left() < fill.rect.left()
-            && fill.rect.right() < container.rect.right()
-            && container.rect.top() < fill.rect.top()
-            && fill.rect.bottom() < container.rect.bottom(),
-        "the accent fill {:?} is not inset inside the container {:?}",
-        fill.rect,
-        container.rect,
+    assert_fill_flush_with_lit_cell(
+        fill,
+        Rect::from_x_y_ranges(
+            container.rect.left()..=(container.rect.left() + ALWAYS_CHOICE_WIDTH),
+            container.rect.top()..=container.rect.bottom(),
+        ),
+        true,
     );
     assert!(
         fill.rect.center().x > container.rect.left()
@@ -2934,7 +2973,9 @@ fn the_clear_filter_field_row_fills_the_active_choice_and_leaves_the_other_plain
     );
     let filled_over_on_selection: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
         .into_iter()
-        .filter(|rect| rect.fill != Color32::TRANSPARENT && rect.rect.intersects(on_selection_cell))
+        .filter(|rect| {
+            rect.fill != Color32::TRANSPARENT && rect.rect.intersect(on_selection_cell).area() > 0.0
+        })
         .collect();
     assert!(
         filled_over_on_selection.is_empty(),
@@ -2959,8 +3000,9 @@ fn choice_cells(container: &PaintedRect) -> (Rect, Rect) {
 }
 
 /// Asserts the metadata row lights Show when the setting is on, and only that
-/// choice: one accent fill, inset inside the container, over that choice's cell
-/// with white text on it, while the other choice keeps accent text and no fill.
+/// choice: one accent fill, flush with the container outline, over that
+/// choice's cell with white text on it, while the other choice keeps accent
+/// text and no fill.
 fn assert_metadata_answer(frame: &PaintedFrame, shown: bool) {
     let container = settings_container(frame, "Left-Pane Metadata");
     let label = find_text(&frame.texts, "Left-Pane Metadata");
@@ -2987,15 +3029,7 @@ fn assert_metadata_answer(frame: &PaintedFrame, shown: bool) {
         fills.len()
     );
     let fill = fills[0];
-    assert!(
-        container.rect.left() < fill.rect.left()
-            && fill.rect.right() < container.rect.right()
-            && container.rect.top() < fill.rect.top()
-            && fill.rect.bottom() < container.rect.bottom(),
-        "the accent fill {:?} is not inset inside the container {:?}",
-        fill.rect,
-        container.rect,
-    );
+    assert_fill_flush_with_lit_cell(fill, lit_cell, shown);
     assert!(
         lit_cell.contains(fill.rect.center()),
         "the accent fill at {:?} is not over the {choice:?} cell",
@@ -3009,7 +3043,9 @@ fn assert_metadata_answer(frame: &PaintedFrame, shown: bool) {
     );
     let covered: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
         .into_iter()
-        .filter(|rect| rect.fill != Color32::TRANSPARENT && rect.rect.intersects(plain_cell))
+        .filter(|rect| {
+            rect.fill != Color32::TRANSPARENT && rect.rect.intersect(plain_cell).area() > 0.0
+        })
         .collect();
     assert!(
         covered.is_empty(),
