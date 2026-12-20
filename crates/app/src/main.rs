@@ -31,6 +31,9 @@ mod tray;
 
 mod paths;
 
+#[cfg(test)]
+mod fake_shell;
+
 #[cfg(target_os = "linux")]
 type PlatformShell = rappel_linux_shell::LinuxShell;
 #[cfg(target_os = "windows")]
@@ -1107,5 +1110,653 @@ mod tests {
 
         assert!(outcome.is_err());
         assert_eq!(previous_calls.load(Ordering::Relaxed), 1);
+    }
+
+    use eframe::egui::{
+        Key, Modifiers, PointerButton, Pos2, RawInput, Rect, RequestRepaintInfo, Shape,
+        ViewportCommand, ViewportId,
+    };
+    use rappel_core::{
+        CapturedContent, CursorMonitor, Keybind, KeybindChange, KeybindKey, KeybindModifiers,
+        KeybindRegistration, NativeShell, RestoreOutcome, SettingsKeeper, ShellError, SizeBudget,
+        WorkArea,
+    };
+    use rappel_ui_shell::UiShell;
+
+    use super::fake_shell::FakeShell;
+    use super::{App, build_app};
+
+    #[derive(Clone, Debug)]
+    struct PaintedText {
+        text: String,
+        centre: Pos2,
+        left: f32,
+    }
+
+    fn app_painted_texts(ui: &eframe::egui::Ui) -> Vec<PaintedText> {
+        let mut texts = Vec::new();
+        ui.painter().for_each_shape(|clipped| {
+            if let Shape::Text(shape) = &clipped.shape {
+                let rect = shape.galley.rect;
+                let centre = rect.center();
+                texts.push(PaintedText {
+                    text: shape.galley.job.text.clone(),
+                    centre: pos2(shape.pos.x + centre.x, shape.pos.y + centre.y),
+                    left: shape.pos.x + rect.left(),
+                });
+            }
+        });
+        texts
+    }
+
+    fn app_window_rect() -> Rect {
+        Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))
+    }
+
+    struct AppFrame {
+        texts: Vec<PaintedText>,
+        commands: Vec<ViewportCommand>,
+    }
+
+    fn app_test_context() -> (eframe::egui::Context, Arc<Mutex<Vec<RequestRepaintInfo>>>) {
+        let ctx = eframe::egui::Context::default();
+        rappel_ui_shell::install_fonts(&ctx);
+        rappel_ui_shell::install_style(&ctx);
+        rappel_ui_shell::install_input_options(&ctx);
+        let repaints = Arc::new(Mutex::new(Vec::new()));
+        let observer = Arc::clone(&repaints);
+        ctx.set_repaint_observer(move |info| {
+            observer.lock().unwrap().push(info);
+        });
+        (ctx, repaints)
+    }
+
+    fn run_app_frame<S: NativeShell>(
+        app: &mut App<S>,
+        ctx: &eframe::egui::Context,
+        events: Vec<Event>,
+    ) -> AppFrame {
+        let rect = app_window_rect();
+        let mut raw = RawInput {
+            screen_rect: Some(rect),
+            events,
+            ..Default::default()
+        };
+        let info = raw
+            .viewports
+            .get_mut(&ViewportId::ROOT)
+            .expect("the root viewport");
+        info.inner_rect = Some(rect);
+        info.outer_rect = Some(rect);
+        info.native_pixels_per_point = Some(1.0);
+        let mut texts = Vec::new();
+        let output = ctx.run_ui(raw, |ui| {
+            app.frame_logic(ui.ctx());
+            app.frame_ui(ui);
+            texts = app_painted_texts(ui);
+        });
+        let commands = output
+            .viewport_output
+            .get(&ViewportId::ROOT)
+            .map(|viewport| {
+                viewport
+                    .commands
+                    .iter()
+                    .filter(|command| !matches!(command, ViewportCommand::SetTheme(_)))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        output.drop_without_applying_deltas();
+        AppFrame { texts, commands }
+    }
+
+    fn find_app_text<'a>(texts: &'a [PaintedText], content: &str) -> &'a PaintedText {
+        texts
+            .iter()
+            .find(|text| text.text == content)
+            .unwrap_or_else(|| panic!("no painted text named {content:?}"))
+    }
+
+    fn find_leftmost_app_text<'a>(texts: &'a [PaintedText], content: &str) -> &'a PaintedText {
+        texts
+            .iter()
+            .filter(|text| text.text == content)
+            .min_by(|left, right| left.left.total_cmp(&right.left))
+            .unwrap_or_else(|| panic!("no painted text named {content:?}"))
+    }
+
+    fn find_row_app_text<'a>(
+        texts: &'a [PaintedText],
+        row_label: &str,
+        content: &str,
+    ) -> &'a PaintedText {
+        let label = find_app_text(texts, row_label);
+        texts
+            .iter()
+            .find(|text| text.text == content && (text.centre.y - label.centre.y).abs() < 10.0)
+            .unwrap_or_else(|| panic!("row {row_label:?} paints no text named {content:?}"))
+    }
+
+    fn click_app_at(pos: Pos2) -> Vec<Event> {
+        vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]
+    }
+
+    fn key_app_event(key: Key, physical_key: Option<Key>, modifiers: Modifiers) -> Vec<Event> {
+        vec![Event::Key {
+            key,
+            physical_key,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }]
+    }
+
+    fn click_gear_to_open_settings<S: NativeShell>(
+        app: &mut App<S>,
+        ctx: &eframe::egui::Context,
+        screen: &AppFrame,
+    ) -> AppFrame {
+        let gear = find_app_text(&screen.texts, "\u{EB51}").centre;
+        let _ = run_app_frame(app, ctx, click_app_at(gear));
+        let _ = run_app_frame(app, ctx, Vec::new());
+        run_app_frame(app, ctx, Vec::new())
+    }
+
+    #[test]
+    fn startup_starts_the_port_and_queues_keybind_registration_for_the_first_frame() {
+        let (ctx, repaints) = app_test_context();
+        let mut fake = FakeShell::new();
+        fake.push_keybind_registration(KeybindRegistration::Failed);
+        let keeper = SettingsKeeper::load(None);
+        let default_budget = keeper.values().size_budget;
+        let saved_keybind = keeper.values().keybind;
+        let mut app = build_app(fake, keeper, &ctx);
+
+        let starts = app.native.start_calls();
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0].size_budget, default_budget);
+        assert_eq!(app.native.start_keybind_calls(), vec![saved_keybind]);
+        assert_eq!(app.native.remaining_keybind_registrations(), 1);
+        assert_eq!(app.native.drain_counts().keybind_registration_calls, 0);
+
+        repaints.lock().unwrap().clear();
+        let wake = starts[0].wake.clone();
+        wake();
+        assert!(
+            repaints
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|info| info.delay == Duration::ZERO),
+            "the stored wake signal did not request an immediate repaint"
+        );
+
+        let first = run_app_frame(&mut app, &ctx, Vec::new());
+        assert_eq!(app.native.remaining_keybind_registrations(), 0);
+        assert_eq!(app.native.drain_counts().keybind_registrations_taken, 1);
+        find_app_text(&first.texts, "Settings");
+
+        let first_escape = run_app_frame(
+            &mut app,
+            &ctx,
+            key_app_event(Key::Escape, None, Modifiers::NONE),
+        );
+        assert_eq!(app.native.hide_count(), 0);
+        assert!(!app.shell.is_hidden());
+        assert!(
+            !first_escape
+                .commands
+                .iter()
+                .any(|command| matches!(command, ViewportCommand::Visible(false)))
+        );
+        assert!(
+            !first_escape
+                .texts
+                .iter()
+                .any(|text| text.text == "Settings")
+        );
+
+        let second_escape = run_app_frame(
+            &mut app,
+            &ctx,
+            key_app_event(Key::Escape, None, Modifiers::NONE),
+        );
+        assert_eq!(app.native.hide_count(), 1);
+        assert!(app.shell.is_hidden());
+        assert!(
+            second_escape
+                .commands
+                .iter()
+                .any(|command| matches!(command, ViewportCommand::Visible(false)))
+        );
+
+        let dir = TempDir::new("start-failure");
+        let (file, subscriber) = diagnostics_writer(&dir);
+        let mut failing = FakeShell::new();
+        failing.set_start_error(Some(ShellError::Monitor("busy".to_string())));
+        let failing_app = tracing::subscriber::with_default(subscriber, || {
+            build_app(failing, SettingsKeeper::load(None), &ctx)
+        });
+        assert_eq!(failing_app.native.start_calls().len(), 1);
+        assert_eq!(failing_app.native.start_keybind_calls().len(), 1);
+        let log = fs::read_to_string(&file).unwrap();
+        assert!(
+            log.contains("clipboard monitor did not start: clipboard monitor: busy"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn captures_drained_from_the_port_reach_history_and_stage_a_write() {
+        let (ctx, _repaints) = app_test_context();
+        let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
+        let _ = run_app_frame(&mut app, &ctx, Vec::new());
+
+        app.native.push_capture(CapturedContent::text("alpha"));
+        let capture_frame = run_app_frame(&mut app, &ctx, Vec::new());
+        assert_eq!(app.native.remaining_captures(), 0);
+        assert_eq!(app.native.drain_counts().captures_taken, 1);
+        find_app_text(&capture_frame.texts, "alpha");
+
+        let _ = run_app_frame(
+            &mut app,
+            &ctx,
+            key_app_event(Key::Enter, None, Modifiers::NONE),
+        );
+        let writes = app.native.write_calls();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].content.display_text(), "alpha");
+        assert_eq!(writes[0].outcome, Ok(()));
+        assert_eq!(app.native.remaining_captures(), 0);
+        assert_eq!(app.native.drain_counts().captures_taken, 1);
+    }
+
+    #[test]
+    fn restore_outcomes_from_the_port_promote_and_hide_through_the_port() {
+        let (ctx, _repaints) = app_test_context();
+        let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
+        let _ = run_app_frame(&mut app, &ctx, Vec::new());
+
+        app.native.push_capture(CapturedContent::text("alpha"));
+        app.native.push_capture(CapturedContent::text("beta"));
+        let capture_frame = run_app_frame(&mut app, &ctx, Vec::new());
+        assert_eq!(app.native.remaining_captures(), 0);
+        assert!(
+            find_leftmost_app_text(&capture_frame.texts, "beta")
+                .centre
+                .y
+                < find_leftmost_app_text(&capture_frame.texts, "alpha")
+                    .centre
+                    .y
+        );
+
+        let _ = run_app_frame(
+            &mut app,
+            &ctx,
+            key_app_event(Key::Enter, None, Modifiers::NONE),
+        );
+        let writes = app.native.write_calls();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].content.display_text(), "alpha");
+
+        app.native.push_restore_outcome(RestoreOutcome::Accepted);
+        let frame = run_app_frame(&mut app, &ctx, Vec::new());
+        assert_eq!(app.native.remaining_restore_outcomes(), 0);
+        assert_eq!(app.native.drain_counts().restore_outcomes_taken, 1);
+        assert_eq!(app.native.hide_count(), 1);
+        assert!(app.shell.is_hidden());
+        assert!(
+            frame
+                .commands
+                .iter()
+                .any(|command| matches!(command, ViewportCommand::Visible(false)))
+        );
+        assert!(
+            find_leftmost_app_text(&frame.texts, "alpha").centre.y
+                < find_leftmost_app_text(&frame.texts, "beta").centre.y
+        );
+    }
+
+    #[test]
+    fn focus_loss_hides_and_a_keybind_press_summons() {
+        let (ctx, _repaints) = app_test_context();
+        let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
+        let _ = run_app_frame(&mut app, &ctx, Vec::new());
+
+        let hidden = run_app_frame(&mut app, &ctx, vec![Event::WindowFocused(false)]);
+        assert_eq!(app.native.focus_lost_edges().last(), Some(&true));
+        assert_eq!(app.native.hide_count(), 1);
+        assert!(app.shell.is_hidden());
+        assert!(
+            hidden
+                .commands
+                .iter()
+                .any(|command| matches!(command, ViewportCommand::Visible(false)))
+        );
+
+        app.native.set_keybind_pressed(true);
+        let shown = run_app_frame(&mut app, &ctx, Vec::new());
+        assert!(!app.native.keybind_pressed_armed());
+        assert_eq!(app.native.drain_counts().keybinds_taken, 1);
+        assert_eq!(app.native.summon_count(), 1);
+        assert!(!app.shell.is_hidden());
+        assert!(
+            shown
+                .commands
+                .iter()
+                .any(|command| matches!(command, ViewportCommand::Visible(true)))
+        );
+    }
+
+    #[test]
+    fn workspace_exposure_and_concealment_edges_reach_the_ui_shell() {
+        let (ctx, _repaints) = app_test_context();
+        let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
+        let _ = run_app_frame(&mut app, &ctx, Vec::new());
+        let settled = app.native.drain_counts();
+
+        app.native.set_workspace_changed(true);
+        let hidden = run_app_frame(&mut app, &ctx, Vec::new());
+        let after_workspace = app.native.drain_counts();
+        assert_eq!(
+            after_workspace.workspace_change_calls,
+            settled.workspace_change_calls + 1
+        );
+        assert_eq!(
+            after_workspace.window_exposed_calls,
+            settled.window_exposed_calls + 1
+        );
+        assert_eq!(
+            after_workspace.window_concealed_calls,
+            settled.window_concealed_calls + 1
+        );
+        assert_eq!(
+            after_workspace.workspace_changes_taken,
+            settled.workspace_changes_taken + 1
+        );
+        assert_eq!(
+            after_workspace.window_exposures_taken,
+            settled.window_exposures_taken
+        );
+        assert_eq!(
+            after_workspace.window_concealments_taken,
+            settled.window_concealments_taken
+        );
+        assert!(!app.native.workspace_changed_armed());
+        assert_eq!(app.native.hide_count(), 1);
+        assert!(app.shell.is_hidden());
+        assert!(
+            hidden
+                .commands
+                .iter()
+                .any(|command| matches!(command, ViewportCommand::Visible(false)))
+        );
+
+        app.native.set_window_exposed(true);
+        let exposed = run_app_frame(&mut app, &ctx, Vec::new());
+        let after_exposed = app.native.drain_counts();
+        assert_eq!(
+            after_exposed.workspace_change_calls,
+            after_workspace.workspace_change_calls + 1
+        );
+        assert_eq!(
+            after_exposed.window_exposed_calls,
+            after_workspace.window_exposed_calls + 1
+        );
+        assert_eq!(
+            after_exposed.window_concealed_calls,
+            after_workspace.window_concealed_calls + 1
+        );
+        assert_eq!(
+            after_exposed.workspace_changes_taken,
+            after_workspace.workspace_changes_taken
+        );
+        assert_eq!(
+            after_exposed.window_exposures_taken,
+            after_workspace.window_exposures_taken + 1
+        );
+        assert_eq!(
+            after_exposed.window_concealments_taken,
+            after_workspace.window_concealments_taken
+        );
+        assert!(!app.native.window_exposed_armed());
+        assert!(!app.shell.is_hidden());
+        assert_eq!(app.native.summon_count(), 0);
+        assert_eq!(app.native.hide_count(), 1);
+        assert!(
+            !exposed
+                .commands
+                .iter()
+                .any(|command| matches!(command, ViewportCommand::Visible(_)))
+        );
+
+        app.native.set_window_concealed(true);
+        let concealed = run_app_frame(&mut app, &ctx, Vec::new());
+        let after_concealed = app.native.drain_counts();
+        assert_eq!(
+            after_concealed.workspace_change_calls,
+            after_exposed.workspace_change_calls + 1
+        );
+        assert_eq!(
+            after_concealed.window_exposed_calls,
+            after_exposed.window_exposed_calls + 1
+        );
+        assert_eq!(
+            after_concealed.window_concealed_calls,
+            after_exposed.window_concealed_calls + 1
+        );
+        assert_eq!(
+            after_concealed.workspace_changes_taken,
+            after_exposed.workspace_changes_taken
+        );
+        assert_eq!(
+            after_concealed.window_exposures_taken,
+            after_exposed.window_exposures_taken
+        );
+        assert_eq!(
+            after_concealed.window_concealments_taken,
+            after_exposed.window_concealments_taken + 1
+        );
+        assert!(!app.native.window_concealed_armed());
+        assert!(app.shell.is_hidden());
+        assert_eq!(app.native.summon_count(), 0);
+        assert_eq!(app.native.hide_count(), 1);
+        assert!(
+            !concealed
+                .commands
+                .iter()
+                .any(|command| matches!(command, ViewportCommand::Visible(_)))
+        );
+    }
+
+    #[test]
+    fn cursor_monitor_from_the_port_places_the_first_summon() {
+        let (ctx, _repaints) = app_test_context();
+        let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
+        app.native.set_cursor_monitor(Some(CursorMonitor {
+            work_area: WorkArea {
+                left: 0.0,
+                top: 0.0,
+                right: 1920.0,
+                bottom: 1032.0,
+            },
+            scale_factor: 1.0,
+        }));
+        let frame = run_app_frame(&mut app, &ctx, Vec::new());
+        assert_eq!(
+            frame.commands,
+            vec![
+                ViewportCommand::OuterPosition(pos2(560.0, 216.0)),
+                ViewportCommand::Visible(true),
+                ViewportCommand::Focus,
+            ]
+        );
+        assert_eq!(app.native.cursor_monitor_calls(), 1);
+
+        let (none_ctx, _none_repaints) = app_test_context();
+        let mut none_app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
+        let none_frame = run_app_frame(&mut none_app, &none_ctx, Vec::new());
+        assert_eq!(
+            none_frame.commands,
+            vec![ViewportCommand::Visible(true), ViewportCommand::Focus,]
+        );
+        assert_eq!(none_app.native.cursor_monitor_calls(), 1);
+    }
+
+    #[test]
+    fn a_write_failure_logs_rejects_the_selection_and_repaints() {
+        let dir = TempDir::new("write-failure-repaint");
+        let (file, subscriber) = diagnostics_writer(&dir);
+        let (ctx, repaints) = app_test_context();
+        let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
+        let _ = run_app_frame(&mut app, &ctx, Vec::new());
+        app.native.push_capture(CapturedContent::text("alpha"));
+        let _ = run_app_frame(&mut app, &ctx, Vec::new());
+        app.native
+            .set_write_error(Some(ShellError::Write("denied".to_string())));
+        repaints.lock().unwrap().clear();
+
+        tracing::subscriber::with_default(subscriber, || {
+            let _ = run_app_frame(
+                &mut app,
+                &ctx,
+                key_app_event(Key::Enter, None, Modifiers::NONE),
+            );
+        });
+
+        let writes = app.native.write_calls();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].content.display_text(), "alpha");
+        assert_eq!(
+            writes[0].outcome,
+            Err(ShellError::Write("denied".to_string()))
+        );
+        let log = fs::read_to_string(&file).unwrap();
+        assert!(
+            log.contains("clipboard write failed: clipboard write: denied"),
+            "{log}"
+        );
+        assert!(
+            repaints
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|info| info.delay == Duration::ZERO),
+            "the failed write did not request a zero-delay repaint"
+        );
+
+        let rejected = run_app_frame(&mut app, &ctx, Vec::new());
+        assert!(!app.shell.is_hidden());
+        assert_eq!(app.native.hide_count(), 0);
+        assert!(
+            !rejected
+                .commands
+                .iter()
+                .any(|command| matches!(command, ViewportCommand::Visible(false)))
+        );
+        assert!(app.queued_restore_outcomes.is_empty());
+        assert_eq!(app.native.write_calls().len(), 1);
+
+        app.native.set_write_error(None);
+        let _ = run_app_frame(
+            &mut app,
+            &ctx,
+            key_app_event(Key::Enter, None, Modifiers::NONE),
+        );
+        let writes = app.native.write_calls();
+        assert_eq!(writes.len(), 2);
+        assert_eq!(writes[1].content.display_text(), "alpha");
+        assert_eq!(writes[1].outcome, Ok(()));
+    }
+
+    #[test]
+    fn a_keybind_change_rebinds_through_the_port_and_drains_the_outcome() {
+        let (ctx, _repaints) = app_test_context();
+        let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
+        let initial = run_app_frame(&mut app, &ctx, Vec::new());
+        let settled = click_gear_to_open_settings(&mut app, &ctx, &initial);
+        let field = find_app_text(&settled.texts, "alt+backquote").centre;
+        let _ = run_app_frame(&mut app, &ctx, click_app_at(field));
+        let _ = run_app_frame(&mut app, &ctx, Vec::new());
+
+        app.native
+            .set_rebind_registration(Some(KeybindRegistration::Failed));
+        let taken_before = app.native.drain_counts().keybind_registrations_taken;
+        let frame = run_app_frame(
+            &mut app,
+            &ctx,
+            key_app_event(Key::K, Some(Key::K), Modifiers::CTRL),
+        );
+
+        let current = Keybind::new(
+            KeybindModifiers {
+                ctrl: true,
+                ..KeybindModifiers::default()
+            },
+            KeybindKey::KeyK,
+        );
+        assert_eq!(
+            app.native.rebind_keybind_calls(),
+            vec![KeybindChange {
+                previous: Keybind::default(),
+                current,
+            }]
+        );
+        assert_eq!(
+            app.native.drain_counts().keybind_registrations_taken,
+            taken_before + 1
+        );
+        assert_eq!(app.native.remaining_keybind_registrations(), 0);
+        assert_eq!(app.shell.settings().keybind, current);
+        find_app_text(&frame.texts, "Required");
+        find_app_text(&frame.texts, "Press a key combination…");
+    }
+
+    #[test]
+    fn a_size_budget_change_reaches_the_port_once() {
+        let (ctx, _repaints) = app_test_context();
+        let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
+        let initial = run_app_frame(&mut app, &ctx, Vec::new());
+        assert!(app.native.set_size_budget_calls().is_empty());
+        let settled = click_gear_to_open_settings(&mut app, &ctx, &initial);
+        assert!(app.native.set_size_budget_calls().is_empty());
+
+        let value = find_row_app_text(&settled.texts, "Total History Size Budget", "256").centre;
+        let _ = run_app_frame(&mut app, &ctx, click_app_at(value));
+        assert!(app.native.set_size_budget_calls().is_empty());
+
+        let _ = run_app_frame(&mut app, &ctx, vec![Event::Text("512".to_owned())]);
+        let expected = SizeBudget::new(512 * 1024 * 1024);
+        assert_eq!(app.native.set_size_budget_calls(), vec![expected]);
+
+        let _ = run_app_frame(&mut app, &ctx, Vec::new());
+        assert_eq!(app.native.set_size_budget_calls(), vec![expected]);
+    }
+
+    #[test]
+    fn exit_shuts_down_the_shell() {
+        let (ctx, _repaints) = app_test_context();
+        let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
+        let _ = run_app_frame(&mut app, &ctx, Vec::new());
+        assert_eq!(app.native.shutdown_count(), 0);
+
+        app.exit();
+
+        assert_eq!(app.native.shutdown_count(), 1);
     }
 }
