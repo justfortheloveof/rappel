@@ -42,6 +42,31 @@ const INFO_LABEL_LINES: [&str; 15] = [
     "Total History Size Budget",
 ];
 
+#[derive(Clone, Copy, Debug)]
+enum RowControl {
+    Keybind,
+    Number,
+    Segmented,
+}
+
+const INFO_ROW_CONTROLS: [RowControl; 15] = [
+    RowControl::Keybind,
+    RowControl::Number,
+    RowControl::Segmented,
+    RowControl::Number,
+    RowControl::Segmented,
+    RowControl::Segmented,
+    RowControl::Segmented,
+    RowControl::Segmented,
+    RowControl::Number,
+    RowControl::Number,
+    RowControl::Segmented,
+    RowControl::Segmented,
+    RowControl::Number,
+    RowControl::Number,
+    RowControl::Number,
+];
+
 /// A shell whose one captured entry shows the format inventory, which ships
 /// hidden.
 fn shell_with_inventory_on(content: CapturedContent) -> UiShell {
@@ -1102,6 +1127,326 @@ fn activating_an_info_icon_is_inert() {
     }
 }
 
+/// Keyboard Tab walks every info icon and then its own row's control, in
+/// label-line order: the keybind field, each number field, and each segmented
+/// selector. Focusing an icon shows its accent outline and tooltip; moving to
+/// the control focuses the control and closes the tooltip.
+#[test]
+fn keyboard_tab_order_visits_each_info_icon_immediately_before_its_control() {
+    let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
+    let mut time = 0.0;
+
+    let done = tab_and_settle(&mut shell, &ctx, &mut time);
+    let focused_icons = focused_info_lines(&done);
+    assert!(
+        focused_icons.is_empty(),
+        "the first Tab stop is an info icon before the header Done button: {focused_icons:?}"
+    );
+
+    for (line, control) in INFO_LABEL_LINES.into_iter().zip(INFO_ROW_CONTROLS) {
+        let icon = tab_and_settle(&mut shell, &ctx, &mut time);
+        let focused_icons = focused_info_lines(&icon);
+        assert_eq!(
+            focused_icons,
+            vec![line],
+            "Tab did not focus the {line:?} info icon: focused icons {focused_icons:?}"
+        );
+        assert_eq!(
+            icon.tooltips.len(),
+            1,
+            "focusing the {line:?} info icon painted {} tooltips, not one",
+            icon.tooltips.len()
+        );
+
+        let control_frame = tab_and_settle(&mut shell, &ctx, &mut time);
+        let focused_icons = focused_info_lines(&control_frame);
+        assert!(
+            focused_icons.is_empty(),
+            "Tab from the {line:?} icon left an info icon focused: {focused_icons:?}"
+        );
+        assert!(
+            control_frame.tooltips.is_empty(),
+            "tabbing from the {line:?} icon to its control left its tooltip open: {:?}",
+            control_frame.tooltips
+        );
+        assert_row_control_focused(&control_frame, line, control);
+
+        if matches!(control, RowControl::Segmented) {
+            let second_segment = tab_and_settle(&mut shell, &ctx, &mut time);
+            let focused_icons = focused_info_lines(&second_segment);
+            assert!(
+                focused_icons.is_empty(),
+                "Tab within the {line:?} selector focused an info icon: {focused_icons:?}"
+            );
+            assert_row_control_focused(&second_segment, line, control);
+        }
+    }
+}
+
+/// Focusing an info icon paints one 1 px accent outline around its padded
+/// 16 px hit box while keeping the glyph in the theme's weak text colour, in
+/// both light and dark themes.
+#[test]
+fn focusing_an_info_icon_paints_one_accent_outline_in_both_themes() {
+    for theme in [Theme::Dark, Theme::Light] {
+        let (mut shell, ctx) = settled_settings_shell_in_theme(theme);
+        let settled = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
+        let glyph = info_glyph(&settled, "Global Keybind");
+        let hit_box = Rect::from_center_size(glyph.centre, vec2(16.0, 16.0));
+        let weak = ctx.style_of(theme).visuals.weak_text_color();
+        let mut time = 0.0;
+
+        let _ = tab_and_settle(&mut shell, &ctx, &mut time);
+        let focused = tab_and_settle(&mut shell, &ctx, &mut time);
+        assert_eq!(
+            focused_info_lines(&focused),
+            vec!["Global Keybind"],
+            "{theme:?}: tabbing did not focus the Global Keybind info icon"
+        );
+
+        let focused_glyph = info_glyph(&focused, "Global Keybind");
+        assert_eq!(
+            focused_glyph.colour, weak,
+            "{theme:?}: the focused glyph is {:?}, not the weak text colour {weak:?}",
+            focused_glyph.colour
+        );
+
+        let label = find_text(&focused.texts, "Global Keybind");
+        let painted: Vec<&PaintedRect> = row_local_rects(&focused.rects, row_band(label))
+            .into_iter()
+            .filter(|rect| {
+                rect.rect.intersects(hit_box)
+                    && (rect.fill != Color32::TRANSPARENT || rect.stroke_width > 0.0)
+            })
+            .collect();
+        assert_eq!(
+            painted.len(),
+            1,
+            "{theme:?}: focusing the icon painted {} rects over its hit box, not one outline: {painted:?}",
+            painted.len()
+        );
+        let outline = painted[0];
+        assert_eq!(
+            outline.fill,
+            Color32::TRANSPARENT,
+            "{theme:?}: the focus outline paints a fill: {outline:?}"
+        );
+        assert_eq!(
+            outline.stroke_width, 1.0,
+            "{theme:?}: the focus outline is {} px, not 1 px",
+            outline.stroke_width
+        );
+        assert_eq!(
+            outline.stroke_color, ACCENT,
+            "{theme:?}: the focus outline is {:?}, not the accent",
+            outline.stroke_color
+        );
+        assert!(
+            outline.rect.min.distance(hit_box.min) <= 0.01
+                && outline.rect.max.distance(hit_box.max) <= 0.01,
+            "{theme:?}: the focus outline rect {:?} does not match the icon hit box {hit_box:?}",
+            outline.rect
+        );
+    }
+}
+
+/// Focusing an info icon opens its tooltip immediately, without waiting for
+/// the hover delay, and keeps it open while focus remains even after the
+/// pointer moves away; tabbing away or pressing Escape closes it.
+#[test]
+fn focusing_an_info_icon_opens_its_tooltip_immediately_and_keeps_it_until_focus_leaves() {
+    const GLOBAL_KEYBIND_TOOLTIP: &str =
+        "Global shortcut that summons or hides Rappel. Escape also hides Rappel.";
+
+    let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
+    render_frame_shapes_at_time(
+        &mut shell,
+        &ctx,
+        key_event(eframe::egui::Key::Tab),
+        Some(0.0),
+    );
+    render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
+    let icon = render_frame_shapes_at_time(
+        &mut shell,
+        &ctx,
+        key_event(eframe::egui::Key::Tab),
+        Some(0.0),
+    );
+    assert_eq!(
+        focused_info_lines(&icon),
+        vec!["Global Keybind"],
+        "tabbing did not focus the Global Keybind info icon"
+    );
+    let shown = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.01));
+    assert_eq!(
+        shown.tooltips.len(),
+        1,
+        "focusing the icon did not paint one tooltip immediately: {:?}",
+        shown.tooltips
+    );
+    assert_eq!(
+        tooltip_texts(&shown.tooltips[0]),
+        vec![GLOBAL_KEYBIND_TOOLTIP],
+        "the focused icon's tooltip text is not the Global Keybind copy"
+    );
+    assert!(
+        !shown.tooltips[0].interactable,
+        "the focus tooltip layer accepts pointer interaction"
+    );
+
+    let moved = render_frame_shapes_at_time(&mut shell, &ctx, move_to(pos2(5.0, 5.0)), Some(0.5));
+    assert_eq!(
+        focused_info_lines(&moved),
+        vec!["Global Keybind"],
+        "moving the pointer away moved focus off the info icon"
+    );
+    assert_eq!(
+        moved.tooltips.len(),
+        1,
+        "moving the pointer away closed the focus tooltip: {:?}",
+        moved.tooltips
+    );
+    assert_eq!(
+        tooltip_texts(&moved.tooltips[0]),
+        vec![GLOBAL_KEYBIND_TOOLTIP],
+        "the focus tooltip text changed after the pointer moved away"
+    );
+    let later = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(3.0));
+    assert_eq!(
+        later.tooltips.len(),
+        1,
+        "the focus tooltip did not stay open while the icon kept focus: {:?}",
+        later.tooltips
+    );
+    assert_eq!(
+        tooltip_texts(&later.tooltips[0]),
+        vec![GLOBAL_KEYBIND_TOOLTIP],
+        "the focus tooltip text changed while the icon kept focus"
+    );
+
+    let tabbed_away = render_frame_shapes_at_time(
+        &mut shell,
+        &ctx,
+        key_event(eframe::egui::Key::Tab),
+        Some(3.1),
+    );
+    assert!(
+        focused_info_lines(&tabbed_away).is_empty(),
+        "Tab from the icon left an info icon focused"
+    );
+    assert!(
+        tabbed_away.tooltips.is_empty(),
+        "tabbing to the next control did not close the focus tooltip: {:?}",
+        tabbed_away.tooltips
+    );
+    assert_row_control_focused(&tabbed_away, "Global Keybind", RowControl::Keybind);
+
+    let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
+    render_frame_shapes_at_time(
+        &mut shell,
+        &ctx,
+        key_event(eframe::egui::Key::Tab),
+        Some(0.0),
+    );
+    render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
+    render_frame_shapes_at_time(
+        &mut shell,
+        &ctx,
+        key_event(eframe::egui::Key::Tab),
+        Some(0.0),
+    );
+    let shown = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.01));
+    assert_eq!(
+        shown.tooltips.len(),
+        1,
+        "focusing the icon did not show its tooltip before Escape"
+    );
+    let escaped = render_frame_shapes_at_time(
+        &mut shell,
+        &ctx,
+        key_event(eframe::egui::Key::Escape),
+        Some(0.02),
+    );
+    let after_escape = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.03));
+    assert!(
+        focused_info_lines(&escaped).is_empty(),
+        "Escape left the info icon focused"
+    );
+    assert!(
+        escaped.tooltips.is_empty(),
+        "Escape did not close the focus tooltip: {:?}",
+        escaped.tooltips
+    );
+    assert!(
+        after_escape.tooltips.is_empty(),
+        "the closed focus tooltip reappeared after Escape: {:?}",
+        after_escape.tooltips
+    );
+}
+
+/// Enter, Space and clicking on an info icon that has keyboard focus change
+/// no setting, draft, validation, persistence, capture or navigation, and the
+/// settings screen stays open.
+#[test]
+fn activating_a_focused_info_icon_is_inert() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    let store = rappel_core::SettingsStore::at(path.clone());
+    store.save(&Settings::default()).unwrap();
+
+    let mut shell = UiShell::new(SettingsKeeper::load(Some(store)));
+    shell.first_frame = false;
+    shell.open_settings();
+    let ctx = frame_context();
+    render_frame_shapes(&mut shell, &ctx, Vec::new());
+    render_frame_shapes(&mut shell, &ctx, Vec::new());
+    shell.settings_form.set_draft(NumberField::WindowWidth, 1);
+    render_frame_shapes(&mut shell, &ctx, Vec::new());
+    assert!(
+        shell
+            .settings_form
+            .validation_message(NumberField::WindowWidth)
+            .is_some(),
+        "the invalid Window Width draft paints no validation message"
+    );
+    let before = settings_screen_state(&shell, &path);
+    let mut time = 0.0;
+
+    let _ = tab_and_settle(&mut shell, &ctx, &mut time);
+    for (line, control) in INFO_LABEL_LINES.into_iter().zip(INFO_ROW_CONTROLS) {
+        let focused = tab_and_settle(&mut shell, &ctx, &mut time);
+        assert_eq!(
+            focused_info_lines(&focused),
+            vec![line],
+            "Tab did not focus the {line:?} info icon"
+        );
+        let glyph_centre = info_glyph(&focused, line).centre;
+
+        for key in [eframe::egui::Key::Enter, eframe::egui::Key::Space] {
+            render_frame_shapes_at_time(&mut shell, &ctx, key_event(key), Some(time));
+            time += 0.01;
+            assert_eq!(
+                settings_screen_state(&shell, &path),
+                before,
+                "{key:?} on the focused {line:?} info icon changed settings-screen state"
+            );
+        }
+
+        render_frame_shapes_at_time(&mut shell, &ctx, click_at(glyph_centre), Some(time));
+        time += 0.01;
+        assert_eq!(
+            settings_screen_state(&shell, &path),
+            before,
+            "clicking the focused {line:?} info icon changed settings-screen state"
+        );
+
+        let _ = tab_and_settle(&mut shell, &ctx, &mut time);
+        if matches!(control, RowControl::Segmented) {
+            let _ = tab_and_settle(&mut shell, &ctx, &mut time);
+        }
+    }
+}
+
 /// The Interface Scale row shows its stored percent and unit between the
 /// Display header and Left-Pane Metadata.
 #[test]
@@ -1596,6 +1941,106 @@ fn info_glyph<'a>(frame: &'a PaintedFrame, line: &str) -> &'a PaintedText {
         .into_iter()
         .find(|text| text.text == INFO_GLYPH)
         .unwrap_or_else(|| panic!("{line:?} paints no info glyph"))
+}
+
+/// Presses Tab for one frame and then renders a settling frame, returning the
+/// settled frame and advancing `time` past both frames.
+fn tab_and_settle(
+    shell: &mut UiShell,
+    ctx: &eframe::egui::Context,
+    time: &mut f64,
+) -> PaintedFrame {
+    render_frame_shapes_at_time(shell, ctx, key_event(eframe::egui::Key::Tab), Some(*time));
+    *time += 0.01;
+    let settled = render_frame_shapes_at_time(shell, ctx, Vec::new(), Some(*time));
+    *time += 0.01;
+    settled
+}
+
+/// The info icon label lines whose hit box carries an accent focus outline.
+fn focused_info_lines(frame: &PaintedFrame) -> Vec<&'static str> {
+    INFO_LABEL_LINES
+        .iter()
+        .copied()
+        .filter(|line| {
+            let glyph = info_glyph(frame, line);
+            let hit_box = Rect::from_center_size(glyph.centre, vec2(16.0, 16.0));
+            let label = find_text(&frame.texts, line);
+            row_local_rects(&frame.rects, row_band(label))
+                .into_iter()
+                .any(|rect| {
+                    rect.rect.intersects(hit_box)
+                        && rect.stroke_width > 0.0
+                        && rect.stroke_color == ACCENT
+                })
+        })
+        .collect()
+}
+
+/// The accent-stroked rects painted in `line`'s settings row band.
+fn accent_stroked_rects_in_row<'a>(frame: &'a PaintedFrame, line: &str) -> Vec<&'a PaintedRect> {
+    let label = find_text(&frame.texts, line);
+    rects_in_band(&frame.rects, row_band(label))
+        .into_iter()
+        .filter(|rect| rect.stroke_width > 0.0 && rect.stroke_color == ACCENT)
+        .collect()
+}
+
+/// Asserts `line`'s row paints the focus styling of its associated control.
+fn assert_row_control_focused(frame: &PaintedFrame, line: &str, control: RowControl) {
+    let outlined = accent_stroked_rects_in_row(frame, line);
+    match control {
+        RowControl::Keybind | RowControl::Number => {
+            assert_eq!(
+                outlined.len(),
+                1,
+                "{line:?}: the focused row paints {} accent outlines, not one: {outlined:?}",
+                outlined.len()
+            );
+            let outline = outlined[0];
+            assert_eq!(
+                outline.stroke_width, 1.0,
+                "{line:?}: the focused control outline is {} px, not 1 px",
+                outline.stroke_width
+            );
+            assert_eq!(
+                outline.stroke_color, ACCENT,
+                "{line:?}: the focused control outline is {:?}, not the accent",
+                outline.stroke_color
+            );
+            assert!(
+                outline.rect.width() > 50.0,
+                "{line:?}: the focused control outline {:?} is not the wide control field",
+                outline.rect
+            );
+        }
+        RowControl::Segmented => {
+            let thick: Vec<&PaintedRect> = outlined
+                .into_iter()
+                .filter(|rect| rect.stroke_width == 2.0)
+                .collect();
+            assert_eq!(
+                thick.len(),
+                1,
+                "{line:?}: the focused segmented selector paints {} 2 px accent outlines, not one: {thick:?}",
+                thick.len()
+            );
+            assert_eq!(
+                thick[0].stroke_color, ACCENT,
+                "{line:?}: the focused segment outline is {:?}, not the accent",
+                thick[0].stroke_color
+            );
+        }
+    }
+}
+
+/// The painted texts carried by one tooltip layer.
+fn tooltip_texts(tooltip: &PaintedTooltip) -> Vec<&str> {
+    tooltip
+        .texts
+        .iter()
+        .map(|text| text.text.as_str())
+        .collect()
 }
 
 /// A settings shell and context settled past the grid's sizing pass at an

@@ -404,11 +404,12 @@ fn label_with_help(ui: &mut egui::Ui, label: impl Into<egui::WidgetText>, help: 
     info_icon(ui, help.tooltip);
 }
 
-/// Paints the info glyph in the weak text colour after its label text and
-/// opens its tooltip while the 16 px hit box is hovered.
+/// Paints the info glyph in the weak text colour after its label text. It is
+/// a keyboard focus stop: focusing it outlines its 16 px hit box and opens its
+/// tooltip immediately, while pointer hover keeps the delayed tooltip.
 fn info_icon(ui: &mut egui::Ui, tooltip: &str) {
     let (id, rect) = ui.allocate_space(Vec2::splat(INFO_HIT_SIZE));
-    let response = ui.interact(rect, id, Sense::hover());
+    let response = ui.interact(rect, id, Sense::focusable_noninteractive());
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
@@ -416,7 +417,16 @@ fn info_icon(ui: &mut egui::Ui, tooltip: &str) {
         TextStyle::Body.resolve(ui.style()),
         ui.visuals().weak_text_color(),
     );
-    response.on_hover_text(tooltip);
+    if response.has_focus() {
+        ui.painter()
+            .rect_stroke(rect, 0.0, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+        egui::Tooltip::for_widget(&response).show(|ui| {
+            ui.set_max_width(ui.spacing().tooltip_width);
+            ui.add(egui::Label::new(tooltip));
+        });
+    } else {
+        response.on_hover_text(tooltip);
+    }
 }
 
 /// The form's content margin: the shared scrollbar band plus an 8 px inset on
