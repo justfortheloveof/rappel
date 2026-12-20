@@ -49,23 +49,26 @@ enum RowControl {
     Segmented,
 }
 
-const INFO_ROW_CONTROLS: [RowControl; 15] = [
-    RowControl::Keybind,
-    RowControl::Number,
-    RowControl::Segmented,
-    RowControl::Number,
-    RowControl::Segmented,
-    RowControl::Segmented,
-    RowControl::Segmented,
-    RowControl::Segmented,
-    RowControl::Number,
-    RowControl::Number,
-    RowControl::Segmented,
-    RowControl::Segmented,
-    RowControl::Number,
-    RowControl::Number,
-    RowControl::Number,
-];
+fn row_control_for(line: &str) -> RowControl {
+    match line {
+        "Global Keybind" => RowControl::Keybind,
+        "Interface Scale"
+        | "Left-Pane Width"
+        | "Window Height"
+        | "Window Width"
+        | "Age Window"
+        | "Maximum Entry Count"
+        | "Total History Size Budget" => RowControl::Number,
+        "Left-Pane Metadata"
+        | "Right-Pane Visibility"
+        | "Right-Pane Format Inventory"
+        | "Right-Pane Line Numbers"
+        | "White-Space Hints"
+        | "Filtering"
+        | "Clear Filter Field" => RowControl::Segmented,
+        _ => panic!("no row control registered for {line:?}"),
+    }
+}
 
 /// A shell whose one captured entry shows the format inventory, which ships
 /// hidden.
@@ -1086,26 +1089,7 @@ fn the_filtering_tooltip_wraps_at_the_default_maximum_width() {
 /// validation, persistence, capture or navigation, and settings stays open.
 #[test]
 fn activating_an_info_icon_is_inert() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("settings.toml");
-    let store = rappel_core::SettingsStore::at(path.clone());
-    store.save(&Settings::default()).unwrap();
-
-    let mut shell = UiShell::new(SettingsKeeper::load(Some(store)));
-    shell.first_frame = false;
-    shell.open_settings();
-    let ctx = frame_context();
-    render_frame_shapes(&mut shell, &ctx, Vec::new());
-    render_frame_shapes(&mut shell, &ctx, Vec::new());
-    shell.settings_form.set_draft(NumberField::WindowWidth, 1);
-    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    assert!(
-        shell
-            .settings_form
-            .validation_message(NumberField::WindowWidth)
-            .is_some(),
-        "the invalid Window Width draft paints no validation message"
-    );
+    let (_dir, path, mut shell, ctx, frame) = settings_screen_with_invalid_window_width();
     let before = settings_screen_state(&shell, &path);
 
     for line in INFO_LABEL_LINES {
@@ -1136,15 +1120,18 @@ fn keyboard_tab_order_visits_each_info_icon_immediately_before_its_control() {
     let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
     let mut time = 0.0;
 
-    let done = tab_and_settle(&mut shell, &ctx, &mut time);
+    let (done, next) = tab_and_settle(&mut shell, &ctx, time);
+    time = next;
     let focused_icons = focused_info_lines(&done);
     assert!(
         focused_icons.is_empty(),
         "the first Tab stop is an info icon before the header Done button: {focused_icons:?}"
     );
 
-    for (line, control) in INFO_LABEL_LINES.into_iter().zip(INFO_ROW_CONTROLS) {
-        let icon = tab_and_settle(&mut shell, &ctx, &mut time);
+    for line in INFO_LABEL_LINES {
+        let control = row_control_for(line);
+        let (icon, next) = tab_and_settle(&mut shell, &ctx, time);
+        time = next;
         let focused_icons = focused_info_lines(&icon);
         assert_eq!(
             focused_icons,
@@ -1158,7 +1145,8 @@ fn keyboard_tab_order_visits_each_info_icon_immediately_before_its_control() {
             icon.tooltips.len()
         );
 
-        let control_frame = tab_and_settle(&mut shell, &ctx, &mut time);
+        let (control_frame, next) = tab_and_settle(&mut shell, &ctx, time);
+        time = next;
         let focused_icons = focused_info_lines(&control_frame);
         assert!(
             focused_icons.is_empty(),
@@ -1172,7 +1160,8 @@ fn keyboard_tab_order_visits_each_info_icon_immediately_before_its_control() {
         assert_row_control_focused(&control_frame, line, control);
 
         if matches!(control, RowControl::Segmented) {
-            let second_segment = tab_and_settle(&mut shell, &ctx, &mut time);
+            let (second_segment, next) = tab_and_settle(&mut shell, &ctx, time);
+            time = next;
             let focused_icons = focused_info_lines(&second_segment);
             assert!(
                 focused_icons.is_empty(),
@@ -1191,13 +1180,11 @@ fn focusing_an_info_icon_paints_one_accent_outline_in_both_themes() {
     for theme in [Theme::Dark, Theme::Light] {
         let (mut shell, ctx) = settled_settings_shell_in_theme(theme);
         let settled = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
-        let glyph = info_glyph(&settled, "Global Keybind");
-        let hit_box = Rect::from_center_size(glyph.centre, vec2(16.0, 16.0));
+        let hit_box = icon_hit_box(&settled, "Global Keybind");
         let weak = ctx.style_of(theme).visuals.weak_text_color();
-        let mut time = 0.0;
 
-        let _ = tab_and_settle(&mut shell, &ctx, &mut time);
-        let focused = tab_and_settle(&mut shell, &ctx, &mut time);
+        let (_, time) = tab_and_settle(&mut shell, &ctx, 0.0);
+        let (focused, _) = tab_and_settle(&mut shell, &ctx, time);
         assert_eq!(
             focused_info_lines(&focused),
             vec!["Global Keybind"],
@@ -1211,14 +1198,7 @@ fn focusing_an_info_icon_paints_one_accent_outline_in_both_themes() {
             focused_glyph.colour
         );
 
-        let label = find_text(&focused.texts, "Global Keybind");
-        let painted: Vec<&PaintedRect> = row_local_rects(&focused.rects, row_band(label))
-            .into_iter()
-            .filter(|rect| {
-                rect.rect.intersects(hit_box)
-                    && (rect.fill != Color32::TRANSPARENT || rect.stroke_width > 0.0)
-            })
-            .collect();
+        let painted = icon_painted_rects(&focused, "Global Keybind");
         assert_eq!(
             painted.len(),
             1,
@@ -1259,25 +1239,14 @@ fn focusing_an_info_icon_opens_its_tooltip_immediately_and_keeps_it_until_focus_
         "Global shortcut that summons or hides Rappel. Escape also hides Rappel.";
 
     let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
-    render_frame_shapes_at_time(
-        &mut shell,
-        &ctx,
-        key_event(eframe::egui::Key::Tab),
-        Some(0.0),
-    );
-    render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
-    let icon = render_frame_shapes_at_time(
-        &mut shell,
-        &ctx,
-        key_event(eframe::egui::Key::Tab),
-        Some(0.0),
-    );
+    let (_, time) = tab_and_settle(&mut shell, &ctx, 0.0);
+    let (icon, time) = tab_and_settle(&mut shell, &ctx, time);
     assert_eq!(
         focused_info_lines(&icon),
         vec!["Global Keybind"],
         "tabbing did not focus the Global Keybind info icon"
     );
-    let shown = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.01));
+    let shown = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(time));
     assert_eq!(
         shown.tooltips.len(),
         1,
@@ -1342,20 +1311,14 @@ fn focusing_an_info_icon_opens_its_tooltip_immediately_and_keeps_it_until_focus_
     assert_row_control_focused(&tabbed_away, "Global Keybind", RowControl::Keybind);
 
     let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
-    render_frame_shapes_at_time(
-        &mut shell,
-        &ctx,
-        key_event(eframe::egui::Key::Tab),
-        Some(0.0),
+    let (_, time) = tab_and_settle(&mut shell, &ctx, 0.0);
+    let (icon, time) = tab_and_settle(&mut shell, &ctx, time);
+    assert_eq!(
+        focused_info_lines(&icon),
+        vec!["Global Keybind"],
+        "tabbing did not focus the Global Keybind info icon before Escape"
     );
-    render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
-    render_frame_shapes_at_time(
-        &mut shell,
-        &ctx,
-        key_event(eframe::egui::Key::Tab),
-        Some(0.0),
-    );
-    let shown = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.01));
+    let shown = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(time));
     assert_eq!(
         shown.tooltips.len(),
         1,
@@ -1365,9 +1328,9 @@ fn focusing_an_info_icon_opens_its_tooltip_immediately_and_keeps_it_until_focus_
         &mut shell,
         &ctx,
         key_event(eframe::egui::Key::Escape),
-        Some(0.02),
+        Some(time + 0.01),
     );
-    let after_escape = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.03));
+    let after_escape = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(time + 0.02));
     assert!(
         focused_info_lines(&escaped).is_empty(),
         "Escape left the info icon focused"
@@ -1389,32 +1352,16 @@ fn focusing_an_info_icon_opens_its_tooltip_immediately_and_keeps_it_until_focus_
 /// settings screen stays open.
 #[test]
 fn activating_a_focused_info_icon_is_inert() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("settings.toml");
-    let store = rappel_core::SettingsStore::at(path.clone());
-    store.save(&Settings::default()).unwrap();
-
-    let mut shell = UiShell::new(SettingsKeeper::load(Some(store)));
-    shell.first_frame = false;
-    shell.open_settings();
-    let ctx = frame_context();
-    render_frame_shapes(&mut shell, &ctx, Vec::new());
-    render_frame_shapes(&mut shell, &ctx, Vec::new());
-    shell.settings_form.set_draft(NumberField::WindowWidth, 1);
-    render_frame_shapes(&mut shell, &ctx, Vec::new());
-    assert!(
-        shell
-            .settings_form
-            .validation_message(NumberField::WindowWidth)
-            .is_some(),
-        "the invalid Window Width draft paints no validation message"
-    );
+    let (_dir, path, mut shell, ctx, _) = settings_screen_with_invalid_window_width();
     let before = settings_screen_state(&shell, &path);
     let mut time = 0.0;
 
-    let _ = tab_and_settle(&mut shell, &ctx, &mut time);
-    for (line, control) in INFO_LABEL_LINES.into_iter().zip(INFO_ROW_CONTROLS) {
-        let focused = tab_and_settle(&mut shell, &ctx, &mut time);
+    let (_, next) = tab_and_settle(&mut shell, &ctx, time);
+    time = next;
+    for line in INFO_LABEL_LINES {
+        let control = row_control_for(line);
+        let (focused, next) = tab_and_settle(&mut shell, &ctx, time);
+        time = next;
         assert_eq!(
             focused_info_lines(&focused),
             vec![line],
@@ -1440,9 +1387,11 @@ fn activating_a_focused_info_icon_is_inert() {
             "clicking the focused {line:?} info icon changed settings-screen state"
         );
 
-        let _ = tab_and_settle(&mut shell, &ctx, &mut time);
+        let (_, next) = tab_and_settle(&mut shell, &ctx, time);
+        time = next;
         if matches!(control, RowControl::Segmented) {
-            let _ = tab_and_settle(&mut shell, &ctx, &mut time);
+            let (_, next) = tab_and_settle(&mut shell, &ctx, time);
+            time = next;
         }
     }
 }
@@ -1943,18 +1892,68 @@ fn info_glyph<'a>(frame: &'a PaintedFrame, line: &str) -> &'a PaintedText {
         .unwrap_or_else(|| panic!("{line:?} paints no info glyph"))
 }
 
+/// An open settings screen with a saved store and an invalid Window Width
+/// draft, settled past the grid's sizing pass. The tempdir keeps the store
+/// path alive alongside the screen state.
+fn settings_screen_with_invalid_window_width() -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    UiShell,
+    eframe::egui::Context,
+    PaintedFrame,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    let store = rappel_core::SettingsStore::at(path.clone());
+    store.save(&Settings::default()).unwrap();
+
+    let mut shell = UiShell::new(SettingsKeeper::load(Some(store)));
+    shell.first_frame = false;
+    shell.open_settings();
+    let ctx = frame_context();
+    render_frame_shapes(&mut shell, &ctx, Vec::new());
+    render_frame_shapes(&mut shell, &ctx, Vec::new());
+    shell.settings_form.set_draft(NumberField::WindowWidth, 1);
+    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    assert!(
+        shell
+            .settings_form
+            .validation_message(NumberField::WindowWidth)
+            .is_some(),
+        "the invalid Window Width draft paints no validation message"
+    );
+    (dir, path, shell, ctx, frame)
+}
+
 /// Presses Tab for one frame and then renders a settling frame, returning the
-/// settled frame and advancing `time` past both frames.
+/// settled frame and the next explicit clock instant.
 fn tab_and_settle(
     shell: &mut UiShell,
     ctx: &eframe::egui::Context,
-    time: &mut f64,
-) -> PaintedFrame {
-    render_frame_shapes_at_time(shell, ctx, key_event(eframe::egui::Key::Tab), Some(*time));
-    *time += 0.01;
-    let settled = render_frame_shapes_at_time(shell, ctx, Vec::new(), Some(*time));
-    *time += 0.01;
-    settled
+    time: f64,
+) -> (PaintedFrame, f64) {
+    render_frame_shapes_at_time(shell, ctx, key_event(eframe::egui::Key::Tab), Some(time));
+    let settled = render_frame_shapes_at_time(shell, ctx, Vec::new(), Some(time + 0.01));
+    (settled, time + 0.02)
+}
+
+/// An info icon's 16 px padded hit box.
+fn icon_hit_box(frame: &PaintedFrame, line: &str) -> Rect {
+    let glyph = info_glyph(frame, line);
+    Rect::from_center_size(glyph.centre, vec2(16.0, 16.0))
+}
+
+/// Painted row-local rects that fill or stroke `line`'s info icon hit box.
+fn icon_painted_rects<'a>(frame: &'a PaintedFrame, line: &str) -> Vec<&'a PaintedRect> {
+    let hit_box = icon_hit_box(frame, line);
+    let label = find_text(&frame.texts, line);
+    row_local_rects(&frame.rects, row_band(label))
+        .into_iter()
+        .filter(|rect| {
+            rect.rect.intersects(hit_box)
+                && (rect.fill != Color32::TRANSPARENT || rect.stroke_width > 0.0)
+        })
+        .collect()
 }
 
 /// The info icon label lines whose hit box carries an accent focus outline.
@@ -1963,16 +1962,9 @@ fn focused_info_lines(frame: &PaintedFrame) -> Vec<&'static str> {
         .iter()
         .copied()
         .filter(|line| {
-            let glyph = info_glyph(frame, line);
-            let hit_box = Rect::from_center_size(glyph.centre, vec2(16.0, 16.0));
-            let label = find_text(&frame.texts, line);
-            row_local_rects(&frame.rects, row_band(label))
+            icon_painted_rects(frame, line)
                 .into_iter()
-                .any(|rect| {
-                    rect.rect.intersects(hit_box)
-                        && rect.stroke_width > 0.0
-                        && rect.stroke_color == ACCENT
-                })
+                .any(|rect| rect.stroke_width > 0.0 && rect.stroke_color == ACCENT)
         })
         .collect()
 }
