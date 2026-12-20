@@ -7,6 +7,8 @@ updates:
     commit-message:
       prefix: "chore"
       include: "scope"
+    assignees:
+      - justfortheloveof
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
@@ -17,3 +19,5 @@ updates:
     groups:
       cargo-minor-patch:
         update-types: ["minor", "patch"]
+    assignees:
+      - justfortheloveof
