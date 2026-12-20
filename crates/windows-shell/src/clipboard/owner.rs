@@ -158,7 +158,7 @@ mod tests {
     use std::rc::Rc;
     use std::sync::Arc;
 
-    use rappel_core::{CapturedContent, RestoreOutcome, SizeBudget};
+    use rappel_core::{CapturedContent, RestoreOutcome, ShellError, SizeBudget};
 
     use super::super::budget::SharedSizeBudget;
     use super::super::capture_policy::{
@@ -167,7 +167,6 @@ mod tests {
     use super::super::mailbox::Mailbox;
     use super::super::restore::RestoreFailure;
     use super::*;
-    use crate::ClipboardError;
 
     /// One write call the fake clipboard received, in order.
     #[derive(Clone, Debug, Eq, PartialEq)]
@@ -685,7 +684,7 @@ mod tests {
 
         assert_eq!(
             mailbox.write(CapturedContent::text("late")),
-            Err(ClipboardError::Stopped)
+            Err(ShellError::Stopped)
         );
     }
 
@@ -694,7 +693,7 @@ mod tests {
         let mailbox = Mailbox::new();
         assert_eq!(
             mailbox.write(CapturedContent::text("before owner")),
-            Err(ClipboardError::Stopped)
+            Err(ShellError::Stopped)
         );
 
         let lease = mailbox.acquire_owner();
@@ -703,7 +702,7 @@ mod tests {
 
         assert_eq!(
             mailbox.write(CapturedContent::text("after exit")),
-            Err(ClipboardError::Stopped)
+            Err(ShellError::Stopped)
         );
     }
 

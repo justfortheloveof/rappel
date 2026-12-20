@@ -12,10 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui;
-#[cfg(target_os = "windows")]
-use rappel_core::KeybindRegistration;
 use rappel_core::{CapturedContent, RestoreOutcome, SettingsKeeper, SettingsStore, SizeBudget};
-#[cfg(target_os = "linux")]
 use rappel_core::{NativeShell as _, WakeSignal};
 #[cfg(target_os = "linux")]
 use rappel_core::{WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE};
@@ -28,7 +25,7 @@ use raw_window_handle::RawWindowHandle;
 #[cfg(target_os = "linux")]
 use rappel_linux_shell::LinuxShell;
 #[cfg(target_os = "windows")]
-use rappel_windows_shell::{WakeSignal, WindowsShell};
+use rappel_windows_shell::WindowsShell;
 #[cfg(target_os = "windows")]
 use winit::platform::windows::WindowExtWindows as _;
 
@@ -41,12 +38,6 @@ mod paths;
 type NativeShell = WindowsShell;
 #[cfg(target_os = "linux")]
 type NativeShell = LinuxShell;
-
-/// Windows reports every registration synchronously.
-#[cfg(target_os = "windows")]
-fn report_immediate_keybind(shell: &mut UiShell, registration: KeybindRegistration) {
-    shell.report_keybind_registration(registration);
-}
 
 #[cfg(any(target_os = "windows", test))]
 const SPLASH_SIZE: [f32; 2] = rappel_ui_shell::Logo::logical_size();
@@ -271,16 +262,10 @@ impl App {
     }
 
     /// A reported registration repaints, so a result landing after `ui`
-    /// shows without further input. Windows reports every registration
-    /// synchronously; Linux queues every outcome for the registration drain.
+    /// shows without further input.
     fn flush_keybind_changes(&mut self, ctx: &egui::Context) {
         while let Some(change) = self.shell.take_keybind_change() {
-            #[cfg(target_os = "linux")]
             self.native.rebind_keybind(&change);
-            #[cfg(target_os = "windows")]
-            let registration = self.native.rebind_keybind(&change);
-            #[cfg(target_os = "windows")]
-            report_immediate_keybind(&mut self.shell, registration);
             ctx.request_repaint();
         }
     }
@@ -316,10 +301,14 @@ impl App {
         }
     }
 
-    /// Windows reports every registration synchronously; nothing lands after
-    /// the fact.
+    /// Windows queues synchronous registration outcomes for this drain.
     #[cfg(target_os = "windows")]
-    fn flush_keybind_reports(&mut self, _ctx: &egui::Context) {}
+    fn flush_keybind_reports(&mut self, ctx: &egui::Context) {
+        while let Some(registration) = self.native.try_take_keybind_registration() {
+            self.shell.report_keybind_registration(registration);
+            ctx.request_repaint();
+        }
+    }
 
     /// Linux forwards the net intent to the shell. A summon's own focus churn
     /// is deferred and verified by the adapter, so it never hides the fresh
@@ -614,10 +603,7 @@ fn main() -> eframe::Result {
             if let Err(error) = native.start(wake, size_budget) {
                 tracing::error!("clipboard monitor did not start: {error}");
             }
-            #[cfg(target_os = "linux")]
             native.start_keybind(&keeper.values().keybind);
-            #[cfg(target_os = "windows")]
-            let registration = native.start_keybind(&keeper.values().keybind);
             #[cfg(target_os = "linux")]
             let shell = UiShell::new(keeper);
             #[cfg(target_os = "windows")]
@@ -626,8 +612,6 @@ fn main() -> eframe::Result {
             shell.apply_interface_scale(&cc.egui_ctx);
             #[cfg(target_os = "windows")]
             shell.begin_splash_launch();
-            #[cfg(target_os = "windows")]
-            report_immediate_keybind(&mut shell, registration);
 
             #[cfg(target_os = "windows")]
             let tray = match tray::TrayAdapter::start() {

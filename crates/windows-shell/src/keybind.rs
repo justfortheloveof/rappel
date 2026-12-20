@@ -4,6 +4,8 @@ use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use rappel_core::{Keybind, KeybindKey, KeybindRegistration};
 
+use crate::keybind_registrations::KeybindRegistrationQueue;
+
 /// The OS binding for a single global shortcut.
 ///
 /// `global-hotkey` needs a win32 event loop on the thread that creates the
@@ -13,44 +15,56 @@ use rappel_core::{Keybind, KeybindKey, KeybindRegistration};
 pub(crate) struct KeybindAdapter {
     manager: GlobalHotKeyManager,
     registered: Option<HotKey>,
+    pending_registrations: KeybindRegistrationQueue,
 }
 
 impl KeybindAdapter {
-    /// Creates the manager on the calling thread and registers `saved`.
+    /// Creates the manager on the calling thread and queues the initial
+    /// registration outcome for the drain.
     ///
-    /// A failure to create the manager yields no adapter, so a later rebind
-    /// can try again. The saved combo is never changed here.
-    pub(crate) fn start(saved: &Keybind) -> (Option<Self>, KeybindRegistration) {
+    /// A failure to create the manager yields its failed outcome to the caller
+    /// so the shell can queue it, and leaves no adapter so a later rebind can
+    /// try again. The saved combo is never changed here.
+    pub(crate) fn start(saved: &Keybind) -> Result<Self, KeybindRegistration> {
         match GlobalHotKeyManager::new() {
             Ok(manager) => {
                 let mut adapter = Self {
                     manager,
                     registered: None,
+                    pending_registrations: KeybindRegistrationQueue::new(),
                 };
                 let registration = adapter.register(saved);
-                (Some(adapter), registration)
+                adapter.pending_registrations.push(registration);
+                Ok(adapter)
             }
-            Err(error) => (None, failure(error)),
+            Err(error) => Err(failure(error)),
         }
     }
 
-    /// Unregisters the active combo before registering `current` immediately.
+    /// Unregisters the active combo before registering `current` immediately,
+    /// queueing the outcome for the drain.
     ///
     /// The combo we actually bound is authoritative: caller-supplied state can
     /// diverge after a failed launch, and two live bindings must be impossible.
     /// `previous` is the fallback when nothing is bound. Unregister errors are
     /// ignored, and there is no availability probe, denylist or alternative
     /// combo to try if the OS rejects `current`.
-    pub(crate) fn rebind(&mut self, previous: &Keybind, current: &Keybind) -> KeybindRegistration {
+    pub(crate) fn rebind(&mut self, previous: &Keybind, current: &Keybind) {
         match self.registered.take() {
             Some(bound) => self.unregister(bound),
             None => self.unregister(hotkey(previous)),
         }
-        self.register(current)
+        let registration = self.register(current);
+        self.pending_registrations.push(registration);
     }
 
     fn unregister(&self, combo: HotKey) {
         let _ = self.manager.unregister(combo);
+    }
+
+    /// Takes one queued synchronous registration outcome, if any.
+    pub(crate) fn try_take_keybind_registration(&mut self) -> Option<KeybindRegistration> {
+        self.pending_registrations.try_take()
     }
 
     /// Takes one press of the active combo, ignoring releases and stale ids.

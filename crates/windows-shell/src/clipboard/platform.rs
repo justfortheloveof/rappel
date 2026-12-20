@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use clipboard_win::monitor::{Monitor, Shutdown};
 use clipboard_win::raw;
-use rappel_core::{CapturedContent, RestoreOutcome};
+use rappel_core::{CapturedContent, RestoreOutcome, ShellError, WakeSignal};
 
 use super::budget::SharedSizeBudget;
 use super::echo::Sequence;
@@ -17,7 +17,6 @@ use super::restore::{ClipboardWrite, RestoreFailure};
 use super::win32_decoder::Win32TextDecoder;
 use super::win32_open::open_with_retry;
 use super::win32_source::Win32Source;
-use crate::{ClipboardError, WakeSignal};
 
 /// How long a thread may take to report its startup.
 const START_TIMEOUT: Duration = Duration::from_secs(5);
@@ -46,10 +45,7 @@ impl Drop for ClipboardAdapter {
 }
 
 impl ClipboardAdapter {
-    pub(crate) fn start(
-        wake: WakeSignal,
-        budget: SharedSizeBudget,
-    ) -> Result<Self, ClipboardError> {
+    pub(crate) fn start(wake: WakeSignal, budget: SharedSizeBudget) -> Result<Self, ShellError> {
         let mailbox = Mailbox::new();
         let (capture_tx, captures) = mpsc::channel();
         let (outcome_tx, outcomes) = mpsc::channel();
@@ -59,11 +55,11 @@ impl ClipboardAdapter {
         let monitor = thread::Builder::new()
             .name("rappel-clipboard-monitor".to_owned())
             .spawn(move || run_monitor(monitor_mailbox, monitor_ready_tx))
-            .map_err(|err| ClipboardError::Monitor(err.to_string()))?;
+            .map_err(|err| ShellError::Monitor(err.to_string()))?;
 
-        let shutdown = match await_ready(&monitor_ready_rx, ClipboardError::Monitor)? {
+        let shutdown = match await_ready(&monitor_ready_rx, ShellError::Monitor)? {
             Ok(shutdown) => shutdown,
-            Err(message) => return Err(ClipboardError::Monitor(message)),
+            Err(message) => return Err(ShellError::Monitor(message)),
         };
 
         let (owner_ready_tx, owner_ready_rx) = mpsc::sync_channel(1);
@@ -80,11 +76,11 @@ impl ClipboardAdapter {
                     owner_ready_tx,
                 )
             })
-            .map_err(|err| ClipboardError::Clipboard(err.to_string()))?;
+            .map_err(|err| ShellError::Write(err.to_string()))?;
 
-        match await_ready(&owner_ready_rx, ClipboardError::Clipboard)? {
+        match await_ready(&owner_ready_rx, ShellError::Write)? {
             Ok(()) => {}
-            Err(message) => return Err(ClipboardError::Clipboard(message)),
+            Err(message) => return Err(ShellError::Write(message)),
         }
 
         Ok(Self {
@@ -97,7 +93,7 @@ impl ClipboardAdapter {
         })
     }
 
-    pub(crate) fn write(&self, content: CapturedContent) -> Result<(), ClipboardError> {
+    pub(crate) fn write(&self, content: CapturedContent) -> Result<(), ShellError> {
         self.mailbox.write(content)
     }
 
@@ -113,8 +109,8 @@ impl ClipboardAdapter {
 /// Waits for a startup report without waiting forever on a panicked thread.
 fn await_ready<T>(
     ready: &Receiver<Result<T, String>>,
-    map: fn(String) -> ClipboardError,
-) -> Result<Result<T, String>, ClipboardError> {
+    map: fn(String) -> ShellError,
+) -> Result<Result<T, String>, ShellError> {
     match ready.recv_timeout(START_TIMEOUT) {
         Ok(report) => Ok(report),
         Err(RecvTimeoutError::Timeout) => Err(map("startup timed out".to_owned())),

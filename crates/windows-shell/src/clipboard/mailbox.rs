@@ -8,9 +8,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
-use rappel_core::CapturedContent;
-
-use crate::ClipboardError;
+use rappel_core::{CapturedContent, ShellError};
 
 /// Work one mailbox step hands to the clipboard owner.
 pub(crate) enum Work {
@@ -59,10 +57,10 @@ impl Mailbox {
     }
 
     /// Queues a write unless the mailbox stopped or has no live owner.
-    pub(crate) fn write(&self, content: CapturedContent) -> Result<(), ClipboardError> {
+    pub(crate) fn write(&self, content: CapturedContent) -> Result<(), ShellError> {
         let mut state = lock(&self.shared);
         if state.stopped || !state.owner_alive {
-            return Err(ClipboardError::Stopped);
+            return Err(ShellError::Stopped);
         }
         state.writes.push_back(content);
         self.shared.changed.notify_one();

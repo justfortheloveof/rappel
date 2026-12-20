@@ -36,10 +36,7 @@ mod win32_open;
 mod win32_source;
 
 #[cfg(target_os = "windows")]
-use rappel_core::{CapturedContent, RestoreOutcome, SizeBudget};
-
-#[cfg(target_os = "windows")]
-use crate::{ClipboardError, WakeSignal};
+use rappel_core::{CapturedContent, RestoreOutcome, ShellError, SizeBudget, WakeSignal};
 
 /// The clipboard threads and the Size budget they read, behind one handle.
 #[cfg(target_os = "windows")]
@@ -59,7 +56,7 @@ impl Clipboard {
         &mut self,
         wake: WakeSignal,
         size_budget: SizeBudget,
-    ) -> Result<(), ClipboardError> {
+    ) -> Result<(), ShellError> {
         self.budget.set(size_budget);
         self.adapter = Some(platform::ClipboardAdapter::start(
             wake,
@@ -74,10 +71,10 @@ impl Clipboard {
     }
 
     /// Queues a write for the clipboard owner; no OS call happens here.
-    pub(crate) fn write(&self, content: CapturedContent) -> Result<(), ClipboardError> {
+    pub(crate) fn write(&self, content: CapturedContent) -> Result<(), ShellError> {
         match &self.adapter {
             Some(adapter) => adapter.write(content),
-            None => Err(ClipboardError::Stopped),
+            None => Err(ShellError::Stopped),
         }
     }
 
