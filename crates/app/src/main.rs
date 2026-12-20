@@ -12,8 +12,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui;
-use rappel_core::{CapturedContent, RestoreOutcome, SettingsKeeper, SettingsStore, SizeBudget};
-use rappel_core::{NativeShell as _, WakeSignal};
+use rappel_core::{
+    CapturedContent, NativeShell, RestoreOutcome, SettingsKeeper, SettingsStore, SizeBudget,
+    WakeSignal,
+};
 #[cfg(target_os = "linux")]
 use rappel_core::{WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE};
 use rappel_ui_shell::{FrameEvents, UiShell, VisibilityCommand};
@@ -21,11 +23,6 @@ use rappel_ui_shell::{FrameEvents, UiShell, VisibilityCommand};
 use raw_window_handle::HasWindowHandle;
 #[cfg(any(target_os = "windows", test))]
 use raw_window_handle::RawWindowHandle;
-
-#[cfg(target_os = "linux")]
-use rappel_linux_shell::LinuxShell;
-#[cfg(target_os = "windows")]
-use rappel_windows_shell::WindowsShell;
 #[cfg(target_os = "windows")]
 use winit::platform::windows::WindowExtWindows as _;
 
@@ -34,10 +31,10 @@ mod tray;
 
 mod paths;
 
-#[cfg(target_os = "windows")]
-type NativeShell = WindowsShell;
 #[cfg(target_os = "linux")]
-type NativeShell = LinuxShell;
+type PlatformShell = rappel_linux_shell::LinuxShell;
+#[cfg(target_os = "windows")]
+type PlatformShell = rappel_windows_shell::WindowsShell;
 
 #[cfg(any(target_os = "windows", test))]
 const SPLASH_SIZE: [f32; 2] = rappel_ui_shell::Logo::logical_size();
@@ -219,9 +216,9 @@ fn focus_lost(events: &[egui::Event]) -> bool {
         .any(|event| matches!(event, egui::Event::WindowFocused(false)))
 }
 
-struct App {
+struct App<S: NativeShell> {
     shell: UiShell,
-    native: NativeShell,
+    native: S,
     /// The Size budget the native shell last received, so an unchanged
     /// settings value never reaches it again.
     applied_size_budget: SizeBudget,
@@ -237,7 +234,22 @@ struct App {
     root_window: Option<Arc<winit::window::Window>>,
 }
 
-impl App {
+impl<S: NativeShell> App<S> {
+    fn new(shell: UiShell, native: S) -> App<S> {
+        App {
+            applied_size_budget: shell.settings().size_budget,
+            shell,
+            native,
+            queued_restore_outcomes: Vec::new(),
+            #[cfg(target_os = "windows")]
+            tray: None,
+            #[cfg(target_os = "windows")]
+            cloaked_splash: None,
+            #[cfg(target_os = "windows")]
+            root_window: None,
+        }
+    }
+
     fn flush_writes(&mut self, ctx: &egui::Context) {
         while let Some(content) = self.shell.take_pending_write() {
             if let Err(error) = self.native.write(content) {
@@ -273,15 +285,16 @@ impl App {
     /// Hands the visibility the executed steps left to the shell.
     fn flush_visibility(&mut self) {
         while let Some(command) = self.shell.take_pending_visibility() {
-            self.apply_visibility(command);
+            match command {
+                VisibilityCommand::Summon => self.native.summon(),
+                VisibilityCommand::Hide => self.native.hide(),
+            }
         }
     }
 
     /// Hands a changed Size budget to the native shell; a changed budget
-    /// applies to the next capture, never to one already taken.
-    ///
-    /// This is the one shared call the composition root makes on both
-    /// platforms, and the Linux shell accepts it as a documented no-op.
+    /// applies to the next capture, never to one already taken. The Linux
+    /// shell accepts it as a documented no-op.
     fn flush_size_budget(&mut self) {
         let budget = self.shell.settings().size_budget;
         if budget == self.applied_size_budget {
@@ -291,39 +304,15 @@ impl App {
         self.applied_size_budget = budget;
     }
 
-    /// Linux queues every registration outcome — immediate failures and
-    /// asynchronous `Registered` or `Failed` results — for this drain.
-    #[cfg(target_os = "linux")]
+    /// Drains queued keybind registration outcomes and reports each to the
+    /// shell, requesting a repaint so a result landing after `ui` shows
+    /// without further input.
     fn flush_keybind_reports(&mut self, ctx: &egui::Context) {
         while let Some(registration) = self.native.try_take_keybind_registration() {
             self.shell.report_keybind_registration(registration);
             ctx.request_repaint();
         }
     }
-
-    /// Windows queues synchronous registration outcomes for this drain.
-    #[cfg(target_os = "windows")]
-    fn flush_keybind_reports(&mut self, ctx: &egui::Context) {
-        while let Some(registration) = self.native.try_take_keybind_registration() {
-            self.shell.report_keybind_registration(registration);
-            ctx.request_repaint();
-        }
-    }
-
-    /// Linux forwards the net intent to the shell. A summon's own focus churn
-    /// is deferred and verified by the adapter, so it never hides the fresh
-    /// summon.
-    #[cfg(target_os = "linux")]
-    fn apply_visibility(&mut self, command: VisibilityCommand) {
-        match command {
-            VisibilityCommand::Summon => self.native.summon(),
-            VisibilityCommand::Hide => self.native.hide(),
-        }
-    }
-
-    /// Windows discards it — the viewport commands already do the work there.
-    #[cfg(target_os = "windows")]
-    fn apply_visibility(&mut self, _command: VisibilityCommand) {}
 
     /// Hands shell-staged commands to the adapters. Called after both `logic`
     /// and `ui` so a selection made on the frame the window hides still writes.
@@ -376,19 +365,9 @@ impl App {
             ctx.request_repaint_after(delay);
         }
     }
-}
 
-impl eframe::App for App {
-    #[cfg(target_os = "windows")]
-    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        if self.shell.uses_transparent_clear() {
-            TRANSPARENT_CLEAR_COLOR
-        } else {
-            picker_clear_color(visuals)
-        }
-    }
-
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    #[allow(clippy::needless_update)]
+    fn frame_logic(&mut self, ctx: &egui::Context) {
         #[cfg(target_os = "windows")]
         self.restore_picker_shadow();
         let restore_outcomes = self.take_restore_outcomes();
@@ -397,18 +376,11 @@ impl eframe::App for App {
         while let Some(content) = self.native.try_take_capture() {
             captures.push(content);
         }
-        // The focus event is real egui input on every platform. On Linux the
-        // edge first passes the adapter's post-summon churn guard: an edge the
-        // guard covers is deferred and verified by a background confirmation
-        // instead of being dropped blind, and a confirmed verdict is reported
-        // back as a genuine loss so the hide proceeds.
-        #[cfg(target_os = "linux")]
-        let focus_lost = {
-            let edge = ctx.input(|input| focus_lost(&input.events));
-            self.native.take_focus_lost(edge)
-        };
-        #[cfg(target_os = "windows")]
-        let focus_lost = ctx.input(|input| focus_lost(&input.events));
+        // The focus event is real egui input on every platform; the adapter
+        // judges the edge and may defer it for verification before reporting a
+        // genuine loss.
+        let edge = ctx.input(|input| focus_lost(&input.events));
+        let focus_lost = self.native.take_focus_lost(edge);
         self.shell.logic(
             ctx,
             FrameEvents {
@@ -417,18 +389,14 @@ impl eframe::App for App {
                 keybind_pressed: self.native.try_take_keybind(),
                 cursor_monitor: self.native.cursor_monitor(),
                 focus_lost,
-                // The workspace watcher raises this on the compositor's
-                // workspace events. Other platforms leave the field at its
-                // false default.
-                #[cfg(target_os = "linux")]
-                workspace_changed: self.native.try_take_workspace_change(),
-                // The same watcher raises the exposure and concealment edges
-                // when the hidden window is shown on or taken off the
-                // compositor. Other platforms leave both at their false
+                // A native shell with a workspace watcher raises this on
+                // workspace change events; others leave it at its false
                 // default.
-                #[cfg(target_os = "linux")]
+                workspace_changed: self.native.try_take_workspace_change(),
+                // The exposure and concealment edges are raised when the
+                // hidden window is shown on or taken off the compositor, and
+                // stay false where the platform has no such edges.
                 window_exposed: self.native.try_take_window_exposed(),
-                #[cfg(target_os = "linux")]
                 window_concealed: self.native.try_take_window_concealed(),
                 // The tray edges stay Windows-only.
                 #[cfg(target_os = "windows")]
@@ -451,15 +419,38 @@ impl eframe::App for App {
         self.flush_shell_commands(ctx);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn frame_ui(&mut self, ui: &mut egui::Ui) {
         self.shell.ui(ui);
         #[cfg(target_os = "windows")]
         self.schedule_repaint(ui.ctx());
         self.flush_shell_commands(ui.ctx());
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn exit(&mut self) {
         self.native.shutdown();
+    }
+}
+
+impl<S: NativeShell> eframe::App for App<S> {
+    #[cfg(target_os = "windows")]
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        if self.shell.uses_transparent_clear() {
+            TRANSPARENT_CLEAR_COLOR
+        } else {
+            picker_clear_color(visuals)
+        }
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.frame_logic(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.frame_ui(ui);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.exit();
     }
 }
 
@@ -536,6 +527,23 @@ fn install_panic_hook() {
     }));
 }
 
+fn build_app<S: NativeShell>(mut native: S, keeper: SettingsKeeper, ctx: &egui::Context) -> App<S> {
+    let wake_ctx = ctx.clone();
+    let wake: WakeSignal = Arc::new(move || wake_ctx.request_repaint());
+    let size_budget = keeper.values().size_budget;
+    if let Err(error) = native.start(wake, size_budget) {
+        tracing::error!("clipboard monitor did not start: {error}");
+    }
+    native.start_keybind(&keeper.values().keybind);
+    #[allow(unused_mut)]
+    let mut shell = UiShell::new(keeper);
+    #[cfg(target_os = "linux")]
+    shell.apply_interface_scale(ctx);
+    #[cfg(target_os = "windows")]
+    shell.begin_splash_launch();
+    App::new(shell, native)
+}
+
 fn main() -> eframe::Result {
     // Resolved once at startup: the settings store and the diagnostics file
     // are built from the same pair. When the user directories cannot be
@@ -596,44 +604,24 @@ fn main() -> eframe::Result {
             rappel_ui_shell::install_style(&cc.egui_ctx);
             rappel_ui_shell::install_input_options(&cc.egui_ctx);
 
-            let mut native = NativeShell::new();
-            let ctx = cc.egui_ctx.clone();
-            let wake: WakeSignal = Arc::new(move || ctx.request_repaint());
-            let size_budget = keeper.values().size_budget;
-            if let Err(error) = native.start(wake, size_budget) {
-                tracing::error!("clipboard monitor did not start: {error}");
-            }
-            native.start_keybind(&keeper.values().keybind);
-            #[cfg(target_os = "linux")]
-            let shell = UiShell::new(keeper);
-            #[cfg(target_os = "windows")]
-            let mut shell = UiShell::new(keeper);
-            #[cfg(target_os = "linux")]
-            shell.apply_interface_scale(&cc.egui_ctx);
-            #[cfg(target_os = "windows")]
-            shell.begin_splash_launch();
+            let app = build_app(PlatformShell::new(), keeper, &cc.egui_ctx);
 
             #[cfg(target_os = "windows")]
-            let tray = match tray::TrayAdapter::start() {
-                Ok(adapter) => Some(adapter),
-                Err(error) => {
-                    tracing::error!("tray icon did not start: {error}");
-                    None
-                }
+            let app = {
+                let mut app = app;
+                app.tray = match tray::TrayAdapter::start() {
+                    Ok(adapter) => Some(adapter),
+                    Err(error) => {
+                        tracing::error!("tray icon did not start: {error}");
+                        None
+                    }
+                };
+                app.cloaked_splash = cloaked_hwnd.map(CloakedSplash::new);
+                app.root_window = root_window;
+                app
             };
 
-            Ok(Box::new(App {
-                shell,
-                native,
-                applied_size_budget: size_budget,
-                queued_restore_outcomes: Vec::new(),
-                #[cfg(target_os = "windows")]
-                tray,
-                #[cfg(target_os = "windows")]
-                cloaked_splash: cloaked_hwnd.map(CloakedSplash::new),
-                #[cfg(target_os = "windows")]
-                root_window,
-            }))
+            Ok(Box::new(app))
         }),
     )
 }
