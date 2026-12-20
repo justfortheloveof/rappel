@@ -706,9 +706,9 @@ fn segment_fill_radius(index: usize, count: usize) -> CornerRadius {
 /// segment that was clicked. A lit segment's accent fill spans its whole cell,
 /// flush with the container's outline, rounding only its outer end; the others
 /// show accent text on the container's transparent fill. Hovering or focusing
-/// an unlit segment fills its cell with the accent's translucent hover fill.
-/// Each segment is its own click widget, so Tab order and Space/Enter behave as
-/// they do with the pills.
+/// an unlit segment fills its cell with the accent's translucent hover fill,
+/// rounding only its outer end like the lit segment. Each segment is its own
+/// click widget, so Tab order and Space/Enter behave as they do with the pills.
 fn segmented_container(ui: &mut egui::Ui, id: Id, segments: &[Segment]) -> Option<usize> {
     // The container is allocated in one space, so it never wraps internally.
     let width: f32 = segments
@@ -739,7 +739,11 @@ fn segmented_container(ui: &mut egui::Ui, id: Id, segments: &[Segment]) -> Optio
         } else if response.hovered() || response.has_focus() {
             // The hovered or focused segment's cell fills with the accent's
             // translucent hover fill — the same feedback the pills gave on hover.
-            ui.painter().rect_filled(cell, radius, accent_fill());
+            ui.painter().rect_filled(
+                cell,
+                segment_fill_radius(index, segments.len()),
+                accent_fill(),
+            );
         }
         ui.painter().text(
             cell.center(),

@@ -2612,8 +2612,9 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
 
 /// Hovering the unselected choice fills its whole segment cell with the
 /// accent family's translucent alpha — the same hover feedback the pills
-/// gave — while the selected choice keeps its solid chip. Moving the pointer
-/// away clears the fill again.
+/// gave — rounding only its outer end like the selected choice, while the
+/// selected choice keeps its solid chip. Moving the pointer away clears the
+/// fill again.
 #[test]
 fn hovering_a_white_space_choice_fills_its_segment_and_leaving_clears_the_fill() {
     // One context for the whole workflow: egui hit-tests a frame's pointer
@@ -2648,6 +2649,11 @@ fn hovering_a_white_space_choice_fills_its_segment_and_leaving_clears_the_fill()
         "the hover fill at {:?} does not fill the whole Hide cell",
         fills[0].rect,
     );
+    assert_eq!(
+        fills[0].corner_radius,
+        lit_fill_corners(false),
+        "the hover fill corners do not round only the outer end",
+    );
 
     // Move the pointer away from the row: the hover fill clears, leaving no
     // translucent accent fill over either cell.
@@ -2658,6 +2664,40 @@ fn hovering_a_white_space_choice_fills_its_segment_and_leaving_clears_the_fill()
         fills.is_empty(),
         "the hover fill {:?} survives the pointer leaving the row",
         fills,
+    );
+
+    // Select Hide, then hover the now-unselected Show segment on the left:
+    // its hover fill rounds only its left, outer end.
+    render_frame_shapes(&mut shell, &ctx, click_at(hide_centre));
+    assert!(
+        !shell.settings().white_space_hints,
+        "a click on Hide did not clear white_space_hints"
+    );
+    let show_centre = pos2(
+        container.rect.left() + CHOICE_WIDTH / 2.0,
+        container.rect.center().y,
+    );
+    let frame = render_frame_shapes(&mut shell, &ctx, move_to(show_centre));
+    let fills = accent_fill_rects(&frame, "White-Space Hints");
+    assert_eq!(
+        fills.len(),
+        1,
+        "hovering Show paints {} translucent accent fills, not one",
+        fills.len()
+    );
+    let show_cell = Rect::from_x_y_ranges(
+        container.rect.left()..=container.rect.left() + CHOICE_WIDTH,
+        container.rect.top()..=container.rect.bottom(),
+    );
+    assert_eq!(
+        fills[0].rect, show_cell,
+        "the hover fill at {:?} does not fill the whole Show cell",
+        fills[0].rect,
+    );
+    assert_eq!(
+        fills[0].corner_radius,
+        lit_fill_corners(true),
+        "the left hover fill corners do not round only the outer end",
     );
 }
 
@@ -2704,6 +2744,11 @@ fn a_focused_choice_matches_hover_styling_without_a_focus_outline() {
         "the focus fill at {:?} does not fill the whole Hide cell",
         fills[0].rect,
     );
+    assert_eq!(
+        fills[0].corner_radius,
+        lit_fill_corners(false),
+        "the focus fill corners do not round only the outer end",
+    );
     let container_after = settings_container(&frame, "White-Space Hints");
     assert_eq!(
         container_after.rect, container.rect,
@@ -2748,6 +2793,29 @@ fn a_focused_choice_matches_hover_styling_without_a_focus_outline() {
         show_cell.contains(lit_fill.rect.center()),
         "the solid accent fill at {:?} is not over the Show cell",
         lit_fill.rect
+    );
+
+    // Select Hide, then focus the now-unselected Show segment on the left:
+    // its focus fill rounds only its left, outer end.
+    render_frame_shapes(&mut shell, &ctx, click_at(hide_cell.center()));
+    ctx.memory_mut(|m| m.request_focus(show_id));
+    let left_focus_frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let left_fills = accent_fill_rects(&left_focus_frame, "White-Space Hints");
+    assert_eq!(
+        left_fills.len(),
+        1,
+        "focusing the unselected Show segment paints {} translucent accent fills, not one",
+        left_fills.len()
+    );
+    assert_eq!(
+        left_fills[0].rect, show_cell,
+        "the focus fill at {:?} does not fill the whole Show cell",
+        left_fills[0].rect,
+    );
+    assert_eq!(
+        left_fills[0].corner_radius,
+        lit_fill_corners(true),
+        "the left focus fill corners do not round only the outer end",
     );
 }
 
