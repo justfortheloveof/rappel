@@ -214,7 +214,8 @@ impl LinuxShell {
 
     /// The gate match and the adapter the keybind registrations go through:
     /// outside Hyprland there is no adapter and no protocol attempt, so the
-    /// caller reports failure. The adapter is spawned on first use.
+    /// caller queues failure for the registration drain. The adapter is
+    /// spawned on first use.
     fn keybind_adapter(&mut self) -> Option<&mut keybind::KeybindAdapter> {
         if matches!(self.hyprland, ipc::IpcAvailability::Absent) {
             return None;
