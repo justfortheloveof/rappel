@@ -255,3 +255,53 @@ impl ClipboardWrite for RawClipboard {
         raw::close().is_ok()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use rappel_core::ShellError;
+
+    use super::await_ready;
+
+    #[test]
+    fn a_disconnected_monitor_readiness_channel_maps_to_monitor() {
+        let (sender, receiver) = mpsc::sync_channel::<Result<(), String>>(1);
+        drop(sender);
+
+        assert_eq!(
+            await_ready(&receiver, ShellError::Monitor),
+            Err(ShellError::Monitor("startup thread exited".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_disconnected_write_readiness_channel_maps_to_write() {
+        let (sender, receiver) = mpsc::sync_channel::<Result<(), String>>(1);
+        drop(sender);
+
+        assert_eq!(
+            await_ready(&receiver, ShellError::Write),
+            Err(ShellError::Write("startup thread exited".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_ready_report_passes_through() {
+        let (sender, receiver) = mpsc::sync_channel::<Result<(), String>>(1);
+        sender.send(Ok(())).unwrap();
+
+        assert_eq!(await_ready(&receiver, ShellError::Write), Ok(Ok(())));
+    }
+
+    #[test]
+    fn a_reported_thread_error_passes_through() {
+        let (sender, receiver) = mpsc::sync_channel::<Result<(), String>>(1);
+        sender.send(Err("monitor unavailable".to_owned())).unwrap();
+
+        assert_eq!(
+            await_ready(&receiver, ShellError::Monitor),
+            Ok(Err("monitor unavailable".to_owned()))
+        );
+    }
+}

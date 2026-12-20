@@ -6,39 +6,59 @@ use rappel_core::{Keybind, KeybindKey, KeybindRegistration};
 
 use crate::keybind_registrations::KeybindRegistrationQueue;
 
+/// The manager operations the adapter needs from the OS hotkey backend.
+pub(crate) trait HotkeyPort {
+    /// Registers `combo`, reporting whether the OS accepted it.
+    fn register(&mut self, combo: HotKey) -> bool;
+    /// Unregisters `combo`, ignoring any error.
+    fn unregister(&self, combo: HotKey);
+}
+
+impl HotkeyPort for GlobalHotKeyManager {
+    fn register(&mut self, combo: HotKey) -> bool {
+        GlobalHotKeyManager::register(self, combo).is_ok()
+    }
+
+    fn unregister(&self, combo: HotKey) {
+        let _ = GlobalHotKeyManager::unregister(self, combo);
+    }
+}
+
 /// The OS binding for a single global shortcut.
 ///
 /// `global-hotkey` needs a win32 event loop on the thread that creates the
 /// manager, so this value must be created and polled on the UI thread. A
 /// [`KeybindRegistration::Registered`] result only reports the OS call; it does
 /// not promise that a keystroke will arrive.
-pub(crate) struct KeybindAdapter {
-    manager: GlobalHotKeyManager,
+pub(crate) struct KeybindAdapter<M: HotkeyPort = GlobalHotKeyManager> {
+    manager: M,
     registered: Option<HotKey>,
     pending_registrations: KeybindRegistrationQueue,
 }
 
-impl KeybindAdapter {
+impl KeybindAdapter<GlobalHotKeyManager> {
     /// Creates the manager on the calling thread and queues the initial
     /// registration outcome for the drain.
     ///
-    /// A failure to create the manager yields its failed outcome to the caller
-    /// so the shell can queue it, and leaves no adapter so a later rebind can
-    /// try again. The saved combo is never changed here.
-    pub(crate) fn start(saved: &Keybind) -> Result<Self, KeybindRegistration> {
-        match GlobalHotKeyManager::new() {
-            Ok(manager) => {
-                let mut adapter = Self {
-                    manager,
-                    registered: None,
-                    pending_registrations: KeybindRegistrationQueue::new(),
-                };
-                let registration = adapter.register(saved);
-                adapter.pending_registrations.push(registration);
-                Ok(adapter)
-            }
-            Err(error) => Err(failure(error)),
-        }
+    /// A failure to create the manager returns `None` so the shell can queue a
+    /// failed outcome, and leaves no adapter so a later rebind can try again.
+    /// The saved combo is never changed here.
+    pub(crate) fn start(saved: &Keybind) -> Option<Self> {
+        let manager = GlobalHotKeyManager::new().ok()?;
+        Some(Self::with_manager(manager, saved))
+    }
+}
+
+impl<M: HotkeyPort> KeybindAdapter<M> {
+    fn with_manager(manager: M, saved: &Keybind) -> Self {
+        let mut adapter = Self {
+            manager,
+            registered: None,
+            pending_registrations: KeybindRegistrationQueue::new(),
+        };
+        let registration = adapter.register(saved);
+        adapter.pending_registrations.push(registration);
+        adapter
     }
 
     /// Unregisters the active combo before registering `current` immediately,
@@ -59,7 +79,7 @@ impl KeybindAdapter {
     }
 
     fn unregister(&self, combo: HotKey) {
-        let _ = self.manager.unregister(combo);
+        self.manager.unregister(combo);
     }
 
     /// Takes one queued synchronous registration outcome, if any.
@@ -80,20 +100,19 @@ impl KeybindAdapter {
 
     fn register(&mut self, combo: &Keybind) -> KeybindRegistration {
         let keybind = hotkey(combo);
-        match self.manager.register(keybind) {
-            Ok(()) => {
-                self.registered = Some(keybind);
-                KeybindRegistration::Registered
-            }
-            Err(error) => failure(error),
+        if self.manager.register(keybind) {
+            self.registered = Some(keybind);
+            KeybindRegistration::Registered
+        } else {
+            KeybindRegistration::Failed
         }
     }
 }
 
-impl Drop for KeybindAdapter {
+impl<M: HotkeyPort> Drop for KeybindAdapter<M> {
     fn drop(&mut self) {
         if let Some(combo) = self.registered.take() {
-            self.unregister(combo);
+            self.manager.unregister(combo);
         }
     }
 }
@@ -235,11 +254,162 @@ fn code(key: KeybindKey) -> Code {
     }
 }
 
-/// Every library error is a failed registration; Win32 1409 is one of them.
-fn failure(error: global_hotkey::Error) -> KeybindRegistration {
-    match error {
-        global_hotkey::Error::AlreadyRegistered(_) => KeybindRegistration::Failed,
-        // `Error` is non-exhaustive: future failures fail the same way.
-        _ => KeybindRegistration::Failed,
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+
+    use global_hotkey::hotkey::HotKey;
+    use rappel_core::{Keybind, KeybindKey, KeybindModifiers, KeybindRegistration};
+
+    use super::{HotkeyPort, KeybindAdapter, hotkey};
+
+    #[derive(Default)]
+    struct FakeState {
+        register_results: VecDeque<bool>,
+        unregistered: Vec<HotKey>,
+    }
+
+    #[derive(Clone, Default)]
+    struct FakeHotkeys(Rc<RefCell<FakeState>>);
+
+    impl FakeHotkeys {
+        fn with_results(results: impl IntoIterator<Item = bool>) -> Self {
+            let mut state = FakeState::default();
+            state.register_results.extend(results);
+            Self(Rc::new(RefCell::new(state)))
+        }
+
+        fn unregistered(&self) -> Vec<HotKey> {
+            self.0.borrow().unregistered.clone()
+        }
+    }
+
+    impl HotkeyPort for FakeHotkeys {
+        fn register(&mut self, _combo: HotKey) -> bool {
+            self.0
+                .borrow_mut()
+                .register_results
+                .pop_front()
+                .unwrap_or(true)
+        }
+
+        fn unregister(&self, combo: HotKey) {
+            self.0.borrow_mut().unregistered.push(combo);
+        }
+    }
+
+    fn key(code: KeybindKey) -> Keybind {
+        Keybind::new(KeybindModifiers::default(), code)
+    }
+
+    fn key_a() -> Keybind {
+        key(KeybindKey::KeyA)
+    }
+
+    fn key_b() -> Keybind {
+        key(KeybindKey::KeyB)
+    }
+
+    fn key_c() -> Keybind {
+        key(KeybindKey::KeyC)
+    }
+
+    fn key_p() -> Keybind {
+        key(KeybindKey::KeyP)
+    }
+
+    #[test]
+    fn with_manager_queues_the_initial_registration_and_draining_empties_it() {
+        let fake = FakeHotkeys::with_results([true]);
+        let mut adapter = KeybindAdapter::with_manager(fake.clone(), &key_a());
+
+        assert_eq!(
+            adapter.try_take_keybind_registration(),
+            Some(KeybindRegistration::Registered)
+        );
+        assert_eq!(adapter.try_take_keybind_registration(), None);
+    }
+
+    #[test]
+    fn start_creates_an_adapter_that_drains_one_initial_outcome() {
+        let Some(mut adapter) = KeybindAdapter::start(&Keybind::default()) else {
+            return;
+        };
+
+        assert!(adapter.try_take_keybind_registration().is_some());
+        assert_eq!(adapter.try_take_keybind_registration(), None);
+    }
+
+    #[test]
+    fn rebind_unregisters_the_bound_combo_and_queues_outcomes_in_attempt_order() {
+        let fake = FakeHotkeys::with_results([true, true, false]);
+        let mut adapter = KeybindAdapter::with_manager(fake.clone(), &key_a());
+        assert_eq!(
+            adapter.try_take_keybind_registration(),
+            Some(KeybindRegistration::Registered)
+        );
+
+        adapter.rebind(&key_a(), &key_b());
+        adapter.rebind(&key_b(), &key_c());
+
+        assert_eq!(
+            fake.unregistered(),
+            vec![hotkey(&key_a()), hotkey(&key_b())]
+        );
+        assert_eq!(
+            adapter.try_take_keybind_registration(),
+            Some(KeybindRegistration::Registered)
+        );
+        assert_eq!(
+            adapter.try_take_keybind_registration(),
+            Some(KeybindRegistration::Failed)
+        );
+        assert_eq!(adapter.try_take_keybind_registration(), None);
+    }
+
+    #[test]
+    fn a_failed_registration_does_not_mark_the_combo_active() {
+        let fake = FakeHotkeys::with_results([true, false, true]);
+        let mut adapter = KeybindAdapter::with_manager(fake.clone(), &key_a());
+        assert_eq!(
+            adapter.try_take_keybind_registration(),
+            Some(KeybindRegistration::Registered)
+        );
+
+        adapter.rebind(&key_a(), &key_b());
+        assert_eq!(
+            adapter.try_take_keybind_registration(),
+            Some(KeybindRegistration::Failed)
+        );
+        adapter.rebind(&key_p(), &key_c());
+
+        assert_eq!(
+            fake.unregistered(),
+            vec![hotkey(&key_a()), hotkey(&key_p())]
+        );
+        assert_eq!(
+            adapter.try_take_keybind_registration(),
+            Some(KeybindRegistration::Registered)
+        );
+    }
+
+    #[test]
+    fn dropping_the_adapter_unregisters_the_active_combo() {
+        let fake = FakeHotkeys::with_results([true]);
+        let adapter = KeybindAdapter::with_manager(fake.clone(), &key_a());
+
+        drop(adapter);
+
+        assert_eq!(fake.unregistered(), vec![hotkey(&key_a())]);
+    }
+
+    #[test]
+    fn try_take_keybind_is_false_without_a_press_event() {
+        let fake = FakeHotkeys::with_results([true]);
+        let adapter = KeybindAdapter::with_manager(fake, &key_a());
+
+        assert!(!adapter.try_take_keybind());
     }
 }

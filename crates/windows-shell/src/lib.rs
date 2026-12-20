@@ -6,7 +6,7 @@
 #[cfg(any(target_os = "windows", test))]
 mod clipboard;
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 mod keybind;
 
 #[cfg(any(target_os = "windows", test))]
@@ -47,7 +47,7 @@ impl WindowsShell {
 #[cfg(target_os = "windows")]
 impl WindowsShell {
     /// Moves outcomes queued by the current adapter into the shell queue before
-    /// the adapter is replaced or dropped, preserving chronological drain order.
+    /// a new start attempt replaces it, preserving chronological drain order.
     fn preserve_adapter_registrations(&mut self) {
         while let Some(outcome) = self
             .keybind_adapter
@@ -59,15 +59,19 @@ impl WindowsShell {
     }
 
     /// Creates the keybind manager and queues the saved combo's registration
-    /// outcome for the drain. A failed creation yields no adapter and queues
-    /// its failed outcome for the shell-level drain.
-    fn register_saved_keybind(&mut self, saved: &Keybind) {
+    /// outcome for the drain.
+    ///
+    /// A manager-creation failure leaves no adapter and queues a failed
+    /// outcome. A failed registration keeps the adapter and queues its failed
+    /// outcome. The saved combo is never changed here.
+    fn start_keybind_adapter(&mut self, saved: &Keybind) {
         self.preserve_adapter_registrations();
         match keybind::KeybindAdapter::start(saved) {
-            Ok(adapter) => self.keybind_adapter = Some(adapter),
-            Err(outcome) => {
+            Some(adapter) => self.keybind_adapter = Some(adapter),
+            None => {
                 self.keybind_adapter = None;
-                self.pending_keybind_registrations.push(outcome);
+                self.pending_keybind_registrations
+                    .push(KeybindRegistration::Failed);
             }
         }
     }
@@ -112,11 +116,12 @@ impl NativeShell for WindowsShell {
     /// Call from the UI thread that pumps the win32 message loop: `global-hotkey`
     /// only receives `WM_HOTKEY` on the manager's creation thread. `saved` is
     /// supplied by the caller (`Keybind::default()` is `alt+backquote`); the
-    /// adapter never changes or discards it. A failed creation or registration
-    /// is queued as a failed outcome, leaves no adapter, and a later rebind
-    /// retries creating it.
+    /// adapter never changes or discards it. Only a manager-creation failure
+    /// leaves no adapter; a failed registration still has an adapter and
+    /// queues its failed outcome. A later rebind retries creating the manager
+    /// when none exists.
     fn start_keybind(&mut self, saved: &Keybind) {
-        self.register_saved_keybind(saved);
+        self.start_keybind_adapter(saved);
     }
 
     /// Applies a rebind by unregistering the active combo before registering
@@ -133,7 +138,7 @@ impl NativeShell for WindowsShell {
             adapter.rebind(&change.previous, &change.current);
             return;
         }
-        self.register_saved_keybind(&change.current);
+        self.start_keybind_adapter(&change.current);
     }
 
     /// Takes one queued keybind registration outcome, if any, in the order the
@@ -198,34 +203,78 @@ impl NativeShell for WindowsShell {
 
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
-    use rappel_core::{CapturedContent, KeybindRegistration, NativeShell, ShellError, SizeBudget};
+    use rappel_core::{
+        CapturedContent, Keybind, KeybindChange, NativeShell, ShellError, SizeBudget,
+    };
 
     use super::WindowsShell;
 
-    #[test]
-    fn shell_level_registrations_drain_in_order_while_no_adapter_exists() {
-        let mut shell = WindowsShell::new();
-        shell
-            .pending_keybind_registrations
-            .push(KeybindRegistration::Failed);
-        shell
-            .pending_keybind_registrations
-            .push(KeybindRegistration::Registered);
-
-        assert_eq!(
-            shell.try_take_keybind_registration(),
-            Some(KeybindRegistration::Failed)
-        );
-        assert_eq!(
-            shell.try_take_keybind_registration(),
-            Some(KeybindRegistration::Registered)
-        );
-        assert_eq!(shell.try_take_keybind_registration(), None);
+    fn keybind_change() -> KeybindChange {
+        KeybindChange {
+            previous: Keybind::default(),
+            current: Keybind::default(),
+        }
     }
 
     #[test]
-    fn absent_os_edges_are_neutral_and_an_unstarted_write_is_stopped() {
+    fn start_keybind_queues_one_outcome_that_drains_empty() {
         let mut shell = WindowsShell::new();
+
+        shell.start_keybind(&Keybind::default());
+
+        assert!(shell.try_take_keybind_registration().is_some());
+        assert_eq!(shell.try_take_keybind_registration(), None);
+        shell.shutdown();
+    }
+
+    #[test]
+    fn repeated_start_keybind_queues_one_outcome_per_attempt() {
+        let mut shell = WindowsShell::new();
+
+        shell.start_keybind(&Keybind::default());
+        shell.start_keybind(&Keybind::default());
+
+        assert!(shell.try_take_keybind_registration().is_some());
+        assert!(shell.try_take_keybind_registration().is_some());
+        assert_eq!(shell.try_take_keybind_registration(), None);
+        shell.shutdown();
+    }
+
+    #[test]
+    fn rebind_keybind_queues_one_outcome_that_drains_empty() {
+        let mut shell = WindowsShell::new();
+
+        shell.rebind_keybind(&keybind_change());
+
+        assert!(shell.try_take_keybind_registration().is_some());
+        assert_eq!(shell.try_take_keybind_registration(), None);
+        shell.shutdown();
+    }
+
+    #[test]
+    fn unstarted_shell_has_no_drains() {
+        let mut shell = WindowsShell::new();
+
+        assert_eq!(shell.try_take_capture(), None);
+        assert_eq!(shell.try_take_restore_outcome(), None);
+        assert_eq!(shell.try_take_keybind_registration(), None);
+        assert!(!shell.try_take_keybind());
+    }
+
+    #[test]
+    fn unstarted_write_is_stopped() {
+        let shell = WindowsShell::new();
+
+        assert_eq!(
+            shell.write(CapturedContent::text("text")),
+            Err(ShellError::Stopped)
+        );
+    }
+
+    #[test]
+    fn absent_os_edges_are_neutral() {
+        let mut shell = WindowsShell::new();
+
         shell.set_size_budget(SizeBudget::default());
         shell.summon();
         shell.hide();
@@ -235,14 +284,6 @@ mod tests {
         assert!(!shell.try_take_workspace_change());
         assert!(!shell.try_take_window_exposed());
         assert!(!shell.try_take_window_concealed());
-        assert_eq!(shell.try_take_capture(), None);
-        assert_eq!(shell.try_take_restore_outcome(), None);
-        assert_eq!(shell.try_take_keybind_registration(), None);
-        assert!(!shell.try_take_keybind());
-        assert_eq!(
-            shell.write(CapturedContent::text("text")),
-            Err(ShellError::Stopped)
-        );
         shell.shutdown();
     }
 }
