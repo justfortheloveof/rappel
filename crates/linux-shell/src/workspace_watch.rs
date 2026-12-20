@@ -46,7 +46,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use crate::WakeSignal;
+use rappel_core::WakeSignal;
+
 use crate::ipc::{SpecialEvent, classify_special_event};
 use crate::platform;
 

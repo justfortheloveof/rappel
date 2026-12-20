@@ -21,7 +21,7 @@ settings); there is no tray icon. Settings live at
 
 Known gaps compared with the Windows build:
 
-- Copies made by XWayland (X11) apps are invisible to the clipboard watcher:
+- Copies made by XWayland (X11) apps are invisible to the clipboard monitor:
   capture is Wayland-only.
 - Clipboard content the app itself wrote dies with the app's process; on a
   desktop with a system clipboard manager a pasteable copy may persist, but the

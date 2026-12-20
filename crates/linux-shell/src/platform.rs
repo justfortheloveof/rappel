@@ -1,5 +1,5 @@
 //! Linux OS handles: the clipboard threads — one Wayland data-control
-//! watcher and one owner-side writer — and the Hyprland environment gate.
+//! monitor and one owner-side writer — and the Hyprland environment gate.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rappel_core::{CapturedContent, RestoreOutcome};
+use rappel_core::{CapturedContent, RestoreOutcome, ShellError, WakeSignal};
 use wl_clipboard_rs::copy::{self, MimeType, Source};
 use wl_clipboard_rs::paste::{self, Seat};
 use wl_clipboard_rs::watch::{self, CancelHandle, ClipboardEvent, Watcher};
@@ -16,9 +16,8 @@ use crate::bounded_read::read_bounded;
 use crate::echo::{EchoGuard, Observation};
 use crate::ipc;
 use crate::translate::{decode_utf8, select_text_mime};
-use crate::{ShellError, WakeSignal};
 
-/// The reconnect backoff the clipboard watcher and the keybind thread share:
+/// The reconnect backoff the clipboard monitor and the keybind thread share:
 /// start here, double, cap here.
 pub(crate) const INITIAL_BACKOFF: Duration = Duration::from_millis(100);
 pub(crate) const MAX_BACKOFF: Duration = Duration::from_secs(30);
@@ -38,7 +37,7 @@ pub(crate) struct ClipboardAdapter {
     guard: Arc<Mutex<EchoGuard>>,
     stopping: Arc<AtomicBool>,
     cancel: Arc<Mutex<Option<CancelHandle>>>,
-    watcher: Option<JoinHandle<()>>,
+    monitor: Option<JoinHandle<()>>,
     owner: Option<JoinHandle<()>>,
 }
 
@@ -49,11 +48,11 @@ impl Drop for ClipboardAdapter {
 }
 
 impl ClipboardAdapter {
-    /// The watcher is created here so a startup failure reaches the app's
+    /// The monitor is created here so a startup failure reaches the app's
     /// existing "clipboard monitor did not start" log.
     pub(crate) fn start(wake: WakeSignal) -> Result<Self, ShellError> {
-        let watcher = new_watcher().map_err(|error| ShellError::Watcher(error.to_string()))?;
-        let cancel = Arc::new(Mutex::new(Some(watcher.cancel_handle())));
+        let monitor = new_monitor().map_err(|error| ShellError::Monitor(error.to_string()))?;
+        let cancel = Arc::new(Mutex::new(Some(monitor.cancel_handle())));
         let guard = Arc::new(Mutex::new(EchoGuard::new()));
         let stopping = Arc::new(AtomicBool::new(false));
         let (commands, command_rx) = mpsc::channel();
@@ -69,16 +68,16 @@ impl ClipboardAdapter {
             })
             .map_err(|error| ShellError::Write(error.to_string()))?;
 
-        let watcher_thread = thread::Builder::new()
-            .name("rappel-clipboard-watcher".to_owned())
+        let monitor_thread = thread::Builder::new()
+            .name("rappel-clipboard-monitor".to_owned())
             .spawn({
                 let wake = Arc::clone(&wake);
                 let guard = Arc::clone(&guard);
                 let stopping = Arc::clone(&stopping);
                 let cancel = Arc::clone(&cancel);
-                move || run_watcher(watcher, wake, capture_tx, guard, stopping, cancel)
+                move || run_monitor(monitor, wake, capture_tx, guard, stopping, cancel)
             })
-            .map_err(|error| ShellError::Watcher(error.to_string()))?;
+            .map_err(|error| ShellError::Monitor(error.to_string()))?;
 
         Ok(Self {
             commands,
@@ -87,7 +86,7 @@ impl ClipboardAdapter {
             guard,
             stopping,
             cancel,
-            watcher: Some(watcher_thread),
+            monitor: Some(monitor_thread),
             owner: Some(owner),
         })
     }
@@ -110,9 +109,7 @@ impl ClipboardAdapter {
             // A write that never reached the clipboard must not leave an
             // expectation that could swallow a later capture.
             lock(&self.guard).write_failed(&text);
-            return Err(ShellError::Write(
-                "clipboard adapter is not running".to_owned(),
-            ));
+            return Err(ShellError::Stopped);
         }
         Ok(())
     }
@@ -127,7 +124,7 @@ impl ClipboardAdapter {
 
     /// Cancel-then-join; repeated calls do nothing. Setting the flag before
     /// publishing the cancel handle closes the restart race: a reconnecting
-    /// watcher checks it while holding the same mutex before installing a new
+    /// monitor checks it while holding the same mutex before installing a new
     /// handle.
     pub(crate) fn shutdown(&mut self) {
         if self.stopping.swap(true, Ordering::AcqRel) {
@@ -140,13 +137,13 @@ impl ClipboardAdapter {
         if let Some(owner) = self.owner.take() {
             let _ = owner.join();
         }
-        if let Some(watcher) = self.watcher.take() {
-            let _ = watcher.join();
+        if let Some(monitor) = self.monitor.take() {
+            let _ = monitor.join();
         }
     }
 }
 
-fn new_watcher() -> Result<Watcher, paste::Error> {
+fn new_monitor() -> Result<Watcher, paste::Error> {
     Watcher::new(watch::ClipboardType::Regular, Seat::Unspecified)
 }
 
@@ -196,8 +193,8 @@ fn run_owner(
 
 /// `Watcher` is Send but its event queue belongs to this one thread, so every
 /// recreation happens here too.
-fn run_watcher(
-    mut watcher: Watcher,
+fn run_monitor(
+    mut monitor: Watcher,
     wake: WakeSignal,
     captures: Sender<CapturedContent>,
     guard: Arc<Mutex<EchoGuard>>,
@@ -210,7 +207,7 @@ fn run_watcher(
     let mut skip_first = true;
 
     while !stopping.load(Ordering::Acquire) {
-        match watcher.next_event() {
+        match monitor.next_event() {
             Ok(None) => break, // cancelled by shutdown
             Ok(Some(event)) => {
                 if !skip_first {
@@ -224,11 +221,11 @@ fn run_watcher(
                     break;
                 }
                 // One ERROR per connection-loss occurrence; retries stay quiet.
-                tracing::error!("clipboard watcher connection lost: {error}");
+                tracing::error!("clipboard monitor connection lost: {error}");
                 let Some(replacement) = reconnect(&mut backoff, &stopping, &cancel) else {
                     break;
                 };
-                watcher = replacement;
+                monitor = replacement;
                 skip_first = true;
             }
         }
@@ -247,16 +244,16 @@ fn reconnect(
             return None;
         }
         // A failed creation is a quiet retry; the loss itself was logged once.
-        if let Ok(watcher) = new_watcher() {
+        if let Ok(monitor) = new_monitor() {
             *backoff = INITIAL_BACKOFF;
-            let handle = watcher.cancel_handle();
+            let handle = monitor.cancel_handle();
             let mut slot = lock(cancel);
             // The shutdown flag may have been set while we were connecting.
             if stopping.load(Ordering::Acquire) {
                 return None;
             }
             *slot = Some(handle);
-            return Some(watcher);
+            return Some(monitor);
         }
     }
 }
@@ -296,7 +293,7 @@ fn handle_event(
 
     // Keep the offer alive until the bounded read finishes: dropping the
     // Wayland offer mid-transfer is untested upstream. The read runs inline on
-    // this watcher thread and polls the pipe descriptor for the whole offer.
+    // this monitor thread and polls the pipe descriptor for the whole offer.
     let Ok(mut reader) = offer.receive(mime) else {
         return;
     };

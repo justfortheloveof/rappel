@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 
-use crate::ShellError;
+use rappel_core::ShellError;
 
 /// The dedicated special workspace this app owns: hide moves the window into
 /// it, the monitors reply reports its state through this exact name, and the
@@ -276,7 +276,7 @@ pub(crate) fn parse_active_window_pid(reply: &str) -> Result<u32, ShellError> {
 mod tests {
     use std::path::Path;
 
-    use crate::ShellError;
+    use rappel_core::ShellError;
 
     use super::{
         IpcAvailability, SPECIAL_WORKSPACE_BARE_NAME, SPECIAL_WORKSPACE_NAME, SpecialEvent,

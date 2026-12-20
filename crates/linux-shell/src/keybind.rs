@@ -6,7 +6,7 @@
 //! single owner of the connection: commands arrive over a channel, events are
 //! dispatched on this thread, and accepted registration outcomes travel back
 //! over a drain channel. The thread survives connection loss with the same
-//! backoff the clipboard watcher uses, and re-binds the combo that was live
+//! backoff the clipboard monitor uses, and re-binds the combo that was live
 //! before the loss, so a registration survives a compositor restart within
 //! the session.
 //!
@@ -27,7 +27,9 @@ use wayland_client::protocol::{
 };
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 
-use rappel_core::{Keybind, KeybindKey, KeybindModifiers, KeybindRegistration};
+use rappel_core::{
+    Keybind, KeybindKey, KeybindModifiers, KeybindRegistration, ShellError, WakeSignal,
+};
 
 pub(crate) use crate::keybind_session::Binding;
 use crate::keybind_session::{
@@ -39,7 +41,6 @@ use crate::vicinae::vicinae_hotkey_manager_v1::VicinaeHotkeyManagerV1;
 use crate::vicinae::vicinae_hotkey_v1::{
     self, DenyReason as ProtocolDenyReason, RevokeReason as ProtocolRevokeReason, VicinaeHotkeyV1,
 };
-use crate::{ShellError, WakeSignal};
 
 /// The protocol's `modifiers` bitfield: fixed, keymap-independent semantic
 /// bits. The lock modifiers are never part of a binding and are ignored when
@@ -361,13 +362,13 @@ impl KeybindAdapter {
     }
 
     /// Takes one press of the active combo, if any.
-    pub(crate) fn try_take_press(&self) -> bool {
+    pub(crate) fn try_take_keybind(&self) -> bool {
         take_press(&self.pressed)
     }
 
     /// Takes one asynchronous outcome — `Registered` or `Failed` — for a
     /// request the adapter accepted earlier.
-    pub(crate) fn take_registration(&mut self) -> Option<KeybindRegistration> {
+    pub(crate) fn try_take_keybind_registration(&mut self) -> Option<KeybindRegistration> {
         self.registrations.try_recv().ok()
     }
 
@@ -553,7 +554,7 @@ enum ServeOutcome {
 }
 
 /// The keybind thread: connect, serve, and on loss log once, fail pending
-/// requests, and retry with the clipboard watcher's backoff pattern while
+/// requests, and retry with the clipboard monitor's backoff pattern while
 /// draining commands so shutdown and offline requests are answered promptly.
 fn run(
     commands: Receiver<Command>,

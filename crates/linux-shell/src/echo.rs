@@ -1,6 +1,6 @@
 //! Pure pending-set echo suppression.
 //!
-//! The Wayland watcher supplies text and an injected clock; this module only
+//! The Wayland monitor supplies text and an injected clock; this module only
 //! decides whether a clipboard change is our own write or a capture for core
 //! policy. No Wayland types cross this boundary.
 
@@ -11,7 +11,7 @@ const CAPACITY: usize = 16;
 /// Bounds the poison window of a lingering expectation; echoes are millisecond-fast.
 const LIFETIME: Duration = Duration::from_secs(30);
 
-/// What the watcher does with one clipboard change.
+/// What the monitor does with one clipboard change.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Observation {
     /// The change is the echo of a write we just served.

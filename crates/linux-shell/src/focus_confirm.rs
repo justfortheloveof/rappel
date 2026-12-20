@@ -29,9 +29,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use rappel_core::{ShellError, WakeSignal};
+
 use crate::ipc_runtime::{self, IpcLimits};
 use crate::platform;
-use crate::{ShellError, WakeSignal};
 
 /// How long the confirmation waits before querying: the summon's focus churn
 /// settles within a few milliseconds (measured: the spurious `Focused(false)`
@@ -195,7 +196,7 @@ fn run(
 
 #[cfg(test)]
 mod tests {
-    use crate::ShellError;
+    use rappel_core::ShellError;
 
     use super::{ConfirmVerdict, verdict_for};
 

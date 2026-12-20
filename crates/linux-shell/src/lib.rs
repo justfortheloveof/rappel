@@ -1,11 +1,13 @@
 //! Adapter boundary for the Linux clipboard and global-keybind integration.
 //!
-//! Policy stays in `rappel-core`. The clipboard watcher, its echo guard, the
+//! Policy stays in `rappel-core`. The clipboard monitor, its echo guard, the
 //! shell translations and the keybind adapter live here; OS-specific code is
 //! gated behind `target_os = "linux"` so the pure seams also build on other
 //! hosts.
 
-use std::fmt;
+#[cfg(target_os = "linux")]
+use std::collections::VecDeque;
+#[cfg(target_os = "linux")]
 use std::sync::Arc;
 
 #[cfg(target_os = "linux")]
@@ -48,46 +50,27 @@ mod vicinae;
 mod workspace_watch;
 
 #[cfg(target_os = "linux")]
-use rappel_core::{CapturedContent, Keybind, KeybindChange, KeybindRegistration, SizeBudget};
+use rappel_core::{
+    CapturedContent, Keybind, KeybindChange, KeybindRegistration, NativeShell, ShellError,
+    SizeBudget, WakeSignal,
+};
 
 #[cfg(target_os = "linux")]
 use churn_guard::{
     FocusEdgeAction, churn_guard_is_active, judge_focus_edge, summon_churn_guard_deadline,
 };
 
-/// Wakes the UI thread after a capture is queued from a background thread.
-pub type WakeSignal = Arc<dyn Fn() + Send + Sync>;
-
-/// Failure to start or use the clipboard watcher, a clipboard write, the
-/// compositor IPC channel, or the global keybind adapter.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ShellError {
-    Watcher(String),
-    Write(String),
-    Ipc(String),
-    Keybind(String),
-}
-
-impl fmt::Display for ShellError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Watcher(message) => write!(f, "clipboard watcher: {message}"),
-            Self::Write(message) => write!(f, "clipboard write: {message}"),
-            Self::Ipc(message) => write!(f, "compositor ipc: {message}"),
-            Self::Keybind(message) => write!(f, "global keybind: {message}"),
-        }
-    }
-}
-
-impl std::error::Error for ShellError {}
-
-/// Shell that holds the Linux clipboard watcher and the global keybind.
+/// Shell that holds the Linux clipboard monitor and the global keybind.
 pub struct LinuxShell {
     #[cfg(target_os = "linux")]
     adapter: Option<platform::ClipboardAdapter>,
     /// The keybind adapter, spawned on the first keybind registration.
     #[cfg(target_os = "linux")]
     keybind: Option<keybind::KeybindAdapter>,
+    /// Immediate keybind registration failures queued beside the adapter's
+    /// asynchronous outcomes for the shared registration drain.
+    #[cfg(target_os = "linux")]
+    pending_keybind_registrations: VecDeque<KeybindRegistration>,
     /// The wake signal from `start`, re-used by the keybind thread so a press
     /// repaints without waiting for the next frame.
     #[cfg(target_os = "linux")]
@@ -198,6 +181,7 @@ impl LinuxShell {
         Self {
             adapter: None,
             keybind: None,
+            pending_keybind_registrations: VecDeque::new(),
             wake: None,
             hyprland,
             ipc_limits,
@@ -207,33 +191,6 @@ impl LinuxShell {
             churn_guard_until: None,
         }
     }
-
-    /// Starts the clipboard watcher. The watcher is created on this thread so
-    /// a failure (for example, no Wayland socket) reaches the caller; a second
-    /// call on a running shell is harmless. The wake signal is kept for the
-    /// keybind thread and the workspace watcher, both of which repaint without
-    /// waiting for the next frame.
-    ///
-    /// `_size_budget` is the Size budget the caller hands every adapter start.
-    /// The clipboard here retains only the Display text of one copy, so the
-    /// budget does not apply and the parameter is ignored; it exists so the
-    /// composition root starts both platforms the same way.
-    pub fn start(&mut self, wake: WakeSignal, _size_budget: SizeBudget) -> Result<(), ShellError> {
-        self.wake = Some(wake.clone());
-        self.start_workspace_watch(&wake);
-        if self.adapter.is_some() {
-            return Ok(());
-        }
-        self.adapter = Some(platform::ClipboardAdapter::start(wake)?);
-        Ok(())
-    }
-
-    /// A no-op: nothing in this shell is capped by a size budget, because it
-    /// retains only the Display text of one capture and never a Bundle. The
-    /// call exists so a settings change reaches both platforms through the
-    /// same adapter method; the caller's change applies to the next capture
-    /// on the platform that does cap retention.
-    pub fn set_size_budget(&self, _size_budget: SizeBudget) {}
 
     /// Starts the workspace watcher when the gate is Available: it rides this
     /// start and the shutdown, and a failure to spawn it degrades to the
@@ -253,106 +210,6 @@ impl LinuxShell {
                 tracing::error!("workspace watcher could not start: {error}");
             }
         }
-    }
-
-    /// Queues the captured content's Display text for the clipboard owner
-    /// without blocking. Writes on an unstarted or stopped shell are errors,
-    /// never silent no-ops; a queued write reports its result later through
-    /// [`Self::try_take_restore_outcome`].
-    pub fn write(&self, content: CapturedContent) -> Result<(), ShellError> {
-        match &self.adapter {
-            Some(adapter) => adapter.write(content),
-            None => Err(ShellError::Write(
-                "clipboard adapter is not running".to_owned(),
-            )),
-        }
-    }
-
-    /// Takes one capture queued by the clipboard watcher, if any.
-    pub fn try_take_capture(&mut self) -> Option<CapturedContent> {
-        self.adapter.as_mut()?.try_take_capture()
-    }
-
-    /// Takes one clipboard-write outcome reported by the owner, if any.
-    pub fn try_take_restore_outcome(&mut self) -> Option<rappel_core::RestoreOutcome> {
-        self.adapter.as_mut()?.try_take_restore_outcome()
-    }
-
-    /// Starts registering the saved combo without waiting for the
-    /// compositor's answer. Returns `None` when the request was accepted and
-    /// its eventual `Registered` or `Failed` outcome will arrive through
-    /// [`Self::take_keybind_registration`]; returns
-    /// `Some(KeybindRegistration::Failed)` only for immediate failures:
-    /// outside Hyprland — where the protocol attempt is skipped entirely
-    /// without touching any socket or spawning an adapter thread — when the
-    /// adapter could not start, or when its command channel is unavailable.
-    pub fn start_keybind(&mut self, saved: &Keybind) -> Option<KeybindRegistration> {
-        let Some(adapter) = self.keybind_adapter() else {
-            return Some(KeybindRegistration::Failed);
-        };
-        adapter.register(keybind::binding_for(saved))
-    }
-
-    /// Applies a rebind by registering the change's new combo without
-    /// blocking on the compositor's answer. Returns `None` when the request
-    /// was accepted and its eventual outcome will arrive through
-    /// [`Self::take_keybind_registration`]; returns
-    /// `Some(KeybindRegistration::Failed)` only for immediate failures:
-    /// outside Hyprland, when the adapter could not start, or when its
-    /// command channel is unavailable.
-    pub fn rebind_keybind(&mut self, change: &KeybindChange) -> Option<KeybindRegistration> {
-        let Some(adapter) = self.keybind_adapter() else {
-            return Some(KeybindRegistration::Failed);
-        };
-        adapter.register(keybind::binding_for(&change.current))
-    }
-
-    /// Takes one press of the active global keybind, if any.
-    pub fn try_take_keybind(&self) -> bool {
-        self.keybind
-            .as_ref()
-            .is_some_and(|adapter| adapter.try_take_press())
-    }
-
-    /// Takes one workspace-change signal raised by the workspace watcher, if
-    /// any. The watcher raises it on every Hyprland workspace-change event;
-    /// without a watcher — outside Hyprland, or a failed spawn — the signal
-    /// is never raised.
-    pub fn try_take_workspace_change(&self) -> bool {
-        self.workspace_watch
-            .as_ref()
-            .is_some_and(workspace_watch::WorkspaceWatcher::try_take_change)
-    }
-
-    /// Takes one window-exposure edge raised by the workspace watcher, if
-    /// any: the dedicated special workspace became active, so the hidden
-    /// window was exposed. The watcher raises it on the Hyprland
-    /// `activespecial` events; without a watcher — outside Hyprland, or a
-    /// failed spawn — the edge is never raised. An event of the other kind
-    /// stays stored for the concealment take, so the two edges drain one
-    /// event exactly once.
-    pub fn try_take_window_exposed(&self) -> bool {
-        self.workspace_watch
-            .as_ref()
-            .is_some_and(workspace_watch::WorkspaceWatcher::try_take_exposed)
-    }
-
-    /// Takes one window-concealment edge raised by the workspace watcher, if
-    /// any: the dedicated special workspace ceased to be active, so the
-    /// window was concealed. Raised exactly like the exposure edge; an event
-    /// of the other kind stays stored for the exposure take.
-    pub fn try_take_window_concealed(&self) -> bool {
-        self.workspace_watch
-            .as_ref()
-            .is_some_and(workspace_watch::WorkspaceWatcher::try_take_concealed)
-    }
-
-    /// Takes one asynchronous registration outcome — `Registered` or
-    /// `Failed` — for a request accepted earlier by [`Self::start_keybind`]
-    /// or [`Self::rebind_keybind`]. The frame loop drains these into the
-    /// shared registration report.
-    pub fn take_keybind_registration(&mut self) -> Option<KeybindRegistration> {
-        self.keybind.as_mut()?.take_registration()
     }
 
     /// The gate match and the adapter the keybind registrations go through:
@@ -375,35 +232,17 @@ impl LinuxShell {
         self.keybind.as_mut()
     }
 
-    /// The cursor's monitor. Stub: none, so the UI skips repositioning.
-    pub fn cursor_monitor(&self) -> Option<rappel_core::CursorMonitor> {
-        None
-    }
-
-    /// Moves the window back onto the active workspace, focused, with the
-    /// cursor warped to it. The step is submitted to the visibility worker
-    /// without waiting for compositor I/O. Outside Hyprland — and on any IPC
-    /// failure — this is a no-op: the window stays where it is and the failure
-    /// is logged where the step executes. A summon arms the post-summon churn
-    /// guard before the gate is checked, so the guard is armed even outside
-    /// Hyprland.
-    pub fn summon(&mut self) {
-        self.churn_guard_until = summon_churn_guard_deadline(Instant::now());
-        self.submit_visibility(ipc_runtime::VisibilityStep::Summon);
-    }
-
-    /// Hides the window into the dedicated `special:rappel` special workspace:
-    /// a silent move while the special workspace is closed; while it is open,
-    /// the toggle dispatch that hides the window and returns focus to the
-    /// previous workspace — but only for a window that itself sits on the
-    /// special workspace, where the user stands on it. A window elsewhere is
-    /// left where it is: moving it onto the open special workspace would
-    /// expose it. The step is submitted to the visibility worker without
-    /// waiting for compositor I/O. Outside Hyprland — and on any IPC failure —
-    /// this is a no-op: the window stays visible and the failure is logged
-    /// where the step executes.
-    pub fn hide(&self) {
-        self.submit_visibility(ipc_runtime::VisibilityStep::Hide);
+    /// Sends one registration request and queues any immediate failure in the
+    /// registration drain; an accepted request reports later through the
+    /// adapter's asynchronous outcomes.
+    fn register_keybind(&mut self, binding: keybind::Binding) {
+        let outcome = match self.keybind_adapter() {
+            Some(adapter) => adapter.register(binding),
+            None => Some(KeybindRegistration::Failed),
+        };
+        if let Some(outcome) = outcome {
+            self.pending_keybind_registrations.push_back(outcome);
+        }
     }
 
     /// The single gate match shared by hide and summon: no-op when the gate
@@ -413,30 +252,6 @@ impl LinuxShell {
         if let Some(worker) = &self.visibility_worker {
             worker.submit(step);
         }
-    }
-
-    /// Judges this frame's focus-loss edge against the post-summon churn guard
-    /// and drives the confirmation protocol behind it. The one-shot confirmed
-    /// verdict is taken first and outranks everything: it is reported on the
-    /// frame that takes it, with or without a fresh edge, inside or after the
-    /// guard. A deferred edge is reported false and starts a confirmation only
-    /// when none is in flight; further deferred edges coalesce into the running
-    /// query. An edge outside the guard passes through unchanged. The confirmed
-    /// verdict is raised by a background thread: the compositor query cannot
-    /// run on the frame that defers the edge.
-    pub fn take_focus_lost(&self, edge: bool) -> bool {
-        let confirmed = self.focus_confirm.try_take_confirmed();
-        let pending = self.focus_confirm.pending();
-        let (focus_lost, action) = judge_focus_edge(
-            edge,
-            churn_guard_is_active(self.churn_guard_until, Instant::now()),
-            pending,
-            confirmed,
-        );
-        if action == FocusEdgeAction::ConfirmFocusLoss {
-            self.begin_focus_confirmation();
-        }
-        focus_lost
     }
 
     /// Starts the background confirmation of a focus-loss edge deferred by the
@@ -465,14 +280,193 @@ impl LinuxShell {
     fn focus_confirmation_pending(&self) -> bool {
         self.focus_confirm.pending()
     }
+}
+
+#[cfg(target_os = "linux")]
+impl NativeShell for LinuxShell {
+    /// Starts the clipboard monitor. The monitor is created on this thread so
+    /// a failure (for example, no Wayland socket) reaches the caller; a second
+    /// call on a running shell is harmless. The wake signal is kept for the
+    /// keybind thread and the workspace watcher, both of which repaint without
+    /// waiting for the next frame.
+    ///
+    /// `_size_budget` is the Size budget the caller hands every adapter start.
+    /// The clipboard here retains only the Display text of one copy, so the
+    /// budget does not apply and the parameter is ignored; it exists so the
+    /// composition root starts both platforms the same way.
+    fn start(&mut self, wake: WakeSignal, _size_budget: SizeBudget) -> Result<(), ShellError> {
+        self.wake = Some(wake.clone());
+        self.start_workspace_watch(&wake);
+        if self.adapter.is_some() {
+            return Ok(());
+        }
+        self.adapter = Some(platform::ClipboardAdapter::start(wake)?);
+        Ok(())
+    }
+
+    /// A no-op: nothing in this shell is capped by a size budget, because it
+    /// retains only the Display text of one capture and never a Bundle. The
+    /// call exists so a settings change reaches both platforms through the
+    /// same adapter method; the caller's change applies to the next capture
+    /// on the platform that does cap retention.
+    fn set_size_budget(&self, _size_budget: SizeBudget) {}
+
+    /// Queues the captured content's Display text for the clipboard owner
+    /// without blocking. Writes on an unstarted or stopped shell are errors,
+    /// never silent no-ops; a queued write reports its result later through
+    /// [`Self::try_take_restore_outcome`].
+    fn write(&self, content: CapturedContent) -> Result<(), ShellError> {
+        match &self.adapter {
+            Some(adapter) => adapter.write(content),
+            None => Err(ShellError::Stopped),
+        }
+    }
+
+    /// Takes one capture queued by the clipboard monitor, if any.
+    fn try_take_capture(&mut self) -> Option<CapturedContent> {
+        self.adapter.as_mut()?.try_take_capture()
+    }
+
+    /// Takes one clipboard-write outcome reported by the owner, if any.
+    fn try_take_restore_outcome(&mut self) -> Option<rappel_core::RestoreOutcome> {
+        self.adapter.as_mut()?.try_take_restore_outcome()
+    }
+
+    /// Starts registering the saved combo without waiting for the
+    /// compositor's answer. Every outcome reaches
+    /// [`Self::try_take_keybind_registration`]: an accepted request reports
+    /// its eventual `Registered` or `Failed` result asynchronously, while
+    /// immediate failures — outside Hyprland, where the protocol attempt is
+    /// skipped entirely without touching any socket or spawning an adapter
+    /// thread, when the adapter could not start, or when its command channel
+    /// is unavailable — are queued in the same drain.
+    fn start_keybind(&mut self, saved: &Keybind) {
+        self.register_keybind(keybind::binding_for(saved));
+    }
+
+    /// Applies a rebind by registering the change's new combo without
+    /// blocking on the compositor's answer. Every outcome reaches
+    /// [`Self::try_take_keybind_registration`]: an accepted request reports
+    /// asynchronously, while an immediate failure — outside Hyprland, a
+    /// failed adapter start, or an unavailable command channel — is queued
+    /// in the same drain.
+    fn rebind_keybind(&mut self, change: &KeybindChange) {
+        self.register_keybind(keybind::binding_for(&change.current));
+    }
+
+    /// Takes one press of the active global keybind, if any.
+    fn try_take_keybind(&self) -> bool {
+        self.keybind
+            .as_ref()
+            .is_some_and(keybind::KeybindAdapter::try_take_keybind)
+    }
+
+    /// Takes one workspace-change signal raised by the workspace watcher, if
+    /// any. The watcher raises it on every Hyprland workspace-change event;
+    /// without a watcher — outside Hyprland, or a failed spawn — the signal
+    /// is never raised.
+    fn try_take_workspace_change(&self) -> bool {
+        self.workspace_watch
+            .as_ref()
+            .is_some_and(workspace_watch::WorkspaceWatcher::try_take_change)
+    }
+
+    /// Takes one window-exposure edge raised by the workspace watcher, if
+    /// any: the dedicated special workspace became active, so the hidden
+    /// window was exposed. The watcher raises it on the Hyprland
+    /// `activespecial` events; without a watcher — outside Hyprland, or a
+    /// failed spawn — the edge is never raised. An event of the other kind
+    /// stays stored for the concealment take, so the two edges drain one
+    /// event exactly once.
+    fn try_take_window_exposed(&self) -> bool {
+        self.workspace_watch
+            .as_ref()
+            .is_some_and(workspace_watch::WorkspaceWatcher::try_take_exposed)
+    }
+
+    /// Takes one window-concealment edge raised by the workspace watcher, if
+    /// any: the dedicated special workspace ceased to be active, so the
+    /// window was concealed. Raised exactly like the exposure edge; an event
+    /// of the other kind stays stored for the exposure take.
+    fn try_take_window_concealed(&self) -> bool {
+        self.workspace_watch
+            .as_ref()
+            .is_some_and(workspace_watch::WorkspaceWatcher::try_take_concealed)
+    }
+
+    /// Takes one registration outcome, if any: immediate failures queued by
+    /// [`Self::start_keybind`] or [`Self::rebind_keybind`] drain first, then
+    /// the adapter's asynchronous `Registered` or `Failed` outcomes. The
+    /// frame loop drains these into the shared registration report.
+    fn try_take_keybind_registration(&mut self) -> Option<KeybindRegistration> {
+        if let Some(outcome) = self.pending_keybind_registrations.pop_front() {
+            return Some(outcome);
+        }
+        self.keybind.as_mut()?.try_take_keybind_registration()
+    }
+
+    /// The cursor's monitor. Stub: none, so the UI skips repositioning.
+    fn cursor_monitor(&self) -> Option<rappel_core::CursorMonitor> {
+        None
+    }
+
+    /// Moves the window back onto the active workspace, focused, with the
+    /// cursor warped to it. The step is submitted to the visibility worker
+    /// without waiting for compositor I/O. Outside Hyprland — and on any IPC
+    /// failure — this is a no-op: the window stays where it is and the failure
+    /// is logged where the step executes. A summon arms the post-summon churn
+    /// guard before the gate is checked, so the guard is armed even outside
+    /// Hyprland.
+    fn summon(&mut self) {
+        self.churn_guard_until = summon_churn_guard_deadline(Instant::now());
+        self.submit_visibility(ipc_runtime::VisibilityStep::Summon);
+    }
+
+    /// Hides the window into the dedicated `special:rappel` special workspace:
+    /// a silent move while the special workspace is closed; while it is open,
+    /// the toggle dispatch that hides the window and returns focus to the
+    /// previous workspace — but only for a window that itself sits on the
+    /// special workspace, where the user stands on it. A window elsewhere is
+    /// left where it is: moving it onto the open special workspace would
+    /// expose it. The step is submitted to the visibility worker without
+    /// waiting for compositor I/O. Outside Hyprland — and on any IPC failure —
+    /// this is a no-op: the window stays visible and the failure is logged
+    /// where the step executes.
+    fn hide(&self) {
+        self.submit_visibility(ipc_runtime::VisibilityStep::Hide);
+    }
+
+    /// Judges this frame's focus-loss edge against the post-summon churn guard
+    /// and drives the confirmation protocol behind it. The one-shot confirmed
+    /// verdict is taken first and outranks everything: it is reported on the
+    /// frame that takes it, with or without a fresh edge, inside or after the
+    /// guard. A deferred edge is reported false and starts a confirmation only
+    /// when none is in flight; further deferred edges coalesce into the running
+    /// query. An edge outside the guard passes through unchanged. The confirmed
+    /// verdict is raised by a background thread: the compositor query cannot
+    /// run on the frame that defers the edge.
+    fn take_focus_lost(&self, edge: bool) -> bool {
+        let confirmed = self.focus_confirm.try_take_confirmed();
+        let pending = self.focus_confirm.pending();
+        let (focus_lost, action) = judge_focus_edge(
+            edge,
+            churn_guard_is_active(self.churn_guard_until, Instant::now()),
+            pending,
+            confirmed,
+        );
+        if action == FocusEdgeAction::ConfirmFocusLoss {
+            self.begin_focus_confirmation();
+        }
+        focus_lost
+    }
 
     /// Stops the clipboard, keybind, workspace-watcher and focus-confirmation
     /// threads. Subsequent calls are harmless. The keybind unbinds itself when
     /// its connection drops — the protocol is ephemeral, no unregister call
-    /// exists — the watcher stops watching, a running confirmation is
+    /// exists — the monitor stops watching, a running confirmation is
     /// interrupted at its next wait, and the Hyprland IPC connections are per
     /// call, so there is nothing persistent to shut down beyond the threads.
-    pub fn shutdown(&mut self) {
+    fn shutdown(&mut self) {
         self.adapter.take();
         self.keybind.take();
         self.workspace_watch.take();
@@ -498,14 +492,14 @@ mod shell_contract {
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
-    use rappel_core::{CapturedContent, Keybind, KeybindChange, KeybindRegistration, SizeBudget};
+    use rappel_core::{
+        CapturedContent, Keybind, KeybindChange, KeybindRegistration, NativeShell, ShellError,
+        SizeBudget, WakeSignal,
+    };
 
     use crate::churn_guard::{churn_guard_is_active, summon_churn_guard_deadline};
 
-    use super::{
-        LinuxShell, ShellError, WakeSignal, ipc::IpcAvailability, ipc_runtime,
-        ipc_runtime::IpcLimits,
-    };
+    use super::{LinuxShell, ipc::IpcAvailability, ipc_runtime, ipc_runtime::IpcLimits};
 
     fn noop_wake() -> WakeSignal {
         Arc::new(|| {})
@@ -533,12 +527,13 @@ mod shell_contract {
         shell.shutdown();
         shell.shutdown();
 
-        if started.is_err() {
-            assert!(matches!(
-                shell.write(CapturedContent::text("text")),
-                Err(ShellError::Write(_))
-            ));
+        if let Err(error) = started {
+            assert!(matches!(error, ShellError::Monitor(_)));
         }
+        assert!(matches!(
+            shell.write(CapturedContent::text("text")),
+            Err(ShellError::Stopped)
+        ));
     }
 
     #[test]
@@ -546,7 +541,7 @@ mod shell_contract {
         let shell = LinuxShell::new();
         assert!(matches!(
             shell.write(CapturedContent::text("text")),
-            Err(ShellError::Write(_))
+            Err(ShellError::Stopped)
         ));
 
         let mut shell = LinuxShell::with_availability(IpcAvailability::Absent);
@@ -554,14 +549,16 @@ mod shell_contract {
         shell.shutdown();
         assert!(matches!(
             shell.write(CapturedContent::text("text")),
-            Err(ShellError::Write(_))
+            Err(ShellError::Stopped)
         ));
     }
 
     #[test]
     fn no_capture_or_keybind_press_is_ever_reported() {
         let mut shell = LinuxShell::new();
+        shell.set_size_budget(SizeBudget::default());
         assert_eq!(shell.try_take_capture(), None);
+        assert_eq!(shell.try_take_restore_outcome(), None);
         assert!(!shell.try_take_keybind());
     }
 
@@ -574,25 +571,30 @@ mod shell_contract {
     fn keybind_registration_reports_failure_so_the_required_flow_fires() {
         // The gate is injected: this dev box runs a live Hyprland, and the
         // absent-gate path must never spawn the keybind thread or touch a
-        // socket. The immediate failure is reported by both calls and fires
-        // the shared red-mark flow, while the drain stays empty.
+        // socket. Each immediate failure is queued in the shared drain and
+        // fires the required flow, while no keybind adapter is ever spawned.
         let mut shell = LinuxShell::with_availability(IpcAvailability::Absent);
+        shell.start_keybind(&Keybind::default());
+        assert!(shell.keybind.is_none());
         assert_eq!(
-            shell.start_keybind(&Keybind::default()),
+            shell.try_take_keybind_registration(),
             Some(KeybindRegistration::Failed)
         );
+        assert_eq!(shell.try_take_keybind_registration(), None);
         assert!(shell.keybind.is_none());
         let change = KeybindChange {
             previous: Keybind::default(),
             current: Keybind::default(),
         };
+        shell.rebind_keybind(&change);
+        assert!(shell.keybind.is_none());
         assert_eq!(
-            shell.rebind_keybind(&change),
+            shell.try_take_keybind_registration(),
             Some(KeybindRegistration::Failed)
         );
+        assert_eq!(shell.try_take_keybind_registration(), None);
         assert!(shell.keybind.is_none());
         assert!(!shell.try_take_keybind());
-        assert_eq!(shell.take_keybind_registration(), None);
         shell.shutdown();
     }
 
@@ -604,7 +606,7 @@ mod shell_contract {
         // The gate does not disturb the adapter side: the shell keeps working.
         assert!(matches!(
             shell.write(CapturedContent::text("text")),
-            Err(ShellError::Write(_))
+            Err(ShellError::Stopped)
         ));
         shell.shutdown();
     }
@@ -686,7 +688,7 @@ mod shell_contract {
         shell.hide();
         assert!(matches!(
             shell.write(CapturedContent::text("text")),
-            Err(ShellError::Write(_))
+            Err(ShellError::Stopped)
         ));
         shell.shutdown();
     }

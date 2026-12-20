@@ -6,7 +6,7 @@ edition.workspace = true
 [lib]
 path = "src/lib.rs"
 
-# The platform pins back the Linux adapters: the clipboard watcher, the
+# The platform pins back the Linux adapters: the clipboard monitor, the
 # Hyprland IPC client and the keybind client. `wayland-scanner` is a
 # proc-macro crate with no API a build script can call, so it is a regular
 # dependency the code-generation macros expand from, not a build dependency.
@@ -20,9 +20,10 @@ wayland-client = "0.31"
 wayland-scanner = "0.31"
 xkeysym = "0.2.1"
 
-# The `cfg(test)` compilation of the IPC module needs the reply parser on every
-# host, while the runtime dependency above stays Linux-only: on a non-Linux
-# host only the test build resolves it, and on Linux the two declarations
-# unify on the same crate and version.
+# The `cfg(test)` compilation of the IPC module needs the reply parser and the
+# shared shell error type on every host, while the runtime dependencies above
+# stay Linux-only: on a non-Linux host only the test build resolves them, and
+# on Linux the declarations unify on the same crate and version.
 [dev-dependencies]
+rappel-core = { path = "../core" }
 serde_json = "1.0"
