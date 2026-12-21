@@ -104,6 +104,14 @@ fn settings_with_mode(filter_mode: FilterMode) -> Settings {
     }
 }
 
+/// A picker in `mode` holding one capture of `text`, filtered by `query`.
+fn picker_matching(mode: FilterMode, text: &str, query: &str) -> Picker {
+    let mut picker = Picker::new(&settings_with_mode(mode));
+    picker.capture(Capture::new(text, at(1)));
+    picker.set_query(query);
+    picker
+}
+
 fn settings_clearing(clear_filter_field: ClearFilterField) -> Settings {
     Settings {
         clear_filter_field,
@@ -2354,11 +2362,9 @@ fn history_is_empty_again_after_applying_a_tighter_age_window() {
 #[test]
 fn ascii_fuzzy_control_character_queries_bold_every_occurrence() {
     for control in ['\0', '\u{1}', '\u{2}', '\u{3}', '\u{1f}', '\u{7f}'] {
-        let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
         let text = format!("x{control}y{control}z");
-        picker.capture(Capture::new(text.as_str(), at(1)));
         let query = control.to_string();
-        picker.set_query(&query);
+        let mut picker = picker_matching(FilterMode::Fuzzy, &text, &query);
 
         assert_eq!(result_texts(&picker), [text.as_str()], "{control:?}");
         assert_eq!(
@@ -2381,11 +2387,9 @@ fn ascii_fuzzy_control_character_queries_bold_every_occurrence() {
 
 #[test]
 fn ascii_fuzzy_query_taking_every_control_candidate_uses_the_unicode_positions() {
-    let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
     let query = "\0\u{1}\u{2}\u{3}\u{1f}\u{7f}";
     let text = format!("x{query}y{query}");
-    picker.capture(Capture::new(text.as_str(), at(1)));
-    picker.set_query(query);
+    let picker = picker_matching(FilterMode::Fuzzy, &text, query);
 
     assert_eq!(result_texts(&picker), [text.as_str()]);
     assert_eq!(
@@ -2408,11 +2412,9 @@ fn non_ascii_fuzzy_control_character_queries_bold_every_occurrence() {
         '\u{7f}',
         '\u{10ffff}',
     ] {
-        let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
         let text = format!("é{control}x{control}");
-        picker.capture(Capture::new(text.as_str(), at(1)));
         let query = control.to_string();
-        picker.set_query(&query);
+        let picker = picker_matching(FilterMode::Fuzzy, &text, &query);
 
         let expected = if control == '\u{10ffff}' {
             [
@@ -2432,12 +2434,10 @@ fn non_ascii_fuzzy_control_character_queries_bold_every_occurrence() {
 
 #[test]
 fn non_ascii_fuzzy_query_taking_every_sentinel_candidate_masks_matched_graphemes() {
-    let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
     let query = "\0\u{1}\u{2}\u{3}\u{10ffff}";
     let tail = "\u{1}\u{2}\u{3}\u{10ffff}";
     let text = format!("é{query}{tail}");
-    picker.capture(Capture::new(text.as_str(), at(1)));
-    picker.set_query(query);
+    let picker = picker_matching(FilterMode::Fuzzy, &text, query);
 
     assert_eq!(result_texts(&picker), [text.as_str()]);
     assert_eq!(result_ranges(&picker), [[MatchRange { start: 2, end: 10 }]]);
@@ -2463,9 +2463,7 @@ fn non_ascii_fuzzy_positions_bold_multiple_occurrences() {
             ][..],
         ),
     ] {
-        let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
-        picker.capture(Capture::new(text, at(1)));
-        picker.set_query(query);
+        let picker = picker_matching(FilterMode::Fuzzy, text, query);
 
         assert_eq!(result_texts(&picker), [text], "{text:?}");
         assert_eq!(result_ranges(&picker), [expected], "{text:?}");
@@ -2538,9 +2536,7 @@ fn non_ascii_substring_positions_bold_every_non_overlapping_occurrence() {
             &[MatchRange { start: 10, end: 14 }][..],
         ),
     ] {
-        let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
-        picker.capture(Capture::new(text, at(1)));
-        picker.set_query(query);
+        let picker = picker_matching(FilterMode::Substring, text, query);
 
         assert_eq!(result_texts(&picker), [text], "{text:?}");
         assert_eq!(result_ranges(&picker), [expected], "{text:?}");
@@ -2549,15 +2545,31 @@ fn non_ascii_substring_positions_bold_every_non_overlapping_occurrence() {
 
 #[test]
 fn non_ascii_substring_matches_are_capped() {
-    let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
-    picker.capture(Capture::new("é ".repeat(40), at(1)));
-    picker.set_query("é");
+    const MATCH_CAP: usize = 32;
+    const MATCH: &str = "é";
+    const FILLER: &str = "é ";
+
+    let picker = picker_matching(FilterMode::Substring, &FILLER.repeat(40), MATCH);
 
     let ranges = result_ranges(&picker);
     assert_eq!(ranges.len(), 1);
-    assert_eq!(ranges[0].len(), 32);
-    assert_eq!(ranges[0][0], MatchRange { start: 0, end: 2 });
-    assert_eq!(ranges[0][31], MatchRange { start: 93, end: 95 });
+    assert_eq!(ranges[0].len(), MATCH_CAP);
+
+    let last_start = (MATCH_CAP - 1) * FILLER.len();
+    assert_eq!(
+        ranges[0][0],
+        MatchRange {
+            start: 0,
+            end: MATCH.len()
+        }
+    );
+    assert_eq!(
+        ranges[0][MATCH_CAP - 1],
+        MatchRange {
+            start: last_start,
+            end: last_start + MATCH.len(),
+        }
+    );
 }
 
 #[test]

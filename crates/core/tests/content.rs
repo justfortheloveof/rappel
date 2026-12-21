@@ -1255,7 +1255,7 @@ fn a_promotion_carries_the_bundle_without_copying_its_bytes() {
 }
 
 #[test]
-fn a_content_fingerprint_debug_hides_its_digest() {
+fn a_content_fingerprint_debug_hides_its_value() {
     assert_eq!(
         format!("{:?}", ContentFingerprint::of_display_text("alpha")),
         "ContentFingerprint(..)"
