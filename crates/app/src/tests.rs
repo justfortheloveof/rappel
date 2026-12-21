@@ -31,8 +31,7 @@ fn windows_splash_viewport_is_transparent_frameless_and_non_activating_at_splash
 }
 
 #[test]
-fn splash_window_setup_disables_shadow_then_opts_in_transparency_then_disables_transitions_then_cloaks()
- {
+fn splash_window_setup_orders_shadow_transparency_transitions_and_cloak() {
     use std::cell::RefCell;
     use std::num::NonZeroIsize;
 
@@ -96,6 +95,8 @@ fn splash_window_setup_logs_one_error_when_disabling_transitions_fails_and_still
     use std::cell::Cell;
     use std::num::NonZeroIsize;
 
+    const E_FAIL: i32 = -2147467259;
+
     let dir = TempDir::new("splash-transition-failure");
     let (file, subscriber) = diagnostics_writer(&dir);
     let hwnd = NonZeroIsize::new(0x1234).expect("non-zero handle");
@@ -106,7 +107,7 @@ fn splash_window_setup_logs_one_error_when_disabling_transitions_fails_and_still
             Ok(RawWindowHandle::Win32(Win32WindowHandle::new(hwnd))),
             || {},
             |_| Ok(()),
-            |_| Err(-2147467259),
+            |_| Err(E_FAIL),
             |_| {
                 cloak_called.set(true);
                 Ok(())
