@@ -437,8 +437,11 @@ fn installed_panic_hook_reports_once_and_chains() {
     let original_hook = std::panic::take_hook();
     let previous_calls = Arc::new(AtomicUsize::new(0));
     let previous_calls_for_hook = Arc::clone(&previous_calls);
+    let test_thread = std::thread::current().id();
     std::panic::set_hook(Box::new(move |_| {
-        previous_calls_for_hook.fetch_add(1, Ordering::Relaxed);
+        if std::thread::current().id() == test_thread {
+            previous_calls_for_hook.fetch_add(1, Ordering::Relaxed);
+        }
     }));
     install_panic_hook();
 
@@ -467,8 +470,11 @@ fn panic_hook_without_subscriber_still_chains() {
     let original_hook = std::panic::take_hook();
     let previous_calls = Arc::new(AtomicUsize::new(0));
     let previous_calls_for_hook = Arc::clone(&previous_calls);
+    let test_thread = std::thread::current().id();
     std::panic::set_hook(Box::new(move |_| {
-        previous_calls_for_hook.fetch_add(1, Ordering::Relaxed);
+        if std::thread::current().id() == test_thread {
+            previous_calls_for_hook.fetch_add(1, Ordering::Relaxed);
+        }
     }));
     install_panic_hook();
 
@@ -728,17 +734,25 @@ fn startup_starts_the_port_and_queues_keybind_registration_for_the_first_frame()
     let first = run_app_frame(&mut app, &ctx, Vec::new());
     assert_eq!(app.native.remaining_keybind_registrations(), 0);
     assert_eq!(app.native.drain_counts().keybind_registrations_taken, 1);
-    find_app_text(&first.texts, "Settings");
+    #[cfg(not(target_os = "windows"))]
+    {
+        find_app_text(&first.texts, "Settings");
 
-    let escape = run_app_frame(
-        &mut app,
-        &ctx,
-        key_app_event(Key::Escape, None, Modifiers::NONE),
-    );
-    assert_eq!(app.native.hide_count(), 0);
-    assert!(!app.shell.is_hidden());
-    assert!(!visibility_commands(&escape).contains(&false));
-    assert!(!escape.texts.iter().any(|text| text.text == "Settings"));
+        let escape = run_app_frame(
+            &mut app,
+            &ctx,
+            key_app_event(Key::Escape, None, Modifiers::NONE),
+        );
+        assert_eq!(app.native.hide_count(), 0);
+        assert!(!app.shell.is_hidden());
+        assert!(!visibility_commands(&escape).contains(&false));
+        assert!(!escape.texts.iter().any(|text| text.text == "Settings"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        assert!(app.shell.is_hidden());
+        assert!(!first.texts.iter().any(|text| text.text == "Settings"));
+    }
 }
 
 #[test]

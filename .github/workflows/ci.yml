@@ -123,11 +123,35 @@ jobs:
           print(f"{path}: PE Subsystem {subsystem} (as expected)")
           PY
 
+  windows-tests:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install and verify pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)"
+          rustup toolchain install
+          actual="$(rustc --version | awk '{print $2}')"
+          if [ "$expected" != "$actual" ]; then
+            echo "Active Rust ($actual) does not match rust-toolchain.toml ($expected)" >&2
+            exit 1
+          fi
+
+      - name: Tests
+        run: cargo test --workspace --all-targets --all-features --locked
+
   ci-passed:
     needs:
       - checks
       - linux-build
       - windows-build
+      - windows-tests
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
