@@ -6687,8 +6687,8 @@ fn the_divider_line_is_neutral_and_inert_while_only_its_handle_drives_hover_drag
         );
         assert_eq!(
             handle_hovered.cursor_icon,
-            CursorIcon::Grab,
-            "{theme:?}: hovering the divider handle emitted {:?}, not the grab cursor",
+            CursorIcon::ResizeHorizontal,
+            "{theme:?}: hovering the divider handle emitted {:?}, not the horizontal resize cursor",
             handle_hovered.cursor_icon
         );
         assert_eq!(
@@ -6970,8 +6970,8 @@ fn the_collapsed_details_edge_strip_is_inert_while_only_its_handle_drives_hover_
         assert_no_edge_line(&handle_hovered, "hovering the collapsed edge handle");
         assert_eq!(
             handle_hovered.cursor_icon,
-            CursorIcon::Grab,
-            "{theme:?}: hovering the collapsed edge handle emitted {:?}, not the grab cursor",
+            CursorIcon::ResizeHorizontal,
+            "{theme:?}: hovering the collapsed edge handle emitted {:?}, not the horizontal resize cursor",
             handle_hovered.cursor_icon
         );
         assert_eq!(
@@ -7186,12 +7186,12 @@ fn the_collapsed_details_edge_strip_is_inert_while_only_its_handle_drives_hover_
     }
 }
 
-/// The divider handle shows the grab cursor when hovered, pressed, held,
-/// double-clicked or released over, and the grabbing cursor only while a drag
-/// is active, including with the pointer off the handle and after the drag
-/// moved it; releasing away and the next settled frame stay default.
+/// The divider handle shows the horizontal-resize cursor when hovered,
+/// pressed, held, double-clicked or released over, and while a drag is active,
+/// including with the pointer off the handle and after the drag moved it;
+/// releasing away and the next settled frame stay default.
 #[test]
-fn the_divider_handle_cursor_is_grab_when_hovered_pressed_or_released_over_it_and_grabbing_only_while_dragging()
+fn the_divider_handle_cursor_is_horizontal_resize_when_hovered_pressed_or_released_over_it_and_while_dragging()
  {
     let window = window_rect();
     let panes_width = panes_width(window.width());
@@ -7215,8 +7215,8 @@ fn the_divider_handle_cursor_is_grab_when_hovered_pressed_or_released_over_it_an
             render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(handle_centre));
         assert_eq!(
             hovered.cursor_icon,
-            CursorIcon::Grab,
-            "{theme:?}: hovering the divider handle emitted {:?}, not the grab cursor",
+            CursorIcon::ResizeHorizontal,
+            "{theme:?}: hovering the divider handle emitted {:?}, not the horizontal-resize cursor",
             hovered.cursor_icon
         );
 
@@ -7224,16 +7224,16 @@ fn the_divider_handle_cursor_is_grab_when_hovered_pressed_or_released_over_it_an
             render_frame_shapes_in_window(window, &mut shell, &ctx, press_at(handle_centre));
         assert_eq!(
             pressed.cursor_icon,
-            CursorIcon::Grab,
-            "{theme:?}: pressing the divider handle emitted {:?}, not the grab cursor",
+            CursorIcon::ResizeHorizontal,
+            "{theme:?}: pressing the divider handle emitted {:?}, not the horizontal-resize cursor",
             pressed.cursor_icon
         );
 
         let held = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
         assert_eq!(
             held.cursor_icon,
-            CursorIcon::Grab,
-            "{theme:?}: holding the pressed divider handle emitted {:?}, not the grab cursor",
+            CursorIcon::ResizeHorizontal,
+            "{theme:?}: holding the pressed divider handle emitted {:?}, not the horizontal-resize cursor",
             held.cursor_icon
         );
 
@@ -7246,8 +7246,8 @@ fn the_divider_handle_cursor_is_grab_when_hovered_pressed_or_released_over_it_an
         );
         assert_eq!(
             dragged.cursor_icon,
-            CursorIcon::Grabbing,
-            "{theme:?}: dragging the divider handle off it emitted {:?}, not the grabbing cursor",
+            CursorIcon::ResizeHorizontal,
+            "{theme:?}: dragging the divider handle off it emitted {:?}, not the horizontal-resize cursor",
             dragged.cursor_icon
         );
 
@@ -7267,7 +7267,7 @@ fn the_divider_handle_cursor_is_grab_when_hovered_pressed_or_released_over_it_an
         );
 
         // Releasing with the pointer back over the handle the drag moved emits
-        // the grab cursor.
+        // the horizontal-resize cursor.
         let (mut shell, ctx) = settled_pointer_shell(theme);
         let settled = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
         let split_x = panes_split_x_in_window(&shell, window);
@@ -7284,13 +7284,13 @@ fn the_divider_handle_cursor_is_grab_when_hovered_pressed_or_released_over_it_an
             render_frame_shapes_in_window(window, &mut shell, &ctx, release_at(current_centre));
         assert_eq!(
             released.cursor_icon,
-            CursorIcon::Grab,
-            "{theme:?}: releasing the divider drag over the handle emitted {:?}, not the grab cursor",
+            CursorIcon::ResizeHorizontal,
+            "{theme:?}: releasing the divider drag over the handle emitted {:?}, not the horizontal-resize cursor",
             released.cursor_icon
         );
 
-        // Double-clicking the handle emits the grab cursor while still
-        // collapsing the Details pane.
+        // Double-clicking the handle emits the horizontal-resize cursor while
+        // still collapsing the Details pane.
         let (mut shell, ctx) = settled_pointer_shell(theme);
         let settled = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
         let split_x = panes_split_x_in_window(&shell, window);
@@ -7301,8 +7301,8 @@ fn the_divider_handle_cursor_is_grab_when_hovered_pressed_or_released_over_it_an
             render_frame_shapes_in_window(window, &mut shell, &ctx, click_at(handle_centre));
         assert_eq!(
             double_clicked.cursor_icon,
-            CursorIcon::Grab,
-            "{theme:?}: double-clicking the divider handle emitted {:?}, not the grab cursor",
+            CursorIcon::ResizeHorizontal,
+            "{theme:?}: double-clicking the divider handle emitted {:?}, not the horizontal-resize cursor",
             double_clicked.cursor_icon
         );
         assert_eq!(
@@ -7314,13 +7314,14 @@ fn the_divider_handle_cursor_is_grab_when_hovered_pressed_or_released_over_it_an
     }
 }
 
-/// The collapsed edge handle shows the grab cursor when hovered, pressed,
-/// held, double-clicked or released over, and the grabbing cursor while an
-/// active drag leaves it and across the mid-drag restore switch to the divider
-/// handle painted under the edge handle's widget id; releasing away emits the
-/// default arrow, and releasing over the restored divider handle emits grab.
+/// The collapsed edge handle shows the horizontal-resize cursor when hovered,
+/// pressed, held, double-clicked or released over, and while an active drag
+/// leaves it and across the mid-drag restore switch to the divider handle
+/// painted under the edge handle's widget id; releasing away and the next
+/// settled frame emit the default arrow, and releasing over the restored
+/// divider handle emits the horizontal-resize cursor.
 #[test]
-fn the_collapsed_edge_handle_cursor_is_grab_when_hovered_pressed_or_released_over_it_and_grabbing_while_dragging_across_restore()
+fn the_collapsed_edge_handle_cursor_is_horizontal_resize_when_hovered_pressed_or_released_over_it_and_while_dragging_across_restore()
  {
     let window = window_rect();
     let panes_width = panes_width(window.width());
@@ -7344,8 +7345,8 @@ fn the_collapsed_edge_handle_cursor_is_grab_when_hovered_pressed_or_released_ove
             render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(edge_handle_centre));
         assert_eq!(
             hovered.cursor_icon,
-            CursorIcon::Grab,
-            "{theme:?}: hovering the collapsed edge handle emitted {:?}, not the grab cursor",
+            CursorIcon::ResizeHorizontal,
+            "{theme:?}: hovering the collapsed edge handle emitted {:?}, not the horizontal-resize cursor",
             hovered.cursor_icon
         );
 
@@ -7353,16 +7354,16 @@ fn the_collapsed_edge_handle_cursor_is_grab_when_hovered_pressed_or_released_ove
             render_frame_shapes_in_window(window, &mut shell, &ctx, press_at(edge_handle_centre));
         assert_eq!(
             pressed.cursor_icon,
-            CursorIcon::Grab,
-            "{theme:?}: pressing the collapsed edge handle emitted {:?}, not the grab cursor",
+            CursorIcon::ResizeHorizontal,
+            "{theme:?}: pressing the collapsed edge handle emitted {:?}, not the horizontal-resize cursor",
             pressed.cursor_icon
         );
 
         let held = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
         assert_eq!(
             held.cursor_icon,
-            CursorIcon::Grab,
-            "{theme:?}: holding the pressed collapsed edge handle emitted {:?}, not the grab cursor",
+            CursorIcon::ResizeHorizontal,
+            "{theme:?}: holding the pressed collapsed edge handle emitted {:?}, not the horizontal-resize cursor",
             held.cursor_icon
         );
 
@@ -7375,20 +7376,20 @@ fn the_collapsed_edge_handle_cursor_is_grab_when_hovered_pressed_or_released_ove
         );
         assert_eq!(
             dragged.cursor_icon,
-            CursorIcon::Grabbing,
-            "{theme:?}: dragging the collapsed edge handle off it emitted {:?}, not the grabbing cursor",
+            CursorIcon::ResizeHorizontal,
+            "{theme:?}: dragging the collapsed edge handle off it emitted {:?}, not the horizontal-resize cursor",
             dragged.cursor_icon
         );
 
         // The next frame restores the Details pane mid-drag and paints the
         // divider handle under the edge handle's widget id; the drag keeps the
-        // grabbing cursor.
+        // horizontal-resize cursor.
         let restored = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
         let _ = painted_divider_handle(&restored, target_x);
         assert_eq!(
             restored.cursor_icon,
-            CursorIcon::Grabbing,
-            "{theme:?}: the mid-drag restore switch emitted {:?}, not the grabbing cursor",
+            CursorIcon::ResizeHorizontal,
+            "{theme:?}: the mid-drag restore switch emitted {:?}, not the horizontal-resize cursor",
             restored.cursor_icon
         );
 
@@ -7405,9 +7406,16 @@ fn the_collapsed_edge_handle_cursor_is_grab_when_hovered_pressed_or_released_ove
             "{theme:?}: releasing the collapsed edge drag at the middle did not store 50%, got {}%",
             shell.settings().left_pane_percent
         );
+        let after_release = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        assert_eq!(
+            after_release.cursor_icon,
+            CursorIcon::Default,
+            "{theme:?}: the frame after releasing the collapsed edge drag away emitted {:?}, not the arrow cursor",
+            after_release.cursor_icon
+        );
 
         // Releasing with the pointer back over the restored divider handle
-        // painted for the edge drag emits the grab cursor.
+        // painted for the edge drag emits the horizontal-resize cursor.
         let (mut shell, ctx) = settled_collapsed_details_shell(theme);
         let settled = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
         let edge_handle_centre = painted_edge_handle(&settled, edge_x).rect.center();
@@ -7423,13 +7431,13 @@ fn the_collapsed_edge_handle_cursor_is_grab_when_hovered_pressed_or_released_ove
             render_frame_shapes_in_window(window, &mut shell, &ctx, release_at(current_centre));
         assert_eq!(
             released.cursor_icon,
-            CursorIcon::Grab,
-            "{theme:?}: releasing the collapsed edge drag over the restored divider handle emitted {:?}, not the grab cursor",
+            CursorIcon::ResizeHorizontal,
+            "{theme:?}: releasing the collapsed edge drag over the restored divider handle emitted {:?}, not the horizontal-resize cursor",
             released.cursor_icon
         );
 
-        // Double-clicking the edge handle emits the grab cursor while still
-        // restoring the Details pane.
+        // Double-clicking the edge handle emits the horizontal-resize cursor
+        // while still restoring the Details pane.
         let (mut shell, ctx) = settled_collapsed_details_shell(theme);
         let settled = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
         let edge_handle_centre = painted_edge_handle(&settled, edge_x).rect.center();
@@ -7439,8 +7447,8 @@ fn the_collapsed_edge_handle_cursor_is_grab_when_hovered_pressed_or_released_ove
             render_frame_shapes_in_window(window, &mut shell, &ctx, click_at(edge_handle_centre));
         assert_eq!(
             double_clicked.cursor_icon,
-            CursorIcon::Grab,
-            "{theme:?}: double-clicking the collapsed edge handle emitted {:?}, not the grab cursor",
+            CursorIcon::ResizeHorizontal,
+            "{theme:?}: double-clicking the collapsed edge handle emitted {:?}, not the horizontal-resize cursor",
             double_clicked.cursor_icon
         );
         assert_eq!(

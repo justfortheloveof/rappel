@@ -1030,15 +1030,10 @@ fn paint_grip(ui: &egui::Ui, grip: Rect, highlighted: bool) {
     );
 }
 
-/// Gives a grip handle a grabbing cursor while dragged and a grab cursor
-/// otherwise, which egui applies only while it is hovered or dragged.
+/// Gives a grip handle the horizontal resize cursor, which egui applies only
+/// while it is hovered or dragged.
 fn with_grip_cursor(response: egui::Response) -> egui::Response {
-    let cursor = if response.dragged() {
-        egui::CursorIcon::Grabbing
-    } else {
-        egui::CursorIcon::Grab
-    };
-    response.on_hover_and_drag_cursor(cursor)
+    response.on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal)
 }
 
 fn divider(
