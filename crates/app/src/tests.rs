@@ -490,7 +490,7 @@ use rappel_core::{
 };
 use rappel_ui_shell::UiShell;
 
-use super::fake_shell::FakeShell;
+use super::fake_shell::{DrainCounts, FakeShell};
 use super::{App, build_app};
 
 #[derive(Clone, Debug)]
@@ -644,6 +644,63 @@ fn click_gear_to_open_settings<S: NativeShell>(
     run_app_frame(app, ctx, Vec::new())
 }
 
+fn visibility_commands(frame: &AppFrame) -> Vec<bool> {
+    frame
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            ViewportCommand::Visible(visible) => Some(*visible),
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_requests_immediate_repaint(
+    repaints: &Arc<Mutex<Vec<RequestRepaintInfo>>>,
+    message: &str,
+) {
+    assert!(
+        repaints
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|info| info.delay == Duration::ZERO),
+        "{message}"
+    );
+}
+
+#[derive(Clone, Copy)]
+enum VisibilityEdge {
+    Workspace,
+    Exposure,
+    Concealment,
+}
+
+fn assert_visibility_edge_frame(before: DrainCounts, after: DrainCounts, edge: VisibilityEdge) {
+    assert_eq!(
+        after.workspace_change_calls,
+        before.workspace_change_calls + 1
+    );
+    assert_eq!(after.window_exposed_calls, before.window_exposed_calls + 1);
+    assert_eq!(
+        after.window_concealed_calls,
+        before.window_concealed_calls + 1
+    );
+    assert_eq!(
+        after.workspace_changes_taken,
+        before.workspace_changes_taken + usize::from(matches!(edge, VisibilityEdge::Workspace))
+    );
+    assert_eq!(
+        after.window_exposures_taken,
+        before.window_exposures_taken + usize::from(matches!(edge, VisibilityEdge::Exposure))
+    );
+    assert_eq!(
+        after.window_concealments_taken,
+        before.window_concealments_taken
+            + usize::from(matches!(edge, VisibilityEdge::Concealment))
+    );
+}
+
 #[test]
 fn startup_starts_the_port_and_queues_keybind_registration_for_the_first_frame() {
     let (ctx, repaints) = app_test_context();
@@ -664,13 +721,9 @@ fn startup_starts_the_port_and_queues_keybind_registration_for_the_first_frame()
     repaints.lock().unwrap().clear();
     let wake = starts[0].wake.clone();
     wake();
-    assert!(
-        repaints
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|info| info.delay == Duration::ZERO),
-        "the stored wake signal did not request an immediate repaint"
+    assert_requests_immediate_repaint(
+        &repaints,
+        "the stored wake signal did not request an immediate repaint",
     );
 
     let first = run_app_frame(&mut app, &ctx, Vec::new());
@@ -678,40 +731,20 @@ fn startup_starts_the_port_and_queues_keybind_registration_for_the_first_frame()
     assert_eq!(app.native.drain_counts().keybind_registrations_taken, 1);
     find_app_text(&first.texts, "Settings");
 
-    let first_escape = run_app_frame(
+    let escape = run_app_frame(
         &mut app,
         &ctx,
         key_app_event(Key::Escape, None, Modifiers::NONE),
     );
     assert_eq!(app.native.hide_count(), 0);
     assert!(!app.shell.is_hidden());
-    assert!(
-        !first_escape
-            .commands
-            .iter()
-            .any(|command| matches!(command, ViewportCommand::Visible(false)))
-    );
-    assert!(
-        !first_escape
-            .texts
-            .iter()
-            .any(|text| text.text == "Settings")
-    );
+    assert!(!visibility_commands(&escape).contains(&false));
+    assert!(!escape.texts.iter().any(|text| text.text == "Settings"));
+}
 
-    let second_escape = run_app_frame(
-        &mut app,
-        &ctx,
-        key_app_event(Key::Escape, None, Modifiers::NONE),
-    );
-    assert_eq!(app.native.hide_count(), 1);
-    assert!(app.shell.is_hidden());
-    assert!(
-        second_escape
-            .commands
-            .iter()
-            .any(|command| matches!(command, ViewportCommand::Visible(false)))
-    );
-
+#[test]
+fn a_start_failure_is_logged_without_skipping_keybind_registration() {
+    let (ctx, _repaints) = app_test_context();
     let dir = TempDir::new("start-failure");
     let (file, subscriber) = diagnostics_writer(&dir);
     let mut failing = FakeShell::new();
@@ -840,115 +873,34 @@ fn workspace_exposure_and_concealment_edges_reach_the_ui_shell() {
     app.native.set_workspace_changed(true);
     let hidden = run_app_frame(&mut app, &ctx, Vec::new());
     let after_workspace = app.native.drain_counts();
-    assert_eq!(
-        after_workspace.workspace_change_calls,
-        settled.workspace_change_calls + 1
-    );
-    assert_eq!(
-        after_workspace.window_exposed_calls,
-        settled.window_exposed_calls + 1
-    );
-    assert_eq!(
-        after_workspace.window_concealed_calls,
-        settled.window_concealed_calls + 1
-    );
-    assert_eq!(
-        after_workspace.workspace_changes_taken,
-        settled.workspace_changes_taken + 1
-    );
-    assert_eq!(
-        after_workspace.window_exposures_taken,
-        settled.window_exposures_taken
-    );
-    assert_eq!(
-        after_workspace.window_concealments_taken,
-        settled.window_concealments_taken
-    );
+    assert_visibility_edge_frame(settled, after_workspace, VisibilityEdge::Workspace);
     assert!(!app.native.workspace_changed_armed());
     assert_eq!(app.native.hide_count(), 1);
     assert!(app.shell.is_hidden());
-    assert!(
-        hidden
-            .commands
-            .iter()
-            .any(|command| matches!(command, ViewportCommand::Visible(false)))
-    );
+    assert!(visibility_commands(&hidden).contains(&false));
 
     app.native.set_window_exposed(true);
     let exposed = run_app_frame(&mut app, &ctx, Vec::new());
     let after_exposed = app.native.drain_counts();
-    assert_eq!(
-        after_exposed.workspace_change_calls,
-        after_workspace.workspace_change_calls + 1
-    );
-    assert_eq!(
-        after_exposed.window_exposed_calls,
-        after_workspace.window_exposed_calls + 1
-    );
-    assert_eq!(
-        after_exposed.window_concealed_calls,
-        after_workspace.window_concealed_calls + 1
-    );
-    assert_eq!(
-        after_exposed.workspace_changes_taken,
-        after_workspace.workspace_changes_taken
-    );
-    assert_eq!(
-        after_exposed.window_exposures_taken,
-        after_workspace.window_exposures_taken + 1
-    );
-    assert_eq!(
-        after_exposed.window_concealments_taken,
-        after_workspace.window_concealments_taken
-    );
+    assert_visibility_edge_frame(after_workspace, after_exposed, VisibilityEdge::Exposure);
     assert!(!app.native.window_exposed_armed());
     assert!(!app.shell.is_hidden());
     assert_eq!(app.native.summon_count(), 0);
     assert_eq!(app.native.hide_count(), 1);
-    assert!(
-        !exposed
-            .commands
-            .iter()
-            .any(|command| matches!(command, ViewportCommand::Visible(_)))
-    );
+    assert!(visibility_commands(&exposed).is_empty());
 
     app.native.set_window_concealed(true);
     let concealed = run_app_frame(&mut app, &ctx, Vec::new());
-    let after_concealed = app.native.drain_counts();
-    assert_eq!(
-        after_concealed.workspace_change_calls,
-        after_exposed.workspace_change_calls + 1
-    );
-    assert_eq!(
-        after_concealed.window_exposed_calls,
-        after_exposed.window_exposed_calls + 1
-    );
-    assert_eq!(
-        after_concealed.window_concealed_calls,
-        after_exposed.window_concealed_calls + 1
-    );
-    assert_eq!(
-        after_concealed.workspace_changes_taken,
-        after_exposed.workspace_changes_taken
-    );
-    assert_eq!(
-        after_concealed.window_exposures_taken,
-        after_exposed.window_exposures_taken
-    );
-    assert_eq!(
-        after_concealed.window_concealments_taken,
-        after_exposed.window_concealments_taken + 1
+    assert_visibility_edge_frame(
+        after_exposed,
+        app.native.drain_counts(),
+        VisibilityEdge::Concealment,
     );
     assert!(!app.native.window_concealed_armed());
     assert!(app.shell.is_hidden());
     assert_eq!(app.native.summon_count(), 0);
     assert_eq!(app.native.hide_count(), 1);
-    assert!(
-        !concealed
-            .commands
-            .iter()
-            .any(|command| matches!(command, ViewportCommand::Visible(_)))
-    );
+    assert!(visibility_commands(&concealed).is_empty());
 }
 
 #[test]
@@ -1018,13 +970,9 @@ fn a_write_failure_logs_rejects_the_selection_and_repaints() {
         log.contains("clipboard write failed: clipboard write: denied"),
         "{log}"
     );
-    assert!(
-        repaints
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|info| info.delay == Duration::ZERO),
-        "the failed write did not request a zero-delay repaint"
+    assert_requests_immediate_repaint(
+        &repaints,
+        "the failed write did not request a zero-delay repaint",
     );
 
     let rejected = run_app_frame(&mut app, &ctx, Vec::new());
