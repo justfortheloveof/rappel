@@ -51,7 +51,16 @@ impl ClipboardAdapter {
     /// The monitor is created here so a startup failure reaches the app's
     /// existing "clipboard monitor did not start" log.
     pub(crate) fn start(wake: WakeSignal) -> Result<Self, ShellError> {
-        let monitor = new_monitor().map_err(|error| ShellError::Monitor(error.to_string()))?;
+        Self::start_with(wake, new_monitor)
+    }
+
+    /// Takes the monitor creation as a parameter so the failure mapping is
+    /// testable without a Wayland socket.
+    fn start_with<F>(wake: WakeSignal, create_monitor: F) -> Result<Self, ShellError>
+    where
+        F: FnOnce() -> Result<Watcher, paste::Error>,
+    {
+        let monitor = create_monitor().map_err(|error| ShellError::Monitor(error.to_string()))?;
         let cancel = Arc::new(Mutex::new(Some(monitor.cancel_handle())));
         let guard = Arc::new(Mutex::new(EchoGuard::new()));
         let stopping = Arc::new(AtomicBool::new(false));
@@ -333,10 +342,21 @@ mod tests {
     use std::sync::Arc;
 
     use rappel_core::{
-        Bundle, CapturedContent, ContentFingerprint, FormatRole, Kind, Representation,
+        Bundle, CapturedContent, ContentFingerprint, FormatRole, Kind, Representation, ShellError,
     };
+    use wl_clipboard_rs::paste;
 
-    use super::write_text;
+    use super::{ClipboardAdapter, write_text};
+
+    #[test]
+    fn monitor_start_failure_maps_to_a_monitor_error() {
+        let result = ClipboardAdapter::start_with(Arc::new(|| {}), || Err(paste::Error::NoSeats));
+
+        assert!(matches!(
+            result,
+            Err(ShellError::Monitor(ref message)) if message == "There are no seats"
+        ));
+    }
 
     #[test]
     fn the_write_path_uses_the_display_text_not_the_bundle() {
