@@ -2,6 +2,9 @@
 jobs = 1
 idiomatic_version_file_enable_tools = ["rust"] # rust-toolchain.toml
 
+[tools]
+"cargo:cargo-llvm-cov" = "0.9.4"
+
 [tasks.fmt]
 description = "Format all Rust code"
 run = "cargo fmt --all"
@@ -17,6 +20,14 @@ run = "cargo test --workspace --all-targets --all-features --locked"
 [tasks.test-doc]
 description = "Run all Rust doctests"
 run = "cargo test --workspace --doc --all-features --locked"
+
+[tasks.coverage]
+description = "Report Rust test coverage in the terminal"
+run = "cargo llvm-cov --workspace --all-targets --all-features --locked"
+
+[tasks.coverage-html]
+description = "Generate and open the HTML Rust test coverage report"
+run = "cargo llvm-cov --workspace --all-targets --all-features --locked --html --open"
 
 [tasks.doc]
 description = "Build documentation and deny rustdoc warnings"
