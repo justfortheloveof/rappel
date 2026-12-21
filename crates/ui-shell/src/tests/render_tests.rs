@@ -6398,14 +6398,24 @@ fn empty_state_messages_stay_centred_when_the_details_pane_collapses_or_the_divi
         // while both panes remain visible.
         let panes_left = window.left() + PANEL_MARGIN;
         let middle = panes_left + panes_width / 2.0;
-        shell.handle_gesture(&ctx, PaneGesture::DividerDragStart, panes_left, panes_width);
         shell.handle_gesture(
             &ctx,
-            PaneGesture::DividerDrag(middle),
+            PaneGesture::DragStart(Grip::Divider),
             panes_left,
             panes_width,
         );
-        shell.handle_gesture(&ctx, PaneGesture::DividerDragEnd, panes_left, panes_width);
+        shell.handle_gesture(
+            &ctx,
+            PaneGesture::Drag(Grip::Divider, middle),
+            panes_left,
+            panes_width,
+        );
+        shell.handle_gesture(
+            &ctx,
+            PaneGesture::DragEnd(Grip::Divider),
+            panes_left,
+            panes_width,
+        );
         assert_eq!(
             shell.settings().left_pane_percent,
             50,

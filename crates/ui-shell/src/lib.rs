@@ -35,11 +35,11 @@ use crate::format::HighlightedEntry;
 use crate::image_preview::ImagePreview;
 use crate::input::{CaptureOutcome, take_capture_key, take_zoom_shortcut};
 use crate::launch::{HandoffProgress, Launch, LaunchEffect, LaunchInput, LaunchUi, PickerPass};
-use crate::layout::{PaneSplit, RowMeasure};
+use crate::layout::{PaneGesture, PaneSplit, RowMeasure};
 use crate::line_window::LineGeometry;
 use crate::settings_form::SettingsForm;
 use crate::settings_view::{SettingsEvent, SettingsView};
-use crate::view::{FilterRowReport, LeftPaneView, PaneEvent, PaneGesture, RightPaneView};
+use crate::view::{FilterRowReport, LeftPaneView, PaneEvent, RightPaneView};
 use crate::viewport_units::ViewportUnits;
 use crate::visibility::{Step, Visibility};
 use crate::window_size::WindowSizeWatch;
@@ -212,15 +212,6 @@ enum Screen {
     #[default]
     Normal,
     Settings,
-}
-
-/// Which grip is being dragged, so it can stay visually active.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum DragState {
-    #[default]
-    None,
-    Divider,
-    Grip,
 }
 
 /// The identity of the highlight, not just its rank: a new top hit at rank 0
@@ -1140,7 +1131,7 @@ impl UiShell {
                                 });
                             }
                         });
-                        gesture = view::pane_grip(ui, area, layout, self.pane_split.drag_state());
+                        gesture = view::pane_grip(ui, area, layout, self.pane_split.active_grip());
                     });
                 });
         });

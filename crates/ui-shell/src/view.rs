@@ -11,12 +11,12 @@ use crate::format::{
     RenderedLine, gutter_digit_count, history_window_chars,
 };
 use crate::image_preview::{PreviewDisplay, UnavailableReason};
-use crate::layout::{PaneLayout, RowMeasure};
+use crate::layout::{Grip, PaneGesture, PaneLayout, RowMeasure};
 use crate::line_window::{LineGeometry, LineMetrics};
 use crate::marked_label::{LabelSelectability, clickable_label_with_marks};
 use crate::{
-    ACCENT, ACCENT_ALPHA, BOLD_FONT_NAME, DragState, FILTER_ROW_HEIGHT, GEAR_FONT_SIZE, GEAR_GLYPH,
-    GEAR_SIZE, GEAR_X_OFFSET, MATCH_CHIP, MATCH_INK, accent_fill, scroll_content_margin,
+    ACCENT, ACCENT_ALPHA, BOLD_FONT_NAME, FILTER_ROW_HEIGHT, GEAR_FONT_SIZE, GEAR_GLYPH, GEAR_SIZE,
+    GEAR_X_OFFSET, MATCH_CHIP, MATCH_INK, accent_fill, scroll_content_margin,
 };
 
 pub(crate) const NO_CLIPBOARD_HISTORY: &str = "No clipboard history";
@@ -116,27 +116,6 @@ pub(crate) struct FilterRowReport {
     pub pressed: bool,
     /// A click on the gear, which opens the settings.
     pub gear_clicked: bool,
-}
-
-/// A gesture on the divider or the edge grip, with pointer x in window space.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum PaneGesture {
-    DividerDoubleClick,
-    DividerDragStart,
-    DividerDrag(f32),
-    DividerDragEnd,
-    GripDoubleClick,
-    GripDragStart,
-    GripDrag(f32),
-    GripDragEnd,
-}
-
-/// The four gestures one grip can emit.
-pub(crate) struct GestureKinds {
-    pub double_click: PaneGesture,
-    pub drag_start: PaneGesture,
-    pub drag: fn(f32) -> PaneGesture,
-    pub drag_end: PaneGesture,
 }
 
 /// A primary press inside `rect` this frame, read from the raw pointer state:
@@ -1023,12 +1002,12 @@ pub(crate) fn pane_grip(
     ui: &mut egui::Ui,
     area: Rect,
     layout: PaneLayout,
-    drag: DragState,
+    active_grip: Option<Grip>,
 ) -> Option<PaneGesture> {
     if layout.right_visible {
-        divider(ui, area, layout.left, drag)
+        divider(ui, area, layout.left, active_grip)
     } else {
-        edge_grip(ui, area, drag)
+        edge_grip(ui, area, active_grip)
     }
 }
 
@@ -1051,88 +1030,65 @@ fn paint_grip(ui: &egui::Ui, grip: Rect, highlighted: bool) {
     );
 }
 
-fn divider_gestures() -> GestureKinds {
-    GestureKinds {
-        double_click: PaneGesture::DividerDoubleClick,
-        drag_start: PaneGesture::DividerDragStart,
-        drag: PaneGesture::DividerDrag,
-        drag_end: PaneGesture::DividerDragEnd,
-    }
-}
-
-fn grip_gestures() -> GestureKinds {
-    GestureKinds {
-        double_click: PaneGesture::GripDoubleClick,
-        drag_start: PaneGesture::GripDragStart,
-        drag: PaneGesture::GripDrag,
-        drag_end: PaneGesture::GripDragEnd,
-    }
-}
-
-fn divider(ui: &mut egui::Ui, area: Rect, left_width: f32, drag: DragState) -> Option<PaneGesture> {
+fn divider(
+    ui: &mut egui::Ui,
+    area: Rect,
+    left_width: f32,
+    active_grip: Option<Grip>,
+) -> Option<PaneGesture> {
     let x = area.left() + left_width;
     let grip = grip_rect(egui::pos2(x, area.center().y));
     // An edge-grip drag that restores the Details pane switches to this handle
     // mid-drag; keeping the edge grip's id and gestures lets egui keep routing
     // the drag and its release to the handle that started it.
-    let edge_drag = drag == DragState::Grip;
+    let edge_drag = active_grip == Some(Grip::Edge);
     let id = if edge_drag {
         ui.scope_id().with("edge_grip")
     } else {
         ui.scope_id().with("divider")
     };
     let response = ui.interact(grip, id, Sense::click_and_drag());
-    let highlighted = response.hovered() || drag != DragState::None;
+    let highlighted = response.hovered() || active_grip.is_some();
     // The line is painted decoration in every state; only the handle responds.
     ui.painter().line_segment(
         [egui::pos2(x, area.top()), egui::pos2(x, area.bottom())],
         Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
     );
     paint_grip(ui, grip, highlighted);
-    let kinds = if edge_drag {
-        grip_gestures()
-    } else {
-        divider_gestures()
-    };
-    gesture(&response, kinds, ui, area)
+    let grip_kind = if edge_drag { Grip::Edge } else { Grip::Divider };
+    gesture(&response, grip_kind, ui, area)
 }
 
-fn edge_grip(ui: &mut egui::Ui, area: Rect, drag: DragState) -> Option<PaneGesture> {
+fn edge_grip(ui: &mut egui::Ui, area: Rect, active_grip: Option<Grip>) -> Option<PaneGesture> {
     let grip = grip_rect(egui::pos2(area.right() - 3.0, area.center().y));
     let response = ui.interact(
         grip,
         ui.scope_id().with("edge_grip"),
         Sense::click_and_drag(),
     );
-    let highlighted = response.hovered() || drag == DragState::Grip;
+    let highlighted = response.hovered() || active_grip == Some(Grip::Edge);
     paint_grip(ui, grip, highlighted);
-    gesture(&response, grip_gestures(), ui, area)
+    gesture(&response, Grip::Edge, ui, area)
 }
 
 fn gesture(
     response: &egui::Response,
-    kinds: GestureKinds,
+    grip: Grip,
     ui: &egui::Ui,
     area: Rect,
 ) -> Option<PaneGesture> {
-    let GestureKinds {
-        double_click,
-        drag_start,
-        drag,
-        drag_end,
-    } = kinds;
     if response.double_clicked() {
-        Some(double_click)
+        Some(PaneGesture::DoubleClick(grip))
     } else if response.drag_started() {
-        Some(drag_start)
+        Some(PaneGesture::DragStart(grip))
     } else if response.dragged() {
         let pointer_x = ui
             .ctx()
             .input(|input| input.pointer.latest_pos().map(|position| position.x))
             .unwrap_or(area.right());
-        Some(drag(pointer_x))
+        Some(PaneGesture::Drag(grip, pointer_x))
     } else if response.drag_stopped() {
-        Some(drag_end)
+        Some(PaneGesture::DragEnd(grip))
     } else {
         None
     }

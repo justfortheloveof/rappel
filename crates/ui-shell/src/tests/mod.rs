@@ -12,12 +12,13 @@ use rappel_core::{
 };
 
 use crate::format::{HINT_GLYPH, TAB_HINT_GLYPH};
+use crate::layout::{Grip, PaneGesture};
 
 use super::settings_form::NumberField;
 use super::settings_view::SettingsEvent;
 use super::{
-    ACCENT, FrameEvents, GEAR_GLYPH, PaneEvent, PaneGesture, RecencyTime, RowMeasure, Settings,
-    Step, UiShell, VisibilityCommand, install_fonts,
+    ACCENT, FrameEvents, GEAR_GLYPH, PaneEvent, RecencyTime, RowMeasure, Settings, Step, UiShell,
+    VisibilityCommand, install_fonts,
 };
 
 mod accent_tests;

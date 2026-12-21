@@ -2305,11 +2305,26 @@ fn the_bundled_font_reports_its_line_heights() {
 fn a_pane_drag_is_saved_only_on_release() {
     let mut shell = settled_shell();
     let ctx = eframe::egui::Context::default();
-    shell.handle_gesture(&ctx, PaneGesture::GripDragStart, PANES_LEFT, PANES_WIDTH);
-    shell.handle_gesture(&ctx, PaneGesture::GripDrag(400.0), PANES_LEFT, PANES_WIDTH);
+    shell.handle_gesture(
+        &ctx,
+        PaneGesture::DragStart(Grip::Edge),
+        PANES_LEFT,
+        PANES_WIDTH,
+    );
+    shell.handle_gesture(
+        &ctx,
+        PaneGesture::Drag(Grip::Edge, 400.0),
+        PANES_LEFT,
+        PANES_WIDTH,
+    );
     assert_eq!(shell.settings().left_pane_percent, 35);
 
-    shell.handle_gesture(&ctx, PaneGesture::GripDragEnd, PANES_LEFT, PANES_WIDTH);
+    shell.handle_gesture(
+        &ctx,
+        PaneGesture::DragEnd(Grip::Edge),
+        PANES_LEFT,
+        PANES_WIDTH,
+    );
     assert_eq!(shell.settings().left_pane_percent, 50);
 }
 

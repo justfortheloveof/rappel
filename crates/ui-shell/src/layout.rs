@@ -1,10 +1,7 @@
-//! Pure pane geometry and paging, derived from window width, the left-pane
-//! knob and the measured left-pane rows.
+//! Pure pane geometry, paging and pane split gestures, derived from window
+//! width, the left-pane knob and the measured left-pane rows.
 
 use rappel_core::{HIDDEN_PERCENT, LEFT_PANE_PERCENT_RANGE, Settings};
-
-use crate::DragState;
-use crate::view::PaneGesture;
 
 /// The margin a screen's panel keeps on each side of its content.
 pub(crate) const PANEL_MARGIN: f32 = 16.0;
@@ -86,11 +83,20 @@ fn max_visible_percent(panes_width: f32) -> u8 {
     )
 }
 
-/// Which grip a drag holds.
-#[derive(Clone, Copy, Debug)]
-enum Grip {
+/// The interactive handle a pane gesture or drag belongs to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Grip {
     Divider,
     Edge,
+}
+
+/// A gesture on the divider or edge handle, with pointer x in window space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PaneGesture {
+    DoubleClick(Grip),
+    DragStart(Grip),
+    Drag(Grip, f32),
+    DragEnd(Grip),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -112,12 +118,9 @@ impl PaneSplit {
         pane_layout(panes_width, self.left_percent(stored))
     }
 
-    pub(crate) fn drag_state(&self) -> DragState {
-        match self.drag.map(|drag| drag.grip) {
-            None => DragState::None,
-            Some(Grip::Divider) => DragState::Divider,
-            Some(Grip::Edge) => DragState::Grip,
-        }
+    /// Which grip is being dragged, if any.
+    pub(crate) fn active_grip(&self) -> Option<Grip> {
+        self.drag.map(|drag| drag.grip)
     }
 
     /// Follows one gesture and returns the left-pane percent it applies, if
@@ -131,31 +134,21 @@ impl PaneSplit {
         remembered: u8,
     ) -> Option<u8> {
         match gesture {
-            PaneGesture::DividerDoubleClick => {
+            PaneGesture::DoubleClick(Grip::Divider) => {
                 visibility_percent(false, panes_width, stored, remembered)
             }
-            PaneGesture::GripDoubleClick => {
+            PaneGesture::DoubleClick(Grip::Edge) => {
                 visibility_percent(true, panes_width, stored, remembered)
             }
-            PaneGesture::DividerDragStart => {
-                self.start_drag(Grip::Divider, stored);
+            PaneGesture::DragStart(grip) => {
+                self.start_drag(grip, stored);
                 None
             }
-            PaneGesture::GripDragStart => {
-                self.start_drag(Grip::Edge, stored);
+            PaneGesture::Drag(grip, pointer_x) => {
+                self.drag_to(grip, pointer_x - panes_left, panes_width, stored);
                 None
             }
-            PaneGesture::DividerDrag(pointer_x) => {
-                self.drag_to(Grip::Divider, pointer_x - panes_left, panes_width, stored);
-                None
-            }
-            PaneGesture::GripDrag(pointer_x) => {
-                self.drag_to(Grip::Edge, pointer_x - panes_left, panes_width, stored);
-                None
-            }
-            PaneGesture::DividerDragEnd | PaneGesture::GripDragEnd => {
-                self.drag.take().map(|drag| drag.left_percent)
-            }
+            PaneGesture::DragEnd(_) => self.drag.take().map(|drag| drag.left_percent),
         }
     }
 
@@ -231,10 +224,9 @@ pub(crate) fn rows_per_page(rows: RowMeasure) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{DragState, PaneGesture};
     use super::{
-        PaneSplit, RowMeasure, pane_layout, panes_width, percent_from_width, rows_per_page,
-        visibility_percent, width_from_percent,
+        Grip, PaneGesture, PaneSplit, RowMeasure, pane_layout, panes_width, percent_from_width,
+        rows_per_page, visibility_percent, width_from_percent,
     };
 
     fn rows(viewport: f32, row_height: f32, gap: f32) -> RowMeasure {
@@ -376,14 +368,18 @@ mod tests {
     fn divider_drag_to(pointer_x: f32, stored: u8) -> Option<u8> {
         let mut split = PaneSplit::default();
         assert_eq!(
-            gesture(&mut split, PaneGesture::DividerDragStart, stored),
+            gesture(&mut split, PaneGesture::DragStart(Grip::Divider), stored),
             None
         );
         assert_eq!(
-            gesture(&mut split, PaneGesture::DividerDrag(pointer_x), stored),
+            gesture(
+                &mut split,
+                PaneGesture::Drag(Grip::Divider, pointer_x),
+                stored
+            ),
             None
         );
-        gesture(&mut split, PaneGesture::DividerDragEnd, stored)
+        gesture(&mut split, PaneGesture::DragEnd(Grip::Divider), stored)
     }
 
     #[test]
@@ -395,9 +391,12 @@ mod tests {
     #[test]
     fn dragging_left_restores_and_stores_the_new_width() {
         let mut split = PaneSplit::default();
-        gesture(&mut split, PaneGesture::GripDragStart, 100);
-        gesture(&mut split, PaneGesture::GripDrag(400.0), 100);
-        assert_eq!(gesture(&mut split, PaneGesture::GripDragEnd, 100), Some(50));
+        gesture(&mut split, PaneGesture::DragStart(Grip::Edge), 100);
+        gesture(&mut split, PaneGesture::Drag(Grip::Edge, 400.0), 100);
+        assert_eq!(
+            gesture(&mut split, PaneGesture::DragEnd(Grip::Edge), 100),
+            Some(50)
+        );
         assert!(pane_layout(PANES_WIDTH, 50).right_visible);
     }
 
@@ -411,50 +410,124 @@ mod tests {
     fn toggling_right_pane_restores_the_remembered_width() {
         let mut split = PaneSplit::default();
         assert_eq!(
-            gesture(&mut split, PaneGesture::DividerDoubleClick, 34),
+            gesture(&mut split, PaneGesture::DoubleClick(Grip::Divider), 34),
             Some(100)
         );
         assert_eq!(
-            gesture(&mut split, PaneGesture::GripDoubleClick, 100),
+            gesture(&mut split, PaneGesture::DoubleClick(Grip::Edge), 100),
             Some(34)
         );
     }
 
     #[test]
-    fn drag_state_tracks_which_grip_is_active() {
+    fn active_grip_tracks_which_grip_is_active() {
         let mut split = PaneSplit::default();
-        assert_eq!(split.drag_state(), DragState::None);
-        gesture(&mut split, PaneGesture::DividerDragStart, 34);
-        assert_eq!(split.drag_state(), DragState::Divider);
-        gesture(&mut split, PaneGesture::DividerDragEnd, 34);
-        assert_eq!(split.drag_state(), DragState::None);
-        gesture(&mut split, PaneGesture::GripDragStart, 100);
-        assert_eq!(split.drag_state(), DragState::Grip);
-        gesture(&mut split, PaneGesture::GripDragEnd, 100);
-        assert_eq!(split.drag_state(), DragState::None);
+        assert_eq!(split.active_grip(), None);
+        gesture(&mut split, PaneGesture::DragStart(Grip::Divider), 34);
+        assert_eq!(split.active_grip(), Some(Grip::Divider));
+        gesture(&mut split, PaneGesture::DragEnd(Grip::Divider), 34);
+        assert_eq!(split.active_grip(), None);
+        gesture(&mut split, PaneGesture::DragStart(Grip::Edge), 100);
+        assert_eq!(split.active_grip(), Some(Grip::Edge));
+        gesture(&mut split, PaneGesture::DragEnd(Grip::Edge), 100);
+        assert_eq!(split.active_grip(), None);
     }
 
     #[test]
     fn a_drag_shows_its_width_but_returns_it_only_once_on_release() {
         let mut split = PaneSplit::default();
-        gesture(&mut split, PaneGesture::GripDragStart, 34);
-        assert_eq!(gesture(&mut split, PaneGesture::GripDrag(400.0), 34), None);
+        gesture(&mut split, PaneGesture::DragStart(Grip::Edge), 34);
+        assert_eq!(
+            gesture(&mut split, PaneGesture::Drag(Grip::Edge, 400.0), 34),
+            None
+        );
         assert_eq!(split.layout(PANES_WIDTH, 34).left, 384.0);
 
-        assert_eq!(gesture(&mut split, PaneGesture::GripDragEnd, 34), Some(50));
-        assert_eq!(gesture(&mut split, PaneGesture::GripDragEnd, 34), None);
+        assert_eq!(
+            gesture(&mut split, PaneGesture::DragEnd(Grip::Edge), 34),
+            Some(50)
+        );
+        assert_eq!(
+            gesture(&mut split, PaneGesture::DragEnd(Grip::Edge), 34),
+            None
+        );
         assert_eq!(split.layout(PANES_WIDTH, 34), pane_layout(PANES_WIDTH, 34));
     }
 
     #[test]
     fn a_drag_in_a_cell_too_narrow_for_two_panes_keeps_the_stored_width() {
         let mut split = PaneSplit::default();
-        split.gesture(PaneGesture::DividerDragStart, PANES_LEFT, 300.0, 34, 34);
-        split.gesture(PaneGesture::DividerDrag(200.0), PANES_LEFT, 300.0, 34, 34);
+        split.gesture(
+            PaneGesture::DragStart(Grip::Divider),
+            PANES_LEFT,
+            300.0,
+            34,
+            34,
+        );
+        split.gesture(
+            PaneGesture::Drag(Grip::Divider, 200.0),
+            PANES_LEFT,
+            300.0,
+            34,
+            34,
+        );
         assert_eq!(split.layout(300.0, 34), pane_layout(300.0, 34));
         assert_eq!(
-            split.gesture(PaneGesture::DividerDragEnd, PANES_LEFT, 300.0, 34, 34),
+            split.gesture(
+                PaneGesture::DragEnd(Grip::Divider),
+                PANES_LEFT,
+                300.0,
+                34,
+                34
+            ),
             Some(34)
         );
+    }
+
+    #[test]
+    fn an_edge_drag_restores_the_right_pane_mid_drag_and_keeps_the_edge_grip_active() {
+        let mut split = PaneSplit::default();
+        assert_eq!(
+            gesture(&mut split, PaneGesture::DragStart(Grip::Edge), 100),
+            None
+        );
+        assert_eq!(split.active_grip(), Some(Grip::Edge));
+        assert!(!split.layout(PANES_WIDTH, 100).right_visible);
+        assert_eq!(
+            gesture(&mut split, PaneGesture::Drag(Grip::Edge, 400.0), 100),
+            None
+        );
+        assert_eq!(split.active_grip(), Some(Grip::Edge));
+        let layout = split.layout(PANES_WIDTH, 100);
+        assert!(layout.right_visible);
+        assert_eq!(layout.left, 384.0);
+        assert_eq!(
+            gesture(&mut split, PaneGesture::DragEnd(Grip::Edge), 100),
+            Some(50)
+        );
+        assert_eq!(split.active_grip(), None);
+    }
+
+    #[test]
+    fn drag_end_clears_either_active_grip_whatever_its_payload() {
+        let mut split = PaneSplit::default();
+        gesture(&mut split, PaneGesture::DragStart(Grip::Divider), 34);
+        assert_eq!(
+            gesture(&mut split, PaneGesture::DragEnd(Grip::Edge), 34),
+            Some(34)
+        );
+        assert_eq!(split.active_grip(), None);
+        assert_eq!(
+            gesture(&mut split, PaneGesture::DragEnd(Grip::Divider), 34),
+            None
+        );
+
+        gesture(&mut split, PaneGesture::DragStart(Grip::Edge), 100);
+        gesture(&mut split, PaneGesture::Drag(Grip::Edge, 400.0), 100);
+        assert_eq!(
+            gesture(&mut split, PaneGesture::DragEnd(Grip::Divider), 100),
+            Some(50)
+        );
+        assert_eq!(split.active_grip(), None);
     }
 }
