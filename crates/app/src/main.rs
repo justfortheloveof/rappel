@@ -369,7 +369,6 @@ impl<S: NativeShell> App<S> {
         }
     }
 
-    #[allow(clippy::needless_update)]
     fn frame_logic(&mut self, ctx: &egui::Context) {
         #[cfg(target_os = "windows")]
         self.restore_picker_shadow();
@@ -401,18 +400,21 @@ impl<S: NativeShell> App<S> {
                 // stay false where the platform has no such edges.
                 window_exposed: self.native.try_take_window_exposed(),
                 window_concealed: self.native.try_take_window_concealed(),
-                // The tray edges stay Windows-only.
+                // The tray edges are raised only on Windows.
                 #[cfg(target_os = "windows")]
                 tray_clicked: self
                     .tray
                     .as_ref()
                     .is_some_and(tray::TrayAdapter::try_take_click),
+                #[cfg(not(target_os = "windows"))]
+                tray_clicked: false,
                 #[cfg(target_os = "windows")]
                 quit_requested: self
                     .tray
                     .as_ref()
                     .is_some_and(tray::TrayAdapter::try_take_quit),
-                ..FrameEvents::default()
+                #[cfg(not(target_os = "windows"))]
+                quit_requested: false,
             },
         );
         #[cfg(target_os = "windows")]
@@ -538,12 +540,15 @@ fn build_app<S: NativeShell>(mut native: S, keeper: SettingsKeeper, ctx: &egui::
         tracing::error!("clipboard monitor did not start: {error}");
     }
     native.start_keybind(&keeper.values().keybind);
-    #[allow(unused_mut)]
-    let mut shell = UiShell::new(keeper);
+    let shell = UiShell::new(keeper);
     #[cfg(target_os = "linux")]
     shell.apply_interface_scale(ctx);
     #[cfg(target_os = "windows")]
-    shell.begin_splash_launch();
+    let shell = {
+        let mut shell = shell;
+        shell.begin_splash_launch();
+        shell
+    };
     App::new(shell, native)
 }
 
