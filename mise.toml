@@ -4,6 +4,7 @@ idiomatic_version_file_enable_tools = ["rust"] # rust-toolchain.toml
 
 [tools]
 "cargo:cargo-llvm-cov" = "0.9.4"
+"cargo:cargo-mutants" = "27.1.0"
 
 [tasks.fmt]
 description = "Format all Rust code"

@@ -1,0 +1,2 @@
+all_features = true
+additional_cargo_test_args = ["--locked"]
