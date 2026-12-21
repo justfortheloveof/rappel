@@ -231,6 +231,34 @@ fn should_arm_picker_cloak(root_visible: Option<bool>) -> bool {
     root_visible == Some(false)
 }
 
+/// The Windows summon focus: waits until the root window reports visible, then
+/// makes exactly one native focus attempt.
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, Default)]
+struct PendingFocus {
+    armed: bool,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl PendingFocus {
+    fn arm(&mut self) {
+        self.armed = true;
+    }
+
+    fn clear(&mut self) {
+        self.armed = false;
+    }
+
+    fn take_attempt(&mut self, root_visible: Option<bool>) -> bool {
+        if self.armed && root_visible == Some(true) {
+            self.armed = false;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 #[cfg(any(target_os = "windows", test))]
 const TRANSPARENT_CLEAR_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
 
@@ -300,6 +328,8 @@ struct App<S: NativeShell> {
     #[cfg(target_os = "windows")]
     pending_cloak: Option<CloakedRoot>,
     #[cfg(target_os = "windows")]
+    pending_focus: PendingFocus,
+    #[cfg(target_os = "windows")]
     root_window: Option<Arc<winit::window::Window>>,
 }
 
@@ -314,6 +344,8 @@ impl<S: NativeShell> App<S> {
             tray: None,
             #[cfg(target_os = "windows")]
             pending_cloak: None,
+            #[cfg(target_os = "windows")]
+            pending_focus: PendingFocus::default(),
             #[cfg(target_os = "windows")]
             root_window: None,
         }
@@ -353,18 +385,24 @@ impl<S: NativeShell> App<S> {
 
     /// Hands the visibility the executed steps left to the shell.
     fn flush_visibility(&mut self, ctx: &egui::Context) {
-        #[cfg(not(target_os = "windows"))]
-        let _ = ctx;
         while let Some(command) = self.shell.take_pending_visibility() {
             match command {
                 VisibilityCommand::Summon => {
                     #[cfg(target_os = "windows")]
-                    self.arm_picker_cloak(ctx);
+                    {
+                        self.pending_focus.arm();
+                        self.arm_picker_cloak(ctx);
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     self.native.summon();
                 }
                 VisibilityCommand::Hide => {
                     #[cfg(target_os = "windows")]
-                    self.cancel_picker_cloak_for_hide();
+                    {
+                        self.pending_focus.clear();
+                        self.cancel_picker_cloak_for_hide();
+                    }
                     self.native.hide();
                 }
             }
@@ -457,6 +495,36 @@ impl<S: NativeShell> App<S> {
             && let Err(code) = rappel_windows_shell::uncloak_window(hwnd)
         {
             log_uncloak_failure("could not cancel picker window cloak", code);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn attempt_pending_focus(&mut self) {
+        let root_visible = self
+            .root_window
+            .as_deref()
+            .and_then(winit::window::Window::is_visible);
+        if !self.pending_focus.take_attempt(root_visible) {
+            return;
+        }
+        let Some(window) = self.root_window.as_deref() else {
+            tracing::error!("could not focus summoned window: root window unavailable");
+            return;
+        };
+        let hwnd = window
+            .window_handle()
+            .ok()
+            .map(|handle| handle.as_raw())
+            .and_then(win32_hwnd);
+        let Some(hwnd) = hwnd else {
+            tracing::error!("could not focus summoned window: missing Win32 HWND");
+            return;
+        };
+        if let Err(code) = rappel_windows_shell::focus_window(hwnd) {
+            tracing::error!(
+                "could not focus summoned window: HRESULT 0x{:08X}",
+                code as u32
+            );
         }
     }
 
@@ -555,6 +623,8 @@ impl<S: NativeShell> App<S> {
                 quit_requested: false,
             },
         );
+        #[cfg(target_os = "windows")]
+        self.attempt_pending_focus();
         #[cfg(target_os = "windows")]
         self.poll_pending_cloak(ctx);
         #[cfg(target_os = "windows")]

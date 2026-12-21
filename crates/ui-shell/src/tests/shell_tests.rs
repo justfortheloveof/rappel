@@ -1830,7 +1830,7 @@ fn summon_events(cursor_monitor: Option<CursorMonitor>) -> FrameEvents {
 }
 
 #[test]
-fn a_keybind_summon_moves_the_hidden_window_before_showing_and_focusing_it() {
+fn a_keybind_summon_moves_the_hidden_window_before_showing_it() {
     let mut shell = hidden_shell();
     let ctx = eframe::egui::Context::default();
     seed_viewport(&ctx, Some(window_rect()), 1.0);
@@ -1845,13 +1845,12 @@ fn a_keybind_summon_moves_the_hidden_window_before_showing_and_focusing_it() {
         vec![
             ViewportCommand::OuterPosition(pos2(560.0, 216.0)),
             ViewportCommand::Visible(true),
-            ViewportCommand::Focus,
         ]
     );
 }
 
 #[test]
-fn a_summon_without_a_cursor_monitor_only_shows_and_focuses() {
+fn a_summon_without_a_cursor_monitor_only_shows() {
     let mut shell = hidden_shell();
     let ctx = eframe::egui::Context::default();
     seed_viewport(&ctx, Some(window_rect()), 1.0);
@@ -1860,12 +1859,12 @@ fn a_summon_without_a_cursor_monitor_only_shows_and_focuses() {
 
     assert_eq!(
         viewport_commands(&ctx),
-        vec![ViewportCommand::Visible(true), ViewportCommand::Focus]
+        vec![ViewportCommand::Visible(true)]
     );
 }
 
 #[test]
-fn a_summon_without_an_outer_rect_only_shows_and_focuses() {
+fn a_summon_without_an_outer_rect_only_shows() {
     let mut shell = hidden_shell();
     let ctx = eframe::egui::Context::default();
     seed_viewport(&ctx, None, 1.0);
@@ -1877,7 +1876,7 @@ fn a_summon_without_an_outer_rect_only_shows_and_focuses() {
 
     assert_eq!(
         viewport_commands(&ctx),
-        vec![ViewportCommand::Visible(true), ViewportCommand::Focus]
+        vec![ViewportCommand::Visible(true)]
     );
 }
 
@@ -1897,7 +1896,6 @@ fn a_summon_divides_the_physical_placement_by_the_window_scale() {
         vec![
             ViewportCommand::OuterPosition(pos2((560.0 / 1.5) as f32, 144.0)),
             ViewportCommand::Visible(true),
-            ViewportCommand::Focus,
         ]
     );
 }
@@ -1926,7 +1924,6 @@ fn a_summon_sizes_the_window_in_the_target_monitors_physical_pixels() {
         vec![
             ViewportCommand::OuterPosition(pos2(2280.0, 54.0)),
             ViewportCommand::Visible(true),
-            ViewportCommand::Focus,
         ]
     );
 }
@@ -1947,17 +1944,14 @@ fn a_summon_at_150_percent_interface_scale_places_native_logical_size_in_viewpor
     );
 
     let commands = viewport_commands(&ctx);
-    assert_eq!(commands.len(), 3);
+    assert_eq!(commands.len(), 2);
     match commands[0] {
         ViewportCommand::OuterPosition(position) => {
             assert_pos2_close(position, pos2(373.333_34, 144.0));
         }
         ref other => panic!("expected an OuterPosition command, got {other:?}"),
     }
-    assert_eq!(
-        &commands[1..],
-        &[ViewportCommand::Visible(true), ViewportCommand::Focus]
-    );
+    assert_eq!(&commands[1..], &[ViewportCommand::Visible(true)]);
 }
 
 #[test]

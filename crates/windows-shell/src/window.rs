@@ -2,12 +2,17 @@
 
 use std::mem::size_of;
 
-use windows_sys::Win32::Foundation::E_OUTOFMEMORY;
+use windows_sys::Win32::Foundation::{E_FAIL, E_OUTOFMEMORY};
 use windows_sys::Win32::Graphics::Dwm::{
     DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DWMWA_CLOAK, DwmEnableBlurBehindWindow,
     DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject};
+use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+};
 
 /// Opts a top-level window into DWM per-pixel alpha composition.
 ///
@@ -47,6 +52,62 @@ pub fn cloak_window(hwnd: isize) -> Result<(), i32> {
 /// HRESULT.
 pub fn uncloak_window(hwnd: isize) -> Result<(), i32> {
     set_cloaked(hwnd, false)
+}
+
+/// Brings a top-level window to the foreground and focuses it.
+///
+/// Tries [`SetForegroundWindow`] first. When Windows refuses it, briefly
+/// attaches the calling thread's input queue to the foreground thread's queue
+/// so the non-input calls are honoured. Returns `E_FAIL` when the window is
+/// still not foreground after both attempts.
+pub fn focus_window(hwnd: isize) -> Result<(), i32> {
+    // SAFETY: `hwnd` is a live top-level window supplied by the caller.
+    unsafe { SetForegroundWindow(hwnd) };
+    // SAFETY: no pointers are involved; the call only reads the current
+    // foreground window handle.
+    if unsafe { GetForegroundWindow() } == hwnd {
+        return Ok(());
+    }
+
+    // SAFETY: no pointers are involved; the call only reads the thread id.
+    let current_thread = unsafe { GetCurrentThreadId() };
+    // SAFETY: no pointers are involved; the call only reads the foreground
+    // window handle.
+    let foreground = unsafe { GetForegroundWindow() };
+    let foreground_thread = if foreground == 0 {
+        0
+    } else {
+        // SAFETY: `foreground` is a live window handle owned by another
+        // thread, and a null process-id pointer is explicitly allowed when
+        // only the thread id is needed.
+        unsafe { GetWindowThreadProcessId(foreground, std::ptr::null_mut()) }
+    };
+    let mut attached = false;
+    if foreground_thread != 0 && foreground_thread != current_thread {
+        // SAFETY: the call only links the two existing thread input queues
+        // for the duration of the call sequence and does not dereference any
+        // pointer.
+        attached =
+            unsafe { AttachThreadInput(current_thread, foreground_thread, true.into()) } != 0;
+    }
+    // SAFETY: `hwnd` is a live top-level window supplied by the caller.
+    unsafe { BringWindowToTop(hwnd) };
+    // SAFETY: `hwnd` is a live top-level window supplied by the caller.
+    unsafe { SetFocus(hwnd) };
+    // SAFETY: `hwnd` is a live top-level window supplied by the caller.
+    unsafe { SetForegroundWindow(hwnd) };
+    if attached {
+        // SAFETY: detaches the input queues linked above.
+        unsafe { AttachThreadInput(current_thread, foreground_thread, false.into()) };
+    }
+
+    // SAFETY: no pointers are involved; the call only reads the current
+    // foreground window handle.
+    if unsafe { GetForegroundWindow() } == hwnd {
+        Ok(())
+    } else {
+        Err(E_FAIL)
+    }
 }
 
 fn set_cloaked(hwnd: isize, cloaked: bool) -> Result<(), i32> {

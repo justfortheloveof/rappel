@@ -426,7 +426,6 @@ impl UiShell {
             self.picker_placement_target = place_on_cursor_monitor(ctx, cursor_monitor);
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
     /// A Close action hides the window instead of ending the process: the app
@@ -903,7 +902,12 @@ impl UiShell {
         for effect in outcome.effects {
             match effect {
                 LaunchEffect::ApplyInterfaceScale => self.apply_interface_scale(ctx),
-                LaunchEffect::FirstSummon { cursor_monitor } => self.summon(ctx, cursor_monitor),
+                LaunchEffect::FirstSummon { cursor_monitor } => {
+                    self.summon(ctx, cursor_monitor);
+                    // The one-shot first-frame launch effect is not a
+                    // visibility step, so it keeps its initial Linux focus.
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
                 LaunchEffect::Summon { cursor_monitor } => {
                     self.visibility.request_show();
                     self.pending_visibility = Some(VisibilityCommand::Summon);

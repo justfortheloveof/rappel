@@ -19,7 +19,7 @@ mod monitor;
 mod window;
 
 #[cfg(target_os = "windows")]
-pub use window::{cloak_window, enable_transparent_background, uncloak_window};
+pub use window::{cloak_window, enable_transparent_background, focus_window, uncloak_window};
 
 #[cfg(target_os = "windows")]
 use rappel_core::{

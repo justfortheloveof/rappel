@@ -9,8 +9,8 @@ use raw_window_handle::{AppKitWindowHandle, HandleError, RawWindowHandle, Win32W
 
 use super::paths::DIAGNOSTICS_FILE;
 use super::{
-    CloakPurpose, CloakedRoot, REVEAL_FALLBACK_PASSES, TRANSPARENT_CLEAR_COLOR, WindowExposure,
-    cancel_picker_cloak, configure_splash_window, focus_lost, install_panic_hook,
+    CloakPurpose, CloakedRoot, PendingFocus, REVEAL_FALLBACK_PASSES, TRANSPARENT_CLEAR_COLOR,
+    WindowExposure, cancel_picker_cloak, configure_splash_window, focus_lost, install_panic_hook,
     open_diagnostics_subscriber, picker_clear_color, placement_landed, repaint_delay,
     restore_picker_shadow_once, scheduled_repaint_delay, should_arm_picker_cloak, splash_viewport,
 };
@@ -374,6 +374,37 @@ fn picker_cloak_arms_only_for_a_hidden_root_window() {
     assert!(should_arm_picker_cloak(Some(false)));
     assert!(!should_arm_picker_cloak(Some(true)));
     assert!(!should_arm_picker_cloak(None));
+}
+
+#[test]
+fn pending_focus_arms_on_summon_and_clears_on_hide() {
+    let mut pending = PendingFocus::default();
+    pending.arm();
+    assert!(pending.take_attempt(Some(true)));
+
+    pending.arm();
+    pending.clear();
+    assert!(!pending.take_attempt(Some(true)));
+}
+
+#[test]
+fn pending_focus_waits_for_a_visible_root() {
+    let mut pending = PendingFocus::default();
+    assert!(!pending.take_attempt(Some(true)));
+
+    pending.arm();
+    assert!(!pending.take_attempt(None));
+    assert!(!pending.take_attempt(Some(false)));
+    assert!(pending.take_attempt(Some(true)));
+}
+
+#[test]
+fn pending_focus_clears_after_one_attempt() {
+    let mut pending = PendingFocus::default();
+    pending.arm();
+
+    assert!(pending.take_attempt(Some(true)));
+    assert!(!pending.take_attempt(Some(true)));
 }
 
 #[test]
@@ -1128,6 +1159,79 @@ fn cursor_monitor_from_the_port_places_the_first_summon() {
         vec![ViewportCommand::Visible(true), ViewportCommand::Focus,]
     );
     assert_eq!(none_app.native.cursor_monitor_calls(), 1);
+}
+
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn a_non_windows_summon_after_hide_moves_shows_then_focuses() {
+    let (ctx, _repaints) = app_test_context();
+    let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
+    app.native.set_cursor_monitor(Some(CursorMonitor {
+        work_area: WorkArea {
+            left: 0.0,
+            top: 0.0,
+            right: 1920.0,
+            bottom: 1032.0,
+        },
+        scale_factor: 1.0,
+    }));
+    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+
+    let hidden = run_app_frame(&mut app, &ctx, vec![Event::WindowFocused(false)]);
+    assert_eq!(hidden.commands, vec![ViewportCommand::Visible(false)]);
+    assert_eq!(app.native.hide_count(), 1);
+    assert!(app.shell.is_hidden());
+
+    app.native.set_keybind_pressed(true);
+    let shown = run_app_frame(&mut app, &ctx, Vec::new());
+    assert_eq!(
+        shown.commands,
+        vec![
+            ViewportCommand::OuterPosition(pos2(560.0, 216.0)),
+            ViewportCommand::Visible(true),
+            ViewportCommand::Focus,
+        ]
+    );
+    assert_eq!(app.native.summon_count(), 1);
+    assert!(!app.shell.is_hidden());
+
+    let idle = run_app_frame(&mut app, &ctx, Vec::new());
+    assert!(
+        !idle
+            .commands
+            .iter()
+            .any(|command| matches!(command, ViewportCommand::Focus))
+    );
+    assert!(visibility_commands(&idle).is_empty());
+}
+
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn a_non_windows_summon_without_a_monitor_shows_then_focuses() {
+    let (ctx, _repaints) = app_test_context();
+    let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
+    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+
+    let hidden = run_app_frame(&mut app, &ctx, vec![Event::WindowFocused(false)]);
+    assert_eq!(hidden.commands, vec![ViewportCommand::Visible(false)]);
+    assert_eq!(app.native.hide_count(), 1);
+
+    app.native.set_keybind_pressed(true);
+    let shown = run_app_frame(&mut app, &ctx, Vec::new());
+    assert_eq!(
+        shown.commands,
+        vec![ViewportCommand::Visible(true), ViewportCommand::Focus]
+    );
+    assert_eq!(app.native.summon_count(), 1);
+
+    let idle = run_app_frame(&mut app, &ctx, Vec::new());
+    assert!(
+        !idle
+            .commands
+            .iter()
+            .any(|command| matches!(command, ViewportCommand::Focus))
+    );
+    assert!(visibility_commands(&idle).is_empty());
 }
 
 #[test]

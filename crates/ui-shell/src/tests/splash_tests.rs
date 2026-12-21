@@ -1127,7 +1127,7 @@ fn reconciling_waits_for_stored_geometry_before_entering_hidden_picker() {
             .iter()
             .all(|command| !matches!(command, ViewportCommand::InnerSize(_)))
     );
-    assert_eq!(summon_commands.len(), 3, "{summon_commands:?}");
+    assert_eq!(summon_commands.len(), 2, "{summon_commands:?}");
     match summon_commands[0] {
         ViewportCommand::OuterPosition(position) => {
             assert_pos2_close(position, pos2(340.0, 166.0 / 1.5));
@@ -1135,7 +1135,6 @@ fn reconciling_waits_for_stored_geometry_before_entering_hidden_picker() {
         ref other => panic!("expected OuterPosition, got {other:?}"),
     }
     assert_eq!(summon_commands[1], ViewportCommand::Visible(true));
-    assert_eq!(summon_commands[2], ViewportCommand::Focus);
     assert!(!shell.is_hidden());
     assert!(!shell.uses_transparent_clear());
     assert_eq!(
@@ -1158,7 +1157,7 @@ fn primary_cursor_monitor() -> CursorMonitor {
 }
 
 fn assert_summon_commands(commands: &[ViewportCommand]) {
-    assert_eq!(commands.len(), 3, "{commands:?}");
+    assert_eq!(commands.len(), 2, "{commands:?}");
     match commands[0] {
         ViewportCommand::OuterPosition(position) => {
             assert_pos2_close(position, pos2(340.0, 166.0 / 1.5));
@@ -1166,7 +1165,6 @@ fn assert_summon_commands(commands: &[ViewportCommand]) {
         ref other => panic!("expected OuterPosition, got {other:?}"),
     }
     assert_eq!(commands[1], ViewportCommand::Visible(true));
-    assert_eq!(commands[2], ViewportCommand::Focus);
 }
 
 #[derive(Clone, Copy, Debug)]
