@@ -346,6 +346,31 @@ impl KeybindAdapter {
         })
     }
 
+    /// Builds an adapter whose command channel is already closed and whose
+    /// registration drain holds the given outcomes, for deterministic
+    /// ordering tests that must not spawn the keybind thread or touch a
+    /// socket.
+    #[cfg(test)]
+    pub(crate) fn disconnected_with_registrations(
+        outcomes: impl IntoIterator<Item = KeybindRegistration>,
+    ) -> Self {
+        let (commands, command_rx) = mpsc::channel();
+        drop(command_rx);
+        let (registration_tx, registrations) = mpsc::channel();
+        for outcome in outcomes {
+            registration_tx
+                .send(outcome)
+                .expect("the registration receiver is still open");
+        }
+        Self {
+            commands,
+            registrations,
+            pressed: Arc::new(AtomicBool::new(false)),
+            stopping: Arc::new(AtomicBool::new(false)),
+            thread: None,
+        }
+    }
+
     /// Sends the register request without waiting for the compositor. Returns
     /// `None` when the request was accepted and its eventual outcome will
     /// arrive through the registration drain; returns

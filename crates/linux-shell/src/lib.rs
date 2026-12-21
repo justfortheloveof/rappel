@@ -67,8 +67,9 @@ pub struct LinuxShell {
     /// The keybind adapter, spawned on the first keybind registration.
     #[cfg(target_os = "linux")]
     keybind: Option<keybind::KeybindAdapter>,
-    /// Immediate keybind registration failures queued beside the adapter's
-    /// asynchronous outcomes for the shared registration drain.
+    /// Keybind registration outcomes queued for the shared drain, preserving
+    /// chronological order across immediate failures and the adapter's
+    /// asynchronous outcomes.
     #[cfg(target_os = "linux")]
     pending_keybind_registrations: VecDeque<KeybindRegistration>,
     /// The wake signal from `start`, re-used by the keybind thread so a press
@@ -233,15 +234,28 @@ impl LinuxShell {
         self.keybind.as_mut()
     }
 
+    /// Moves outcomes already buffered by the adapter into the shell queue so a
+    /// newer immediate failure cannot overtake an older asynchronous outcome.
+    fn preserve_adapter_registrations(&mut self) {
+        let Some(adapter) = self.keybind.as_mut() else {
+            return;
+        };
+        while let Some(outcome) = adapter.try_take_keybind_registration() {
+            self.pending_keybind_registrations.push_back(outcome);
+        }
+    }
+
     /// Sends one registration request and queues any immediate failure in the
     /// registration drain; an accepted request reports later through the
-    /// adapter's asynchronous outcomes.
+    /// adapter's asynchronous outcomes. Buffered adapter outcomes are preserved
+    /// ahead of a newer immediate failure so the drain stays chronological.
     fn register_keybind(&mut self, binding: keybind::Binding) {
         let outcome = match self.keybind_adapter() {
             Some(adapter) => adapter.register(binding),
             None => Some(KeybindRegistration::Failed),
         };
         if let Some(outcome) = outcome {
+            self.preserve_adapter_registrations();
             self.pending_keybind_registrations.push_back(outcome);
         }
     }
@@ -395,10 +409,10 @@ impl NativeShell for LinuxShell {
             .is_some_and(workspace_watch::WorkspaceWatcher::try_take_concealed)
     }
 
-    /// Takes one registration outcome, if any: immediate failures queued by
-    /// [`Self::start_keybind`] or [`Self::rebind_keybind`] drain first, then
-    /// the adapter's asynchronous `Registered` or `Failed` outcomes. The
-    /// frame loop drains these into the shared registration report.
+    /// Takes one queued registration outcome, if any, in the order the
+    /// registrations were attempted: the shell queue drains first, then the
+    /// adapter's asynchronous `Registered` or `Failed` outcomes. The frame
+    /// loop drains these into the shared registration report.
     fn try_take_keybind_registration(&mut self) -> Option<KeybindRegistration> {
         if let Some(outcome) = self.pending_keybind_registrations.pop_front() {
             return Some(outcome);
@@ -596,6 +610,36 @@ mod shell_contract {
         assert_eq!(shell.try_take_keybind_registration(), None);
         assert!(shell.keybind.is_none());
         assert!(!shell.try_take_keybind());
+        shell.shutdown();
+    }
+
+    #[test]
+    fn a_newer_immediate_failure_drains_after_an_older_queued_adapter_outcome() {
+        // An adapter whose command channel is closed still holds an older
+        // asynchronous outcome in its drain. The next rebind fails immediately;
+        // that newer failure must not overtake the outcome already queued.
+        let mut shell = LinuxShell::with_availability(IpcAvailability::Absent);
+        shell.keybind = Some(
+            crate::keybind::KeybindAdapter::disconnected_with_registrations([
+                KeybindRegistration::Registered,
+            ]),
+        );
+        let change = KeybindChange {
+            previous: Keybind::default(),
+            current: Keybind::default(),
+        };
+
+        shell.rebind_keybind(&change);
+
+        assert_eq!(
+            shell.try_take_keybind_registration(),
+            Some(KeybindRegistration::Registered)
+        );
+        assert_eq!(
+            shell.try_take_keybind_registration(),
+            Some(KeybindRegistration::Failed)
+        );
+        assert_eq!(shell.try_take_keybind_registration(), None);
         shell.shutdown();
     }
 
