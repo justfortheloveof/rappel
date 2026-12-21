@@ -6687,8 +6687,8 @@ fn the_divider_line_is_neutral_and_inert_while_only_its_handle_drives_hover_drag
         );
         assert_eq!(
             handle_hovered.cursor_icon,
-            CursorIcon::Default,
-            "{theme:?}: hovering the divider handle emitted {:?}, not the arrow cursor",
+            CursorIcon::Grab,
+            "{theme:?}: hovering the divider handle emitted {:?}, not the grab cursor",
             handle_hovered.cursor_icon
         );
         assert_eq!(
@@ -6970,8 +6970,8 @@ fn the_collapsed_details_edge_strip_is_inert_while_only_its_handle_drives_hover_
         assert_no_edge_line(&handle_hovered, "hovering the collapsed edge handle");
         assert_eq!(
             handle_hovered.cursor_icon,
-            CursorIcon::Default,
-            "{theme:?}: hovering the collapsed edge handle emitted {:?}, not the arrow cursor",
+            CursorIcon::Grab,
+            "{theme:?}: hovering the collapsed edge handle emitted {:?}, not the grab cursor",
             handle_hovered.cursor_icon
         );
         assert_eq!(
@@ -7182,6 +7182,272 @@ fn the_collapsed_details_edge_strip_is_inert_while_only_its_handle_drives_hover_
             theme,
             split_x,
             "after restoring the Details pane from the collapsed edge handle",
+        );
+    }
+}
+
+/// The divider handle shows the grab cursor when hovered, pressed, held,
+/// double-clicked or released over, and the grabbing cursor only while a drag
+/// is active, including with the pointer off the handle and after the drag
+/// moved it; releasing away and the next settled frame stay default.
+#[test]
+fn the_divider_handle_cursor_is_grab_when_hovered_pressed_or_released_over_it_and_grabbing_only_while_dragging()
+ {
+    let window = window_rect();
+    let panes_width = panes_width(window.width());
+    let panes_left = window.left() + PANEL_MARGIN;
+
+    for theme in [Theme::Dark, Theme::Light] {
+        let (mut shell, ctx) = settled_pointer_shell(theme);
+        let settled = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        assert_eq!(
+            settled.cursor_icon,
+            CursorIcon::Default,
+            "{theme:?}: the settled divider frame emitted {:?}, not the arrow cursor",
+            settled.cursor_icon
+        );
+        let split_x = panes_split_x_in_window(&shell, window);
+        let handle_centre = painted_divider_handle(&settled, split_x).rect.center();
+        let target_x = panes_left + panes_width / 2.0;
+        let drag_to = pos2(target_x, handle_centre.y + 80.0);
+
+        let hovered =
+            render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(handle_centre));
+        assert_eq!(
+            hovered.cursor_icon,
+            CursorIcon::Grab,
+            "{theme:?}: hovering the divider handle emitted {:?}, not the grab cursor",
+            hovered.cursor_icon
+        );
+
+        let pressed =
+            render_frame_shapes_in_window(window, &mut shell, &ctx, press_at(handle_centre));
+        assert_eq!(
+            pressed.cursor_icon,
+            CursorIcon::Grab,
+            "{theme:?}: pressing the divider handle emitted {:?}, not the grab cursor",
+            pressed.cursor_icon
+        );
+
+        let held = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        assert_eq!(
+            held.cursor_icon,
+            CursorIcon::Grab,
+            "{theme:?}: holding the pressed divider handle emitted {:?}, not the grab cursor",
+            held.cursor_icon
+        );
+
+        render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(drag_to));
+        let dragged = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        let dragged_handle = painted_divider_handle(&dragged, split_x).rect;
+        assert!(
+            !dragged_handle.contains(drag_to),
+            "{theme:?}: the drag target {drag_to:?} is still on the divider handle {dragged_handle:?}"
+        );
+        assert_eq!(
+            dragged.cursor_icon,
+            CursorIcon::Grabbing,
+            "{theme:?}: dragging the divider handle off it emitted {:?}, not the grabbing cursor",
+            dragged.cursor_icon
+        );
+
+        let released = render_frame_shapes_in_window(window, &mut shell, &ctx, release_at(drag_to));
+        assert_eq!(
+            released.cursor_icon,
+            CursorIcon::Default,
+            "{theme:?}: releasing the divider drag away from the handle emitted {:?}, not the arrow cursor",
+            released.cursor_icon
+        );
+        let after_release = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        assert_eq!(
+            after_release.cursor_icon,
+            CursorIcon::Default,
+            "{theme:?}: the frame after releasing the divider drag away emitted {:?}, not the arrow cursor",
+            after_release.cursor_icon
+        );
+
+        // Releasing with the pointer back over the handle the drag moved emits
+        // the grab cursor.
+        let (mut shell, ctx) = settled_pointer_shell(theme);
+        let settled = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        let split_x = panes_split_x_in_window(&shell, window);
+        let handle_centre = painted_divider_handle(&settled, split_x).rect.center();
+        let drag_to = pos2(target_x, handle_centre.y + 80.0);
+
+        render_frame_shapes_in_window(window, &mut shell, &ctx, press_at(handle_centre));
+        render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(drag_to));
+        render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        let tracked = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        let current_centre = painted_divider_handle(&tracked, target_x).rect.center();
+        render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(current_centre));
+        let released =
+            render_frame_shapes_in_window(window, &mut shell, &ctx, release_at(current_centre));
+        assert_eq!(
+            released.cursor_icon,
+            CursorIcon::Grab,
+            "{theme:?}: releasing the divider drag over the handle emitted {:?}, not the grab cursor",
+            released.cursor_icon
+        );
+
+        // Double-clicking the handle emits the grab cursor while still
+        // collapsing the Details pane.
+        let (mut shell, ctx) = settled_pointer_shell(theme);
+        let settled = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        let split_x = panes_split_x_in_window(&shell, window);
+        let handle_centre = painted_divider_handle(&settled, split_x).rect.center();
+
+        render_frame_shapes_in_window(window, &mut shell, &ctx, click_at(handle_centre));
+        let double_clicked =
+            render_frame_shapes_in_window(window, &mut shell, &ctx, click_at(handle_centre));
+        assert_eq!(
+            double_clicked.cursor_icon,
+            CursorIcon::Grab,
+            "{theme:?}: double-clicking the divider handle emitted {:?}, not the grab cursor",
+            double_clicked.cursor_icon
+        );
+        assert_eq!(
+            shell.settings().left_pane_percent,
+            100,
+            "{theme:?}: double-clicking the divider handle did not collapse the Details pane to 100%, got {}%",
+            shell.settings().left_pane_percent
+        );
+    }
+}
+
+/// The collapsed edge handle shows the grab cursor when hovered, pressed,
+/// held, double-clicked or released over, and the grabbing cursor while an
+/// active drag leaves it and across the mid-drag restore switch to the divider
+/// handle painted under the edge handle's widget id; releasing away emits the
+/// default arrow, and releasing over the restored divider handle emits grab.
+#[test]
+fn the_collapsed_edge_handle_cursor_is_grab_when_hovered_pressed_or_released_over_it_and_grabbing_while_dragging_across_restore()
+ {
+    let window = window_rect();
+    let panes_width = panes_width(window.width());
+    let panes_left = window.left() + PANEL_MARGIN;
+    let edge_x = window.right() - PANEL_MARGIN;
+
+    for theme in [Theme::Dark, Theme::Light] {
+        let (mut shell, ctx) = settled_collapsed_details_shell(theme);
+        let settled = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        assert_eq!(
+            settled.cursor_icon,
+            CursorIcon::Default,
+            "{theme:?}: the settled collapsed edge frame emitted {:?}, not the arrow cursor",
+            settled.cursor_icon
+        );
+        let edge_handle_centre = painted_edge_handle(&settled, edge_x).rect.center();
+        let target_x = panes_left + panes_width / 2.0;
+        let drag_to = pos2(target_x, edge_handle_centre.y + 80.0);
+
+        let hovered =
+            render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(edge_handle_centre));
+        assert_eq!(
+            hovered.cursor_icon,
+            CursorIcon::Grab,
+            "{theme:?}: hovering the collapsed edge handle emitted {:?}, not the grab cursor",
+            hovered.cursor_icon
+        );
+
+        let pressed =
+            render_frame_shapes_in_window(window, &mut shell, &ctx, press_at(edge_handle_centre));
+        assert_eq!(
+            pressed.cursor_icon,
+            CursorIcon::Grab,
+            "{theme:?}: pressing the collapsed edge handle emitted {:?}, not the grab cursor",
+            pressed.cursor_icon
+        );
+
+        let held = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        assert_eq!(
+            held.cursor_icon,
+            CursorIcon::Grab,
+            "{theme:?}: holding the pressed collapsed edge handle emitted {:?}, not the grab cursor",
+            held.cursor_icon
+        );
+
+        render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(drag_to));
+        let dragged = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        let edge_handle = painted_edge_handle(&dragged, edge_x).rect;
+        assert!(
+            !edge_handle.contains(drag_to),
+            "{theme:?}: the drag target {drag_to:?} is still on the collapsed edge handle {edge_handle:?}"
+        );
+        assert_eq!(
+            dragged.cursor_icon,
+            CursorIcon::Grabbing,
+            "{theme:?}: dragging the collapsed edge handle off it emitted {:?}, not the grabbing cursor",
+            dragged.cursor_icon
+        );
+
+        // The next frame restores the Details pane mid-drag and paints the
+        // divider handle under the edge handle's widget id; the drag keeps the
+        // grabbing cursor.
+        let restored = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        painted_divider_handle(&restored, target_x);
+        assert_eq!(
+            restored.cursor_icon,
+            CursorIcon::Grabbing,
+            "{theme:?}: the mid-drag restore switch emitted {:?}, not the grabbing cursor",
+            restored.cursor_icon
+        );
+
+        let released = render_frame_shapes_in_window(window, &mut shell, &ctx, release_at(drag_to));
+        assert_eq!(
+            released.cursor_icon,
+            CursorIcon::Default,
+            "{theme:?}: releasing the collapsed edge drag away from the handle emitted {:?}, not the arrow cursor",
+            released.cursor_icon
+        );
+        assert_eq!(
+            shell.settings().left_pane_percent,
+            50,
+            "{theme:?}: releasing the collapsed edge drag at the middle did not store 50%, got {}%",
+            shell.settings().left_pane_percent
+        );
+
+        // Releasing with the pointer back over the restored divider handle
+        // painted for the edge drag emits the grab cursor.
+        let (mut shell, ctx) = settled_collapsed_details_shell(theme);
+        let settled = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        let edge_handle_centre = painted_edge_handle(&settled, edge_x).rect.center();
+        let drag_to = pos2(target_x, edge_handle_centre.y + 80.0);
+
+        render_frame_shapes_in_window(window, &mut shell, &ctx, press_at(edge_handle_centre));
+        render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(drag_to));
+        render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        let restored = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        let current_centre = painted_divider_handle(&restored, target_x).rect.center();
+        render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(current_centre));
+        let released =
+            render_frame_shapes_in_window(window, &mut shell, &ctx, release_at(current_centre));
+        assert_eq!(
+            released.cursor_icon,
+            CursorIcon::Grab,
+            "{theme:?}: releasing the collapsed edge drag over the restored divider handle emitted {:?}, not the grab cursor",
+            released.cursor_icon
+        );
+
+        // Double-clicking the edge handle emits the grab cursor while still
+        // restoring the Details pane.
+        let (mut shell, ctx) = settled_collapsed_details_shell(theme);
+        let settled = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        let edge_handle_centre = painted_edge_handle(&settled, edge_x).rect.center();
+
+        render_frame_shapes_in_window(window, &mut shell, &ctx, click_at(edge_handle_centre));
+        let double_clicked =
+            render_frame_shapes_in_window(window, &mut shell, &ctx, click_at(edge_handle_centre));
+        assert_eq!(
+            double_clicked.cursor_icon,
+            CursorIcon::Grab,
+            "{theme:?}: double-clicking the collapsed edge handle emitted {:?}, not the grab cursor",
+            double_clicked.cursor_icon
+        );
+        assert_eq!(
+            shell.settings().left_pane_percent,
+            35,
+            "{theme:?}: double-clicking the collapsed edge handle did not restore the Details pane to 35%, got {}%",
+            shell.settings().left_pane_percent
         );
     }
 }
