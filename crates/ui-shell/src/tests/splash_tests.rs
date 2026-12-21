@@ -221,13 +221,13 @@ fn push_key(ctx: &Context, key: eframe::egui::Key) {
 #[test]
 fn linux_fresh_shell_starts_in_picker_phase_with_normal_first_frame_summon() {
     let mut shell = UiShell::new(SettingsKeeper::load(None));
-    assert!(shell_phase(&shell) != Phase::Splash);
+    assert_ne!(shell_phase(&shell), Phase::Splash);
     assert!(!shell.uses_transparent_clear());
     let ctx = Context::default();
 
     shell.logic(&ctx, FrameEvents::default());
 
-    assert!(shell_phase(&shell) != Phase::Splash);
+    assert_ne!(shell_phase(&shell), Phase::Splash);
     assert!(!shell.uses_transparent_clear());
     assert!(!shell.is_hidden());
     assert_eq!(
@@ -243,7 +243,7 @@ fn begin_splash_launch_enters_splash_phase_hidden_with_no_commands() {
 
     shell.begin_splash_launch();
 
-    assert!(shell_phase(&shell) == Phase::Splash);
+    assert_eq!(shell_phase(&shell), Phase::Splash);
     assert!(shell.uses_transparent_clear());
     assert!(shell.is_hidden());
     assert_eq!(shell.splash_repaint_delay(), None);
@@ -292,7 +292,7 @@ fn running_splash_frames_never_arm_shadow_restore() {
         FrameEvents::default(),
     );
     assert!(first_commands.is_empty());
-    assert!(shell_phase(&shell) == Phase::Splash);
+    assert_eq!(shell_phase(&shell), Phase::Splash);
     assert!(!shell.take_pending_shadow_restore());
 
     set_splash_started(&mut shell, Instant::now() - ms(600));
@@ -303,7 +303,7 @@ fn running_splash_frames_never_arm_shadow_restore() {
         FrameEvents::default(),
     );
     assert!(hold_commands.is_empty());
-    assert!(shell_phase(&shell) == Phase::Splash);
+    assert_eq!(shell_phase(&shell), Phase::Splash);
     assert!(!shell.take_pending_shadow_restore());
     assert!(!shell.take_pending_shadow_restore());
 }
@@ -337,7 +337,7 @@ fn first_splash_logic_pass_does_not_summon_or_change_picker_state() {
         vec![ViewportCommand::OuterPosition(pos2(785.0, 424.0))]
     );
     assert_eq!(shell.take_pending_visibility(), None);
-    assert!(shell_phase(&shell) == Phase::Splash);
+    assert_eq!(shell_phase(&shell), Phase::Splash);
     assert!(shell.is_hidden());
     assert_eq!(shell.settings(), &settings_before);
 }
@@ -496,7 +496,7 @@ fn splash_without_a_cursor_monitor_sends_no_position_and_still_shows() {
         painted.meshes[0].rect,
         Rect::from_min_size(pos2(0.0, 0.0), vec2(350.0, 184.0))
     );
-    assert!(shell_phase(&shell) == Phase::Splash);
+    assert_eq!(shell_phase(&shell), Phase::Splash);
     assert_eq!(shell.take_pending_visibility(), None);
 }
 
@@ -570,7 +570,7 @@ fn splash_ignores_interaction_window_and_focus_events_without_commands() {
 
     assert!(viewport_commands(&ctx).is_empty());
     assert_eq!(shell.take_pending_visibility(), None);
-    assert!(shell_phase(&shell) == Phase::Splash);
+    assert_eq!(shell_phase(&shell), Phase::Splash);
     assert!(shell.is_hidden());
     assert_eq!(shell.query, "kept");
     assert_eq!(shell.keyboard.focus(), Focus::Gear);
@@ -622,7 +622,7 @@ fn captures_and_restore_outcomes_land_during_splash() {
     assert_eq!(shell.picker.highlight(), Some(0));
     assert!(viewport_commands(&outcome_ctx).is_empty());
     assert_eq!(shell.take_pending_visibility(), None);
-    assert!(shell_phase(&shell) == Phase::Splash);
+    assert_eq!(shell_phase(&shell), Phase::Splash);
 }
 
 #[test]
@@ -667,7 +667,7 @@ fn first_splash_ui_pass_starts_timeline_and_paints_only_logo_at_alpha_zero() {
     assert!(mesh.vertex_colors.iter().all(|color| color.a() == 0));
     assert_eq!(*requests.lock().unwrap(), vec![[350, 184]]);
     assert_eq!(shell.splash_repaint_delay(), Some(ms(16)));
-    assert!(shell_phase(&shell) == Phase::Splash);
+    assert_eq!(shell_phase(&shell), Phase::Splash);
 }
 
 #[test]
@@ -879,7 +879,7 @@ fn natural_expiry_hides_then_reconfigures_the_hidden_root() {
         shell.take_pending_visibility(),
         Some(VisibilityCommand::Hide)
     );
-    assert!(shell_phase(&shell) != Phase::Splash);
+    assert_ne!(shell_phase(&shell), Phase::Splash);
     assert!(shell.uses_transparent_clear());
     assert!(shell.is_hidden());
     assert_eq!(shell.splash_repaint_delay(), None);
@@ -965,7 +965,7 @@ fn splash_uses_zoom_one_until_handoff_then_applies_stored_interface_scale() {
     );
     assert_eq!(ctx.zoom_factor(), 1.5);
     assert!(!shell.uses_transparent_clear());
-    assert!(shell_phase(&shell) != Phase::Splash);
+    assert_ne!(shell_phase(&shell), Phase::Splash);
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
     assert_eq!(store.load().interface_scale_percent, 150);
 }
@@ -1082,7 +1082,7 @@ fn reconciling_waits_for_stored_geometry_before_entering_hidden_picker() {
     );
     assert!(still_commands.is_empty());
     assert!(shell.uses_transparent_clear());
-    assert!(shell_phase(&shell) != Phase::Splash);
+    assert_ne!(shell_phase(&shell), Phase::Splash);
     assert!(shell.is_hidden());
     assert_no_paint(&still_painted);
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
@@ -1096,7 +1096,7 @@ fn reconciling_waits_for_stored_geometry_before_entering_hidden_picker() {
     assert!(land_commands.is_empty());
     assert_no_paint(&land_painted);
     assert!(!shell.uses_transparent_clear());
-    assert!(shell_phase(&shell) != Phase::Splash);
+    assert_ne!(shell_phase(&shell), Phase::Splash);
     assert!(shell.is_hidden());
     assert_eq!(shell.take_pending_visibility(), None);
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
@@ -1224,7 +1224,7 @@ fn logo_failure_skips_splash_and_reconfigures_hidden_picker_without_summon() {
         shell.take_pending_visibility(),
         Some(VisibilityCommand::Hide)
     );
-    assert!(shell_phase(&shell) != Phase::Splash);
+    assert_ne!(shell_phase(&shell), Phase::Splash);
     assert_eq!(
         shell_phase(&shell),
         Phase::Waiting {
@@ -1288,7 +1288,7 @@ fn logo_failure_skips_splash_and_reconfigures_hidden_picker_without_summon() {
     assert!(hidden_picker.commands.is_empty());
     assert!(!hidden_picker.clear_before_logic);
     assert!(!hidden_picker.clear_after_logic);
-    assert!(shell_phase(&shell) == Phase::Picker);
+    assert_eq!(shell_phase(&shell), Phase::Picker);
     assert!(shell.is_hidden());
     assert_eq!(shell.take_pending_visibility(), None);
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
@@ -1318,7 +1318,7 @@ fn advance_failed_splash_to_hidden_picker(shell: &mut UiShell, ctx: &Context) {
     let hidden_picker =
         run_shell_frame_observing_clear(shell, ctx, stored_geometry, FrameEvents::default());
     assert!(hidden_picker.commands.is_empty());
-    assert!(shell_phase(shell) == Phase::Picker);
+    assert_eq!(shell_phase(shell), Phase::Picker);
     assert!(shell.is_hidden());
 }
 
@@ -1341,7 +1341,7 @@ fn logo_failure_arms_shadow_restore_once_on_the_hidden_handoff_frame() {
     );
     assert_expiry_commands(&failed.commands);
     assert_no_paint(&failed.painted);
-    assert!(shell_phase(&shell) != Phase::Splash);
+    assert_ne!(shell_phase(&shell), Phase::Splash);
     assert!(shell.is_hidden());
     assert_shadow_restore_consumed_once(&mut shell);
 
@@ -1358,7 +1358,7 @@ fn logo_failure_arms_shadow_restore_once_on_the_hidden_handoff_frame() {
     let hidden_picker =
         run_shell_frame_observing_clear(&mut shell, &ctx, stored_geometry, FrameEvents::default());
     assert!(hidden_picker.commands.is_empty());
-    assert!(shell_phase(&shell) == Phase::Picker);
+    assert_eq!(shell_phase(&shell), Phase::Picker);
     assert!(shell.is_hidden());
     assert!(!shell.take_pending_shadow_restore());
 }
@@ -1559,7 +1559,7 @@ fn assert_splash_cancel_handoff(trigger: SplashCancelTrigger, elapsed: Option<Du
             summon_requested: true
         }
     );
-    assert!(shell_phase(&shell) != Phase::Splash);
+    assert_ne!(shell_phase(&shell), Phase::Splash);
     assert!(shell.uses_transparent_clear());
     assert!(shell.is_hidden());
     assert_eq!(shell.splash_repaint_delay(), None);
@@ -1620,7 +1620,7 @@ fn assert_splash_cancel_handoff(trigger: SplashCancelTrigger, elapsed: Option<Du
     assert!(!summon.clear_after_logic);
     assert_summon_commands(&summon.commands);
     assert!(summon.painted.texts > 0);
-    assert!(shell_phase(&shell) == Phase::Picker);
+    assert_eq!(shell_phase(&shell), Phase::Picker);
     assert_eq!(
         shell.take_pending_visibility(),
         Some(VisibilityCommand::Summon)
@@ -1906,7 +1906,7 @@ fn natural_expiry_with_failed_keybind_stays_hidden_in_picker_with_settings_close
     let (picker_commands, _) =
         run_shell_frame(&mut shell, &ctx, stored_geometry, FrameEvents::default());
     assert!(picker_commands.is_empty());
-    assert!(shell_phase(&shell) == Phase::Picker);
+    assert_eq!(shell_phase(&shell), Phase::Picker);
     assert!(shell.is_hidden());
     assert!(!shell.settings_open());
     assert!(!shell.capturing_keybind);
@@ -1939,7 +1939,7 @@ fn summon_after_expired_splash_opens_failed_keybind_settings_once_for_keybind_an
         assert!(!summon.clear_after_logic);
         assert_summon_commands(&summon.commands);
         assert!(summon.painted.texts > 0);
-        assert!(shell_phase(&shell) == Phase::Picker);
+        assert_eq!(shell_phase(&shell), Phase::Picker);
         assert_eq!(
             shell.take_pending_visibility(),
             Some(VisibilityCommand::Summon)
@@ -2039,7 +2039,7 @@ fn cancelled_splash_with_failed_keybind_opens_settings_once_on_landed_summon() {
                 summon_requested: true
             }
         );
-        assert!(shell_phase(&shell) != Phase::Splash);
+        assert_ne!(shell_phase(&shell), Phase::Splash);
         assert!(shell.uses_transparent_clear());
         assert!(shell.is_hidden());
         assert!(!shell.settings_open());
@@ -2102,7 +2102,7 @@ fn cancelled_splash_with_failed_keybind_opens_settings_once_on_landed_summon() {
         assert!(!summon.clear_after_logic);
         assert_summon_commands(&summon.commands);
         assert!(summon.painted.texts > 0);
-        assert!(shell_phase(&shell) == Phase::Picker);
+        assert_eq!(shell_phase(&shell), Phase::Picker);
         assert_eq!(
             shell.take_pending_visibility(),
             Some(VisibilityCommand::Summon)
@@ -2246,7 +2246,7 @@ fn failed_keybind_registration_during_splash_does_not_open_settings_or_take_inpu
     assert_eq!(painted.rects, 0);
     assert_eq!(painted.others, 0);
     assert_eq!(painted.meshes.len(), 1);
-    assert!(shell_phase(&shell) == Phase::Splash);
+    assert_eq!(shell_phase(&shell), Phase::Splash);
     assert!(shell.is_hidden());
     assert_eq!(shell.splash_repaint_delay(), Some(ms(16)));
     assert!(!shell.settings_open());
@@ -2290,7 +2290,7 @@ fn failed_keybind_registration_during_splash_does_not_open_settings_or_take_inpu
 
     assert!(viewport_commands(&input_ctx).is_empty());
     assert_eq!(shell.take_pending_visibility(), None);
-    assert!(shell_phase(&shell) == Phase::Splash);
+    assert_eq!(shell_phase(&shell), Phase::Splash);
     assert!(shell.is_hidden());
     assert_eq!(shell.query, "kept");
     assert_eq!(shell.keyboard.focus(), Focus::Gear);
@@ -2345,7 +2345,7 @@ fn landing_summons_once_even_with_visibility_events_on_that_frame() {
     );
     assert!(!shell.is_hidden());
     assert!(!shell.uses_transparent_clear());
-    assert!(shell_phase(&shell) == Phase::Picker);
+    assert_eq!(shell_phase(&shell), Phase::Picker);
 }
 
 #[test]
