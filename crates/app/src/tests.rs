@@ -296,6 +296,25 @@ fn rearming_a_picker_cloak_resets_passes_failures_and_uses_the_current_target() 
 }
 
 #[test]
+fn picker_uncloak_failure_retries_on_the_next_logic_pass_before_the_fallback() {
+    let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
+    let target = pos2(300.0, 260.0);
+    let elsewhere = Some(eframe::egui::Rect::from_min_size(
+        pos2(0.0, 0.0),
+        vec2(350.0, 184.0),
+    ));
+    let landed = eframe::egui::Rect::from_min_size(target, vec2(350.0, 184.0));
+
+    assert_eq!(picker.poll(Some(target), elsewhere), None);
+    assert_eq!(picker.poll(Some(target), Some(landed)), Some(0x5678));
+    assert!(!picker.record_uncloak_failure());
+    assert_eq!(picker.poll(Some(target), elsewhere), Some(0x5678));
+    assert!(!picker.record_uncloak_failure());
+    assert_eq!(picker.poll(Some(target), elsewhere), Some(0x5678));
+    assert!(picker.record_uncloak_failure());
+}
+
+#[test]
 fn picker_uncloak_failure_clears_after_three_attempts() {
     let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
 

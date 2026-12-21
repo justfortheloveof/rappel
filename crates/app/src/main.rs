@@ -157,14 +157,18 @@ impl CloakedRoot {
 
     /// Advances one logic pass. Returns the handle to reveal once the first
     /// frame has been painted and the requested placement has landed, when no
-    /// placement remains to wait for, or after the fallback wait.
+    /// placement remains to wait for, after the fallback wait, or on the next
+    /// pass after a failed uncloak attempt.
     fn poll(
         &mut self,
         target: Option<egui::Pos2>,
         outer_rect: Option<egui::Rect>,
     ) -> Option<isize> {
         self.logic_passes = self.logic_passes.saturating_add(1);
-        if cloak_should_reveal(self.logic_passes, target, outer_rect) {
+        if self.logic_passes <= 1 {
+            return None;
+        }
+        if self.uncloak_failures > 0 || cloak_should_reveal(self.logic_passes, target, outer_rect) {
             Some(self.hwnd)
         } else {
             None
@@ -202,6 +206,12 @@ fn cloak_should_reveal(
 fn placement_landed(observed: egui::Pos2, target: egui::Pos2) -> bool {
     (observed.x - target.x).abs() <= PLACEMENT_TOLERANCE_POINTS
         && (observed.y - target.y).abs() <= PLACEMENT_TOLERANCE_POINTS
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn log_uncloak_failure(message: &str, code: i32) {
+    tracing::error!("{message}: HRESULT 0x{:08X}", code as u32);
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -437,10 +447,7 @@ impl<S: NativeShell> App<S> {
             return;
         };
         if let Err(code) = rappel_windows_shell::uncloak_window(cloak.hwnd) {
-            tracing::error!(
-                "could not cancel pending window cloak: HRESULT 0x{:08X}",
-                code as u32
-            );
+            log_uncloak_failure("could not cancel pending window cloak", code);
         }
     }
 
@@ -449,10 +456,7 @@ impl<S: NativeShell> App<S> {
         if let Some(hwnd) = cancel_picker_cloak(&mut self.pending_cloak)
             && let Err(code) = rappel_windows_shell::uncloak_window(hwnd)
         {
-            tracing::error!(
-                "could not cancel picker window cloak: HRESULT 0x{:08X}",
-                code as u32
-            );
+            log_uncloak_failure("could not cancel picker window cloak", code);
         }
     }
 
@@ -472,16 +476,11 @@ impl<S: NativeShell> App<S> {
         match rappel_windows_shell::uncloak_window(hwnd) {
             Ok(()) => self.pending_cloak = None,
             Err(code) => {
-                match state.purpose {
-                    CloakPurpose::Splash => tracing::error!(
-                        "could not reveal splash window: HRESULT 0x{:08X}",
-                        code as u32
-                    ),
-                    CloakPurpose::Picker => tracing::error!(
-                        "could not reveal picker window: HRESULT 0x{:08X}",
-                        code as u32
-                    ),
-                }
+                let message = match state.purpose {
+                    CloakPurpose::Splash => "could not reveal splash window",
+                    CloakPurpose::Picker => "could not reveal picker window",
+                };
+                log_uncloak_failure(message, code);
                 if state.record_uncloak_failure() {
                     self.pending_cloak = None;
                 }
