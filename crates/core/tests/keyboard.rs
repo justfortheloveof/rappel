@@ -233,6 +233,26 @@ fn tab_and_shift_tab_cycle_only_between_filter_and_gear() {
 }
 
 #[test]
+fn focus_filter_returns_focus_from_gear_and_keeps_filter_focus() {
+    let mut keyboard = gear_keyboard(context(true));
+    assert_eq!(keyboard.focus(), Focus::Gear);
+
+    keyboard.focus_filter();
+    assert_eq!(
+        keyboard.focus(),
+        Focus::Filter,
+        "focus_filter must return focus from the gear to the filter"
+    );
+
+    keyboard.focus_filter();
+    assert_eq!(
+        keyboard.focus(),
+        Focus::Filter,
+        "focus_filter must leave focus on the filter"
+    );
+}
+
+#[test]
 fn standalone_modifier_on_gear_is_ignored_and_keeps_gear_focus() {
     for modifiers in [
         Modifiers::default(),
@@ -567,6 +587,14 @@ fn native_filter_edits_are_left_to_the_widget_and_a_query_change_resets_highligh
         assert_edits(&[(Key::Char(letter), ctrl_alt)]);
     }
     assert_edits(&[(Key::Text, none)]);
+
+    for modifiers in [ctrl, alt, shift, ctrl_shift, alt_shift, ctrl_alt] {
+        assert_eq!(
+            keyboard.handle(Key::Text, modifiers, context(true)),
+            KeyCommand::Ignored,
+            "Key::Text {modifiers:?} must not be a native filter edit"
+        );
+    }
 
     assert_eq!(
         keyboard.handle(Key::Char('z'), ctrl_alt, context(true)),
