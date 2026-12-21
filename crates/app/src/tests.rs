@@ -696,8 +696,7 @@ fn assert_visibility_edge_frame(before: DrainCounts, after: DrainCounts, edge: V
     );
     assert_eq!(
         after.window_concealments_taken,
-        before.window_concealments_taken
-            + usize::from(matches!(edge, VisibilityEdge::Concealment))
+        before.window_concealments_taken + usize::from(matches!(edge, VisibilityEdge::Concealment))
     );
 }
 
