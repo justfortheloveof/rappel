@@ -1030,6 +1030,17 @@ fn paint_grip(ui: &egui::Ui, grip: Rect, highlighted: bool) {
     );
 }
 
+/// Gives a grip handle a grabbing cursor while dragged and a grab cursor
+/// otherwise, which egui applies only while it is hovered or dragged.
+fn with_grip_cursor(response: egui::Response) -> egui::Response {
+    let cursor = if response.dragged() {
+        egui::CursorIcon::Grabbing
+    } else {
+        egui::CursorIcon::Grab
+    };
+    response.on_hover_and_drag_cursor(cursor)
+}
+
 fn divider(
     ui: &mut egui::Ui,
     area: Rect,
@@ -1048,12 +1059,7 @@ fn divider(
         ui.scope_id().with("divider")
     };
     let response = ui.interact(grip, id, Sense::click_and_drag());
-    let cursor = if response.dragged() {
-        egui::CursorIcon::Grabbing
-    } else {
-        egui::CursorIcon::Grab
-    };
-    let response = response.on_hover_and_drag_cursor(cursor);
+    let response = with_grip_cursor(response);
     let highlighted = response.hovered() || active_grip.is_some();
     // The line is painted decoration in every state; only the handle responds.
     ui.painter().line_segment(
@@ -1072,12 +1078,7 @@ fn edge_grip(ui: &mut egui::Ui, area: Rect, active_grip: Option<Grip>) -> Option
         ui.scope_id().with("edge_grip"),
         Sense::click_and_drag(),
     );
-    let cursor = if response.dragged() {
-        egui::CursorIcon::Grabbing
-    } else {
-        egui::CursorIcon::Grab
-    };
-    let response = response.on_hover_and_drag_cursor(cursor);
+    let response = with_grip_cursor(response);
     let highlighted = response.hovered() || active_grip == Some(Grip::Edge);
     paint_grip(ui, grip, highlighted);
     gesture(&response, Grip::Edge, ui, area)

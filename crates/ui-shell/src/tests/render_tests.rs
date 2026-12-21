@@ -7384,7 +7384,7 @@ fn the_collapsed_edge_handle_cursor_is_grab_when_hovered_pressed_or_released_ove
         // divider handle under the edge handle's widget id; the drag keeps the
         // grabbing cursor.
         let restored = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
-        painted_divider_handle(&restored, target_x);
+        let _ = painted_divider_handle(&restored, target_x);
         assert_eq!(
             restored.cursor_icon,
             CursorIcon::Grabbing,
