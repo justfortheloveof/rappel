@@ -500,17 +500,12 @@ impl<S: NativeShell> App<S> {
 
     #[cfg(target_os = "windows")]
     fn attempt_pending_focus(&mut self) {
-        let root_visible = self
-            .root_window
-            .as_deref()
-            .and_then(winit::window::Window::is_visible);
-        if !self.pending_focus.take_attempt(root_visible) {
-            return;
-        }
         let Some(window) = self.root_window.as_deref() else {
-            tracing::error!("could not focus summoned window: root window unavailable");
             return;
         };
+        if !self.pending_focus.take_attempt(window.is_visible()) {
+            return;
+        }
         let hwnd = window
             .window_handle()
             .ok()

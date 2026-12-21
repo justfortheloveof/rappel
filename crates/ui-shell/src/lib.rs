@@ -905,7 +905,9 @@ impl UiShell {
                 LaunchEffect::FirstSummon { cursor_monitor } => {
                     self.summon(ctx, cursor_monitor);
                     // The one-shot first-frame launch effect is not a
-                    // visibility step, so it keeps its initial Linux focus.
+                    // visibility step, so it keeps its initial focus on
+                    // non-Windows platforms.
+                    #[cfg(not(target_os = "windows"))]
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
                 LaunchEffect::Summon { cursor_monitor } => {

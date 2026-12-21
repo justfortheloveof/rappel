@@ -63,51 +63,56 @@ pub fn uncloak_window(hwnd: isize) -> Result<(), i32> {
 pub fn focus_window(hwnd: isize) -> Result<(), i32> {
     // SAFETY: `hwnd` is a live top-level window supplied by the caller.
     unsafe { SetForegroundWindow(hwnd) };
-    // SAFETY: no pointers are involved; the call only reads the current
-    // foreground window handle.
-    if unsafe { GetForegroundWindow() } == hwnd {
+    if is_foreground(hwnd) {
         return Ok(());
     }
 
     // SAFETY: no pointers are involved; the call only reads the thread id.
     let current_thread = unsafe { GetCurrentThreadId() };
-    // SAFETY: no pointers are involved; the call only reads the foreground
-    // window handle.
-    let foreground = unsafe { GetForegroundWindow() };
-    let foreground_thread = if foreground == 0 {
-        0
-    } else {
-        // SAFETY: `foreground` is a live window handle owned by another
-        // thread, and a null process-id pointer is explicitly allowed when
-        // only the thread id is needed.
-        unsafe { GetWindowThreadProcessId(foreground, std::ptr::null_mut()) }
-    };
-    let mut attached = false;
-    if foreground_thread != 0 && foreground_thread != current_thread {
-        // SAFETY: the call only links the two existing thread input queues
-        // for the duration of the call sequence and does not dereference any
-        // pointer.
-        attached =
-            unsafe { AttachThreadInput(current_thread, foreground_thread, true.into()) } != 0;
-    }
+    let attachment = foreground_thread_id()
+        .filter(|thread| *thread != current_thread)
+        .filter(|thread| {
+            // SAFETY: the call only links the two existing thread input
+            // queues for the attach/detach sequence and dereferences no
+            // pointer.
+            unsafe { AttachThreadInput(current_thread, *thread, true.into()) != 0 }
+        });
     // SAFETY: `hwnd` is a live top-level window supplied by the caller.
     unsafe { BringWindowToTop(hwnd) };
     // SAFETY: `hwnd` is a live top-level window supplied by the caller.
     unsafe { SetFocus(hwnd) };
     // SAFETY: `hwnd` is a live top-level window supplied by the caller.
     unsafe { SetForegroundWindow(hwnd) };
-    if attached {
+    if let Some(thread) = attachment {
         // SAFETY: detaches the input queues linked above.
-        unsafe { AttachThreadInput(current_thread, foreground_thread, false.into()) };
+        unsafe { AttachThreadInput(current_thread, thread, false.into()) };
     }
 
-    // SAFETY: no pointers are involved; the call only reads the current
-    // foreground window handle.
-    if unsafe { GetForegroundWindow() } == hwnd {
+    if is_foreground(hwnd) {
         Ok(())
     } else {
         Err(E_FAIL)
     }
+}
+
+fn is_foreground(hwnd: isize) -> bool {
+    // SAFETY: no pointers are involved; the call only reads the current
+    // foreground window handle.
+    unsafe { GetForegroundWindow() == hwnd }
+}
+
+fn foreground_thread_id() -> Option<u32> {
+    // SAFETY: no pointers are involved; the call only reads the current
+    // foreground window handle.
+    let foreground = unsafe { GetForegroundWindow() };
+    if foreground == 0 {
+        return None;
+    }
+    // SAFETY: `foreground` is a live window handle owned by another thread,
+    // and a null process-id pointer is explicitly allowed when only the
+    // thread id is needed.
+    let thread = unsafe { GetWindowThreadProcessId(foreground, std::ptr::null_mut()) };
+    (thread != 0).then_some(thread)
 }
 
 fn set_cloaked(hwnd: isize, cloaked: bool) -> Result<(), i32> {

@@ -1141,40 +1141,39 @@ fn cursor_monitor_from_the_port_places_the_first_summon() {
         scale_factor: 1.0,
     }));
     let frame = run_app_frame(&mut app, &ctx, Vec::new());
-    assert_eq!(
-        frame.commands,
-        vec![
-            ViewportCommand::OuterPosition(pos2(560.0, 216.0)),
-            ViewportCommand::Visible(true),
-            ViewportCommand::Focus,
-        ]
-    );
+    #[cfg(not(target_os = "windows"))]
+    let expected = vec![
+        ViewportCommand::OuterPosition(pos2(560.0, 216.0)),
+        ViewportCommand::Visible(true),
+        ViewportCommand::Focus,
+    ];
+    #[cfg(target_os = "windows")]
+    let expected = vec![
+        ViewportCommand::OuterPosition(pos2(560.0, 216.0)),
+        ViewportCommand::Visible(true),
+    ];
+    assert_eq!(frame.commands, expected);
     assert_eq!(app.native.cursor_monitor_calls(), 1);
 
     let (none_ctx, _none_repaints) = app_test_context();
     let mut none_app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
     let none_frame = run_app_frame(&mut none_app, &none_ctx, Vec::new());
-    assert_eq!(
-        none_frame.commands,
-        vec![ViewportCommand::Visible(true), ViewportCommand::Focus,]
-    );
+    #[cfg(not(target_os = "windows"))]
+    let expected = vec![ViewportCommand::Visible(true), ViewportCommand::Focus];
+    #[cfg(target_os = "windows")]
+    let expected = vec![ViewportCommand::Visible(true)];
+    assert_eq!(none_frame.commands, expected);
     assert_eq!(none_app.native.cursor_monitor_calls(), 1);
 }
 
 #[cfg(not(target_os = "windows"))]
-#[test]
-fn a_non_windows_summon_after_hide_moves_shows_then_focuses() {
+fn assert_non_windows_summon_shows_then_focuses(
+    cursor_monitor: Option<CursorMonitor>,
+    expected_commands: Vec<ViewportCommand>,
+) {
     let (ctx, _repaints) = app_test_context();
     let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
-    app.native.set_cursor_monitor(Some(CursorMonitor {
-        work_area: WorkArea {
-            left: 0.0,
-            top: 0.0,
-            right: 1920.0,
-            bottom: 1032.0,
-        },
-        scale_factor: 1.0,
-    }));
+    app.native.set_cursor_monitor(cursor_monitor);
     let _ = run_app_frame(&mut app, &ctx, Vec::new());
 
     let hidden = run_app_frame(&mut app, &ctx, vec![Event::WindowFocused(false)]);
@@ -1184,14 +1183,7 @@ fn a_non_windows_summon_after_hide_moves_shows_then_focuses() {
 
     app.native.set_keybind_pressed(true);
     let shown = run_app_frame(&mut app, &ctx, Vec::new());
-    assert_eq!(
-        shown.commands,
-        vec![
-            ViewportCommand::OuterPosition(pos2(560.0, 216.0)),
-            ViewportCommand::Visible(true),
-            ViewportCommand::Focus,
-        ]
-    );
+    assert_eq!(shown.commands, expected_commands);
     assert_eq!(app.native.summon_count(), 1);
     assert!(!app.shell.is_hidden());
 
@@ -1207,31 +1199,32 @@ fn a_non_windows_summon_after_hide_moves_shows_then_focuses() {
 
 #[cfg(not(target_os = "windows"))]
 #[test]
+fn a_non_windows_summon_after_hide_moves_shows_then_focuses() {
+    assert_non_windows_summon_shows_then_focuses(
+        Some(CursorMonitor {
+            work_area: WorkArea {
+                left: 0.0,
+                top: 0.0,
+                right: 1920.0,
+                bottom: 1032.0,
+            },
+            scale_factor: 1.0,
+        }),
+        vec![
+            ViewportCommand::OuterPosition(pos2(560.0, 216.0)),
+            ViewportCommand::Visible(true),
+            ViewportCommand::Focus,
+        ],
+    );
+}
+
+#[cfg(not(target_os = "windows"))]
+#[test]
 fn a_non_windows_summon_without_a_monitor_shows_then_focuses() {
-    let (ctx, _repaints) = app_test_context();
-    let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
-    let _ = run_app_frame(&mut app, &ctx, Vec::new());
-
-    let hidden = run_app_frame(&mut app, &ctx, vec![Event::WindowFocused(false)]);
-    assert_eq!(hidden.commands, vec![ViewportCommand::Visible(false)]);
-    assert_eq!(app.native.hide_count(), 1);
-
-    app.native.set_keybind_pressed(true);
-    let shown = run_app_frame(&mut app, &ctx, Vec::new());
-    assert_eq!(
-        shown.commands,
-        vec![ViewportCommand::Visible(true), ViewportCommand::Focus]
+    assert_non_windows_summon_shows_then_focuses(
+        None,
+        vec![ViewportCommand::Visible(true), ViewportCommand::Focus],
     );
-    assert_eq!(app.native.summon_count(), 1);
-
-    let idle = run_app_frame(&mut app, &ctx, Vec::new());
-    assert!(
-        !idle
-            .commands
-            .iter()
-            .any(|command| matches!(command, ViewportCommand::Focus))
-    );
-    assert!(visibility_commands(&idle).is_empty());
 }
 
 #[test]

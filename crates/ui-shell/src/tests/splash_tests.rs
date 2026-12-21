@@ -230,10 +230,9 @@ fn linux_fresh_shell_starts_in_picker_phase_with_normal_first_frame_summon() {
     assert_ne!(shell_phase(&shell), Phase::Splash);
     assert!(!shell.uses_transparent_clear());
     assert!(!shell.is_hidden());
-    assert_eq!(
-        viewport_commands(&ctx),
-        vec![ViewportCommand::Visible(true), ViewportCommand::Focus]
-    );
+    let mut expected = vec![ViewportCommand::Visible(true)];
+    expected.extend(first_frame_focus());
+    assert_eq!(viewport_commands(&ctx), expected);
 }
 
 #[test]
@@ -268,10 +267,9 @@ fn normal_linux_shell_run_never_arms_shadow_restore() {
 
     shell.logic(&ctx, FrameEvents::default());
 
-    assert_eq!(
-        viewport_commands(&ctx),
-        vec![ViewportCommand::Visible(true), ViewportCommand::Focus]
-    );
+    let mut expected = vec![ViewportCommand::Visible(true)];
+    expected.extend(first_frame_focus());
+    assert_eq!(viewport_commands(&ctx), expected);
     assert!(!shell.take_pending_shadow_restore());
     assert!(!shell.take_pending_shadow_restore());
 

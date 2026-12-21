@@ -2093,14 +2093,12 @@ fn the_first_frame_places_the_window_before_showing_and_focusing_it() {
         },
     );
 
-    assert_eq!(
-        viewport_commands(&ctx),
-        vec![
-            ViewportCommand::OuterPosition(pos2(560.0, 216.0)),
-            ViewportCommand::Visible(true),
-            ViewportCommand::Focus,
-        ]
-    );
+    let mut expected = vec![
+        ViewportCommand::OuterPosition(pos2(560.0, 216.0)),
+        ViewportCommand::Visible(true),
+    ];
+    expected.extend(first_frame_focus());
+    assert_eq!(viewport_commands(&ctx), expected);
     assert!(!shell.is_hidden());
 }
 
@@ -2112,10 +2110,9 @@ fn the_first_frame_without_a_cursor_monitor_only_shows_and_focuses() {
 
     shell.logic(&ctx, FrameEvents::default());
 
-    assert_eq!(
-        viewport_commands(&ctx),
-        vec![ViewportCommand::Visible(true), ViewportCommand::Focus]
-    );
+    let mut expected = vec![ViewportCommand::Visible(true)];
+    expected.extend(first_frame_focus());
+    assert_eq!(viewport_commands(&ctx), expected);
     assert!(!shell.is_hidden());
 }
 
@@ -2133,10 +2130,9 @@ fn the_first_frame_with_no_outer_rect_only_shows_and_focuses() {
         },
     );
 
-    assert_eq!(
-        viewport_commands(&ctx),
-        vec![ViewportCommand::Visible(true), ViewportCommand::Focus]
-    );
+    let mut expected = vec![ViewportCommand::Visible(true)];
+    expected.extend(first_frame_focus());
+    assert_eq!(viewport_commands(&ctx), expected);
     assert!(!shell.is_hidden());
 }
 
@@ -2188,15 +2184,13 @@ fn a_keybind_in_the_first_frame_reads_as_escape_while_shown() {
     // The one-shot places the window first; the keybind is then judged
     // against the unchanged shown state and hides, as it does today.
     assert!(shell.is_hidden());
-    assert_eq!(
-        viewport_commands(&ctx),
-        vec![
-            ViewportCommand::OuterPosition(pos2(560.0, 216.0)),
-            ViewportCommand::Visible(true),
-            ViewportCommand::Focus,
-            ViewportCommand::Visible(false),
-        ]
-    );
+    let mut expected = vec![
+        ViewportCommand::OuterPosition(pos2(560.0, 216.0)),
+        ViewportCommand::Visible(true),
+    ];
+    expected.extend(first_frame_focus());
+    expected.push(ViewportCommand::Visible(false));
+    assert_eq!(viewport_commands(&ctx), expected);
 }
 
 #[test]

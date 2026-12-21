@@ -49,3 +49,15 @@ fn settled_shell() -> UiShell {
 fn window_rect() -> Rect {
     Rect::from_min_size(pos2(0.0, 0.0), eframe::egui::vec2(800.0, 600.0))
 }
+
+/// The Linux first-frame launch keeps an initial focus command; Windows does not.
+fn first_frame_focus() -> Vec<ViewportCommand> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        vec![ViewportCommand::Focus]
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Vec::new()
+    }
+}
