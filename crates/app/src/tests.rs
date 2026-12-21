@@ -220,6 +220,16 @@ fn cloaked_picker_waits_for_the_requested_placement_to_land() {
 }
 
 #[test]
+fn cloaked_picker_waits_through_the_first_logic_pass_even_when_already_landed() {
+    let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
+    let target = pos2(300.0, 260.0);
+    let landed = eframe::egui::Rect::from_min_size(target, vec2(350.0, 184.0));
+
+    assert_eq!(picker.poll(Some(target), Some(landed)), None);
+    assert_eq!(picker.poll(Some(target), Some(landed)), Some(0x5678));
+}
+
+#[test]
 fn cloaked_picker_reveals_after_the_fallback_when_placement_never_lands() {
     let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
     let target = pos2(300.0, 260.0);
@@ -249,6 +259,14 @@ fn cancel_picker_cloak_leaves_a_pending_splash_untouched() {
 
     assert_eq!(cancel_picker_cloak(&mut pending), None);
     assert_eq!(pending.as_ref().map(|cloak| cloak.hwnd), Some(0x1234));
+}
+
+#[test]
+fn cancel_picker_cloak_returns_none_and_leaves_an_empty_slot_empty() {
+    let mut pending = None;
+
+    assert_eq!(cancel_picker_cloak(&mut pending), None);
+    assert!(pending.is_none());
 }
 
 #[test]
