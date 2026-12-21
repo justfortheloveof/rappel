@@ -1469,7 +1469,7 @@ fn a_tray_click_on_a_visible_window_keeps_the_field_under_both_choices() {
 fn the_first_frame_keeps_the_field_under_both_choices() {
     for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
         let mut shell = shell_filtered_by_a_under(choice);
-        shell.first_frame = true;
+        restart_first_frame(&mut shell);
 
         shell.logic(&eframe::egui::Context::default(), FrameEvents::default());
 
@@ -2315,7 +2315,7 @@ fn a_pane_drag_is_saved_only_on_release() {
 
 fn shell_with_settings(settings: Settings) -> UiShell {
     let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
-    shell.first_frame = false;
+    settle_launch(&mut shell);
     shell
 }
 
@@ -3680,7 +3680,7 @@ fn editing_window_size_at_150_percent_interface_scale_queues_viewport_points_and
         interface_scale_percent: 150,
         ..Settings::default()
     });
-    shell.first_frame = false;
+    settle_launch(&mut shell);
     let ctx = eframe::egui::Context::default();
     seed_viewport_at_interface_scale(
         &ctx,
@@ -3726,7 +3726,7 @@ fn restore_defaults_resizes_at_the_active_interface_scale_before_the_new_scale_a
         window_height: 700,
         ..Settings::default()
     });
-    shell.first_frame = false;
+    settle_launch(&mut shell);
     let ctx = eframe::egui::Context::default();
     seed_viewport_at_interface_scale(
         &ctx,
@@ -3750,7 +3750,7 @@ fn a_user_resize_at_150_percent_interface_scale_saves_native_logical_pixels() {
         interface_scale_percent: 150,
         ..Settings::default()
     });
-    shell.first_frame = false;
+    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
     ctx.options_mut(|options| options.zoom_factor = 1.5);
 
@@ -3783,7 +3783,7 @@ fn changing_interface_scale_at_realistic_geometry_leaves_native_size_unchanged()
         interface_scale_percent: 150,
         ..Settings::default()
     });
-    shell.first_frame = false;
+    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
     ctx.options_mut(|options| options.zoom_factor = 1.5);
 

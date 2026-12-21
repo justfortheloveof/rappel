@@ -29,11 +29,19 @@ mod shell_tests;
 mod splash_tests;
 mod style_tests;
 
+fn settle_launch(shell: &mut UiShell) {
+    shell.launch = crate::launch::test_support::picker();
+}
+
+fn restart_first_frame(shell: &mut UiShell) {
+    shell.launch = crate::launch::Launch::new();
+}
+
 /// A shell past its first frame, so the one-shot summon cannot perturb
 /// the viewport commands a test is asserting.
 fn settled_shell() -> UiShell {
     let mut shell = UiShell::new(SettingsKeeper::load(None));
-    shell.first_frame = false;
+    settle_launch(&mut shell);
     shell
 }
 

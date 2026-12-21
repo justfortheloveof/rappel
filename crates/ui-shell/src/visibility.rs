@@ -4,12 +4,15 @@
 //! viewport does) and the transition table, and returns the steps
 //! [`UiShell`](crate::UiShell) carries out. Every hide updates the flag at
 //! once, so a keybind press right after a hide summons, and no duplicate
-//! hide command is sent.
+//! hide command is sent. Ordinary frame events reach [`Visibility::apply`]
+//! only while picker logic runs, never while launch owns the window.
 
 use crate::FrameEvents;
 
 /// The one copy of the window's shown/hidden state, owned by
-/// [`UiShell`](crate::UiShell).
+/// [`UiShell`](crate::UiShell). The launch lifecycle requests quiet hides
+/// and landed-splash shows through [`Visibility::request_hide`] and
+/// [`Visibility::request_show`] without owning a second shown flag.
 pub(crate) struct Visibility {
     shown: bool,
 }
@@ -42,6 +45,8 @@ impl Visibility {
     /// Judges a frame's input against the state the frame started with, updates
     /// the state the steps leave it in, and returns the steps to carry out, in
     /// order.
+    ///
+    /// Called only inside picker logic, never while launch owns the window.
     pub(crate) fn apply(&mut self, events: FrameEvents) -> [Step; 2] {
         // Compositor corrections come first, before the judgement: the window
         // is already wherever the compositor says it is, so a correction
@@ -89,7 +94,9 @@ impl Visibility {
         [step_if(hide, Step::Hide), show_or_keybind]
     }
 
-    /// Requests a hide from a Close action or a successful Selection.
+    /// Requests a hide from a Close action, a successful Selection, or the
+    /// quiet hide at `begin_splash_launch`, which ignores the return and sends
+    /// no viewport command.
     ///
     /// Returns true on the transition to hidden, so the caller sends the
     /// single `Visible(false)` command; a hide while hidden sends nothing.
@@ -99,7 +106,8 @@ impl Visibility {
         transitioned
     }
 
-    /// Requests a show after the hidden splash handoff has landed.
+    /// Requests a show for the landed-splash summon, paired explicitly with
+    /// `VisibilityCommand::Summon` rather than produced by `apply`.
     ///
     /// Returns true on the transition to shown, mirroring `request_hide`.
     pub(crate) fn request_show(&mut self) -> bool {

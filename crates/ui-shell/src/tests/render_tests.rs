@@ -2091,7 +2091,7 @@ fn settings_screen_with_invalid_window_width() -> (
     store.save(&Settings::default()).unwrap();
 
     let mut shell = UiShell::new(SettingsKeeper::load(Some(store)));
-    shell.first_frame = false;
+    settle_launch(&mut shell);
     shell.open_settings();
     let ctx = frame_context();
     render_frame_shapes(&mut shell, &ctx, Vec::new());
@@ -2274,7 +2274,7 @@ fn tooltip_texts(tooltip: &PaintedTooltip) -> Vec<&str> {
 /// explicit clock instant, for delayed hover tests.
 fn settled_settings_shell_in_theme(theme: Theme) -> (UiShell, eframe::egui::Context) {
     let mut shell = UiShell::new(SettingsKeeper::new(Settings::default(), None));
-    shell.first_frame = false;
+    settle_launch(&mut shell);
     shell.open_settings();
     let ctx = frame_context();
     ctx.set_theme(theme);
@@ -2288,7 +2288,7 @@ fn settled_settings_frame_with_theme(
     theme: Theme,
 ) -> (UiShell, eframe::egui::Context, PaintedFrame) {
     let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
-    shell.first_frame = false;
+    settle_launch(&mut shell);
     shell.open_settings();
     let ctx = frame_context();
     ctx.set_theme(theme);
@@ -4060,7 +4060,7 @@ fn the_measured_row_height_is_the_painted_row_pitch() {
             ..Settings::default()
         };
         let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
-        shell.first_frame = false;
+        settle_launch(&mut shell);
         for text in ["alpha", "beta", "gamma"] {
             shell
                 .picker
@@ -4099,7 +4099,7 @@ fn the_measured_row_height_is_the_painted_row_pitch() {
 #[test]
 fn the_history_pane_paints_only_the_rows_its_viewport_shows() {
     let mut shell = UiShell::new(SettingsKeeper::new(Settings::default(), None));
-    shell.first_frame = false;
+    settle_launch(&mut shell);
     for index in 0..1_000u64 {
         shell.picker.capture(Capture::new(
             format!("entry {index:04}"),
@@ -4214,7 +4214,7 @@ fn a_huge_whitespace_history_row_paints_only_the_marks_over_its_window() {
 #[test]
 fn paging_the_highlight_reveals_a_row_outside_the_initial_window() {
     let mut shell = UiShell::new(SettingsKeeper::new(Settings::default(), None));
-    shell.first_frame = false;
+    settle_launch(&mut shell);
     for index in 0..1_000u64 {
         shell.picker.capture(Capture::new(
             format!("entry {index:04}"),
@@ -5455,7 +5455,7 @@ fn a_second_entry_aligns_its_own_columns_at_a_different_left_edge() {
         ..Settings::default()
     };
     let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
-    shell.first_frame = false;
+    settle_launch(&mut shell);
     for content in [short, long] {
         shell.picker.capture(Capture::from_content(
             content,
@@ -6056,7 +6056,7 @@ fn shell_in_empty_state(state: EmptyState, settings: Settings) -> UiShell {
     match state {
         EmptyState::EmptyHistory => {
             let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
-            shell.first_frame = false;
+            settle_launch(&mut shell);
             shell
         }
         EmptyState::NoMatches => {
@@ -6454,7 +6454,7 @@ fn neither_empty_state_paints_a_scrollbar_or_content_beyond_the_results_viewport
 /// A fresh shell past its first frame in `theme`, for divider pointer tests.
 fn settled_pointer_shell(theme: Theme) -> (UiShell, eframe::egui::Context) {
     let mut shell = UiShell::new(SettingsKeeper::new(Settings::default(), None));
-    shell.first_frame = false;
+    settle_launch(&mut shell);
     let ctx = frame_context();
     ctx.set_theme(theme);
     (shell, ctx)
@@ -7181,7 +7181,7 @@ fn the_collapsed_details_edge_strip_is_inert_while_only_its_handle_drives_hover_
 #[test]
 fn a_populated_overflowing_history_paints_a_scrollbar_in_the_reserved_band() {
     let mut shell = UiShell::new(SettingsKeeper::new(Settings::default(), None));
-    shell.first_frame = false;
+    settle_launch(&mut shell);
     for index in 0..100u64 {
         shell.picker.capture(Capture::new(
             format!("entry {index:03}"),

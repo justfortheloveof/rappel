@@ -6,13 +6,13 @@
 mod format;
 mod image_preview;
 mod input;
+mod launch;
 mod layout;
 mod line_window;
 mod logo;
 mod marked_label;
 mod settings_form;
 mod settings_view;
-mod splash;
 mod view;
 mod viewport_units;
 mod visibility;
@@ -34,11 +34,11 @@ use rappel_core::{
 use crate::format::HighlightedEntry;
 use crate::image_preview::ImagePreview;
 use crate::input::{CaptureOutcome, take_capture_key, take_zoom_shortcut};
+use crate::launch::{HandoffProgress, Launch, LaunchEffect, LaunchInput, LaunchUi, PickerPass};
 use crate::layout::{PaneSplit, RowMeasure};
 use crate::line_window::LineGeometry;
 use crate::settings_form::SettingsForm;
 use crate::settings_view::{SettingsEvent, SettingsView};
-use crate::splash::{LaunchPhase, SplashEnd, SplashState};
 use crate::view::{FilterRowReport, LeftPaneView, PaneEvent, PaneGesture, RightPaneView};
 use crate::viewport_units::ViewportUnits;
 use crate::visibility::{Step, Visibility};
@@ -269,23 +269,14 @@ pub struct UiShell {
     settings_form: SettingsForm,
     header_logo: Logo,
     capturing_keybind: bool,
-    /// A failed keybind registration was reported during the launch splash;
-    /// settings opens once when the picker is first summoned.
-    open_settings_on_next_summon: bool,
     pending_keybind_change: Option<KeybindChange>,
-    /// The first frame still needs the one-shot summon that places the
-    /// window before its first painted frame.
-    first_frame: bool,
     visibility: Visibility,
-    launch_phase: LaunchPhase,
-    /// Set when a splash ending enters the hidden picker handoff; consumed once
-    /// by the OS adapter.
-    pending_shadow_restore: bool,
+    launch: Launch,
 }
 
 /// Centers a physical window size in a work area and sends its top-left as
 /// the viewport's `OuterPosition`.
-fn send_placement(
+pub(crate) fn send_placement(
     ctx: &egui::Context,
     units: ViewportUnits,
     work_area: WorkArea,
@@ -310,22 +301,6 @@ fn place_on_cursor_monitor(ctx: &egui::Context, cursor_monitor: CursorMonitor) {
         cursor_monitor.scale_factor,
     );
     send_placement(ctx, units, cursor_monitor.work_area, size);
-}
-
-/// Centers the splash at the canonical Logo logical size multiplied by the
-/// cursor monitor's scale in that monitor's work area.
-fn place_splash_on_cursor_monitor(
-    ctx: &egui::Context,
-    cursor_monitor: CursorMonitor,
-) -> egui::Pos2 {
-    let units = ViewportUnits::from_context(ctx);
-    let scale_factor = cursor_monitor.scale_factor;
-    let [logical_width, logical_height] = Logo::logical_size();
-    let size = rappel_core::Size {
-        width: f64::from(logical_width) * scale_factor,
-        height: f64::from(logical_height) * scale_factor,
-    };
-    send_placement(ctx, units, cursor_monitor.work_area, size)
 }
 
 impl UiShell {
@@ -355,12 +330,9 @@ impl UiShell {
             settings_form,
             header_logo: Logo::new(),
             capturing_keybind: false,
-            open_settings_on_next_summon: false,
             pending_keybind_change: None,
-            first_frame: true,
             visibility: Visibility::new(),
-            launch_phase: LaunchPhase::Picker,
-            pending_shadow_restore: false,
+            launch: Launch::new(),
         }
     }
 
@@ -368,32 +340,26 @@ impl UiShell {
     /// starts on the first painted splash pass; the picker starts hidden and
     /// no viewport command is sent here.
     pub fn begin_splash_launch(&mut self) {
-        self.launch_phase = LaunchPhase::Splash(SplashState::new());
-        self.first_frame = false;
-        self.visibility.request_hide();
+        if let LaunchEffect::RequestHide = self.launch.begin_splash() {
+            self.visibility.request_hide();
+        }
     }
 
     /// True while the root uses the transparent splash clear.
     pub fn uses_transparent_clear(&self) -> bool {
-        self.launch_phase.uses_transparent_clear()
+        self.launch.uses_transparent_clear()
     }
 
     /// The delay to the next splash repaint, while a splash timeline is
     /// running and has not expired.
     pub fn splash_repaint_delay(&self) -> Option<Duration> {
-        let LaunchPhase::Splash(state) = &self.launch_phase else {
-            return None;
-        };
-        splash::repaint_delay(state.elapsed()?)
+        self.launch.repaint_delay()
     }
 
     /// The viewport points of the requested splash top-left, while the splash
     /// has queued placement.
     pub fn splash_placement_target(&self) -> Option<egui::Pos2> {
-        let LaunchPhase::Splash(state) = &self.launch_phase else {
-            return None;
-        };
-        state.placement_target
+        self.launch.placement_target()
     }
 
     pub fn settings(&self) -> &Settings {
@@ -426,7 +392,7 @@ impl UiShell {
     /// Whether the splash ended and the picker's native shadow needs restoring,
     /// consumed once for the OS adapter.
     pub fn take_pending_shadow_restore(&mut self) -> bool {
-        std::mem::take(&mut self.pending_shadow_restore)
+        self.launch.take_pending_shadow_restore()
     }
 
     /// Reports how registering the saved keybind went. A failure opens settings
@@ -435,15 +401,10 @@ impl UiShell {
     /// when the picker is first summoned.
     pub fn report_keybind_registration(&mut self, registration: KeybindRegistration) {
         self.keeper.report_registration(registration);
-        if registration == KeybindRegistration::Failed {
-            if matches!(self.launch_phase, LaunchPhase::Picker) {
-                self.open_settings_on_next_summon = false;
-                self.open_settings();
-            } else {
-                self.open_settings_on_next_summon = true;
-            }
-        } else {
-            self.open_settings_on_next_summon = false;
+        if let Some(LaunchEffect::OpenSettings) =
+            self.launch.report_keybind_registration(registration)
+        {
+            self.open_settings();
         }
     }
 
@@ -451,8 +412,7 @@ impl UiShell {
     /// limits for this opening, then restores focus to the filter.
     fn summon(&mut self, ctx: &egui::Context, cursor_monitor: Option<CursorMonitor>) {
         self.close_settings();
-        if self.open_settings_on_next_summon {
-            self.open_settings_on_next_summon = false;
+        if self.launch.consume_open_settings_on_summon() {
             self.open_settings();
         }
         self.keyboard.focus_filter();
@@ -906,95 +866,54 @@ impl UiShell {
             self.picker
                 .capture(Capture::from_content(content, self.now()));
         }
-        if self.launch_phase.is_splash() {
-            self.splash_logic(ctx, &events, cursor_monitor);
-            return;
-        }
-        if matches!(
-            self.launch_phase,
-            LaunchPhase::Reconciling { landed: false, .. }
-        ) {
-            self.reconciling_logic(ctx);
-            return;
-        }
-        if let LaunchPhase::Reconciling {
-            landed: true,
-            summon,
-        } = &self.launch_phase
-        {
-            let summon = *summon;
-            self.launch_phase = LaunchPhase::Picker;
-            if summon {
-                self.visibility.request_show();
-                self.carry_out_step(ctx, Step::Summon, cursor_monitor);
-                // The frame began hidden and the pending summon consumes it;
-                // stale visibility edges must not undo the fresh summon.
-                events = FrameEvents::default();
+        let handoff = if self.launch.awaiting_handoff() {
+            let _ = self.observe_window_size(ctx);
+            if self.window_size_watch.waiting_for_expected_size() {
+                Some(HandoffProgress::StillWaiting)
+            } else {
+                let landed = self.window_size_watch.expected_landed();
+                // The ending wait does not report what is currently observed;
+                // observing once more adopts it as the baseline so the handoff
+                // cannot persist the splash geometry as a user resize.
+                let _ = self.observe_window_size(ctx);
+                Some(HandoffProgress::Landed { landed })
+            }
+        } else {
+            None
+        };
+        let outcome = self.launch.logic(
+            ctx,
+            LaunchInput {
+                keybind_pressed: events.keybind_pressed,
+                tray_clicked: events.tray_clicked,
+                cursor_monitor,
+                handoff,
+            },
+        );
+        for effect in outcome.effects {
+            match effect {
+                LaunchEffect::ApplyInterfaceScale => self.apply_interface_scale(ctx),
+                LaunchEffect::FirstSummon { cursor_monitor } => self.summon(ctx, cursor_monitor),
+                LaunchEffect::Summon { cursor_monitor } => {
+                    self.visibility.request_show();
+                    self.pending_visibility = Some(VisibilityCommand::Summon);
+                    self.summon(ctx, cursor_monitor);
+                }
+                LaunchEffect::RequestHide => {
+                    self.visibility.request_hide();
+                }
+                LaunchEffect::HideViewport => self.hide_viewport(ctx),
+                LaunchEffect::ReconfigureHiddenPicker => self.reconfigure_hidden_picker(ctx),
+                LaunchEffect::OpenSettings => self.open_settings(),
             }
         }
-        self.picker_logic(ctx, events, cursor_monitor);
-    }
-
-    fn splash_logic(
-        &mut self,
-        ctx: &egui::Context,
-        events: &FrameEvents,
-        cursor_monitor: Option<CursorMonitor>,
-    ) {
-        if events.keybind_pressed || events.tray_clicked {
-            self.finish_splash(ctx, SplashEnd::Cancelled);
-            return;
+        match outcome.picker {
+            PickerPass::Skip => {}
+            PickerPass::OriginalEvents => self.picker_logic(ctx, events, cursor_monitor),
+            PickerPass::EmptyEvents => {
+                self.picker_logic(ctx, FrameEvents::default(), cursor_monitor)
+            }
         }
-        let LaunchPhase::Splash(state) = &mut self.launch_phase else {
-            return;
-        };
-        let settle_placement = state.placement_pending();
-        if settle_placement {
-            state.settle_placement(cursor_monitor);
-        }
-        let logo_failed = settle_placement && state.ensure_logo_texture(ctx).is_err();
-        if logo_failed {
-            self.finish_splash(ctx, SplashEnd::LogoFailed);
-            return;
-        }
-        if settle_placement && let Some(monitor) = cursor_monitor {
-            let target = place_splash_on_cursor_monitor(ctx, monitor);
-            state.placement_target = Some(target);
-        }
-        let expired = state.elapsed().is_some_and(splash::is_expired);
-        if expired {
-            self.finish_splash(ctx, SplashEnd::Expired);
-        }
-    }
-
-    fn reconciling_logic(&mut self, ctx: &egui::Context) {
-        let _ = self.observe_window_size(ctx);
-        if !self.window_size_watch.waiting_for_expected_size() {
-            let landed = self.window_size_watch.expected_landed();
-            // The ending wait does not report what is currently observed;
-            // observing once more adopts it as the baseline so the handoff
-            // cannot persist the splash geometry as a user resize.
-            let _ = self.observe_window_size(ctx);
-            let pending_summon = matches!(
-                self.launch_phase,
-                LaunchPhase::Reconciling { summon: true, .. }
-            );
-            // A timeout must not show the picker at the splash geometry.
-            self.launch_phase = LaunchPhase::Reconciling {
-                landed: true,
-                summon: landed && pending_summon,
-            };
-        }
-    }
-
-    fn finish_splash(&mut self, ctx: &egui::Context, end: SplashEnd) {
-        self.pending_shadow_restore = true;
-        self.launch_phase = LaunchPhase::Reconciling {
-            landed: false,
-            summon: end.summons_picker(),
-        };
-        self.hide_viewport(ctx);
-        self.reconfigure_hidden_picker(ctx);
     }
 
     fn reconfigure_hidden_picker(&mut self, ctx: &egui::Context) {
@@ -1024,11 +943,6 @@ impl UiShell {
         events: FrameEvents,
         cursor_monitor: Option<CursorMonitor>,
     ) {
-        if self.first_frame {
-            self.first_frame = false;
-            self.apply_interface_scale(ctx);
-            self.summon(ctx, cursor_monitor);
-        }
         for step in self.visibility.apply(events) {
             self.carry_out_step(ctx, step, cursor_monitor);
         }
@@ -1066,12 +980,9 @@ impl UiShell {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        if self.launch_phase.is_splash() {
-            self.paint_splash(ui);
-            return;
-        }
-        if matches!(self.launch_phase, LaunchPhase::Reconciling { .. }) {
-            return;
+        match self.launch.ui(ui) {
+            LaunchUi::PaintedSplash | LaunchUi::Blank => return,
+            LaunchUi::Picker => {}
         }
         // The root Ui spans the window's inner area this frame.
         let panes_width = layout::panes_width(ui.max_rect().width());
@@ -1214,26 +1125,6 @@ impl UiShell {
         }
         self.scroll_left = false;
         self.scroll_right_top = false;
-    }
-
-    fn paint_splash(&mut self, ui: &mut egui::Ui) {
-        let LaunchPhase::Splash(state) = &mut self.launch_phase else {
-            return;
-        };
-        let first_paint = state.started.is_none();
-        if first_paint {
-            state.start_timeline();
-        }
-        let elapsed = if first_paint {
-            Duration::ZERO
-        } else {
-            state.elapsed().unwrap_or(Duration::ZERO)
-        };
-        let opacity = splash::alpha_at(elapsed);
-        let [logical_width, logical_height] = Logo::logical_size();
-        let rect =
-            egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(logical_width, logical_height));
-        state.logo.paint(ui.painter(), rect, opacity);
     }
 }
 

@@ -14,7 +14,7 @@ use crate::layout::{PANEL_MARGIN, pane_layout, panes_width};
 use crate::logo::Logo;
 use crate::{UiShell, install_fonts, install_input_options};
 
-use super::window_rect;
+use super::{settle_launch, window_rect};
 
 /// One painted text shape: its full text, painted centre, top edge, galley
 /// width, effective glyph colour, clip rect, selection highlight, visual row
@@ -325,10 +325,7 @@ pub(crate) fn recording_logo() -> (Logo, Arc<Mutex<Vec<[u32; 2]>>>) {
 
 /// Replaces the launch splash's Logo with the given instance.
 pub(crate) fn install_splash_logo(shell: &mut UiShell, logo: Logo) {
-    let crate::splash::LaunchPhase::Splash(state) = &mut shell.launch_phase else {
-        panic!("shell is not in the splash phase");
-    };
-    state.logo = logo;
+    crate::launch::test_support::install_splash_logo(&mut shell.launch, logo);
 }
 
 /// Captures tracing events' `message` fields so failure-log assertions can
@@ -765,7 +762,7 @@ pub(super) fn shell_with_captured_content(content: CapturedContent, settings: Se
 /// highlighted and the one-shot summon already behind it.
 fn shell_with_capture(capture: Capture, settings: Settings) -> UiShell {
     let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
-    shell.first_frame = false;
+    settle_launch(&mut shell);
     shell.picker.capture(capture);
     shell.picker.highlight_rank(0);
     shell
@@ -780,7 +777,7 @@ pub(super) fn shell_with_entry_metadata() -> UiShell {
         ..Settings::default()
     };
     let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
-    shell.first_frame = false;
+    settle_launch(&mut shell);
     shell.picker.capture(Capture::new(
         "alpha",
         RecencyTime::new(Duration::from_secs(1)),
