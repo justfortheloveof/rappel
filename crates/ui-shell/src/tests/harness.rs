@@ -323,9 +323,9 @@ pub(crate) fn recording_logo() -> (Logo, Arc<Mutex<Vec<[u32; 2]>>>) {
     (recording_logo_into(Arc::clone(&requests)), requests)
 }
 
-/// Replaces the launch splash's Logo with the given instance.
+/// Replaces the shell's splash Logo with the given instance.
 pub(crate) fn install_splash_logo(shell: &mut UiShell, logo: Logo) {
-    crate::launch::test_support::install_splash_logo(&mut shell.launch, logo);
+    shell.splash_logo = logo;
 }
 
 /// Captures tracing events' `message` fields so failure-log assertions can

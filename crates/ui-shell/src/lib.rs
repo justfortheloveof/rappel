@@ -268,6 +268,7 @@ pub struct UiShell {
     screen: Screen,
     settings_form: SettingsForm,
     header_logo: Logo,
+    splash_logo: Logo,
     capturing_keybind: bool,
     pending_keybind_change: Option<KeybindChange>,
     visibility: Visibility,
@@ -276,7 +277,7 @@ pub struct UiShell {
 
 /// Centers a physical window size in a work area and sends its top-left as
 /// the viewport's `OuterPosition`.
-pub(crate) fn send_placement(
+fn send_placement(
     ctx: &egui::Context,
     units: ViewportUnits,
     work_area: WorkArea,
@@ -329,6 +330,7 @@ impl UiShell {
             screen: Screen::Normal,
             settings_form,
             header_logo: Logo::new(),
+            splash_logo: Logo::new(),
             capturing_keybind: false,
             pending_keybind_change: None,
             visibility: Visibility::new(),
@@ -342,6 +344,7 @@ impl UiShell {
     pub fn begin_splash_launch(&mut self) {
         self.launch.begin_splash();
         self.visibility.request_hide();
+        self.splash_logo = Logo::new();
     }
 
     /// True while the root uses the transparent splash clear.
@@ -878,15 +881,20 @@ impl UiShell {
         } else {
             None
         };
-        let outcome = self.launch.logic(
-            ctx,
-            LaunchInput {
-                keybind_pressed: events.keybind_pressed,
-                tray_clicked: events.tray_clicked,
-                cursor_monitor,
-                handoff,
-            },
-        );
+        let viewport_units = ViewportUnits::from_context(ctx);
+        let splash_logo_failed = if events.keybind_pressed || events.tray_clicked {
+            false
+        } else {
+            self.ensure_splash_logo(ctx, cursor_monitor, viewport_units)
+        };
+        let outcome = self.launch.logic(LaunchInput {
+            keybind_pressed: events.keybind_pressed,
+            tray_clicked: events.tray_clicked,
+            cursor_monitor,
+            handoff,
+            splash_logo_failed,
+            viewport_units,
+        });
         for effect in outcome.effects {
             match effect {
                 LaunchEffect::ApplyInterfaceScale => self.apply_interface_scale(ctx),
@@ -895,6 +903,9 @@ impl UiShell {
                     self.visibility.request_show();
                     self.pending_visibility = Some(VisibilityCommand::Summon);
                     self.summon(ctx, cursor_monitor);
+                }
+                LaunchEffect::PlaceSplash { position } => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(position));
                 }
                 LaunchEffect::HideViewport => self.hide_viewport(ctx),
                 LaunchEffect::ReconfigureHiddenPicker => self.reconfigure_hidden_picker(ctx),
@@ -907,6 +918,32 @@ impl UiShell {
                 self.picker_logic(ctx, FrameEvents::default(), cursor_monitor)
             }
         }
+    }
+
+    /// Loads the splash Logo at the first pass's target monitor scale, falling
+    /// back to the viewport native scale, before launch logic settles
+    /// placement. Returns whether the load failed.
+    fn ensure_splash_logo(
+        &mut self,
+        ctx: &egui::Context,
+        cursor_monitor: Option<CursorMonitor>,
+        units: ViewportUnits,
+    ) -> bool {
+        if !self.launch.splash_placement_pending() {
+            return false;
+        }
+        let scale =
+            cursor_monitor.map_or_else(|| units.native_scale(), |monitor| monitor.scale_factor);
+        self.splash_logo
+            .ensure_texture(ctx, Logo::logical_size(), scale)
+            .is_err()
+    }
+
+    fn paint_splash(&self, ui: &egui::Ui, opacity: f32) {
+        let [logical_width, logical_height] = Logo::logical_size();
+        let rect =
+            egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(logical_width, logical_height));
+        self.splash_logo.paint(ui.painter(), rect, opacity);
     }
 
     fn reconfigure_hidden_picker(&mut self, ctx: &egui::Context) {
@@ -973,8 +1010,14 @@ impl UiShell {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        match self.launch.ui(ui) {
-            LaunchUi::PaintedSplash | LaunchUi::Blank => return,
+        let now = Instant::now();
+        self.launch.start_splash_timeline(now);
+        match self.launch.ui(now) {
+            LaunchUi::Splash { opacity } => {
+                self.paint_splash(ui, opacity);
+                return;
+            }
+            LaunchUi::Blank => return,
             LaunchUi::Picker => {}
         }
         // The root Ui spans the window's inner area this frame.

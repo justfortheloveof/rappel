@@ -6,15 +6,16 @@
 //! restore request. [`UiShell`](crate::UiShell) carries out the effects
 //! [`Launch::logic`] returns through its existing operations, while
 //! `Visibility` remains the sole owner of shown/hidden. The timeline helpers
-//! are pure functions; the module itself uses the egui context and `Ui` to
-//! settle splash placement, load the Logo texture and paint the splash frame.
+//! and placement calculation are pure functions: the module owns launch state
+//! and decisions, while [`UiShell`](crate::UiShell) executes their side effects
+//! such as loading the Logo texture, queueing placement commands and painting.
 
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 use rappel_core::{CursorMonitor, KeybindRegistration};
 
-use crate::logo::{Logo, LogoError};
+use crate::logo::Logo;
 use crate::viewport_units::ViewportUnits;
 
 const TOTAL_DURATION: Duration = Duration::from_millis(2000);
@@ -81,7 +82,6 @@ enum Handoff {
 
 struct SplashState {
     started: Option<Instant>,
-    logo: Logo,
     placement: SplashPlacement,
 }
 
@@ -91,7 +91,6 @@ enum SplashPlacement {
 }
 
 struct SplashAnchor {
-    target_scale: f64,
     target: egui::Pos2,
 }
 
@@ -112,7 +111,6 @@ impl SplashState {
     fn new() -> Self {
         Self {
             started: None,
-            logo: Logo::new(),
             placement: SplashPlacement::Pending,
         }
     }
@@ -120,72 +118,22 @@ impl SplashState {
     fn placement_pending(&self) -> bool {
         matches!(self.placement, SplashPlacement::Pending)
     }
-
-    fn logo_scale(&self, ctx: &egui::Context, cursor_monitor: Option<CursorMonitor>) -> f64 {
-        let target_scale = match &self.placement {
-            SplashPlacement::Settled(Some(anchor)) => Some(anchor.target_scale),
-            SplashPlacement::Pending => cursor_monitor.map(|monitor| monitor.scale_factor),
-            SplashPlacement::Settled(None) => None,
-        };
-        target_scale.unwrap_or_else(|| ViewportUnits::from_context(ctx).native_scale())
-    }
-
-    /// Settles the first pass's cursor monitor as the placement anchor and
-    /// Logo scale for the rest of the splash. The Logo texture is ensured
-    /// before placement is recorded so a failure queues no position command.
-    fn settle_placement(
-        &mut self,
-        ctx: &egui::Context,
-        cursor_monitor: Option<CursorMonitor>,
-    ) -> Result<(), LogoError> {
-        let scale_factor = self.logo_scale(ctx, cursor_monitor);
-        self.logo
-            .ensure_texture(ctx, Logo::logical_size(), scale_factor)?;
-        self.placement = match cursor_monitor {
-            Some(monitor) => {
-                let target_scale = monitor.scale_factor;
-                let target = place_splash_on_cursor_monitor(ctx, monitor);
-                SplashPlacement::Settled(Some(SplashAnchor {
-                    target_scale,
-                    target,
-                }))
-            }
-            None => SplashPlacement::Settled(None),
-        };
-        Ok(())
-    }
-
-    fn settle_if_pending(
-        &mut self,
-        ctx: &egui::Context,
-        cursor_monitor: Option<CursorMonitor>,
-    ) -> Result<(), LogoError> {
-        if self.placement_pending() {
-            self.settle_placement(ctx, cursor_monitor)?;
-        }
-        Ok(())
-    }
-
-    fn has_expired(&self) -> bool {
-        self.started
-            .is_some_and(|started| is_expired(started.elapsed()))
-    }
 }
 
 /// Centers the splash at the canonical Logo logical size multiplied by the
 /// cursor monitor's scale in that monitor's work area.
 fn place_splash_on_cursor_monitor(
-    ctx: &egui::Context,
+    units: ViewportUnits,
     cursor_monitor: CursorMonitor,
 ) -> egui::Pos2 {
-    let units = ViewportUnits::from_context(ctx);
     let scale_factor = cursor_monitor.scale_factor;
     let [logical_width, logical_height] = Logo::logical_size();
     let size = rappel_core::Size {
         width: f64::from(logical_width) * scale_factor,
         height: f64::from(logical_height) * scale_factor,
     };
-    crate::send_placement(ctx, units, cursor_monitor.work_area, size)
+    let top_left = rappel_core::placement(cursor_monitor.work_area, size);
+    units.outer_position_from_physical(top_left)
 }
 
 pub(crate) struct LaunchInput {
@@ -193,6 +141,8 @@ pub(crate) struct LaunchInput {
     pub(crate) tray_clicked: bool,
     pub(crate) cursor_monitor: Option<CursorMonitor>,
     pub(crate) handoff: Option<HandoffProgress>,
+    pub(crate) splash_logo_failed: bool,
+    pub(crate) viewport_units: ViewportUnits,
 }
 
 pub(crate) enum HandoffProgress {
@@ -237,6 +187,10 @@ pub(crate) enum LaunchEffect {
     Summon {
         cursor_monitor: Option<CursorMonitor>,
     },
+    /// Queue the splash's OuterPosition at the settled placement target.
+    PlaceSplash {
+        position: egui::Pos2,
+    },
     /// Hidden handoff: Visible(false), close picker window, clear query under Always.
     HideViewport,
     /// Stored Window size + expected watch, minimum inner size, WindowLevel Normal, apply scale, close Settings.
@@ -244,7 +198,7 @@ pub(crate) enum LaunchEffect {
 }
 
 pub(crate) enum LaunchUi {
-    PaintedSplash,
+    Splash { opacity: f32 },
     Blank,
     Picker,
 }
@@ -262,7 +216,13 @@ impl Launch {
         self.phase = LaunchPhase::Splash(SplashState::new());
     }
 
-    pub(crate) fn logic(&mut self, ctx: &egui::Context, input: LaunchInput) -> LaunchOutcome {
+    /// True while the first non-cancelled splash pass still has to load the
+    /// Logo and settle placement.
+    pub(crate) fn splash_placement_pending(&self) -> bool {
+        matches!(&self.phase, LaunchPhase::Splash(state) if state.placement_pending())
+    }
+
+    pub(crate) fn logic(&mut self, input: LaunchInput) -> LaunchOutcome {
         match &self.phase {
             LaunchPhase::PendingFirstSummon => self.complete_first_summon(input.cursor_monitor),
             LaunchPhase::Reconciling(Handoff::Waiting { summon_requested }) => {
@@ -275,7 +235,7 @@ impl Launch {
                 self.enter_picker_without_summon()
             }
             LaunchPhase::Picker => LaunchOutcome::without_effects(PickerPass::OriginalEvents),
-            LaunchPhase::Splash(_) => self.advance_splash(ctx, input),
+            LaunchPhase::Splash(_) => self.advance_splash(input),
         }
     }
 
@@ -319,45 +279,88 @@ impl Launch {
         LaunchOutcome::without_effects(PickerPass::OriginalEvents)
     }
 
-    fn advance_splash(&mut self, ctx: &egui::Context, input: LaunchInput) -> LaunchOutcome {
-        let end = {
+    fn advance_splash(&mut self, input: LaunchInput) -> LaunchOutcome {
+        let (end, placement_effect) = {
             let LaunchPhase::Splash(state) = &mut self.phase else {
                 return LaunchOutcome::skip();
             };
             if input.keybind_pressed || input.tray_clicked {
-                Some(SplashEnd::Cancelled)
-            } else if state.settle_if_pending(ctx, input.cursor_monitor).is_err() {
-                Some(SplashEnd::LogoFailed)
-            } else if state.has_expired() {
-                Some(SplashEnd::Expired)
+                (Some(SplashEnd::Cancelled), None)
             } else {
-                None
+                match Self::settle_splash_placement(
+                    state,
+                    input.cursor_monitor,
+                    input.splash_logo_failed,
+                    input.viewport_units,
+                ) {
+                    Err(end) => (Some(end), None),
+                    Ok(placement_effect) => {
+                        let expired = state
+                            .started
+                            .is_some_and(|started| is_expired(started.elapsed()));
+                        (expired.then_some(SplashEnd::Expired), placement_effect)
+                    }
+                }
             }
         };
-        match end {
-            Some(end) => self.finish_splash(end),
-            None => LaunchOutcome::skip(),
+        if let Some(end) = end {
+            let mut outcome = self.finish_splash(end);
+            if let Some(effect) = placement_effect {
+                outcome.effects.insert(0, effect);
+            }
+            return outcome;
+        }
+        LaunchOutcome {
+            effects: placement_effect.into_iter().collect(),
+            picker: PickerPass::Skip,
         }
     }
 
-    pub(crate) fn ui(&mut self, ui: &mut egui::Ui) -> LaunchUi {
-        match &mut self.phase {
+    fn settle_splash_placement(
+        state: &mut SplashState,
+        cursor_monitor: Option<CursorMonitor>,
+        splash_logo_failed: bool,
+        viewport_units: ViewportUnits,
+    ) -> Result<Option<LaunchEffect>, SplashEnd> {
+        if !state.placement_pending() {
+            return Ok(None);
+        }
+        if splash_logo_failed {
+            return Err(SplashEnd::LogoFailed);
+        }
+        let (placement, effect) = match cursor_monitor {
+            Some(monitor) => {
+                let target = place_splash_on_cursor_monitor(viewport_units, monitor);
+                (
+                    SplashPlacement::Settled(Some(SplashAnchor { target })),
+                    Some(LaunchEffect::PlaceSplash { position: target }),
+                )
+            }
+            None => (SplashPlacement::Settled(None), None),
+        };
+        state.placement = placement;
+        Ok(effect)
+    }
+
+    /// Starts the splash timeline on the first painted splash frame, if it has
+    /// not started yet. Does nothing outside a splash phase.
+    pub(crate) fn start_splash_timeline(&mut self, now: Instant) {
+        if let LaunchPhase::Splash(state) = &mut self.phase {
+            state.started.get_or_insert(now);
+        }
+    }
+
+    /// The splash opacity to paint at `now`, or which screen the launch gates
+    /// this frame. The shell starts the splash timeline before asking.
+    pub(crate) fn ui(&self, now: Instant) -> LaunchUi {
+        match &self.phase {
             LaunchPhase::Splash(state) => {
-                let elapsed = match state.started {
-                    Some(started) => started.elapsed(),
-                    None => {
-                        state.started = Some(Instant::now());
-                        Duration::ZERO
-                    }
-                };
-                let opacity = alpha_at(elapsed);
-                let [logical_width, logical_height] = Logo::logical_size();
-                let rect = egui::Rect::from_min_size(
-                    ui.max_rect().min,
-                    egui::vec2(logical_width, logical_height),
-                );
-                state.logo.paint(ui.painter(), rect, opacity);
-                LaunchUi::PaintedSplash
+                let elapsed = state.started.map_or(Duration::ZERO, |started| {
+                    now.saturating_duration_since(started)
+                });
+                LaunchUi::Splash {
+                    opacity: alpha_at(elapsed),
+                }
             }
             LaunchPhase::Reconciling(_) => LaunchUi::Blank,
             LaunchPhase::PendingFirstSummon | LaunchPhase::Picker => LaunchUi::Picker,
@@ -449,16 +452,13 @@ impl Launch {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     use eframe::egui;
 
     use rappel_core::{CursorMonitor, KeybindRegistration, WorkArea};
 
-    use crate::logo::{Logo, LogoError};
-    use crate::tests::harness::{RecordingSubscriber, recording_logo};
+    use crate::viewport_units::ViewportUnits;
 
     use super::test_support::{self, Phase};
     use super::{
@@ -476,6 +476,8 @@ mod tests {
             tray_clicked: false,
             cursor_monitor: None,
             handoff: None,
+            splash_logo_failed: false,
+            viewport_units: ViewportUnits::new(1.0, 1.0),
         }
     }
 
@@ -501,29 +503,18 @@ mod tests {
         launch
     }
 
-    fn splash_with_working_logo() -> Launch {
-        let mut launch = begun_splash_launch();
-        let (logo, _requests) = recording_logo();
-        test_support::install_splash_logo(&mut launch, logo);
-        launch
-    }
-
     fn waiting_launch(summon_requested: bool) -> Launch {
         let mut launch = if summon_requested {
             begun_splash_launch()
         } else {
-            let mut launch = splash_with_working_logo();
+            let mut launch = begun_splash_launch();
             test_support::set_splash_started(&mut launch, Instant::now() - ms(2000));
             launch
         };
-        let ctx = egui::Context::default();
-        let outcome = launch.logic(
-            &ctx,
-            LaunchInput {
-                keybind_pressed: summon_requested,
-                ..launch_input()
-            },
-        );
+        let outcome = launch.logic(LaunchInput {
+            keybind_pressed: summon_requested,
+            ..launch_input()
+        });
         assert!(matches!(outcome.picker, PickerPass::Skip));
         assert_eq!(
             test_support::phase(&launch),
@@ -535,48 +526,21 @@ mod tests {
     fn picker_with_untaken_settings_latch() -> Launch {
         let mut launch = waiting_launch(true);
         assert!(!launch.report_keybind_registration(KeybindRegistration::Failed));
-        let ctx = egui::Context::default();
-        let outcome = launch.logic(
-            &ctx,
-            LaunchInput {
-                handoff: Some(HandoffProgress::Landed { landed: true }),
-                ..launch_input()
-            },
-        );
+        let outcome = launch.logic(LaunchInput {
+            handoff: Some(HandoffProgress::Landed { landed: true }),
+            ..launch_input()
+        });
         assert!(matches!(outcome.picker, PickerPass::Skip));
-        let outcome = launch.logic(&ctx, LaunchInput { ..launch_input() });
+        let outcome = launch.logic(LaunchInput { ..launch_input() });
         assert!(matches!(outcome.picker, PickerPass::EmptyEvents));
         assert_eq!(test_support::phase(&launch), Phase::Picker);
         launch
     }
 
-    fn viewport_commands(ctx: &egui::Context) -> Vec<egui::ViewportCommand> {
-        ctx.viewport(|viewport| viewport.commands.clone())
-    }
-
-    fn seed_pixels_per_point(ctx: &egui::Context, pixels_per_point: f32) {
-        ctx.input_mut(|input| {
-            let info = input
-                .raw
-                .viewports
-                .get_mut(&egui::ViewportId::ROOT)
-                .expect("the headless root viewport");
-            info.native_pixels_per_point = Some(pixels_per_point);
-            input.pixels_per_point = pixels_per_point;
-        });
-    }
-
     fn run_ui_pass(launch: &mut Launch) -> LaunchUi {
-        let ctx = egui::Context::default();
-        let mut result = None;
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            result = Some(launch.ui(ui));
-        });
-        output.drop_without_applying_deltas();
-        let Some(result) = result else {
-            panic!("launch.ui did not run");
-        };
-        result
+        let now = Instant::now();
+        launch.start_splash_timeline(now);
+        launch.ui(now)
     }
 
     fn assert_handoff_effects(outcome: &LaunchOutcome) {
@@ -631,18 +595,15 @@ mod tests {
         assert_eq!(test_support::phase(&launch), Phase::PendingFirstSummon);
         assert!(!launch.consume_open_settings_on_summon());
         assert!(!launch.take_pending_shadow_restore());
-        let ctx = egui::Context::default();
         let cursor_monitor = primary_monitor();
 
-        let outcome = launch.logic(
-            &ctx,
-            LaunchInput {
-                keybind_pressed: true,
-                tray_clicked: true,
-                cursor_monitor: Some(cursor_monitor),
-                handoff: None,
-            },
-        );
+        let outcome = launch.logic(LaunchInput {
+            keybind_pressed: true,
+            tray_clicked: true,
+            cursor_monitor: Some(cursor_monitor),
+            handoff: None,
+            ..launch_input()
+        });
 
         assert_eq!(outcome.effects.len(), 2);
         assert!(matches!(
@@ -658,15 +619,13 @@ mod tests {
         assert!(matches!(outcome.picker, PickerPass::OriginalEvents));
         assert_eq!(test_support::phase(&launch), Phase::Picker);
 
-        let outcome = launch.logic(
-            &ctx,
-            LaunchInput {
-                keybind_pressed: true,
-                tray_clicked: true,
-                cursor_monitor: Some(cursor_monitor),
-                handoff: None,
-            },
-        );
+        let outcome = launch.logic(LaunchInput {
+            keybind_pressed: true,
+            tray_clicked: true,
+            cursor_monitor: Some(cursor_monitor),
+            handoff: None,
+            ..launch_input()
+        });
         assert!(outcome.effects.is_empty());
         assert!(matches!(outcome.picker, PickerPass::OriginalEvents));
         assert_eq!(test_support::phase(&launch), Phase::Picker);
@@ -726,21 +685,16 @@ mod tests {
     #[test]
     fn splash_cancellation_wins_before_placement_logo_and_expiry_and_ends_once() {
         for (keybind_pressed, tray_clicked) in [(true, false), (false, true), (true, true)] {
-            let (logo, requests) = recording_logo();
             let mut launch = begun_splash_launch();
-            test_support::install_splash_logo(&mut launch, logo);
             test_support::set_splash_started(&mut launch, Instant::now() - ms(2000));
-            let ctx = egui::Context::default();
 
-            let outcome = launch.logic(
-                &ctx,
-                LaunchInput {
-                    keybind_pressed,
-                    tray_clicked,
-                    cursor_monitor: Some(primary_monitor()),
-                    handoff: None,
-                },
-            );
+            let outcome = launch.logic(LaunchInput {
+                keybind_pressed,
+                tray_clicked,
+                cursor_monitor: Some(primary_monitor()),
+                handoff: None,
+                ..launch_input()
+            });
 
             assert_handoff_effects(&outcome);
             assert_eq!(
@@ -749,18 +703,13 @@ mod tests {
                     summon_requested: true
                 }
             );
-            assert!(requests.lock().unwrap().is_empty());
-            assert!(viewport_commands(&ctx).is_empty());
             assert!(launch.take_pending_shadow_restore());
             assert!(!launch.take_pending_shadow_restore());
 
-            let outcome = launch.logic(
-                &ctx,
-                LaunchInput {
-                    handoff: Some(HandoffProgress::StillWaiting),
-                    ..launch_input()
-                },
-            );
+            let outcome = launch.logic(LaunchInput {
+                handoff: Some(HandoffProgress::StillWaiting),
+                ..launch_input()
+            });
             assert!(outcome.effects.is_empty());
             assert!(matches!(outcome.picker, PickerPass::Skip));
             assert_eq!(
@@ -774,56 +723,38 @@ mod tests {
 
     #[test]
     fn splash_placement_settles_once_with_monitor_and_falls_back_without_one() {
-        let (logo, requests) = recording_logo();
         let mut launch = begun_splash_launch();
-        test_support::install_splash_logo(&mut launch, logo);
-        let ctx = egui::Context::default();
-        seed_pixels_per_point(&ctx, 2.0);
         let target_monitor = monitor(1.25, 1000.0, 600.0);
-
-        let outcome = launch.logic(
-            &ctx,
-            LaunchInput {
-                cursor_monitor: Some(target_monitor),
-                ..launch_input()
-            },
-        );
-
-        assert!(outcome.effects.is_empty());
-        assert!(matches!(outcome.picker, PickerPass::Skip));
-        assert_eq!(test_support::phase(&launch), Phase::Splash);
-        assert_eq!(*requests.lock().unwrap(), vec![[438, 230]]);
         let target = egui::pos2(140.625, 92.5);
-        assert_eq!(launch.placement_target(), Some(target));
-        assert_eq!(
-            viewport_commands(&ctx),
-            vec![egui::ViewportCommand::OuterPosition(target)]
-        );
 
-        let second = egui::Context::default();
-        seed_pixels_per_point(&second, 1.0);
-        let outcome = launch.logic(
-            &second,
-            LaunchInput {
-                cursor_monitor: Some(monitor(2.0, 1920.0, 1080.0)),
-                ..launch_input()
-            },
-        );
+        let outcome = launch.logic(LaunchInput {
+            cursor_monitor: Some(target_monitor),
+            viewport_units: ViewportUnits::new(1.0, 2.0),
+            ..launch_input()
+        });
+
+        assert_eq!(outcome.effects.len(), 1);
+        assert!(matches!(
+            outcome.effects[0],
+            LaunchEffect::PlaceSplash { position } if position == target
+        ));
+        assert!(matches!(outcome.picker, PickerPass::Skip));
+        assert_eq!(test_support::phase(&launch), Phase::Splash);
+        assert_eq!(launch.placement_target(), Some(target));
+
+        let outcome = launch.logic(LaunchInput {
+            cursor_monitor: Some(monitor(2.0, 1920.0, 1080.0)),
+            ..launch_input()
+        });
         assert!(outcome.effects.is_empty());
         assert!(matches!(outcome.picker, PickerPass::Skip));
         assert_eq!(test_support::phase(&launch), Phase::Splash);
-        assert!(viewport_commands(&second).is_empty());
-        assert_eq!(*requests.lock().unwrap(), vec![[438, 230]]);
         assert_eq!(launch.placement_target(), Some(target));
 
-        let third = egui::Context::default();
-        let outcome = launch.logic(
-            &third,
-            LaunchInput {
-                keybind_pressed: true,
-                ..launch_input()
-            },
-        );
+        let outcome = launch.logic(LaunchInput {
+            keybind_pressed: true,
+            ..launch_input()
+        });
         assert_handoff_effects(&outcome);
         assert_eq!(
             test_support::phase(&launch),
@@ -833,60 +764,34 @@ mod tests {
         );
         assert_eq!(launch.placement_target(), None);
 
-        let (logo, requests) = recording_logo();
         let mut launch = begun_splash_launch();
-        test_support::install_splash_logo(&mut launch, logo);
-        let ctx = egui::Context::default();
-        seed_pixels_per_point(&ctx, 1.5);
 
-        let outcome = launch.logic(&ctx, LaunchInput { ..launch_input() });
+        let outcome = launch.logic(LaunchInput { ..launch_input() });
 
         assert!(outcome.effects.is_empty());
         assert!(matches!(outcome.picker, PickerPass::Skip));
         assert_eq!(test_support::phase(&launch), Phase::Splash);
-        assert_eq!(*requests.lock().unwrap(), vec![[525, 276]]);
         assert_eq!(launch.placement_target(), None);
-        assert!(viewport_commands(&ctx).is_empty());
 
-        let second = egui::Context::default();
-        seed_pixels_per_point(&second, 1.0);
-        let outcome = launch.logic(
-            &second,
-            LaunchInput {
-                cursor_monitor: Some(monitor(1.0, 1920.0, 1080.0)),
-                ..launch_input()
-            },
-        );
+        let outcome = launch.logic(LaunchInput {
+            cursor_monitor: Some(monitor(1.0, 1920.0, 1080.0)),
+            ..launch_input()
+        });
         assert!(outcome.effects.is_empty());
         assert!(matches!(outcome.picker, PickerPass::Skip));
         assert_eq!(test_support::phase(&launch), Phase::Splash);
-        assert!(viewport_commands(&second).is_empty());
-        assert_eq!(*requests.lock().unwrap(), vec![[525, 276]]);
         assert_eq!(launch.placement_target(), None);
     }
 
     #[test]
-    fn splash_logo_failure_ends_hidden_handoff_without_retry_and_wins_over_expiry() {
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&attempts);
-        let logo = Logo::with_loader(move |_, _| {
-            counted.fetch_add(1, Ordering::SeqCst);
-            Err(LogoError::LoadFailed("cannot rasterize".to_owned()))
-        });
+    fn splash_logo_failure_ends_hidden_handoff_without_placement_and_wins_over_expiry() {
         let mut launch = begun_splash_launch();
-        test_support::install_splash_logo(&mut launch, logo);
         test_support::set_splash_started(&mut launch, Instant::now() - ms(2000));
-        let ctx = egui::Context::default();
-        let (subscriber, messages) = RecordingSubscriber::new();
 
-        let outcome = tracing::subscriber::with_default(subscriber, || {
-            launch.logic(
-                &ctx,
-                LaunchInput {
-                    cursor_monitor: Some(primary_monitor()),
-                    ..launch_input()
-                },
-            )
+        let outcome = launch.logic(LaunchInput {
+            cursor_monitor: Some(primary_monitor()),
+            splash_logo_failed: true,
+            ..launch_input()
         });
 
         assert_handoff_effects(&outcome);
@@ -900,58 +805,38 @@ mod tests {
         assert!(!launch.take_pending_shadow_restore());
         assert_eq!(launch.placement_target(), None);
         assert_eq!(launch.repaint_delay(), None);
-        assert!(
-            viewport_commands(&ctx).is_empty(),
-            "a failed Logo must not queue splash placement"
-        );
-        assert_eq!(attempts.load(Ordering::SeqCst), 1);
-        {
-            let messages = messages.lock().unwrap();
-            assert_eq!(
-                messages.len(),
-                1,
-                "the failure should log once: {messages:?}"
-            );
-            assert_eq!(messages[0], "could not load the Logo: cannot rasterize");
-        }
 
-        let outcome = launch.logic(
-            &ctx,
-            LaunchInput {
-                handoff: Some(HandoffProgress::StillWaiting),
-                ..launch_input()
-            },
-        );
+        let outcome = launch.logic(LaunchInput {
+            handoff: Some(HandoffProgress::StillWaiting),
+            ..launch_input()
+        });
         assert!(outcome.effects.is_empty());
         assert!(matches!(outcome.picker, PickerPass::Skip));
-        assert_eq!(attempts.load(Ordering::SeqCst), 1);
-        assert_eq!(messages.lock().unwrap().len(), 1);
     }
 
     #[test]
     fn splash_expiry_only_after_timeline_started_and_ends_expired() {
-        let mut launch = splash_with_working_logo();
-        let ctx = egui::Context::default();
+        let mut launch = begun_splash_launch();
 
-        let outcome = launch.logic(&ctx, LaunchInput { ..launch_input() });
+        let outcome = launch.logic(LaunchInput { ..launch_input() });
         assert!(outcome.effects.is_empty());
         assert!(matches!(outcome.picker, PickerPass::Skip));
         assert_eq!(test_support::phase(&launch), Phase::Splash);
         assert_eq!(launch.repaint_delay(), None);
 
-        let outcome = launch.logic(&ctx, LaunchInput { ..launch_input() });
+        let outcome = launch.logic(LaunchInput { ..launch_input() });
         assert!(outcome.effects.is_empty());
         assert!(matches!(outcome.picker, PickerPass::Skip));
         assert_eq!(test_support::phase(&launch), Phase::Splash);
 
         test_support::set_splash_started(&mut launch, Instant::now() - ms(600));
-        let outcome = launch.logic(&ctx, LaunchInput { ..launch_input() });
+        let outcome = launch.logic(LaunchInput { ..launch_input() });
         assert!(outcome.effects.is_empty());
         assert!(matches!(outcome.picker, PickerPass::Skip));
         assert_eq!(test_support::phase(&launch), Phase::Splash);
 
         test_support::set_splash_started(&mut launch, Instant::now() - ms(2000));
-        let outcome = launch.logic(&ctx, LaunchInput { ..launch_input() });
+        let outcome = launch.logic(LaunchInput { ..launch_input() });
         assert_handoff_effects(&outcome);
         assert_eq!(
             test_support::phase(&launch),
@@ -967,7 +852,6 @@ mod tests {
 
     #[test]
     fn handoff_waits_observes_landing_and_requires_next_pass_to_enter_picker() {
-        let ctx = egui::Context::default();
         assert!(!Launch::new().awaiting_handoff());
         assert!(!begun_splash_launch().awaiting_handoff());
 
@@ -980,15 +864,13 @@ mod tests {
                     Phase::Waiting { summon_requested }
                 );
 
-                let outcome = launch.logic(
-                    &ctx,
-                    LaunchInput {
-                        keybind_pressed: true,
-                        tray_clicked: true,
-                        cursor_monitor: Some(primary_monitor()),
-                        handoff: Some(HandoffProgress::StillWaiting),
-                    },
-                );
+                let outcome = launch.logic(LaunchInput {
+                    keybind_pressed: true,
+                    tray_clicked: true,
+                    cursor_monitor: Some(primary_monitor()),
+                    handoff: Some(HandoffProgress::StillWaiting),
+                    ..launch_input()
+                });
                 assert!(outcome.effects.is_empty());
                 assert!(matches!(outcome.picker, PickerPass::Skip));
                 assert_eq!(
@@ -997,13 +879,10 @@ mod tests {
                 );
                 assert!(launch.awaiting_handoff());
 
-                let outcome = launch.logic(
-                    &ctx,
-                    LaunchInput {
-                        handoff: Some(HandoffProgress::Landed { landed }),
-                        ..launch_input()
-                    },
-                );
+                let outcome = launch.logic(LaunchInput {
+                    handoff: Some(HandoffProgress::Landed { landed }),
+                    ..launch_input()
+                });
                 assert!(outcome.effects.is_empty());
                 assert!(matches!(outcome.picker, PickerPass::Skip));
                 assert_eq!(
@@ -1015,13 +894,10 @@ mod tests {
                 assert!(!launch.awaiting_handoff());
 
                 let monitor = primary_monitor();
-                let outcome = launch.logic(
-                    &ctx,
-                    LaunchInput {
-                        cursor_monitor: Some(monitor),
-                        ..launch_input()
-                    },
-                );
+                let outcome = launch.logic(LaunchInput {
+                    cursor_monitor: Some(monitor),
+                    ..launch_input()
+                });
                 assert_eq!(test_support::phase(&launch), Phase::Picker);
                 assert!(!launch.awaiting_handoff());
                 if landed && summon_requested {
@@ -1073,16 +949,12 @@ mod tests {
             assert!(!launch.consume_open_settings_on_summon());
         }
 
-        let ctx = egui::Context::default();
         for summon_requested in [false, true] {
             let mut launch = waiting_launch(summon_requested);
-            let outcome = launch.logic(
-                &ctx,
-                LaunchInput {
-                    handoff: Some(HandoffProgress::Landed { landed: true }),
-                    ..launch_input()
-                },
-            );
+            let outcome = launch.logic(LaunchInput {
+                handoff: Some(HandoffProgress::Landed { landed: true }),
+                ..launch_input()
+            });
             assert!(matches!(outcome.picker, PickerPass::Skip));
             assert_eq!(
                 test_support::phase(&launch),
@@ -1111,7 +983,7 @@ mod tests {
         assert!(!launch.consume_open_settings_on_summon());
 
         let mut launch = Launch::new();
-        let outcome = launch.logic(&ctx, LaunchInput { ..launch_input() });
+        let outcome = launch.logic(LaunchInput { ..launch_input() });
         assert_eq!(test_support::phase(&launch), Phase::Picker);
         assert!(matches!(
             outcome.effects[1],
@@ -1123,35 +995,29 @@ mod tests {
     }
 
     fn expired_launch() -> Launch {
-        let mut launch = splash_with_working_logo();
+        let mut launch = begun_splash_launch();
         test_support::set_splash_started(&mut launch, Instant::now() - ms(2000));
-        let ctx = egui::Context::default();
-        let outcome = launch.logic(&ctx, LaunchInput { ..launch_input() });
+        let outcome = launch.logic(LaunchInput { ..launch_input() });
         assert_handoff_effects(&outcome);
         launch
     }
 
     fn cancelled_launch() -> Launch {
         let mut launch = begun_splash_launch();
-        let ctx = egui::Context::default();
-        let outcome = launch.logic(
-            &ctx,
-            LaunchInput {
-                keybind_pressed: true,
-                ..launch_input()
-            },
-        );
+        let outcome = launch.logic(LaunchInput {
+            keybind_pressed: true,
+            ..launch_input()
+        });
         assert_handoff_effects(&outcome);
         launch
     }
 
     fn logo_failed_launch() -> Launch {
         let mut launch = begun_splash_launch();
-        let logo =
-            Logo::with_loader(|_, _| Err(LogoError::LoadFailed("cannot rasterize".to_owned())));
-        test_support::install_splash_logo(&mut launch, logo);
-        let ctx = egui::Context::default();
-        let outcome = launch.logic(&ctx, LaunchInput { ..launch_input() });
+        let outcome = launch.logic(LaunchInput {
+            splash_logo_failed: true,
+            ..launch_input()
+        });
         assert_handoff_effects(&outcome);
         launch
     }
@@ -1166,16 +1032,15 @@ mod tests {
         assert!(!begun.take_pending_shadow_restore());
         assert!(!begun.take_pending_shadow_restore());
 
-        let mut running = splash_with_working_logo();
-        let ctx = egui::Context::default();
-        let outcome = running.logic(&ctx, LaunchInput { ..launch_input() });
+        let mut running = begun_splash_launch();
+        let outcome = running.logic(LaunchInput { ..launch_input() });
         assert!(matches!(outcome.picker, PickerPass::Skip));
         assert_eq!(test_support::phase(&running), Phase::Splash);
         assert!(!running.take_pending_shadow_restore());
         assert!(!running.take_pending_shadow_restore());
 
         let mut linux = Launch::new();
-        let outcome = linux.logic(&ctx, LaunchInput { ..launch_input() });
+        let outcome = linux.logic(LaunchInput { ..launch_input() });
         assert_eq!(test_support::phase(&linux), Phase::Picker);
         assert!(matches!(outcome.picker, PickerPass::OriginalEvents));
         assert!(!linux.take_pending_shadow_restore());
@@ -1195,22 +1060,19 @@ mod tests {
         }
 
         let mut launch = cancelled_launch();
-        let outcome = launch.logic(
-            &ctx,
-            LaunchInput {
-                handoff: Some(HandoffProgress::Landed { landed: true }),
-                ..launch_input()
-            },
-        );
+        let outcome = launch.logic(LaunchInput {
+            handoff: Some(HandoffProgress::Landed { landed: true }),
+            ..launch_input()
+        });
         assert!(matches!(outcome.picker, PickerPass::Skip));
         assert_eq!(test_support::phase(&launch), Phase::Landed { summon: true });
-        let outcome = launch.logic(&ctx, LaunchInput { ..launch_input() });
+        let outcome = launch.logic(LaunchInput { ..launch_input() });
         assert!(matches!(outcome.picker, PickerPass::EmptyEvents));
         assert_eq!(test_support::phase(&launch), Phase::Picker);
         assert!(launch.take_pending_shadow_restore());
         assert!(!launch.take_pending_shadow_restore());
 
-        let outcome = launch.logic(&ctx, LaunchInput { ..launch_input() });
+        let outcome = launch.logic(LaunchInput { ..launch_input() });
         assert!(matches!(outcome.picker, PickerPass::OriginalEvents));
         assert!(!launch.take_pending_shadow_restore());
     }
@@ -1235,38 +1097,34 @@ mod tests {
         assert!(matches!(run_ui_pass(&mut picker), LaunchUi::Picker));
         assert_eq!(test_support::phase(&picker), Phase::Picker);
 
-        let mut launch = splash_with_working_logo();
+        let mut launch = begun_splash_launch();
         assert_eq!(test_support::phase(&launch), Phase::Splash);
         assert!(launch.uses_transparent_clear());
         assert_eq!(launch.repaint_delay(), None);
         assert_eq!(launch.placement_target(), None);
         assert!(!launch.awaiting_handoff());
-        assert!(matches!(run_ui_pass(&mut launch), LaunchUi::PaintedSplash));
+        assert!(matches!(run_ui_pass(&mut launch), LaunchUi::Splash { .. }));
         assert_eq!(test_support::phase(&launch), Phase::Splash);
         assert_eq!(launch.repaint_delay(), Some(ms(16)));
         assert_eq!(launch.placement_target(), None);
 
-        let ctx = egui::Context::default();
-        let outcome = launch.logic(
-            &ctx,
-            LaunchInput {
-                cursor_monitor: Some(primary_monitor()),
-                ..launch_input()
-            },
-        );
-        assert!(outcome.effects.is_empty());
+        let outcome = launch.logic(LaunchInput {
+            cursor_monitor: Some(primary_monitor()),
+            ..launch_input()
+        });
+        assert!(matches!(
+            outcome.effects[..],
+            [LaunchEffect::PlaceSplash { .. }]
+        ));
         assert!(matches!(outcome.picker, PickerPass::Skip));
         assert_eq!(test_support::phase(&launch), Phase::Splash);
         assert_eq!(launch.placement_target(), Some(egui::pos2(785.0, 424.0)));
         assert!(launch.repaint_delay().is_some());
 
-        let outcome = launch.logic(
-            &ctx,
-            LaunchInput {
-                keybind_pressed: true,
-                ..launch_input()
-            },
-        );
+        let outcome = launch.logic(LaunchInput {
+            keybind_pressed: true,
+            ..launch_input()
+        });
         assert_handoff_effects(&outcome);
         assert_eq!(
             test_support::phase(&launch),
@@ -1280,13 +1138,10 @@ mod tests {
         assert!(launch.awaiting_handoff());
         assert!(matches!(run_ui_pass(&mut launch), LaunchUi::Blank));
 
-        let outcome = launch.logic(
-            &ctx,
-            LaunchInput {
-                handoff: Some(HandoffProgress::Landed { landed: true }),
-                ..launch_input()
-            },
-        );
+        let outcome = launch.logic(LaunchInput {
+            handoff: Some(HandoffProgress::Landed { landed: true }),
+            ..launch_input()
+        });
         assert!(outcome.effects.is_empty());
         assert!(matches!(outcome.picker, PickerPass::Skip));
         assert_eq!(test_support::phase(&launch), Phase::Landed { summon: true });
@@ -1296,7 +1151,7 @@ mod tests {
         assert!(!launch.awaiting_handoff());
         assert!(matches!(run_ui_pass(&mut launch), LaunchUi::Blank));
 
-        let outcome = launch.logic(&ctx, LaunchInput { ..launch_input() });
+        let outcome = launch.logic(LaunchInput { ..launch_input() });
         assert_eq!(outcome.effects.len(), 1);
         assert!(matches!(
             outcome.effects[0],
@@ -1313,13 +1168,10 @@ mod tests {
         assert!(matches!(run_ui_pass(&mut launch), LaunchUi::Picker));
 
         let mut launch = waiting_launch(false);
-        let outcome = launch.logic(
-            &egui::Context::default(),
-            LaunchInput {
-                handoff: Some(HandoffProgress::Landed { landed: false }),
-                ..launch_input()
-            },
-        );
+        let outcome = launch.logic(LaunchInput {
+            handoff: Some(HandoffProgress::Landed { landed: false }),
+            ..launch_input()
+        });
         assert!(matches!(outcome.picker, PickerPass::Skip));
         assert_eq!(
             test_support::phase(&launch),
@@ -1327,7 +1179,7 @@ mod tests {
         );
         assert!(!launch.uses_transparent_clear());
         assert!(matches!(run_ui_pass(&mut launch), LaunchUi::Blank));
-        let outcome = launch.logic(&egui::Context::default(), LaunchInput { ..launch_input() });
+        let outcome = launch.logic(LaunchInput { ..launch_input() });
         assert!(outcome.effects.is_empty());
         assert!(matches!(outcome.picker, PickerPass::OriginalEvents));
         assert_eq!(test_support::phase(&launch), Phase::Picker);
@@ -1338,8 +1190,6 @@ mod tests {
 #[cfg(test)]
 pub(crate) mod test_support {
     use std::time::Instant;
-
-    use crate::logo::Logo;
 
     use super::{Handoff, Launch, LaunchPhase};
 
@@ -1358,13 +1208,6 @@ pub(crate) mod test_support {
             open_settings_on_next_summon: false,
             pending_shadow_restore: false,
         }
-    }
-
-    pub(crate) fn install_splash_logo(launch: &mut Launch, logo: Logo) {
-        let LaunchPhase::Splash(state) = &mut launch.phase else {
-            panic!("shell is not in the splash phase");
-        };
-        state.logo = logo;
     }
 
     pub(crate) fn set_splash_started(launch: &mut Launch, started: Instant) {
