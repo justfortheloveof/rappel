@@ -7,7 +7,9 @@ use rappel_core::{Keybind, KeybindKey, KeybindRegistration};
 use crate::keybind_registrations::KeybindRegistrationQueue;
 
 /// The manager operations the adapter needs from the OS hotkey backend.
-pub(crate) trait HotkeyPort {
+pub(crate) trait HotkeyPort: Sized {
+    /// Creates the backend, if this environment supports one.
+    fn create() -> Option<Self>;
     /// Registers `combo`, reporting whether the OS accepted it.
     fn register(&mut self, combo: HotKey) -> bool;
     /// Unregisters `combo`, ignoring any error.
@@ -15,6 +17,10 @@ pub(crate) trait HotkeyPort {
 }
 
 impl HotkeyPort for GlobalHotKeyManager {
+    fn create() -> Option<Self> {
+        GlobalHotKeyManager::new().ok()
+    }
+
     fn register(&mut self, combo: HotKey) -> bool {
         GlobalHotKeyManager::register(self, combo).is_ok()
     }
@@ -36,7 +42,7 @@ pub(crate) struct KeybindAdapter<M: HotkeyPort = GlobalHotKeyManager> {
     pending_registrations: KeybindRegistrationQueue,
 }
 
-impl KeybindAdapter<GlobalHotKeyManager> {
+impl<M: HotkeyPort> KeybindAdapter<M> {
     /// Creates the manager on the calling thread and queues the initial
     /// registration outcome for the drain.
     ///
@@ -44,12 +50,9 @@ impl KeybindAdapter<GlobalHotKeyManager> {
     /// failed outcome, and leaves no adapter so a later rebind can try again.
     /// The saved combo is never changed here.
     pub(crate) fn start(saved: &Keybind) -> Option<Self> {
-        let manager = GlobalHotKeyManager::new().ok()?;
-        Some(Self::with_manager(manager, saved))
+        Some(Self::with_manager(M::create()?, saved))
     }
-}
 
-impl<M: HotkeyPort> KeybindAdapter<M> {
     fn with_manager(manager: M, saved: &Keybind) -> Self {
         let mut adapter = Self {
             manager,
@@ -287,6 +290,10 @@ mod tests {
     }
 
     impl HotkeyPort for FakeHotkeys {
+        fn create() -> Option<Self> {
+            Some(Self::default())
+        }
+
         fn register(&mut self, _combo: HotKey) -> bool {
             self.0
                 .borrow_mut()
@@ -334,11 +341,13 @@ mod tests {
 
     #[test]
     fn start_creates_an_adapter_that_drains_one_initial_outcome() {
-        let Some(mut adapter) = KeybindAdapter::start(&Keybind::default()) else {
-            return;
-        };
+        let mut adapter = KeybindAdapter::<FakeHotkeys>::start(&key_a())
+            .expect("a created manager yields an adapter");
 
-        assert!(adapter.try_take_keybind_registration().is_some());
+        assert_eq!(
+            adapter.try_take_keybind_registration(),
+            Some(KeybindRegistration::Registered)
+        );
         assert_eq!(adapter.try_take_keybind_registration(), None);
     }
 
