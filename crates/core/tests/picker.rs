@@ -2350,3 +2350,296 @@ fn history_is_empty_again_after_applying_a_tighter_age_window() {
 
     assert!(picker.is_history_empty());
 }
+
+#[test]
+fn ascii_fuzzy_control_character_queries_bold_every_occurrence() {
+    for control in ['\0', '\u{1}', '\u{2}', '\u{3}', '\u{1f}', '\u{7f}'] {
+        let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+        let text = format!("x{control}y{control}z");
+        picker.capture(Capture::new(text.as_str(), at(1)));
+        let query = control.to_string();
+        picker.set_query(&query);
+
+        assert_eq!(result_texts(&picker), [text.as_str()], "{control:?}");
+        assert_eq!(
+            result_ranges(&picker),
+            [[
+                MatchRange { start: 1, end: 2 },
+                MatchRange { start: 3, end: 4 },
+            ]],
+            "{control:?}"
+        );
+
+        picker.set_query("x");
+        assert_eq!(
+            result_ranges(&picker),
+            [[MatchRange { start: 0, end: 1 }]],
+            "reused scratch after {control:?}"
+        );
+    }
+}
+
+#[test]
+fn ascii_fuzzy_query_taking_every_control_candidate_uses_the_unicode_positions() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+    let query = "\0\u{1}\u{2}\u{3}\u{1f}\u{7f}";
+    let text = format!("x{query}y{query}");
+    picker.capture(Capture::new(text.as_str(), at(1)));
+    picker.set_query(query);
+
+    assert_eq!(result_texts(&picker), [text.as_str()]);
+    assert_eq!(
+        result_ranges(&picker),
+        [[
+            MatchRange { start: 1, end: 7 },
+            MatchRange { start: 8, end: 14 },
+        ]]
+    );
+}
+
+#[test]
+fn non_ascii_fuzzy_control_character_queries_bold_every_occurrence() {
+    for control in [
+        '\0',
+        '\u{1}',
+        '\u{2}',
+        '\u{3}',
+        '\u{1f}',
+        '\u{7f}',
+        '\u{10ffff}',
+    ] {
+        let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+        let text = format!("é{control}x{control}");
+        picker.capture(Capture::new(text.as_str(), at(1)));
+        let query = control.to_string();
+        picker.set_query(&query);
+
+        let expected = if control == '\u{10ffff}' {
+            [
+                MatchRange { start: 2, end: 6 },
+                MatchRange { start: 7, end: 11 },
+            ]
+        } else {
+            [
+                MatchRange { start: 2, end: 3 },
+                MatchRange { start: 4, end: 5 },
+            ]
+        };
+        assert_eq!(result_texts(&picker), [text.as_str()], "{control:?}");
+        assert_eq!(result_ranges(&picker), [expected], "{control:?}");
+    }
+}
+
+#[test]
+fn non_ascii_fuzzy_query_taking_every_sentinel_candidate_masks_matched_graphemes() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+    let query = "\0\u{1}\u{2}\u{3}\u{10ffff}";
+    let tail = "\u{1}\u{2}\u{3}\u{10ffff}";
+    let text = format!("é{query}{tail}");
+    picker.capture(Capture::new(text.as_str(), at(1)));
+    picker.set_query(query);
+
+    assert_eq!(result_texts(&picker), [text.as_str()]);
+    assert_eq!(result_ranges(&picker), [[MatchRange { start: 2, end: 10 }]]);
+}
+
+#[test]
+fn non_ascii_fuzzy_positions_bold_multiple_occurrences() {
+    for (text, query, expected) in [
+        (
+            "café x café",
+            "café",
+            &[
+                MatchRange { start: 0, end: 5 },
+                MatchRange { start: 8, end: 13 },
+            ][..],
+        ),
+        (
+            "éaé",
+            "é",
+            &[
+                MatchRange { start: 0, end: 2 },
+                MatchRange { start: 3, end: 5 },
+            ][..],
+        ),
+    ] {
+        let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+        picker.capture(Capture::new(text, at(1)));
+        picker.set_query(query);
+
+        assert_eq!(result_texts(&picker), [text], "{text:?}");
+        assert_eq!(result_ranges(&picker), [expected], "{text:?}");
+    }
+}
+
+#[test]
+fn ascii_fuzzy_positions_stay_correct_across_entries_and_queries() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Fuzzy));
+    picker.capture(Capture::new("cat catXXXcat", at(1)));
+    picker.capture(Capture::new("dog dog dog", at(2)));
+
+    picker.set_query("cat");
+    assert_eq!(result_texts(&picker), ["cat catXXXcat"]);
+    assert_eq!(
+        result_ranges(&picker),
+        [[
+            MatchRange { start: 0, end: 3 },
+            MatchRange { start: 4, end: 7 },
+            MatchRange { start: 10, end: 13 },
+        ]]
+    );
+
+    picker.set_query("dog");
+    assert_eq!(result_texts(&picker), ["dog dog dog"]);
+    assert_eq!(
+        result_ranges(&picker),
+        [[
+            MatchRange { start: 0, end: 3 },
+            MatchRange { start: 4, end: 7 },
+            MatchRange { start: 8, end: 11 },
+        ]]
+    );
+
+    picker.set_query("cat");
+    assert_eq!(
+        result_ranges(&picker),
+        [[
+            MatchRange { start: 0, end: 3 },
+            MatchRange { start: 4, end: 7 },
+            MatchRange { start: 10, end: 13 },
+        ]]
+    );
+}
+
+#[test]
+fn non_ascii_substring_positions_bold_every_non_overlapping_occurrence() {
+    for (text, query, expected) in [
+        (
+            "café café",
+            "café",
+            &[
+                MatchRange { start: 0, end: 5 },
+                MatchRange { start: 6, end: 11 },
+            ][..],
+        ),
+        ("x café", "café", &[MatchRange { start: 2, end: 7 }][..]),
+        (
+            "CAFÉ café",
+            "café",
+            &[
+                MatchRange { start: 0, end: 5 },
+                MatchRange { start: 6, end: 11 },
+            ][..],
+        ),
+        ("xababaé", "aba", &[MatchRange { start: 1, end: 4 }][..]),
+        (
+            "日本語 test",
+            "test",
+            &[MatchRange { start: 10, end: 14 }][..],
+        ),
+    ] {
+        let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
+        picker.capture(Capture::new(text, at(1)));
+        picker.set_query(query);
+
+        assert_eq!(result_texts(&picker), [text], "{text:?}");
+        assert_eq!(result_ranges(&picker), [expected], "{text:?}");
+    }
+}
+
+#[test]
+fn non_ascii_substring_matches_are_capped() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
+    picker.capture(Capture::new("é ".repeat(40), at(1)));
+    picker.set_query("é");
+
+    let ranges = result_ranges(&picker);
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(ranges[0].len(), 32);
+    assert_eq!(ranges[0][0], MatchRange { start: 0, end: 2 });
+    assert_eq!(ranges[0][31], MatchRange { start: 93, end: 95 });
+}
+
+#[test]
+fn substring_filter_keeps_only_matching_entries_across_ascii_and_non_ascii_text() {
+    let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
+    picker.capture(Capture::new("café", at(1)));
+    picker.capture(Capture::new("日本", at(2)));
+    picker.capture(Capture::new("plain", at(3)));
+
+    picker.set_query("café");
+    assert_eq!(result_texts(&picker), ["café"]);
+    assert_eq!(result_ranges(&picker), [[MatchRange { start: 0, end: 5 }]]);
+
+    picker.set_query("CAFÉ");
+    assert_eq!(result_texts(&picker), ["café"]);
+    assert_eq!(result_ranges(&picker), [[MatchRange { start: 0, end: 5 }]]);
+
+    picker.set_query("日本");
+    assert_eq!(result_texts(&picker), ["日本"]);
+    assert_eq!(result_ranges(&picker), [[MatchRange { start: 0, end: 6 }]]);
+
+    picker.set_query("é");
+    assert_eq!(result_texts(&picker), ["café"]);
+    assert_eq!(result_ranges(&picker), [[MatchRange { start: 3, end: 5 }]]);
+
+    picker.set_query("zzz");
+    assert!(picker.results().next().is_none());
+}
+
+#[test]
+fn capture_keeps_texts_with_an_unfolded_carriage_return_distinct() {
+    for (head, candidate) in [
+        ("a\rb", "a\nb"),
+        ("a\nb", "a\rb"),
+        ("a\rbc", "a\nc"),
+        ("a\nc", "a\rbc"),
+        ("a\r", "a\r\n"),
+        ("a\r\n", "a\r"),
+    ] {
+        let mut picker = Picker::new(&Settings::default());
+        picker.capture(Capture::new(head, at(1)));
+        picker.capture(Capture::new(candidate, at(2)));
+
+        assert_eq!(
+            texts(&picker),
+            [candidate, head],
+            "{head:?} then {candidate:?}"
+        );
+        assert_eq!(
+            recencies(&picker),
+            [at(2), at(1)],
+            "{head:?} then {candidate:?}"
+        );
+    }
+}
+
+#[test]
+fn capture_compares_mixed_kind_captures_by_fingerprint() {
+    for (head, candidate) in [
+        (
+            other_content("same", b"head other"),
+            text_content("same", b"candidate text"),
+        ),
+        (
+            text_content("same", b"head text"),
+            other_content("same", b"candidate other"),
+        ),
+    ] {
+        let mut picker = Picker::new(&Settings::default());
+        let head_kind = head.kind();
+        let candidate_kind = candidate.kind();
+        picker.capture(Capture::from_content(head, at(1)));
+        picker.capture(Capture::from_content(candidate, at(2)));
+
+        assert_eq!(texts(&picker), ["same", "same"]);
+        assert_eq!(recencies(&picker), [at(2), at(1)]);
+        assert_eq!(
+            entries(&picker)
+                .into_iter()
+                .map(Entry::kind)
+                .collect::<Vec<_>>(),
+            [candidate_kind, head_kind]
+        );
+    }
+}
