@@ -31,7 +31,8 @@ fn windows_splash_viewport_is_transparent_frameless_and_non_activating_at_splash
 }
 
 #[test]
-fn splash_window_setup_disables_shadow_then_opts_in_transparency_then_cloaks() {
+fn splash_window_setup_disables_shadow_then_opts_in_transparency_then_disables_transitions_then_cloaks()
+ {
     use std::cell::RefCell;
     use std::num::NonZeroIsize;
 
@@ -51,6 +52,14 @@ fn splash_window_setup_disables_shadow_then_opts_in_transparency_then_cloaks() {
         },
         |received| {
             events.borrow_mut().push(if received == hwnd.get() {
+                "disable transitions"
+            } else {
+                "unexpected handle"
+            });
+            Ok(())
+        },
+        |received| {
+            events.borrow_mut().push(if received == hwnd.get() {
                 "cloak"
             } else {
                 "unexpected handle"
@@ -59,7 +68,10 @@ fn splash_window_setup_disables_shadow_then_opts_in_transparency_then_cloaks() {
         },
     );
 
-    assert_eq!(*events.borrow(), ["shadow", "transparency", "cloak"]);
+    assert_eq!(
+        *events.borrow(),
+        ["shadow", "transparency", "disable transitions", "cloak"]
+    );
     assert_eq!(cloaked, Some(hwnd.get()));
 }
 
@@ -72,10 +84,45 @@ fn splash_window_setup_returns_no_handle_when_cloaking_fails() {
         Ok(RawWindowHandle::Win32(Win32WindowHandle::new(hwnd))),
         || {},
         |_| Ok(()),
+        |_| Ok(()),
         |_| Err(-1),
     );
 
     assert_eq!(cloaked, None);
+}
+
+#[test]
+fn splash_window_setup_logs_one_error_when_disabling_transitions_fails_and_still_cloaks() {
+    use std::cell::Cell;
+    use std::num::NonZeroIsize;
+
+    let dir = TempDir::new("splash-transition-failure");
+    let (file, subscriber) = diagnostics_writer(&dir);
+    let hwnd = NonZeroIsize::new(0x1234).expect("non-zero handle");
+    let cloak_called = Cell::new(false);
+
+    let cloaked = tracing::subscriber::with_default(subscriber, || {
+        configure_splash_window(
+            Ok(RawWindowHandle::Win32(Win32WindowHandle::new(hwnd))),
+            || {},
+            |_| Ok(()),
+            |_| Err(-2147467259),
+            |_| {
+                cloak_called.set(true);
+                Ok(())
+            },
+        )
+    });
+
+    assert!(cloak_called.get());
+    assert_eq!(cloaked, Some(hwnd.get()));
+    let text = fs::read_to_string(&file).unwrap();
+    let errors: Vec<_> = text.lines().filter(|line| line.contains("ERROR")).collect();
+    assert_eq!(errors.len(), 1, "{text}");
+    assert!(
+        errors[0].contains("could not disable window transitions: HRESULT 0x80004005"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -91,6 +138,7 @@ fn splash_window_setup_skips_dwm_without_a_win32_handle() {
     ] {
         let shadow_disabled = Cell::new(false);
         let transparency_called = Cell::new(false);
+        let transitions_disabled = Cell::new(false);
         let cloak_called = Cell::new(false);
 
         let cloaked = configure_splash_window(
@@ -101,6 +149,10 @@ fn splash_window_setup_skips_dwm_without_a_win32_handle() {
                 Ok(())
             },
             |_| {
+                transitions_disabled.set(true);
+                Ok(())
+            },
+            |_| {
                 cloak_called.set(true);
                 Ok(())
             },
@@ -108,6 +160,7 @@ fn splash_window_setup_skips_dwm_without_a_win32_handle() {
 
         assert!(shadow_disabled.get());
         assert!(!transparency_called.get());
+        assert!(!transitions_disabled.get());
         assert!(!cloak_called.get());
         assert_eq!(cloaked, None);
     }

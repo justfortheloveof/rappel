@@ -72,13 +72,15 @@ fn win32_hwnd(handle: RawWindowHandle) -> Option<isize> {
 }
 
 /// Sets up the splash root once the OS window exists: drop the undecorated
-/// shadow, re-apply the DWM per-pixel alpha opt-in, and cloak the window from
-/// composition until the first presented frame and placement are ready.
+/// shadow, re-apply the DWM per-pixel alpha opt-in, disable DWM transitions
+/// for the root window, and cloak the window from composition until the first
+/// presented frame and placement are ready.
 #[cfg(any(target_os = "windows", test))]
 fn configure_splash_window(
     handle: Result<RawWindowHandle, raw_window_handle::HandleError>,
     disable_undecorated_shadow: impl FnOnce(),
     enable_transparent_background: impl FnOnce(isize) -> Result<(), i32>,
+    disable_window_transitions: impl FnOnce(isize) -> Result<(), i32>,
     cloak_for_first_frame: impl FnOnce(isize) -> Result<(), i32>,
 ) -> Option<isize> {
     disable_undecorated_shadow();
@@ -86,6 +88,12 @@ fn configure_splash_window(
     if let Err(code) = enable_transparent_background(hwnd) {
         tracing::error!(
             "could not enable transparent window background: HRESULT 0x{:08X}",
+            code as u32
+        );
+    }
+    if let Err(code) = disable_window_transitions(hwnd) {
+        tracing::error!(
+            "could not disable window transitions: HRESULT 0x{:08X}",
             code as u32
         );
     }
@@ -807,6 +815,7 @@ fn main() -> eframe::Result {
                         }
                     },
                     rappel_windows_shell::enable_transparent_background,
+                    rappel_windows_shell::disable_window_transitions,
                     rappel_windows_shell::cloak_window,
                 );
                 (cloaked_hwnd, root_window)
