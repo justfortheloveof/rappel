@@ -154,6 +154,22 @@ impl SplashState {
         };
         Ok(())
     }
+
+    fn settle_if_pending(
+        &mut self,
+        ctx: &egui::Context,
+        cursor_monitor: Option<CursorMonitor>,
+    ) -> Result<(), LogoError> {
+        if self.placement_pending() {
+            self.settle_placement(ctx, cursor_monitor)?;
+        }
+        Ok(())
+    }
+
+    fn has_expired(&self) -> bool {
+        self.started
+            .is_some_and(|started| is_expired(started.elapsed()))
+    }
 }
 
 /// Centers the splash at the canonical Logo logical size multiplied by the
@@ -187,6 +203,19 @@ pub(crate) enum HandoffProgress {
 pub(crate) struct LaunchOutcome {
     pub(crate) effects: Vec<LaunchEffect>,
     pub(crate) picker: PickerPass,
+}
+
+impl LaunchOutcome {
+    fn skip() -> Self {
+        Self::without_effects(PickerPass::Skip)
+    }
+
+    fn without_effects(picker: PickerPass) -> Self {
+        Self {
+            effects: Vec::new(),
+            picker,
+        }
+    }
 }
 
 pub(crate) enum PickerPass {
@@ -234,97 +263,80 @@ impl Launch {
     }
 
     pub(crate) fn logic(&mut self, ctx: &egui::Context, input: LaunchInput) -> LaunchOutcome {
-        if matches!(self.phase, LaunchPhase::PendingFirstSummon) {
-            self.phase = LaunchPhase::Picker;
-            return LaunchOutcome {
-                effects: vec![
-                    LaunchEffect::ApplyInterfaceScale,
-                    LaunchEffect::FirstSummon {
-                        cursor_monitor: input.cursor_monitor,
-                    },
-                ],
-                picker: PickerPass::OriginalEvents,
-            };
-        }
-
-        let pending_summon_request = match &self.phase {
+        match &self.phase {
+            LaunchPhase::PendingFirstSummon => self.complete_first_summon(input.cursor_monitor),
             LaunchPhase::Reconciling(Handoff::Waiting { summon_requested }) => {
-                Some(*summon_requested)
+                self.advance_waiting_handoff(*summon_requested, input.handoff)
             }
-            _ => None,
-        };
-        if let Some(summon_requested) = pending_summon_request {
-            if let Some(HandoffProgress::Landed { landed }) = input.handoff {
-                self.phase = LaunchPhase::Reconciling(Handoff::Landed {
-                    summon: landed && summon_requested,
-                });
+            LaunchPhase::Reconciling(Handoff::Landed { summon: true }) => {
+                self.enter_picker_with_landed_summon(input.cursor_monitor)
             }
-            return LaunchOutcome {
-                effects: Vec::new(),
-                picker: PickerPass::Skip,
-            };
+            LaunchPhase::Reconciling(Handoff::Landed { summon: false }) => {
+                self.enter_picker_without_summon()
+            }
+            LaunchPhase::Picker => LaunchOutcome::without_effects(PickerPass::OriginalEvents),
+            LaunchPhase::Splash(_) => self.advance_splash(ctx, input),
         }
+    }
 
-        let landed_summon = match &self.phase {
-            LaunchPhase::Reconciling(Handoff::Landed { summon }) => Some(*summon),
-            _ => None,
-        };
-        if let Some(summon) = landed_summon {
-            self.phase = LaunchPhase::Picker;
-            return if summon {
-                LaunchOutcome {
-                    effects: vec![LaunchEffect::Summon {
-                        cursor_monitor: input.cursor_monitor,
-                    }],
-                    picker: PickerPass::EmptyEvents,
-                }
-            } else {
-                LaunchOutcome {
-                    effects: Vec::new(),
-                    picker: PickerPass::OriginalEvents,
-                }
-            };
+    fn complete_first_summon(&mut self, cursor_monitor: Option<CursorMonitor>) -> LaunchOutcome {
+        self.phase = LaunchPhase::Picker;
+        LaunchOutcome {
+            effects: vec![
+                LaunchEffect::ApplyInterfaceScale,
+                LaunchEffect::FirstSummon { cursor_monitor },
+            ],
+            picker: PickerPass::OriginalEvents,
         }
+    }
 
-        if matches!(self.phase, LaunchPhase::Picker) {
-            return LaunchOutcome {
-                effects: Vec::new(),
-                picker: PickerPass::OriginalEvents,
-            };
+    fn advance_waiting_handoff(
+        &mut self,
+        summon_requested: bool,
+        handoff: Option<HandoffProgress>,
+    ) -> LaunchOutcome {
+        if let Some(HandoffProgress::Landed { landed }) = handoff {
+            self.phase = LaunchPhase::Reconciling(Handoff::Landed {
+                summon: landed && summon_requested,
+            });
         }
+        LaunchOutcome::skip()
+    }
 
-        let splash_end = {
+    fn enter_picker_with_landed_summon(
+        &mut self,
+        cursor_monitor: Option<CursorMonitor>,
+    ) -> LaunchOutcome {
+        self.phase = LaunchPhase::Picker;
+        LaunchOutcome {
+            effects: vec![LaunchEffect::Summon { cursor_monitor }],
+            picker: PickerPass::EmptyEvents,
+        }
+    }
+
+    fn enter_picker_without_summon(&mut self) -> LaunchOutcome {
+        self.phase = LaunchPhase::Picker;
+        LaunchOutcome::without_effects(PickerPass::OriginalEvents)
+    }
+
+    fn advance_splash(&mut self, ctx: &egui::Context, input: LaunchInput) -> LaunchOutcome {
+        let end = {
             let LaunchPhase::Splash(state) = &mut self.phase else {
-                return LaunchOutcome {
-                    effects: Vec::new(),
-                    picker: PickerPass::Skip,
-                };
+                return LaunchOutcome::skip();
             };
             if input.keybind_pressed || input.tray_clicked {
                 Some(SplashEnd::Cancelled)
+            } else if state.settle_if_pending(ctx, input.cursor_monitor).is_err() {
+                Some(SplashEnd::LogoFailed)
+            } else if state.has_expired() {
+                Some(SplashEnd::Expired)
             } else {
-                let mut end = None;
-                if state.placement_pending()
-                    && state.settle_placement(ctx, input.cursor_monitor).is_err()
-                {
-                    end = Some(SplashEnd::LogoFailed);
-                }
-                if end.is_none()
-                    && state
-                        .started
-                        .is_some_and(|started| is_expired(started.elapsed()))
-                {
-                    end = Some(SplashEnd::Expired);
-                }
-                end
+                None
             }
         };
-        if let Some(end) = splash_end {
-            return self.finish_splash(end);
-        }
-        LaunchOutcome {
-            effects: Vec::new(),
-            picker: PickerPass::Skip,
+        match end {
+            Some(end) => self.finish_splash(end),
+            None => LaunchOutcome::skip(),
         }
     }
 
