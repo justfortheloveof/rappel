@@ -1253,3 +1253,69 @@ fn a_promotion_carries_the_bundle_without_copying_its_bytes() {
         .expect("retained bytes");
     assert!(Arc::ptr_eq(retained, &bytes));
 }
+
+#[test]
+fn a_content_fingerprint_debug_hides_its_digest() {
+    assert_eq!(
+        format!("{:?}", ContentFingerprint::of_display_text("alpha")),
+        "ContentFingerprint(..)"
+    );
+}
+
+#[test]
+fn entries_with_identical_content_and_recency_compare_equal_despite_different_ids() {
+    let first = Entry::new("alpha", at(1));
+    let second = Entry::new("alpha", at(1));
+
+    assert_ne!(first.id(), second.id());
+    assert_eq!(first, second);
+}
+
+#[test]
+fn entries_with_different_content_compare_unequal() {
+    let first = Entry::new("alpha", at(1));
+    let second = Entry::new("beta", at(1));
+
+    assert_ne!(first, second);
+}
+
+#[test]
+fn entries_with_the_same_content_but_different_recency_compare_unequal() {
+    let first = Entry::new("alpha", at(1));
+    let second = Entry::new("alpha", at(2));
+
+    assert_ne!(first, second);
+}
+
+#[test]
+fn entries_with_identical_non_text_content_and_recency_compare_equal_despite_different_ids() {
+    let content = captured(
+        "Image: 4×3, PNG",
+        Kind::Image,
+        Bundle::new(vec![retained(49161, "PNG", &[9u8, 8, 7])]),
+        None,
+    );
+    let first = entry_of(content.clone());
+    let second = entry_of(content);
+
+    assert_ne!(first.id(), second.id());
+    assert_eq!(first, second);
+}
+
+#[test]
+fn entries_with_different_non_text_content_compare_unequal() {
+    let first = entry_of(captured(
+        "Image: 4×3, PNG",
+        Kind::Image,
+        Bundle::new(vec![retained(49161, "PNG", &[9u8, 8, 7])]),
+        None,
+    ));
+    let second = entry_of(captured(
+        "Image: 4×3, PNG",
+        Kind::Image,
+        Bundle::new(vec![retained(49161, "PNG", &[9u8, 8, 6])]),
+        None,
+    ));
+
+    assert_ne!(first, second);
+}
