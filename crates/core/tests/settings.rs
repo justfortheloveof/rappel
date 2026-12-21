@@ -1,4 +1,6 @@
+use std::error::Error as _;
 use std::fs;
+use std::io;
 use std::path::Path;
 use std::time::Duration;
 
@@ -682,6 +684,34 @@ fn save_rejects_invalid_settings_and_leaves_the_file_untouched() {
         ));
         assert_eq!(fs::read(store.path()).expect("read unchanged file"), before);
     }
+}
+
+#[test]
+fn settings_store_errors_display_each_variant_exactly() {
+    assert_eq!(
+        SettingsStoreError::Invalid(SettingsError::InvalidWindowWidth).to_string(),
+        "invalid settings: InvalidWindowWidth"
+    );
+    assert_eq!(
+        SettingsStoreError::Io(io::Error::other("boom")).to_string(),
+        "could not write settings: boom"
+    );
+    assert_eq!(
+        SettingsStoreError::Encode.to_string(),
+        "could not encode settings"
+    );
+}
+
+#[test]
+fn only_the_io_settings_store_error_exposes_a_source() {
+    let io_error = SettingsStoreError::Io(io::Error::other("boom"));
+    let source = io_error.source().expect("io error is the source");
+    assert_eq!(source.to_string(), "boom");
+
+    let invalid = SettingsStoreError::Invalid(SettingsError::InvalidWindowWidth);
+    assert!(invalid.source().is_none());
+
+    assert!(SettingsStoreError::Encode.source().is_none());
 }
 
 #[test]

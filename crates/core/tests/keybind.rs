@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use rappel_core::{Keybind, KeybindKey, KeybindModifiers};
+use rappel_core::{Keybind, KeybindKey, KeybindModifiers, KeybindParseError};
 
 const ALL_MODIFIERS: KeybindModifiers = KeybindModifiers {
     ctrl: true,
@@ -120,6 +120,15 @@ fn parsing_ignores_ascii_case() {
         Keybind::from_str("CTRL+K").expect("uppercase"),
         Keybind::from_str("ctrl+k").expect("lowercase")
     );
+}
+
+#[test]
+fn a_parse_error_displays_the_invalid_keybind_message() {
+    assert_eq!(KeybindParseError.to_string(), "invalid keybind");
+
+    let error = Keybind::from_str("ctrl+").expect_err("trailing plus is rejected");
+    assert_eq!(error, KeybindParseError);
+    assert_eq!(error.to_string(), "invalid keybind");
 }
 
 #[test]
