@@ -208,14 +208,10 @@ pub(crate) enum LaunchEffect {
     Summon {
         cursor_monitor: Option<CursorMonitor>,
     },
-    /// Splash entry: request hidden with no viewport command.
-    RequestHide,
     /// Hidden handoff: Visible(false), close picker window, clear query under Always.
     HideViewport,
     /// Stored Window size + expected watch, minimum inner size, WindowLevel Normal, apply scale, close Settings.
     ReconfigureHiddenPicker,
-    /// Failed keybind registration in PendingFirstSummon/Picker: open Settings immediately.
-    OpenSettings,
 }
 
 pub(crate) enum LaunchUi {
@@ -233,9 +229,8 @@ impl Launch {
         }
     }
 
-    pub(crate) fn begin_splash(&mut self) -> LaunchEffect {
+    pub(crate) fn begin_splash(&mut self) {
         self.phase = LaunchPhase::Splash(SplashState::new());
-        LaunchEffect::RequestHide
     }
 
     pub(crate) fn logic(&mut self, ctx: &egui::Context, input: LaunchInput) -> LaunchOutcome {
@@ -364,10 +359,11 @@ impl Launch {
         )
     }
 
+    /// Returns true when a failed registration should open Settings immediately.
     pub(crate) fn report_keybind_registration(
         &mut self,
         registration: KeybindRegistration,
-    ) -> Option<LaunchEffect> {
+    ) -> bool {
         match registration {
             KeybindRegistration::Failed => {
                 if matches!(
@@ -375,15 +371,15 @@ impl Launch {
                     LaunchPhase::PendingFirstSummon | LaunchPhase::Picker
                 ) {
                     self.open_settings_on_next_summon = false;
-                    Some(LaunchEffect::OpenSettings)
+                    true
                 } else {
                     self.open_settings_on_next_summon = true;
-                    None
+                    false
                 }
             }
             KeybindRegistration::Registered => {
                 self.open_settings_on_next_summon = false;
-                None
+                false
             }
         }
     }
@@ -489,7 +485,7 @@ mod tests {
 
     fn begun_splash_launch() -> Launch {
         let mut launch = Launch::new();
-        assert!(matches!(launch.begin_splash(), LaunchEffect::RequestHide));
+        launch.begin_splash();
         launch
     }
 
@@ -526,11 +522,7 @@ mod tests {
 
     fn picker_with_untaken_settings_latch() -> Launch {
         let mut launch = waiting_launch(true);
-        assert!(
-            launch
-                .report_keybind_registration(KeybindRegistration::Failed)
-                .is_none()
-        );
+        assert!(!launch.report_keybind_registration(KeybindRegistration::Failed));
         let ctx = egui::Context::default();
         let outcome = launch.logic(
             &ctx,
@@ -669,9 +661,9 @@ mod tests {
     }
 
     #[test]
-    fn begin_splash_requests_hide_resets_phase_and_keeps_latches() {
+    fn begin_splash_resets_phase_and_keeps_latches() {
         let mut fresh = Launch::new();
-        assert!(matches!(fresh.begin_splash(), LaunchEffect::RequestHide));
+        fresh.begin_splash();
         assert_eq!(test_support::phase(&fresh), Phase::Splash);
         assert!(fresh.uses_transparent_clear());
         assert_eq!(fresh.repaint_delay(), None);
@@ -682,7 +674,7 @@ mod tests {
         // Re-entering splash discards a running splash timeline.
         test_support::set_splash_started(&mut fresh, Instant::now());
         assert!(fresh.repaint_delay().is_some());
-        assert!(matches!(fresh.begin_splash(), LaunchEffect::RequestHide));
+        fresh.begin_splash();
         assert_eq!(test_support::phase(&fresh), Phase::Splash);
         assert_eq!(fresh.repaint_delay(), None);
         assert_eq!(fresh.placement_target(), None);
@@ -690,12 +682,8 @@ mod tests {
         // A deferred prior to re-entry stays set while the shadow latch is
         // still clear.
         let mut launch = begun_splash_launch();
-        assert!(
-            launch
-                .report_keybind_registration(KeybindRegistration::Failed)
-                .is_none()
-        );
-        assert!(matches!(launch.begin_splash(), LaunchEffect::RequestHide));
+        assert!(!launch.report_keybind_registration(KeybindRegistration::Failed));
+        launch.begin_splash();
         assert_eq!(test_support::phase(&launch), Phase::Splash);
         assert_eq!(launch.repaint_delay(), None);
         assert_eq!(launch.placement_target(), None);
@@ -705,7 +693,7 @@ mod tests {
 
         // A Picker phase with both latches set keeps both across begin_splash.
         let mut launch = picker_with_untaken_settings_latch();
-        assert!(matches!(launch.begin_splash(), LaunchEffect::RequestHide));
+        launch.begin_splash();
         assert_eq!(test_support::phase(&launch), Phase::Splash);
         assert!(launch.uses_transparent_clear());
         assert_eq!(launch.repaint_delay(), None);
@@ -717,7 +705,7 @@ mod tests {
 
         // From PendingFirstSummon the latches start clear and stay clear.
         let mut launch = Launch::new();
-        assert!(matches!(launch.begin_splash(), LaunchEffect::RequestHide));
+        launch.begin_splash();
         assert_eq!(test_support::phase(&launch), Phase::Splash);
         assert!(!launch.take_pending_shadow_restore());
         assert!(!launch.consume_open_settings_on_summon());
@@ -1044,70 +1032,32 @@ mod tests {
     #[test]
     fn failed_keybind_settings_latch_transitions_across_all_phases() {
         let mut launch = Launch::new();
-        assert!(matches!(
-            launch.report_keybind_registration(KeybindRegistration::Failed),
-            Some(LaunchEffect::OpenSettings)
-        ));
+        assert!(launch.report_keybind_registration(KeybindRegistration::Failed));
         assert!(!launch.consume_open_settings_on_summon());
-        assert!(
-            launch
-                .report_keybind_registration(KeybindRegistration::Registered)
-                .is_none()
-        );
+        assert!(!launch.report_keybind_registration(KeybindRegistration::Registered));
         assert!(!launch.consume_open_settings_on_summon());
 
         let mut launch = test_support::picker();
-        assert!(matches!(
-            launch.report_keybind_registration(KeybindRegistration::Failed),
-            Some(LaunchEffect::OpenSettings)
-        ));
+        assert!(launch.report_keybind_registration(KeybindRegistration::Failed));
         assert!(!launch.consume_open_settings_on_summon());
-        assert!(
-            launch
-                .report_keybind_registration(KeybindRegistration::Registered)
-                .is_none()
-        );
+        assert!(!launch.report_keybind_registration(KeybindRegistration::Registered));
         assert!(!launch.consume_open_settings_on_summon());
 
         let mut launch = begun_splash_launch();
-        assert!(
-            launch
-                .report_keybind_registration(KeybindRegistration::Failed)
-                .is_none()
-        );
+        assert!(!launch.report_keybind_registration(KeybindRegistration::Failed));
         assert!(launch.consume_open_settings_on_summon());
         assert!(!launch.consume_open_settings_on_summon());
-        assert!(
-            launch
-                .report_keybind_registration(KeybindRegistration::Failed)
-                .is_none()
-        );
-        assert!(
-            launch
-                .report_keybind_registration(KeybindRegistration::Registered)
-                .is_none()
-        );
+        assert!(!launch.report_keybind_registration(KeybindRegistration::Failed));
+        assert!(!launch.report_keybind_registration(KeybindRegistration::Registered));
         assert!(!launch.consume_open_settings_on_summon());
 
         for summon_requested in [false, true] {
             let mut launch = waiting_launch(summon_requested);
-            assert!(
-                launch
-                    .report_keybind_registration(KeybindRegistration::Failed)
-                    .is_none()
-            );
+            assert!(!launch.report_keybind_registration(KeybindRegistration::Failed));
             assert!(launch.consume_open_settings_on_summon());
             assert!(!launch.consume_open_settings_on_summon());
-            assert!(
-                launch
-                    .report_keybind_registration(KeybindRegistration::Failed)
-                    .is_none()
-            );
-            assert!(
-                launch
-                    .report_keybind_registration(KeybindRegistration::Registered)
-                    .is_none()
-            );
+            assert!(!launch.report_keybind_registration(KeybindRegistration::Failed));
+            assert!(!launch.report_keybind_registration(KeybindRegistration::Registered));
             assert!(!launch.consume_open_settings_on_summon());
         }
 
@@ -1128,23 +1078,11 @@ mod tests {
                     summon: summon_requested
                 }
             );
-            assert!(
-                launch
-                    .report_keybind_registration(KeybindRegistration::Failed)
-                    .is_none()
-            );
+            assert!(!launch.report_keybind_registration(KeybindRegistration::Failed));
             assert!(launch.consume_open_settings_on_summon());
             assert!(!launch.consume_open_settings_on_summon());
-            assert!(
-                launch
-                    .report_keybind_registration(KeybindRegistration::Failed)
-                    .is_none()
-            );
-            assert!(
-                launch
-                    .report_keybind_registration(KeybindRegistration::Registered)
-                    .is_none()
-            );
+            assert!(!launch.report_keybind_registration(KeybindRegistration::Failed));
+            assert!(!launch.report_keybind_registration(KeybindRegistration::Registered));
             assert!(!launch.consume_open_settings_on_summon());
         }
 
@@ -1153,18 +1091,11 @@ mod tests {
         assert!(!launch.consume_open_settings_on_summon());
 
         let mut launch = picker_with_untaken_settings_latch();
-        assert!(matches!(
-            launch.report_keybind_registration(KeybindRegistration::Failed),
-            Some(LaunchEffect::OpenSettings)
-        ));
+        assert!(launch.report_keybind_registration(KeybindRegistration::Failed));
         assert!(!launch.consume_open_settings_on_summon());
 
         let mut launch = picker_with_untaken_settings_latch();
-        assert!(
-            launch
-                .report_keybind_registration(KeybindRegistration::Registered)
-                .is_none()
-        );
+        assert!(!launch.report_keybind_registration(KeybindRegistration::Registered));
         assert!(!launch.consume_open_settings_on_summon());
 
         let mut launch = Launch::new();

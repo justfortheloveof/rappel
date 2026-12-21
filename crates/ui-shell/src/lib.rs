@@ -340,9 +340,8 @@ impl UiShell {
     /// starts on the first painted splash pass; the picker starts hidden and
     /// no viewport command is sent here.
     pub fn begin_splash_launch(&mut self) {
-        if let LaunchEffect::RequestHide = self.launch.begin_splash() {
-            self.visibility.request_hide();
-        }
+        self.launch.begin_splash();
+        self.visibility.request_hide();
     }
 
     /// True while the root uses the transparent splash clear.
@@ -401,9 +400,7 @@ impl UiShell {
     /// when the picker is first summoned.
     pub fn report_keybind_registration(&mut self, registration: KeybindRegistration) {
         self.keeper.report_registration(registration);
-        if let Some(LaunchEffect::OpenSettings) =
-            self.launch.report_keybind_registration(registration)
-        {
+        if self.launch.report_keybind_registration(registration) {
             self.open_settings();
         }
     }
@@ -899,12 +896,8 @@ impl UiShell {
                     self.pending_visibility = Some(VisibilityCommand::Summon);
                     self.summon(ctx, cursor_monitor);
                 }
-                LaunchEffect::RequestHide => {
-                    self.visibility.request_hide();
-                }
                 LaunchEffect::HideViewport => self.hide_viewport(ctx),
                 LaunchEffect::ReconfigureHiddenPicker => self.reconfigure_hidden_picker(ctx),
-                LaunchEffect::OpenSettings => self.open_settings(),
             }
         }
         match outcome.picker {
