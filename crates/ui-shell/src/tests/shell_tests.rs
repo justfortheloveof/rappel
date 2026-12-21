@@ -1960,6 +1960,125 @@ fn a_summon_at_150_percent_interface_scale_places_native_logical_size_in_viewpor
     );
 }
 
+#[test]
+fn a_keybind_summon_records_the_queued_placement_target() {
+    let mut shell = hidden_shell();
+    let ctx = eframe::egui::Context::default();
+    seed_viewport(&ctx, Some(window_rect()), 1.0);
+
+    shell.logic(
+        &ctx,
+        summon_events(Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0))),
+    );
+
+    let position = match viewport_commands(&ctx).first() {
+        Some(ViewportCommand::OuterPosition(position)) => *position,
+        other => panic!("expected an OuterPosition command first, got {other:?}"),
+    };
+    assert_eq!(position, pos2(560.0, 216.0));
+    assert_eq!(shell.picker_placement_target(), Some(position));
+}
+
+#[test]
+fn a_keybind_summon_records_the_scaled_placement_target() {
+    let mut shell = hidden_shell();
+    let ctx = eframe::egui::Context::default();
+    seed_viewport(&ctx, Some(window_rect()), 1.5);
+
+    shell.logic(
+        &ctx,
+        summon_events(Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0))),
+    );
+
+    let position = match viewport_commands(&ctx).first() {
+        Some(ViewportCommand::OuterPosition(position)) => *position,
+        other => panic!("expected an OuterPosition command first, got {other:?}"),
+    };
+    assert_pos2_close(position, pos2((560.0 / 1.5) as f32, 144.0));
+    assert_eq!(shell.picker_placement_target(), Some(position));
+}
+
+#[test]
+fn a_summon_without_a_cursor_monitor_records_no_placement_target() {
+    let mut shell = hidden_shell();
+    let ctx = eframe::egui::Context::default();
+    seed_viewport(&ctx, Some(window_rect()), 1.0);
+
+    shell.logic(&ctx, summon_events(None));
+
+    assert_eq!(shell.picker_placement_target(), None);
+}
+
+#[test]
+fn a_summon_without_an_outer_rect_records_no_placement_target() {
+    let mut shell = hidden_shell();
+    let ctx = eframe::egui::Context::default();
+    seed_viewport(&ctx, None, 1.0);
+
+    shell.logic(
+        &ctx,
+        summon_events(Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0))),
+    );
+
+    assert_eq!(shell.picker_placement_target(), None);
+}
+
+#[test]
+fn hiding_clears_the_picker_placement_target() {
+    for by_escape in [true, false] {
+        let mut shell = hidden_shell();
+        let ctx = eframe::egui::Context::default();
+        seed_viewport(&ctx, Some(window_rect()), 1.0);
+        shell.logic(
+            &ctx,
+            summon_events(Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0))),
+        );
+        assert!(
+            shell.picker_placement_target().is_some(),
+            "{by_escape}: the summon records a target"
+        );
+
+        if by_escape {
+            press_key(&mut shell, eframe::egui::Key::Escape);
+        } else {
+            shell.logic(
+                &eframe::egui::Context::default(),
+                FrameEvents {
+                    focus_lost: true,
+                    ..Default::default()
+                },
+            );
+        }
+
+        assert!(shell.is_hidden(), "{by_escape}");
+        assert_eq!(shell.picker_placement_target(), None, "{by_escape}");
+    }
+}
+
+#[test]
+fn a_summon_without_a_cursor_monitor_clears_a_previous_placement_target() {
+    let mut shell = hidden_shell();
+    let ctx = eframe::egui::Context::default();
+    seed_viewport(&ctx, Some(window_rect()), 1.0);
+    shell.logic(
+        &ctx,
+        summon_events(Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0))),
+    );
+    assert!(shell.picker_placement_target().is_some());
+
+    let second = eframe::egui::Context::default();
+    seed_viewport(&second, Some(window_rect()), 1.0);
+    shell.logic(
+        &second,
+        FrameEvents {
+            tray_clicked: true,
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(shell.picker_placement_target(), None);
+}
+
 /// A fresh shell whose first frame has not run yet, so the one-shot
 /// summon still fires on its next `logic` pass.
 fn unlaunched_shell() -> UiShell {

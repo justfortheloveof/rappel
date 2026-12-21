@@ -9,10 +9,10 @@ use raw_window_handle::{AppKitWindowHandle, HandleError, RawWindowHandle, Win32W
 
 use super::paths::DIAGNOSTICS_FILE;
 use super::{
-    CloakedSplash, SPLASH_REVEAL_FALLBACK_PASSES, TRANSPARENT_CLEAR_COLOR, WindowExposure,
-    configure_splash_window, focus_lost, install_panic_hook, open_diagnostics_subscriber,
-    picker_clear_color, placement_landed, repaint_delay, restore_picker_shadow_once,
-    splash_viewport,
+    CloakPurpose, CloakedRoot, REVEAL_FALLBACK_PASSES, TRANSPARENT_CLEAR_COLOR, WindowExposure,
+    cancel_picker_cloak, configure_splash_window, focus_lost, install_panic_hook,
+    open_diagnostics_subscriber, picker_clear_color, placement_landed, repaint_delay,
+    restore_picker_shadow_once, scheduled_repaint_delay, should_arm_picker_cloak, splash_viewport,
 };
 
 #[test]
@@ -153,14 +153,14 @@ fn picker_shadow_restore_without_a_window_logs_one_error_and_continues() {
 
 #[test]
 fn cloaked_splash_waits_through_the_first_logic_pass() {
-    let mut splash = CloakedSplash::new(0x1234);
+    let mut splash = CloakedRoot::new(0x1234, CloakPurpose::Splash);
 
     assert_eq!(splash.poll(None, None), None);
 }
 
 #[test]
 fn cloaked_splash_reveals_on_the_next_pass_without_a_pending_placement() {
-    let mut splash = CloakedSplash::new(0x1234);
+    let mut splash = CloakedRoot::new(0x1234, CloakPurpose::Splash);
 
     assert_eq!(splash.poll(None, None), None);
     assert_eq!(splash.poll(None, None), Some(0x1234));
@@ -168,7 +168,7 @@ fn cloaked_splash_reveals_on_the_next_pass_without_a_pending_placement() {
 
 #[test]
 fn cloaked_splash_waits_for_the_requested_placement_to_land() {
-    let mut splash = CloakedSplash::new(0x1234);
+    let mut splash = CloakedRoot::new(0x1234, CloakPurpose::Splash);
     let target = pos2(300.0, 260.0);
     let elsewhere = Some(eframe::egui::Rect::from_min_size(
         pos2(0.0, 0.0),
@@ -182,7 +182,7 @@ fn cloaked_splash_waits_for_the_requested_placement_to_land() {
 
 #[test]
 fn cloaked_splash_reveals_after_the_fallback_when_placement_never_lands() {
-    let mut splash = CloakedSplash::new(0x1234);
+    let mut splash = CloakedRoot::new(0x1234, CloakPurpose::Splash);
     let target = pos2(300.0, 260.0);
     let elsewhere = Some(eframe::egui::Rect::from_min_size(
         pos2(0.0, 0.0),
@@ -190,10 +190,153 @@ fn cloaked_splash_reveals_after_the_fallback_when_placement_never_lands() {
     ));
 
     assert_eq!(splash.poll(Some(target), elsewhere), None);
-    for _ in 2..SPLASH_REVEAL_FALLBACK_PASSES {
+    for _ in 2..REVEAL_FALLBACK_PASSES {
         assert_eq!(splash.poll(Some(target), elsewhere), None);
     }
     assert_eq!(splash.poll(Some(target), elsewhere), Some(0x1234));
+}
+
+#[test]
+fn cloaked_picker_waits_through_the_first_logic_pass_then_reveals_without_a_target() {
+    let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
+
+    assert_eq!(picker.poll(None, None), None);
+    assert_eq!(picker.poll(None, None), Some(0x5678));
+}
+
+#[test]
+fn cloaked_picker_waits_for_the_requested_placement_to_land() {
+    let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
+    let target = pos2(300.0, 260.0);
+    let elsewhere = Some(eframe::egui::Rect::from_min_size(
+        pos2(0.0, 0.0),
+        vec2(350.0, 184.0),
+    ));
+    let landed = eframe::egui::Rect::from_min_size(target, vec2(350.0, 184.0));
+
+    assert_eq!(picker.poll(Some(target), elsewhere), None);
+    assert_eq!(picker.poll(Some(target), elsewhere), None);
+    assert_eq!(picker.poll(Some(target), Some(landed)), Some(0x5678));
+}
+
+#[test]
+fn cloaked_picker_reveals_after_the_fallback_when_placement_never_lands() {
+    let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
+    let target = pos2(300.0, 260.0);
+    let elsewhere = Some(eframe::egui::Rect::from_min_size(
+        pos2(0.0, 0.0),
+        vec2(350.0, 184.0),
+    ));
+
+    assert_eq!(picker.poll(Some(target), elsewhere), None);
+    for _ in 2..REVEAL_FALLBACK_PASSES {
+        assert_eq!(picker.poll(Some(target), elsewhere), None);
+    }
+    assert_eq!(picker.poll(Some(target), elsewhere), Some(0x5678));
+}
+
+#[test]
+fn cancel_picker_cloak_clears_a_pending_picker_and_returns_its_handle() {
+    let mut pending = Some(CloakedRoot::new(0x5678, CloakPurpose::Picker));
+
+    assert_eq!(cancel_picker_cloak(&mut pending), Some(0x5678));
+    assert!(pending.is_none());
+}
+
+#[test]
+fn cancel_picker_cloak_leaves_a_pending_splash_untouched() {
+    let mut pending = Some(CloakedRoot::new(0x1234, CloakPurpose::Splash));
+
+    assert_eq!(cancel_picker_cloak(&mut pending), None);
+    assert_eq!(pending.as_ref().map(|cloak| cloak.hwnd), Some(0x1234));
+}
+
+#[test]
+fn rearming_a_picker_cloak_resets_passes_failures_and_uses_the_current_target() {
+    let mut pending = Some(CloakedRoot::new(0x5678, CloakPurpose::Picker));
+    let stale = pending.as_mut().expect("pending picker cloak");
+    assert_eq!(stale.poll(None, None), None);
+    assert!(!stale.record_uncloak_failure());
+    assert!(!stale.record_uncloak_failure());
+    assert_eq!(cancel_picker_cloak(&mut pending), Some(0x5678));
+
+    let target = pos2(300.0, 260.0);
+    let elsewhere = Some(eframe::egui::Rect::from_min_size(
+        pos2(0.0, 0.0),
+        vec2(350.0, 184.0),
+    ));
+    let landed = eframe::egui::Rect::from_min_size(target, vec2(350.0, 184.0));
+    pending = Some(CloakedRoot::new(0x9abc, CloakPurpose::Picker));
+    let fresh = pending.as_mut().expect("fresh picker cloak");
+
+    assert_eq!(fresh.poll(Some(target), elsewhere), None);
+    assert_eq!(fresh.poll(Some(target), elsewhere), None);
+    assert_eq!(fresh.poll(Some(target), Some(landed)), Some(0x9abc));
+    assert!(!fresh.record_uncloak_failure());
+    assert!(!fresh.record_uncloak_failure());
+    assert!(fresh.record_uncloak_failure());
+}
+
+#[test]
+fn picker_uncloak_failure_clears_after_three_attempts() {
+    let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
+
+    assert!(!picker.record_uncloak_failure());
+    assert!(!picker.record_uncloak_failure());
+    assert!(picker.record_uncloak_failure());
+}
+
+#[test]
+fn splash_uncloak_failure_clears_after_one_attempt() {
+    let mut splash = CloakedRoot::new(0x1234, CloakPurpose::Splash);
+
+    assert!(splash.record_uncloak_failure());
+}
+
+#[test]
+fn pending_picker_cloak_requests_immediate_repaint_over_other_schedules() {
+    let splash = Duration::from_millis(16);
+    for exposure in [WindowExposure::Hidden, WindowExposure::Shown] {
+        for splash_delay in [None, Some(splash)] {
+            assert_eq!(
+                scheduled_repaint_delay(Some(CloakPurpose::Picker), splash_delay, exposure),
+                Some(Duration::ZERO)
+            );
+        }
+    }
+}
+
+#[test]
+fn pending_splash_cloak_keeps_the_normal_splash_and_hidden_delays() {
+    let splash = Duration::from_millis(16);
+
+    assert_eq!(
+        scheduled_repaint_delay(
+            Some(CloakPurpose::Splash),
+            Some(splash),
+            WindowExposure::Shown
+        ),
+        Some(splash)
+    );
+    assert_eq!(
+        scheduled_repaint_delay(Some(CloakPurpose::Splash), None, WindowExposure::Hidden),
+        Some(Duration::from_millis(100))
+    );
+    assert_eq!(
+        scheduled_repaint_delay(None, Some(splash), WindowExposure::Shown),
+        Some(splash)
+    );
+    assert_eq!(
+        scheduled_repaint_delay(None, None, WindowExposure::Shown),
+        None
+    );
+}
+
+#[test]
+fn picker_cloak_arms_only_for_a_hidden_root_window() {
+    assert!(should_arm_picker_cloak(Some(false)));
+    assert!(!should_arm_picker_cloak(Some(true)));
+    assert!(!should_arm_picker_cloak(None));
 }
 
 #[test]

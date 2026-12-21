@@ -241,6 +241,9 @@ pub struct UiShell {
     window_size_watch: WindowSizeWatch,
     pending_selection: Option<PendingSelection>,
     pending_visibility: Option<VisibilityCommand>,
+    /// The viewport top-left queued by the last picker summon, while it has
+    /// placement.
+    picker_placement_target: Option<egui::Pos2>,
     pane_split: PaneSplit,
     /// The left pane's rows as the last frame that drew one measured them:
     /// `logic()` runs before `ui()`, so paging reads the previous frame.
@@ -281,18 +284,20 @@ fn send_placement(
 }
 
 /// Centers the outer frame in the cursor monitor's work area before the
-/// window is shown. A minimized window reports no outer rect, so there is
-/// nothing to place and the summon shows it where it last sat.
-fn place_on_cursor_monitor(ctx: &egui::Context, cursor_monitor: CursorMonitor) {
-    let Some(outer_rect) = ctx.input(|input| input.viewport().outer_rect) else {
-        return;
-    };
+/// window is shown and returns the queued top-left. A minimized window reports
+/// no outer rect, so there is nothing to place and the summon shows it where
+/// it last sat.
+fn place_on_cursor_monitor(
+    ctx: &egui::Context,
+    cursor_monitor: CursorMonitor,
+) -> Option<egui::Pos2> {
+    let outer_rect = ctx.input(|input| input.viewport().outer_rect)?;
     let units = ViewportUnits::from_context(ctx);
     let size = units.target_physical_size(
         [outer_rect.width(), outer_rect.height()],
         cursor_monitor.scale_factor,
     );
-    send_placement(ctx, units, cursor_monitor.work_area, size);
+    Some(send_placement(ctx, units, cursor_monitor.work_area, size))
 }
 
 impl UiShell {
@@ -311,6 +316,7 @@ impl UiShell {
             window_size_watch: WindowSizeWatch::default(),
             pending_selection: None,
             pending_visibility: None,
+            picker_placement_target: None,
             pane_split: PaneSplit::default(),
             row_measure: None,
             line_geometry: None,
@@ -353,6 +359,12 @@ impl UiShell {
     /// has queued placement.
     pub fn splash_placement_target(&self) -> Option<egui::Pos2> {
         self.launch.placement_target()
+    }
+
+    /// The viewport points of the requested picker top-left, while the last
+    /// summon queued placement.
+    pub fn picker_placement_target(&self) -> Option<egui::Pos2> {
+        self.picker_placement_target
     }
 
     pub fn settings(&self) -> &Settings {
@@ -402,6 +414,7 @@ impl UiShell {
     /// The registered keybind summons the window, leaves settings and enforces
     /// limits for this opening, then restores focus to the filter.
     fn summon(&mut self, ctx: &egui::Context, cursor_monitor: Option<CursorMonitor>) {
+        self.picker_placement_target = None;
         self.close_settings();
         if self.launch.consume_open_settings_on_summon() {
             self.open_settings();
@@ -410,7 +423,7 @@ impl UiShell {
         self.picker.open_window(self.now());
 
         if let Some(cursor_monitor) = cursor_monitor {
-            place_on_cursor_monitor(ctx, cursor_monitor);
+            self.picker_placement_target = place_on_cursor_monitor(ctx, cursor_monitor);
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -429,6 +442,7 @@ impl UiShell {
     /// window and, under Always, clears the edit buffer too.
     fn hide_viewport(&mut self, ctx: &egui::Context) {
         self.pending_visibility = Some(VisibilityCommand::Hide);
+        self.picker_placement_target = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         if self.picker.clears_query_on_close() {
             // The query sync would copy the old text back into the Picker.
