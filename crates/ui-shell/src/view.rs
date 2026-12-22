@@ -33,6 +33,12 @@ const ROW_GAP: f32 = 0.0;
 const ROW_PADDING: f32 = 8.0;
 /// The width of the Highlight bar painted at a highlighted row's left edge.
 const HIGHLIGHT_BAR_WIDTH: f32 = 5.0;
+/// The corner radius shared by the Highlight band, bar and rim.
+const HIGHLIGHT_CORNER_RADIUS: f32 = 3.0;
+/// The width of the Highlight rim stroke drawn inside the row rectangle.
+const HIGHLIGHT_RIM_WIDTH: f32 = 1.0;
+/// The Highlight rim's translucency, out of 255.
+const HIGHLIGHT_RIM_ALPHA: u8 = 30;
 /// The metadata line's face, quieter than the 13 px content it accompanies.
 pub(crate) const METADATA_FONT_SIZE: f32 = 11.0;
 /// The gap between the Details pane's Line-number gutter and its text.
@@ -47,13 +53,16 @@ pub(crate) const IMAGE_PREVIEW_UNAVAILABLE: &str = "Image preview unavailable";
 pub(crate) const IMAGE_TOO_LARGE_TO_PREVIEW: &str = "Image too large to preview";
 
 /// The colours a highlighted row paints: the Highlight band's translucent
-/// wash, the Highlight bar's solid fill, and the ink its text takes.
+/// wash, the Highlight bar's solid fill, the Highlight rim's outline, and the
+/// ink its text takes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct HighlightColors {
     /// The band's translucent wash beneath the row content.
     pub band: Color32,
     /// The bar's solid fill at the row's left edge.
     pub bar: Color32,
+    /// The rim's outline around the row rectangle.
+    pub rim: Color32,
     /// The row content's ink.
     pub ink: Color32,
 }
@@ -70,8 +79,10 @@ const RESTORABLE_INK_LIGHT: Color32 = Color32::BLACK;
 ///
 /// The band is the chosen tone at the accent wash's alpha in both cases,
 /// so it stays translucent and its text legible in both themes; only the
-/// bar is solid. A Restorable row takes pure white ink in the dark theme and
-/// black ink in the light theme, while a View-only row keeps the normal ink.
+/// bar is solid. The rim lightens the tone toward white so it outlines the
+/// row without competing with its content. A Restorable row takes pure white
+/// ink in the dark theme and black ink in the light theme, while a View-only
+/// row keeps the normal ink.
 pub(crate) fn highlight_colors(visuals: &egui::Visuals, restorable: bool) -> HighlightColors {
     let widgets = &visuals.widgets;
     let (tone, ink) = if restorable {
@@ -90,6 +101,7 @@ pub(crate) fn highlight_colors(visuals: &egui::Visuals, restorable: bool) -> Hig
     HighlightColors {
         band: wash(tone),
         bar: tone,
+        rim: rim(tone),
         ink,
     }
 }
@@ -98,6 +110,25 @@ pub(crate) fn highlight_colors(visuals: &egui::Visuals, restorable: bool) -> Hig
 /// keeps, whichever tone it takes.
 const fn wash(tone: Color32) -> Color32 {
     Color32::from_rgba_unmultiplied_const(tone.r(), tone.g(), tone.b(), ACCENT_ALPHA)
+}
+
+/// `tone` lightened 60% toward white per channel, rounded, at the rim's alpha.
+/// Derived from the tone so the accent stays the single source of purple.
+const fn rim(tone: Color32) -> Color32 {
+    Color32::from_rgba_unmultiplied_const(
+        rim_channel(tone.r()),
+        rim_channel(tone.g()),
+        rim_channel(tone.b()),
+        HIGHLIGHT_RIM_ALPHA,
+    )
+}
+
+/// One rim channel: `channel` lightened 60% toward white, rounded to the
+/// nearest byte. Kept in integer arithmetic so `rim` stays a const helper.
+const fn rim_channel(channel: u8) -> u8 {
+    // channel + (255 - channel) * 0.6 == (2 * channel + 765) / 5.
+    let scaled = 2 * channel as u16 + 765;
+    ((scaled + 2) / 5) as u8
 }
 
 /// A widget-only intent; core policy is applied by the shell.
@@ -323,7 +354,8 @@ pub(crate) fn left_pane(
                     if let Some(colors) = colors {
                         // Painted beneath the content so the wash never tints
                         // the row's text, marks or metadata.
-                        ui.painter().rect_filled(row_rect, 3.0, colors.band);
+                        ui.painter()
+                            .rect_filled(row_rect, HIGHLIGHT_CORNER_RADIUS, colors.band);
                     }
                     let ink = colors.map_or_else(
                         || ui.visuals().widgets.inactive.fg_stroke.color,
@@ -395,8 +427,16 @@ pub(crate) fn left_pane(
                                 row_rect.min,
                                 Vec2::new(HIGHLIGHT_BAR_WIDTH, row_rect.height()),
                             ),
-                            3.0,
+                            HIGHLIGHT_CORNER_RADIUS,
                             colors.bar,
+                        );
+                        // Painted after the content as an inside stroke, so the
+                        // rim outlines the row without covering its text.
+                        ui.painter().rect_stroke(
+                            row_rect,
+                            HIGHLIGHT_CORNER_RADIUS,
+                            Stroke::new(HIGHLIGHT_RIM_WIDTH, colors.rim),
+                            StrokeKind::Inside,
                         );
                     }
                     if response.double_clicked() {

@@ -3999,6 +3999,37 @@ fn highlight_bar<'a>(frame: &'a PaintedFrame, band: &PaintedRect) -> &'a Painted
     bars[0]
 }
 
+/// The highlighted row's one rim in `frame`: the 1 px inside stroke on the
+/// same 3 px rounded row rectangle as the band. Its colour is not read here:
+/// the rim's outline geometry is the contract under test.
+fn highlight_rim<'a>(frame: &'a PaintedFrame, band: &PaintedRect) -> &'a PaintedRect {
+    let rims: Vec<&PaintedRect> = frame
+        .rects
+        .iter()
+        .filter(|rect| {
+            rect.rect == band.rect
+                && rect.corner_radius == CornerRadius::same(3)
+                && rect.stroke_width == 1.0
+                && rect.fill.a() == 0
+        })
+        .collect();
+    assert_eq!(
+        rims.len(),
+        1,
+        "the frame paints {} 1 px rims around the band, not one",
+        rims.len()
+    );
+    rims[0]
+}
+
+/// The rim colour derived from `tone`: lightened 60% toward white per
+/// channel, rounded, at alpha 30, in egui's stored premultiplied form.
+fn expected_rim(tone: Color32) -> Color32 {
+    let lighten =
+        |channel: u8| (f32::from(channel) + (255.0 - f32::from(channel)) * 0.6).round() as u8;
+    Color32::from_rgba_unmultiplied(lighten(tone.r()), lighten(tone.g()), lighten(tone.b()), 30)
+}
+
 /// A View-only Entry takes the theme neutral tone, but its band keeps the same
 /// reach: in one 800x600 window a Restorable text row and a View-only Image row
 /// paint the same band rect at the accent wash's alpha, with the same 5 px bar
@@ -4050,7 +4081,7 @@ fn the_band_keeps_one_geometry_and_alpha_for_both_highlight_tones() {
 }
 
 /// The Highlight band paints beneath the highlighted row's label, marks and
-/// metadata, while the Highlight bar paints after them.
+/// metadata, while the Highlight bar and rim paint after them.
 #[test]
 fn the_highlight_band_paints_beneath_the_row_content_and_the_bar_after_it() {
     let settings = Settings {
@@ -4062,6 +4093,7 @@ fn the_highlight_band_paints_beneath_the_row_content_and_the_bar_after_it() {
     let frame = render_frame_shapes(&mut shell, &frame_context(), Vec::new());
     let band = highlight_band(&frame);
     let bar = highlight_bar(&frame, band);
+    let rim = highlight_rim(&frame, band);
     let split_x = panes_split_x(&shell);
     let row_texts: Vec<&PaintedText> = frame
         .texts
@@ -4102,6 +4134,136 @@ fn the_highlight_band_paints_beneath_the_row_content_and_the_bar_after_it() {
             text.text,
             text.paint_index,
             bar.paint_index
+        );
+        assert!(
+            text.paint_index < rim.paint_index,
+            "the row text {:?} at index {} is not before the Highlight rim at index {}",
+            text.text,
+            text.paint_index,
+            rim.paint_index
+        );
+    }
+}
+
+/// A highlighted Restorable row outlines its full row rectangle with a faint
+/// 1 px inside stroke: the band's rect at 3 px radius, in the accent lightened
+/// 60% toward white at alpha 30, painted after the row's content alongside the
+/// Highlight bar.
+#[test]
+fn a_restorable_highlighted_row_paints_a_faint_rim_around_the_band() {
+    let mut shell = shell_with_marked_entry("alpha");
+    let frame = render_frame_shapes(&mut shell, &frame_context(), Vec::new());
+    let band = highlight_band(&frame);
+    let bar = highlight_bar(&frame, band);
+    let rim = highlight_rim(&frame, band);
+    let label = find_history_text(&frame.texts, &shell, "alpha");
+
+    assert_eq!(
+        rim.rect, band.rect,
+        "the rim spans {:?}, not the band's {:?}",
+        rim.rect, band.rect
+    );
+    assert_eq!(
+        rim.corner_radius,
+        CornerRadius::same(3),
+        "the rim's corner radius is not the row's 3 px"
+    );
+    assert_eq!(rim.stroke_width, 1.0, "the rim is not a 1 px stroke");
+    let expected = Color32::from_rgba_unmultiplied(201, 185, 249, 30);
+    assert_eq!(
+        rim.stroke_color, expected,
+        "the rim is {:?}, not the accent lightened 60% toward white at alpha 30",
+        rim.stroke_color
+    );
+    assert_eq!(
+        rim.stroke_color.a(),
+        30,
+        "the rim's stroke is not at alpha 30"
+    );
+    assert!(
+        label.paint_index < rim.paint_index,
+        "the row text at index {} is not before the rim at index {}",
+        label.paint_index,
+        rim.paint_index
+    );
+    assert!(
+        label.paint_index < bar.paint_index,
+        "the row text at index {} is not before the bar at index {}",
+        label.paint_index,
+        bar.paint_index
+    );
+}
+
+/// A highlighted View-only entry paints the same rim geometry as a
+/// Restorable row, using the theme neutral lightened 60% toward white at
+/// alpha 30, and none of its highlight shapes takes the accent.
+#[test]
+fn a_view_only_highlighted_row_paints_a_neutral_rim_without_the_accent() {
+    let view_only = image_content(
+        "Image: CF_BITMAP",
+        vec![Representation::with_role(
+            2,
+            "CF_BITMAP",
+            None,
+            None,
+            FormatRole::Content,
+        )],
+    );
+    for theme in [Theme::Dark, Theme::Light] {
+        let mut shell = shell_with_captured_content(view_only.clone(), Settings::default());
+        let ctx = frame_context();
+        ctx.set_theme(theme);
+        let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+        let band = highlight_band(&frame);
+        let bar = highlight_bar(&frame, band);
+        let rim = highlight_rim(&frame, band);
+        let neutral = ctx
+            .style_of(theme)
+            .visuals
+            .widgets
+            .noninteractive
+            .fg_stroke
+            .color;
+
+        assert_eq!(
+            rim.rect, band.rect,
+            "{theme:?}: the rim spans {:?}, not the band's {:?}",
+            rim.rect, band.rect
+        );
+        assert_eq!(
+            rim.corner_radius,
+            CornerRadius::same(3),
+            "{theme:?}: the rim's corner radius is not the row's 3 px"
+        );
+        assert_eq!(
+            rim.stroke_width, 1.0,
+            "{theme:?}: the rim is not a 1 px stroke"
+        );
+        assert_eq!(
+            rim.stroke_color,
+            expected_rim(neutral),
+            "{theme:?}: the rim is {:?}, not the neutral lightened 60% toward white at alpha 30",
+            rim.stroke_color
+        );
+        assert_eq!(
+            rim.stroke_color.a(),
+            30,
+            "{theme:?}: the rim's stroke is not at alpha 30"
+        );
+        assert_ne!(
+            band.fill,
+            accent_fill(),
+            "{theme:?}: the View-only band takes the accent wash"
+        );
+        assert_ne!(
+            bar.fill,
+            crate::ACCENT,
+            "{theme:?}: the View-only bar takes the accent"
+        );
+        assert_ne!(
+            rim.stroke_color,
+            expected_rim(crate::ACCENT),
+            "{theme:?}: the View-only rim takes the accent-derived colour"
         );
     }
 }
@@ -4666,7 +4828,8 @@ fn a_drag_over_details_text_paints_a_selection_highlight() {
 }
 
 /// Clicking a History row highlights that Entry: the highlight moves to the
-/// clicked row and its Highlight band and bar span that row, not the other.
+/// clicked row and its Highlight band, bar and rim span that row, not the
+/// other.
 #[test]
 fn clicking_a_history_row_highlights_that_entry_with_band_and_bar() {
     let mut shell = shell_with_entry_metadata();
@@ -4675,8 +4838,10 @@ fn clicking_a_history_row_highlights_that_entry_with_band_and_bar() {
     let settled = render_frame_shapes(&mut shell, &ctx, Vec::new());
     let initial_band = highlight_band(&settled);
     let initial_bar = highlight_bar(&settled, initial_band);
+    let initial_rim = highlight_rim(&settled, initial_band);
     let initial_band_rect = initial_band.rect;
     let initial_bar_rect = initial_bar.rect;
+    let initial_rim_rect = initial_rim.rect;
     let alpha = find_history_text(&settled.texts, &shell, "alpha");
     assert_eq!(
         shell.picker.highlight(),
@@ -4703,6 +4868,7 @@ fn clicking_a_history_row_highlights_that_entry_with_band_and_bar() {
     );
     let band = highlight_band(&frame);
     let bar = highlight_bar(&frame, band);
+    let rim = highlight_rim(&frame, band);
     let alpha = find_history_text(&frame.texts, &shell, "alpha");
     let beta = find_history_text(&frame.texts, &shell, "beta");
     assert!(
@@ -4742,6 +4908,15 @@ fn clicking_a_history_row_highlights_that_entry_with_band_and_bar() {
         "the Highlight bar {:?} still marks the previous beta row at {:?}",
         bar.rect,
         beta.centre
+    );
+    assert_eq!(
+        rim.rect, band.rect,
+        "the Highlight rim does not outline the clicked row's Highlight band"
+    );
+    assert!(
+        rim.rect != initial_rim_rect,
+        "the Highlight rim stayed on the previous row at {:?}",
+        initial_rim_rect
     );
     assert!(
         !frame

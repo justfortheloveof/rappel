@@ -17,6 +17,15 @@ fn expected_band(tone: Color32) -> Color32 {
     Color32::from_rgba_unmultiplied(tone.r(), tone.g(), tone.b(), ACCENT_ALPHA)
 }
 
+/// The rim's expected colour: `tone` lightened 60% toward white per channel,
+/// rounded, at alpha 30, built with egui's own constructor so it compares in
+/// the stored premultiplied form.
+fn expected_rim(tone: Color32) -> Color32 {
+    let lighten =
+        |channel: u8| (f32::from(channel) + (255.0 - f32::from(channel)) * 0.6).round() as u8;
+    Color32::from_rgba_unmultiplied(lighten(tone.r()), lighten(tone.g()), lighten(tone.b()), 30)
+}
+
 #[test]
 fn a_restorable_highlighted_row_takes_the_accent_band_bar_and_pure_ink() {
     for visuals in [Visuals::dark(), Visuals::light()] {
@@ -37,6 +46,12 @@ fn a_restorable_highlighted_row_takes_the_accent_band_bar_and_pure_ink() {
             colors.ink, expected_ink,
             "the {theme} ink is not the expected pure ink"
         );
+        let expected_rim = Color32::from_rgba_unmultiplied(201, 185, 249, 30);
+        assert_eq!(
+            colors.rim, expected_rim,
+            "the {theme} rim is not the accent lightened 60% toward white at alpha 30"
+        );
+        assert_eq!(colors.rim.a(), 30, "the {theme} rim is not at alpha 30");
     }
 }
 
@@ -59,6 +74,12 @@ fn a_view_only_highlighted_row_takes_the_theme_neutral_band_bar_and_normal_ink()
             colors.ink, visuals.widgets.inactive.fg_stroke.color,
             "the {theme} ink is not the normal ink"
         );
+        assert_eq!(
+            colors.rim,
+            expected_rim(neutral),
+            "the {theme} rim is not the neutral lightened 60% toward white at alpha 30"
+        );
+        assert_eq!(colors.rim.a(), 30, "the {theme} rim is not at alpha 30");
     }
 }
 
