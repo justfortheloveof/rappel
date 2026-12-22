@@ -607,7 +607,7 @@ impl UiShell {
         }
     }
 
-    /// Toggles the live filter and persists the mode it ends up in, so the
+    /// Toggles the live filter and applies the mode it ends up in, so the
     /// settings pills show the active mode and cannot undo it on close.
     fn toggle_filter_mode(&mut self, ctx: &egui::Context) {
         let mode = self.picker.toggle_mode();
@@ -684,6 +684,8 @@ impl UiShell {
             width: size.width,
             height: size.height,
         };
+        // WindowSizeWatch clamps to valid ranges, so validation cannot fail;
+        // an unchanged size leaves the settings clean.
         let _ = self.keeper.apply(resized);
     }
 

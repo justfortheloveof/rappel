@@ -754,8 +754,8 @@ use eframe::egui::{
 };
 use rappel_core::{
     CapturedContent, CursorMonitor, Keybind, KeybindChange, KeybindKey, KeybindModifiers,
-    KeybindRegistration, NativeShell, RestoreOutcome, SettingChange, SettingsKeeper, SettingsStore,
-    ShellError, SizeBudget, WorkArea,
+    KeybindRegistration, NativeShell, RestoreOutcome, SettingChange, Settings, SettingsKeeper,
+    SettingsStore, ShellError, SizeBudget, WorkArea,
 };
 use rappel_ui_shell::UiShell;
 
@@ -1439,6 +1439,24 @@ fn exit_flushes_dirty_settings_before_shutdown() {
         .expect("the settings file existed when shutdown ran");
     assert_eq!(SettingsStore::parse(&observed).max_entries, 4321);
     assert_eq!(store.load().max_entries, 4321);
+}
+
+#[test]
+fn exit_with_clean_settings_leaves_the_file_untouched() {
+    let dir = TempDir::new("exit-clean-settings");
+    let store = SettingsStore::at(dir.0.join("settings.toml"));
+    store.save(&Settings::default()).unwrap();
+    let mut app = App::new(
+        UiShell::new(SettingsKeeper::load(Some(store.clone()))),
+        FakeShell::new(),
+    );
+    let sentinel = "# untouched\n";
+    fs::write(store.path(), sentinel).unwrap();
+
+    app.exit();
+
+    assert_eq!(app.native.shutdown_count(), 1);
+    assert_eq!(fs::read_to_string(store.path()).unwrap(), sentinel);
 }
 
 #[test]
