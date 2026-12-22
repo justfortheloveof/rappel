@@ -957,6 +957,91 @@ fn labels_rows_controls_and_other_areas_never_open_a_tooltip() {
     }
 }
 
+fn keybind_field_rect(frame: &PaintedFrame) -> Rect {
+    let label = find_text(&frame.texts, "Global Keybind");
+    rects_in_band(&frame.rects, row_band(label))
+        .into_iter()
+        .find(|rect| rect.fill != Color32::TRANSPARENT)
+        .expect("Global Keybind paints no field rect")
+        .rect
+}
+
+/// The keybind field holds 30 characters plus its 8 px side paddings and grows
+/// no further in a wider window.
+#[test]
+fn the_keybind_field_is_30_characters_wide_however_wide_the_window_is() {
+    let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
+
+    for window_width in [800.0, 1600.0] {
+        let window = Rect::from_min_size(Pos2::ZERO, vec2(window_width, 600.0));
+        render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        let frame = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        let keybind = find_text(&frame.texts, "alt+backquote");
+        let char_width = keybind.width / keybind.text.chars().count() as f32;
+        let field = keybind_field_rect(&frame);
+
+        assert!(
+            (field.width() - (30.0 * char_width + 16.0)).abs() <= 1.0,
+            "the keybind field is {} px wide in a {window_width} px window",
+            field.width()
+        );
+    }
+}
+
+/// A failed keybind keeps its placeholder inside the field and its message
+/// beside it, in view down to the narrowest window.
+#[test]
+fn a_failed_keybind_paints_required_beside_the_field_without_overlap() {
+    let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
+    shell.report_keybind_registration(KeybindRegistration::Failed);
+
+    for window_width in [500.0, 800.0] {
+        let window = Rect::from_min_size(Pos2::ZERO, vec2(window_width, 600.0));
+        render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        let frame = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        let field = keybind_field_rect(&frame);
+        let placeholder = find_text(&frame.texts, KEYBIND_CAPTURE_PLACEHOLDER);
+        let required = find_text(&frame.texts, "Required");
+
+        assert!(
+            placeholder.left + placeholder.width <= field.right(),
+            "the placeholder overruns the field at {window_width} px"
+        );
+        assert!(
+            required.left >= field.right(),
+            "the message overlaps the field at {window_width} px"
+        );
+        assert!(
+            required.left + required.width <= required.clip_rect.right(),
+            "the message is clipped at {window_width} px"
+        );
+        assert_eq!(
+            placeholder.elided,
+            window_width < 800.0,
+            "unexpected placeholder elision at {window_width} px"
+        );
+    }
+}
+
+/// A keybind longer than the field is elided inside it.
+#[test]
+fn a_keybind_longer_than_the_field_is_elided_inside_it() {
+    let keybind: Keybind = "ctrl+alt+shift+win+mediatrackprevious"
+        .parse()
+        .expect("a valid keybind");
+    let (_, _, frame) = settled_settings_frame_with(Settings {
+        keybind,
+        ..Settings::default()
+    });
+
+    let text = find_text(&frame.texts, &keybind.to_string());
+    assert!(text.elided, "the long keybind is not elided");
+    assert!(
+        text.left + text.width <= keybind_field_rect(&frame).right(),
+        "the long keybind overruns its field"
+    );
+}
+
 /// The icon's pointer target is the padded 16 px square centred on the
 /// glyph: points inside it open the tooltip and points just outside do not.
 #[test]

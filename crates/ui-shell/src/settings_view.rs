@@ -3,7 +3,7 @@
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontFamily, FontId, Id, Rect, RichText, Sense, Stroke,
-    StrokeKind, TextStyle, Vec2,
+    StrokeKind, TextStyle, TextWrapMode, Vec2, WidgetText,
 };
 use rappel_core::{ClearFilterField, FilterMode, Keybind, KeybindRegistration, Settings};
 
@@ -13,6 +13,11 @@ use crate::view::{PANE_INSET, pill_width};
 use crate::{ACCENT, BOLD_FONT_NAME, FILTER_ROW_HEIGHT, accent_fill, scroll_content_margin};
 
 const CAPTURE_PLACEHOLDER: &str = "Press a key combination…";
+const KEYBIND_FIELD_MAX_CHARS: f32 = 30.0;
+const KEYBIND_FIELD_HEIGHT: f32 = 28.0;
+const KEYBIND_FIELD_PADDING: f32 = 8.0;
+const KEYBIND_FAILED_TEXT_INSET: f32 = 24.0;
+const KEYBIND_REQUIRED_LABEL: &str = "Required";
 const INFO_GLYPH: &str = "\u{f449}";
 const INFO_HIT_SIZE: f32 = 16.0;
 const NUMBER_FIELD_WIDTH: f32 = 92.0;
@@ -478,6 +483,9 @@ fn section_header(
     ui.end_row();
 }
 
+/// The keybind's capture field, at most 30 characters wide. A failed keybind's
+/// "Required" message sits to the right of the field, which narrows to keep the
+/// message in view; text too long for the field is elided.
 fn keybind_field(
     ui: &mut egui::Ui,
     keybind: &Keybind,
@@ -485,9 +493,23 @@ fn keybind_field(
     capturing: bool,
     events: &mut Vec<SettingsEvent>,
 ) {
-    let rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 28.0));
+    let font = FontId::proportional(13.0);
+    let failed = registration == KeybindRegistration::Failed;
+    let required = failed && !capturing;
+    // The bundled font is monospaced, so one glyph measures every character.
+    let char_width = ui
+        .painter()
+        .fonts_mut(|fonts| fonts.glyph_width(&font, 'M'));
+    let message_width = if required {
+        KEYBIND_FIELD_PADDING + KEYBIND_REQUIRED_LABEL.chars().count() as f32 * char_width
+    } else {
+        0.0
+    };
+    let max_width = KEYBIND_FIELD_MAX_CHARS * char_width + 2.0 * KEYBIND_FIELD_PADDING;
+    let width = max_width.min((ui.available_width() - message_width).max(0.0));
+    let rect = Rect::from_min_size(ui.cursor().min, Vec2::new(width, KEYBIND_FIELD_HEIGHT));
     let response = ui.interact(rect, Id::unique("rappel_settings_keybind"), Sense::click());
-    ui.advance_cursor_after_rect(rect);
+    ui.advance_cursor_after_rect(rect.with_max_x(rect.right() + message_width));
     let stroke = if capturing || response.has_focus() || response.hovered() {
         Stroke::new(1.0, ACCENT)
     } else {
@@ -498,8 +520,6 @@ fn keybind_field(
     ui.painter()
         .rect_stroke(rect, 4.0, stroke, StrokeKind::Inside);
 
-    let font = FontId::proportional(13.0);
-    let failed = registration == KeybindRegistration::Failed;
     let text = if capturing || failed {
         CAPTURE_PLACEHOLDER.to_owned()
     } else {
@@ -510,22 +530,31 @@ fn keybind_field(
     } else {
         ui.visuals().text_color()
     };
-    let required = failed && !capturing;
-    let left = rect.left_center() + Vec2::new(if required { 24.0 } else { 8.0 }, 0.0);
-    ui.painter()
-        .text(left, Align2::LEFT_CENTER, text, font.clone(), text_color);
+    let text_inset = if required {
+        KEYBIND_FAILED_TEXT_INSET
+    } else {
+        KEYBIND_FIELD_PADDING
+    };
+    let galley = WidgetText::from(text).into_galley(
+        ui,
+        Some(TextWrapMode::Truncate),
+        (width - text_inset - KEYBIND_FIELD_PADDING).max(0.0),
+        font.clone(),
+    );
+    let text_pos = rect.left_center() + Vec2::new(text_inset, -galley.size().y / 2.0);
+    ui.painter().galley(text_pos, galley, text_color);
     if required {
         ui.painter().text(
-            rect.left_center() + Vec2::new(8.0, 0.0),
+            rect.left_center() + Vec2::new(KEYBIND_FIELD_PADDING, 0.0),
             Align2::LEFT_CENTER,
             "!",
             font.clone(),
             Color32::RED,
         );
         ui.painter().text(
-            rect.right_center() - Vec2::new(8.0, 0.0),
-            Align2::RIGHT_CENTER,
-            "Required",
+            rect.right_center() + Vec2::new(KEYBIND_FIELD_PADDING, 0.0),
+            Align2::LEFT_CENTER,
+            KEYBIND_REQUIRED_LABEL,
             font,
             Color32::RED,
         );
