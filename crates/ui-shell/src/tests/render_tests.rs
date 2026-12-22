@@ -4047,6 +4047,148 @@ fn assert_rim_geometry(rim: &PaintedRect, band: &PaintedRect, context: &str) {
     );
 }
 
+/// The outer halo's blur width and tone alpha, from the soft Highlight aura.
+const EXPECTED_HALO_BLUR: f32 = 10.0;
+const EXPECTED_HALO_ALPHA: u8 = 133;
+/// The inner glow's stacked `(width, alpha)` layers, in paint order.
+const EXPECTED_INNER_GLOWS: [(f32, u8); 4] = [(4.75, 19), (3.4, 29), (2.25, 43), (1.6, 55)];
+
+/// `tone` at `alpha`, in egui's stored premultiplied form.
+fn tone_at(tone: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(tone.r(), tone.g(), tone.b(), alpha)
+}
+
+/// The highlighted row's one outer halo in `frame`: a blurred rect at the
+/// band rectangle with the aura's blur width and tone alpha.
+fn highlight_halo<'a>(frame: &'a PaintedFrame, band: &PaintedRect) -> &'a PaintedRect {
+    let halos: Vec<&PaintedRect> = frame
+        .rects
+        .iter()
+        .filter(|rect| {
+            rect.rect == band.rect
+                && rect.corner_radius == CornerRadius::same(3)
+                && (rect.blur_width - EXPECTED_HALO_BLUR).abs() <= 0.001
+                && rect.fill.a() == EXPECTED_HALO_ALPHA
+                && rect.stroke_width == 0.0
+        })
+        .collect();
+    assert_eq!(
+        halos.len(),
+        1,
+        "the frame paints {} outer halos around the band, not one",
+        halos.len()
+    );
+    halos[0]
+}
+
+/// The halo's interior clear in `frame`: the panel fill over the exact band
+/// rectangle at the row's 3 px corner radius.
+fn highlight_clear<'a>(
+    frame: &'a PaintedFrame,
+    band: &PaintedRect,
+    panel_fill: Color32,
+) -> &'a PaintedRect {
+    let clears: Vec<&PaintedRect> = frame
+        .rects
+        .iter()
+        .filter(|rect| {
+            rect.rect == band.rect
+                && rect.corner_radius == CornerRadius::same(3)
+                && rect.fill == panel_fill
+                && rect.stroke_width == 0.0
+                && rect.blur_width == 0.0
+        })
+        .collect();
+    assert_eq!(
+        clears.len(),
+        1,
+        "the frame paints {} panel-fill clears over the band, not one",
+        clears.len()
+    );
+    clears[0]
+}
+
+/// The highlighted row's inner-glow inside strokes in `frame`, in paint order.
+fn highlight_inner_glows<'a>(frame: &'a PaintedFrame, band: &PaintedRect) -> Vec<&'a PaintedRect> {
+    let glows: Vec<&PaintedRect> = frame
+        .rects
+        .iter()
+        .filter(|rect| {
+            rect.rect == band.rect
+                && rect.corner_radius == CornerRadius::same(3)
+                && rect.stroke_kind == StrokeKind::Inside
+                && rect.fill.a() == 0
+                && rect.blur_width == 0.0
+                && EXPECTED_INNER_GLOWS
+                    .iter()
+                    .any(|(width, _)| (rect.stroke_width - width).abs() <= 0.001)
+        })
+        .collect();
+    assert_eq!(
+        glows.len(),
+        EXPECTED_INNER_GLOWS.len(),
+        "the frame paints {} inner-glow strokes around the band, not four",
+        glows.len()
+    );
+    glows
+}
+
+/// Asserts the inner-glow strokes carry the aura layers in list order, in
+/// `tone`.
+fn assert_inner_glow_layers(glows: &[&PaintedRect], tone: Color32, context: &str) {
+    for (index, (glow, &(width, alpha))) in
+        glows.iter().zip(EXPECTED_INNER_GLOWS.iter()).enumerate()
+    {
+        assert!(
+            (glow.stroke_width - width).abs() <= 0.001,
+            "{context}: inner-glow layer {index} is {} px wide, not {width} px",
+            glow.stroke_width
+        );
+        assert_eq!(
+            glow.stroke_color,
+            tone_at(tone, alpha),
+            "{context}: inner-glow layer {index} is {:?}, not the tone at alpha {alpha}",
+            glow.stroke_color
+        );
+    }
+}
+
+/// Whether `rect` is one of the highlighted row's aura, band, bar or rim
+/// shapes, identified by its geometry and colour signature rather than by a
+/// production constant.
+fn is_highlight_shape(rect: &PaintedRect, panel_fill: Color32) -> bool {
+    if rect.corner_radius != CornerRadius::same(3) {
+        return false;
+    }
+    let band =
+        rect.fill.a() == crate::ACCENT_ALPHA && rect.stroke_width == 0.0 && rect.blur_width == 0.0;
+    let halo = rect.blur_width > 0.0;
+    let clear = rect.fill == panel_fill && rect.stroke_width == 0.0 && rect.blur_width == 0.0;
+    let bar = (rect.rect.width() - 5.0).abs() <= 0.01 && rect.fill.a() == 255;
+    let stroke = rect.stroke_kind == StrokeKind::Inside
+        && rect.fill.a() == 0
+        && [1.0, 4.75, 3.4, 2.25, 1.6]
+            .iter()
+            .any(|width| (rect.stroke_width - width).abs() <= 0.001);
+    band || halo || clear || bar || stroke
+}
+
+/// Asserts `clip` lies within the History scroll viewport.
+fn assert_clip_inside_viewport(clip: Rect, viewport: Rect, context: &str) {
+    assert!(
+        clip.min.x >= viewport.min.x - 0.5
+            && clip.max.x <= viewport.max.x + 0.5
+            && clip.min.y >= viewport.min.y - 0.5
+            && clip.max.y <= viewport.max.y + 0.5,
+        "{context}: clip rect {clip:?} extends beyond the History scroll viewport {viewport:?}"
+    );
+}
+
+/// The panel fill the current theme paints behind the History rows.
+fn current_panel_fill(ctx: &eframe::egui::Context) -> Color32 {
+    ctx.style_of(ctx.theme()).visuals.panel_fill
+}
+
 /// A View-only Entry takes the theme neutral tone, but its band keeps the same
 /// reach: in one 800x600 window a Restorable text row and a View-only Image row
 /// paint the same band rect at the accent wash's alpha, with the same 5 px bar
@@ -4097,8 +4239,8 @@ fn the_band_keeps_one_geometry_and_alpha_for_both_highlight_tones() {
     );
 }
 
-/// The Highlight band paints beneath the highlighted row's label, marks and
-/// metadata, while the Highlight bar and rim paint after them.
+/// The Highlight aura and band paint beneath the highlighted row's label,
+/// marks and metadata, while the Highlight bar and rim paint after them.
 #[test]
 fn the_highlight_band_paints_beneath_the_row_content_and_the_bar_and_rim_after_it() {
     let settings = Settings {
@@ -4107,8 +4249,12 @@ fn the_highlight_band_paints_beneath_the_row_content_and_the_bar_and_rim_after_i
         ..Settings::default()
     };
     let mut shell = shell_with_marked_entry_and_settings("alpha\tbeta ", settings);
-    let frame = render_frame_shapes(&mut shell, &frame_context(), Vec::new());
+    let ctx = frame_context();
+    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
     let band = highlight_band(&frame);
+    let halo = highlight_halo(&frame, band);
+    let clear = highlight_clear(&frame, band, current_panel_fill(&ctx));
+    let glows = highlight_inner_glows(&frame, band);
     let bar = highlight_bar(&frame, band);
     let rim = highlight_rim(&frame, band);
     let split_x = panes_split_x(&shell);
@@ -4137,14 +4283,49 @@ fn the_highlight_band_paints_beneath_the_row_content_and_the_bar_and_rim_after_i
         band.rect
     );
 
-    for text in row_texts {
+    assert!(
+        halo.paint_index < clear.paint_index,
+        "the outer halo at index {} is not before the interior clear at index {}",
+        halo.paint_index,
+        clear.paint_index
+    );
+    assert!(
+        clear.paint_index < band.paint_index,
+        "the interior clear at index {} is not before the Highlight band at index {}",
+        clear.paint_index,
+        band.paint_index
+    );
+    for (index, glow) in glows.iter().enumerate() {
         assert!(
-            band.paint_index < text.paint_index,
-            "the Highlight band painted at index {} is not before the row text {:?} at index {}",
+            band.paint_index < glow.paint_index,
+            "the Highlight band at index {} is not before inner-glow layer {index} at index {}",
             band.paint_index,
-            text.text,
-            text.paint_index
+            glow.paint_index
         );
+        if index > 0 {
+            assert!(
+                glows[index - 1].paint_index < glow.paint_index,
+                "inner-glow layer {index} paints before the previous layer"
+            );
+        }
+    }
+    let mut underpaint = vec![
+        ("outer halo".to_owned(), halo.paint_index),
+        ("interior clear".to_owned(), clear.paint_index),
+        ("Highlight band".to_owned(), band.paint_index),
+    ];
+    for (layer, glow) in glows.iter().enumerate() {
+        underpaint.push((format!("inner-glow layer {layer}"), glow.paint_index));
+    }
+    for text in row_texts {
+        for (name, shape_index) in &underpaint {
+            assert!(
+                *shape_index < text.paint_index,
+                "the {name} painted at index {shape_index} is not before the row text {:?} at index {}",
+                text.text,
+                text.paint_index
+            );
+        }
         assert!(
             text.paint_index < bar.paint_index,
             "the row text {:?} at index {} is not before the Highlight bar at index {}",
@@ -4194,6 +4375,247 @@ fn a_restorable_highlighted_row_paints_a_faint_rim_around_the_band() {
         label.paint_index,
         bar.paint_index
     );
+}
+
+/// A highlighted Restorable row paints the full soft Highlight aura: an
+/// accent-wash band, a blurred outer halo at accent alpha 133, a panel-fill
+/// clear over the halo's interior, four inner-glow inside strokes in the
+/// soft aura layers, a derived faint rim, and the solid 5 px accent bar.
+#[test]
+fn a_restorable_highlighted_row_paints_the_soft_aura_band_bar_and_rim() {
+    let mut shell = shell_with_marked_entry("alpha");
+    let ctx = frame_context();
+    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let band = highlight_band(&frame);
+    let halo = highlight_halo(&frame, band);
+    let panel_fill = current_panel_fill(&ctx);
+    let clear = highlight_clear(&frame, band, panel_fill);
+    let glows = highlight_inner_glows(&frame, band);
+    let bar = highlight_bar(&frame, band);
+    let rim = highlight_rim(&frame, band);
+
+    assert_eq!(
+        band.rect, halo.rect,
+        "the outer halo spans {:?}, not the band's {:?}",
+        halo.rect, band.rect
+    );
+    assert_eq!(band.corner_radius, CornerRadius::same(3));
+    assert_eq!(
+        band.fill,
+        accent_fill(),
+        "the Restorable band is {:?}, not the accent wash at alpha 64",
+        band.fill
+    );
+    assert_eq!(band.blur_width, 0.0, "the band must not be blurred");
+
+    assert_eq!(halo.corner_radius, CornerRadius::same(3));
+    assert_eq!(
+        halo.fill,
+        tone_at(crate::ACCENT, EXPECTED_HALO_ALPHA),
+        "the outer halo is {:?}, not the accent at alpha 133",
+        halo.fill
+    );
+    assert!(
+        (halo.blur_width - EXPECTED_HALO_BLUR).abs() <= 0.001,
+        "the outer halo blurs at {} px, not 10 px",
+        halo.blur_width
+    );
+
+    assert_eq!(
+        clear.rect, band.rect,
+        "the interior clear spans {:?}, not the exact row rectangle {:?}",
+        clear.rect, band.rect
+    );
+    assert_eq!(clear.corner_radius, CornerRadius::same(3));
+    assert_eq!(
+        clear.fill, panel_fill,
+        "the interior clear is {:?}, not the theme panel fill {panel_fill:?}",
+        clear.fill
+    );
+
+    for (layer, glow) in glows.iter().enumerate() {
+        assert_eq!(
+            glow.rect, band.rect,
+            "inner-glow layer {layer} spans {:?}, not the band's {:?}",
+            glow.rect, band.rect
+        );
+        assert_eq!(glow.corner_radius, CornerRadius::same(3));
+        assert_eq!(glow.stroke_kind, StrokeKind::Inside);
+        assert_eq!(glow.fill.a(), 0, "inner-glow layer {layer} has a fill");
+    }
+    assert_inner_glow_layers(&glows, crate::ACCENT, "Restorable");
+
+    assert_rim_geometry(rim, band, "Restorable");
+    assert_eq!(
+        rim.stroke_color,
+        Color32::from_rgba_unmultiplied(201, 185, 249, 30),
+        "the rim is {:?}, not the accent lightened 60% toward white at alpha 30",
+        rim.stroke_color
+    );
+
+    assert_eq!(bar.rect.min, band.rect.min);
+    assert_eq!(
+        bar.rect.width(),
+        5.0,
+        "the Highlight bar is {} px wide, not 5 px",
+        bar.rect.width()
+    );
+    assert_eq!(bar.rect.height(), band.rect.height());
+    assert_eq!(bar.corner_radius, CornerRadius::same(3));
+    assert_eq!(bar.fill, crate::ACCENT, "the bar is not solid accent");
+    assert_eq!(bar.blur_width, 0.0);
+
+    let viewport =
+        expected_history_results_viewport(&ctx, window_rect(), shell.settings().left_pane_percent);
+    for (name, rect) in [
+        ("band", band),
+        ("outer halo", halo),
+        ("interior clear", clear),
+        ("bar", bar),
+        ("rim", rim),
+    ] {
+        assert_clip_inside_viewport(rect.clip_rect, viewport, &format!("Restorable {name}"));
+    }
+    for (layer, glow) in glows.iter().enumerate() {
+        assert_clip_inside_viewport(
+            glow.clip_rect,
+            viewport,
+            &format!("Restorable inner-glow layer {layer}"),
+        );
+    }
+}
+
+/// A highlighted View-only entry paints the same aura, band, bar and rim
+/// geometry as a Restorable row in the theme neutral tone, keeps the normal
+/// ink, and takes no accent in any highlight shape.
+#[test]
+fn a_view_only_highlighted_row_paints_the_same_aura_geometry_in_the_neutral_tone() {
+    for theme in [Theme::Dark, Theme::Light] {
+        let mut restorable_shell = shell_with_marked_entry("alpha");
+        let restorable_ctx = frame_context();
+        restorable_ctx.set_theme(theme);
+        let restorable_frame =
+            render_frame_shapes(&mut restorable_shell, &restorable_ctx, Vec::new());
+        let restorable_band = highlight_band(&restorable_frame);
+
+        let view_only = image_content(
+            "Image: CF_BITMAP",
+            vec![Representation::with_role(
+                2,
+                "CF_BITMAP",
+                None,
+                None,
+                FormatRole::Content,
+            )],
+        );
+        let mut shell = shell_with_captured_content(view_only, Settings::default());
+        let ctx = frame_context();
+        ctx.set_theme(theme);
+        let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+        let band = highlight_band(&frame);
+        let halo = highlight_halo(&frame, band);
+        let panel_fill = ctx.style_of(theme).visuals.panel_fill;
+        let clear = highlight_clear(&frame, band, panel_fill);
+        let glows = highlight_inner_glows(&frame, band);
+        let bar = highlight_bar(&frame, band);
+        let rim = highlight_rim(&frame, band);
+        let neutral = ctx
+            .style_of(theme)
+            .visuals
+            .widgets
+            .noninteractive
+            .fg_stroke
+            .color;
+        let normal_ink = ctx.style_of(theme).visuals.widgets.inactive.fg_stroke.color;
+
+        assert_eq!(
+            band.rect, restorable_band.rect,
+            "{theme:?}: the View-only row geometry differs from the Restorable row"
+        );
+        assert_eq!(
+            halo.rect, band.rect,
+            "{theme:?}: the halo left the row rect"
+        );
+        assert_eq!(
+            clear.rect, band.rect,
+            "{theme:?}: the clear left the row rect"
+        );
+        assert_eq!(band.corner_radius, CornerRadius::same(3));
+        assert_eq!(
+            band.fill,
+            tone_at(neutral, crate::ACCENT_ALPHA),
+            "{theme:?}: the View-only band is not the neutral wash at alpha 64"
+        );
+        assert_eq!(
+            halo.fill,
+            tone_at(neutral, EXPECTED_HALO_ALPHA),
+            "{theme:?}: the View-only halo is not the neutral at alpha 133"
+        );
+        assert!(
+            (halo.blur_width - EXPECTED_HALO_BLUR).abs() <= 0.001,
+            "{theme:?}: the View-only halo blurs at {} px, not 10 px",
+            halo.blur_width
+        );
+        assert_eq!(
+            clear.fill, panel_fill,
+            "{theme:?}: the View-only clear is not the theme panel fill"
+        );
+        for (layer, glow) in glows.iter().enumerate() {
+            assert_eq!(
+                glow.rect, band.rect,
+                "{theme:?}: inner-glow layer {layer} left the row rect"
+            );
+            assert_eq!(glow.corner_radius, CornerRadius::same(3));
+            assert_eq!(glow.stroke_kind, StrokeKind::Inside);
+        }
+        assert_inner_glow_layers(&glows, neutral, &format!("{theme:?} View-only"));
+        assert_eq!(
+            bar.fill, neutral,
+            "{theme:?}: the View-only bar is not the neutral tone"
+        );
+        assert_eq!(bar.rect.min, band.rect.min);
+        assert_eq!(bar.rect.width(), 5.0);
+        assert_eq!(bar.rect.height(), band.rect.height());
+        assert_eq!(bar.corner_radius, CornerRadius::same(3));
+        assert_rim_geometry(rim, band, &format!("{theme:?} View-only"));
+        assert_eq!(
+            rim.stroke_color,
+            expected_rim(neutral),
+            "{theme:?}: the View-only rim is not the neutral lightened 60% toward white at alpha 30"
+        );
+
+        for (name, colour) in [
+            ("band", band.fill),
+            ("bar", bar.fill),
+            ("halo", halo.fill),
+            ("rim", rim.stroke_color),
+        ] {
+            assert_ne!(
+                colour,
+                match name {
+                    "band" => accent_fill(),
+                    "bar" => crate::ACCENT,
+                    "halo" => tone_at(crate::ACCENT, EXPECTED_HALO_ALPHA),
+                    _ => expected_rim(crate::ACCENT),
+                },
+                "{theme:?}: the View-only {name} takes the accent"
+            );
+        }
+        for (layer, glow) in glows.iter().enumerate() {
+            let accent_layer = tone_at(crate::ACCENT, EXPECTED_INNER_GLOWS[layer].1);
+            assert_ne!(
+                glow.stroke_color, accent_layer,
+                "{theme:?}: the View-only inner-glow layer {layer} takes the accent"
+            );
+        }
+
+        let row = find_history_text(&frame.texts, &shell, "Image: CF_BITMAP");
+        assert_eq!(
+            row.colour, normal_ink,
+            "{theme:?}: the View-only row ink is {:?}, not the normal ink {normal_ink:?}",
+            row.colour
+        );
+    }
 }
 
 /// A highlighted View-only entry paints the same rim geometry as a
@@ -4248,6 +4670,30 @@ fn a_view_only_highlighted_row_paints_a_neutral_rim_without_the_accent() {
             rim.stroke_color,
             expected_rim(crate::ACCENT),
             "{theme:?}: the View-only rim takes the accent-derived colour"
+        );
+    }
+}
+
+/// With no Highlighted entry — empty History or no Filter match — the History
+/// pane paints none of the highlight shapes: band, halo, clear, inner glows,
+/// bar or rim.
+#[test]
+fn no_highlighted_entry_paints_no_highlight_shapes() {
+    for state in EmptyState::ALL {
+        let mut shell = shell_in_empty_state(state, Settings::default());
+        let ctx = frame_context();
+        let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+        let panel_fill = current_panel_fill(&ctx);
+        let highlights: Vec<&PaintedRect> = frame
+            .rects
+            .iter()
+            .filter(|rect| is_highlight_shape(rect, panel_fill))
+            .collect();
+
+        assert!(
+            highlights.is_empty(),
+            "{}: the frame paints highlight shapes {highlights:?}",
+            state.label()
         );
     }
 }
@@ -4851,6 +5297,10 @@ fn clicking_a_history_row_highlights_that_entry_with_band_bar_and_rim() {
         "clicking the alpha row did not highlight alpha"
     );
     let band = highlight_band(&frame);
+    let halo = highlight_halo(&frame, band);
+    let panel_fill = current_panel_fill(&ctx);
+    let clear = highlight_clear(&frame, band, panel_fill);
+    let glows = highlight_inner_glows(&frame, band);
     let bar = highlight_bar(&frame, band);
     let rim = highlight_rim(&frame, band);
     let alpha = find_history_text(&frame.texts, &shell, "alpha");
@@ -4873,6 +5323,20 @@ fn clicking_a_history_row_highlights_that_entry_with_band_bar_and_rim() {
         band.rect,
         beta.centre.y,
     );
+    assert_eq!(
+        halo.rect, band.rect,
+        "the outer halo does not span the clicked row's Highlight band"
+    );
+    assert_eq!(
+        clear.rect, band.rect,
+        "the halo interior clear does not span the clicked row's Highlight band"
+    );
+    for (layer, glow) in glows.iter().enumerate() {
+        assert_eq!(
+            glow.rect, band.rect,
+            "inner-glow layer {layer} does not span the clicked row's Highlight band"
+        );
+    }
     assert_eq!(
         bar.rect.min, band.rect.min,
         "the Highlight bar does not start at the clicked row's Highlight band corner"
@@ -4902,14 +5366,67 @@ fn clicking_a_history_row_highlights_that_entry_with_band_bar_and_rim() {
         "the Highlight rim stayed on the previous row at {:?}",
         initial_rim_rect
     );
+    let stale: Vec<&PaintedRect> = frame
+        .rects
+        .iter()
+        .filter(|rect| is_highlight_shape(rect, panel_fill))
+        .filter(|rect| rect.rect == initial_band_rect || rect.rect == initial_bar_rect)
+        .collect();
     assert!(
-        !frame
-            .rects
-            .iter()
-            .any(|rect| { rect.rect == initial_band_rect && rect.fill.a() == crate::ACCENT_ALPHA }),
-        "the previous row still paints a Highlight band at {:?}",
+        stale.is_empty(),
+        "the previous row at {:?} still paints highlight shapes {stale:?}",
         initial_band_rect
     );
+}
+
+/// The outer halo's blurred reach is clipped to the History pane's scroll
+/// viewport at the pane edges, both for a row at the viewport's top-left edge
+/// and for a row at its bottom edge.
+#[test]
+fn the_outer_halo_is_clipped_to_the_history_scroll_viewport_at_the_pane_edges() {
+    let window = window_rect();
+    let ctx = frame_context();
+
+    let mut shell = shell_with_marked_entry("alpha");
+    let frame = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+    let band = highlight_band(&frame);
+    let halo = highlight_halo(&frame, band);
+    let viewport =
+        expected_history_results_viewport(&ctx, window, shell.settings().left_pane_percent);
+    let visual = halo.rect.expand(EXPECTED_HALO_BLUR / 2.0);
+    assert!(
+        visual.left() < viewport.left() && visual.top() < viewport.top(),
+        "the top-left row's halo visual bounds {visual:?} do not reach past the viewport edge {viewport:?}"
+    );
+    assert_clip_inside_viewport(halo.clip_rect, viewport, "top-left row");
+
+    let mut shell = UiShell::new(SettingsKeeper::new(Settings::default(), None));
+    settle_launch(&mut shell);
+    for index in 0..1_000u64 {
+        shell.picker.capture(Capture::new(
+            format!("entry {index:04}"),
+            RecencyTime::new(Duration::from_secs(index + 1)),
+        ));
+    }
+    let ctx = frame_context();
+    render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+    let measure = shell
+        .row_measure
+        .expect("the pane measured its rows while painting them");
+    let slot = measure.row_height + measure.gap;
+    let edge_rank = ((measure.viewport / slot).ceil() as usize).saturating_sub(1);
+    shell.picker.highlight_rank(edge_rank);
+    let frame = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+    let band = highlight_band(&frame);
+    let halo = highlight_halo(&frame, band);
+    let viewport =
+        expected_history_results_viewport(&ctx, window, shell.settings().left_pane_percent);
+    let visual = halo.rect.expand(EXPECTED_HALO_BLUR / 2.0);
+    assert!(
+        visual.bottom() > viewport.bottom(),
+        "the bottom row's halo visual bounds {visual:?} do not reach past the viewport bottom {viewport:?}"
+    );
+    assert_clip_inside_viewport(halo.clip_rect, viewport, "bottom row");
 }
 
 /// Double-clicking a Restorable History row performs Selection through the

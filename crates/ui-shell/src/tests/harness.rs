@@ -245,6 +245,7 @@ pub(super) struct PaintedRect {
     pub(super) stroke_width: f32,
     pub(super) stroke_color: Color32,
     pub(super) stroke_kind: StrokeKind,
+    pub(super) blur_width: f32,
     pub(super) clip_rect: Rect,
     pub(super) brush: Option<PaintedBrush>,
 }
@@ -262,6 +263,7 @@ fn painted_rects(ui: &mut eframe::egui::Ui) -> Vec<PaintedRect> {
                 stroke_width: shape.stroke.width,
                 stroke_color: shape.stroke.color,
                 stroke_kind: shape.stroke_kind,
+                blur_width: shape.blur_width,
                 clip_rect: clipped.clip_rect,
                 brush: shape.brush.as_ref().map(|brush| PaintedBrush {
                     texture_id: brush.fill_texture_id,

@@ -33,8 +33,15 @@ const ROW_GAP: f32 = 0.0;
 const ROW_PADDING: f32 = 8.0;
 /// The width of the Highlight bar painted at a highlighted row's left edge.
 const HIGHLIGHT_BAR_WIDTH: f32 = 5.0;
-/// The corner radius shared by the Highlight band, bar and rim.
+/// The corner radius shared by the Highlight aura, band, bar and rim.
 const HIGHLIGHT_CORNER_RADIUS: f32 = 3.0;
+/// The outer halo's blur width in points: the soft glow outside the row.
+const HIGHLIGHT_AURA_HALO_BLUR: f32 = 10.0;
+/// The outer halo's translucency, out of 255.
+const HIGHLIGHT_AURA_HALO_ALPHA: u8 = 133;
+/// The inner glow's stacked inside strokes, from the border inward as
+/// `(width, alpha)` layers of the row's tone.
+const HIGHLIGHT_AURA_GLOWS: [(f32, u8); 4] = [(4.75, 19), (3.4, 29), (2.25, 43), (1.6, 55)];
 /// The width of the Highlight rim stroke drawn inside the row rectangle.
 const HIGHLIGHT_RIM_WIDTH: f32 = 1.0;
 /// The Highlight rim's translucency, out of 255.
@@ -52,11 +59,13 @@ pub(crate) const IMAGE_PREVIEW_UNAVAILABLE: &str = "Image preview unavailable";
 /// preview limits.
 pub(crate) const IMAGE_TOO_LARGE_TO_PREVIEW: &str = "Image too large to preview";
 
-/// The colours a highlighted row paints: the Highlight band's translucent
-/// wash, the Highlight bar's solid fill, the Highlight rim's outline, and the
-/// ink its text takes.
+/// The colours a highlighted row paints: the Highlight tone the aura, band,
+/// bar and rim derive from, the band's translucent wash, the bar's solid
+/// fill, the rim's outline, and the ink its text takes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct HighlightColors {
+    /// The row's highlight tone before alpha is applied.
+    pub tone: Color32,
     /// The band's translucent wash beneath the row content.
     pub band: Color32,
     /// The bar's solid fill at the row's left edge.
@@ -99,6 +108,7 @@ pub(crate) fn highlight_colors(visuals: &egui::Visuals, restorable: bool) -> Hig
         )
     };
     HighlightColors {
+        tone,
         band: wash(tone),
         bar: tone,
         rim: rim(tone),
@@ -106,10 +116,15 @@ pub(crate) fn highlight_colors(visuals: &egui::Visuals, restorable: bool) -> Hig
     }
 }
 
+/// `tone` at `alpha`, in egui's stored premultiplied form.
+const fn tone_at(tone: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied_const(tone.r(), tone.g(), tone.b(), alpha)
+}
+
 /// `tone` at the accent wash's alpha: the translucency every Highlight band
 /// keeps, whichever tone it takes.
 const fn wash(tone: Color32) -> Color32 {
-    Color32::from_rgba_unmultiplied_const(tone.r(), tone.g(), tone.b(), ACCENT_ALPHA)
+    tone_at(tone, ACCENT_ALPHA)
 }
 
 /// `tone` lightened 60% toward white per channel, rounded, at the rim's alpha.
@@ -351,11 +366,39 @@ pub(crate) fn left_pane(
                         Rect::from_min_size(row_origin, Vec2::new(row_width, slot_height));
                     let colors = highlighted
                         .then(|| highlight_colors(ui.visuals(), rendered.is_restorable()));
+                    // The scroll area clips vertically; confine the highlight's
+                    // blurred halo and edges horizontally to the row and the
+                    // scroll viewport too, so the glow never lands on the
+                    // divider or Details pane.
+                    let highlight_clip =
+                        Rect::from_x_y_ranges(row_rect.x_range(), ui.clip_rect().y_range());
                     if let Some(colors) = colors {
-                        // Painted beneath the content so the wash never tints
-                        // the row's text, marks or metadata.
-                        ui.painter()
-                            .rect_filled(row_rect, HIGHLIGHT_CORNER_RADIUS, colors.band);
+                        let panel_fill = ui.visuals().panel_fill;
+                        let painter = ui.painter().with_clip_rect(highlight_clip);
+                        // Painted beneath the content so the aura and wash
+                        // never tint the row's text, marks or metadata.
+                        painter.add(egui::Shape::Rect(
+                            egui::epaint::RectShape::filled(
+                                row_rect,
+                                HIGHLIGHT_CORNER_RADIUS,
+                                tone_at(colors.tone, HIGHLIGHT_AURA_HALO_ALPHA),
+                            )
+                            .with_blur_width(HIGHLIGHT_AURA_HALO_BLUR),
+                        ));
+                        // Clear the halo's interior so the glow remains only
+                        // outside the row border.
+                        painter.rect_filled(row_rect, HIGHLIGHT_CORNER_RADIUS, panel_fill);
+                        painter.rect_filled(row_rect, HIGHLIGHT_CORNER_RADIUS, colors.band);
+                        // Stacked inside strokes fade the row's tone inward
+                        // from the border.
+                        for (width, alpha) in HIGHLIGHT_AURA_GLOWS {
+                            painter.rect_stroke(
+                                row_rect,
+                                HIGHLIGHT_CORNER_RADIUS,
+                                Stroke::new(width, tone_at(colors.tone, alpha)),
+                                StrokeKind::Inside,
+                            );
+                        }
                     }
                     let ink = colors.map_or_else(
                         || ui.visuals().widgets.inactive.fg_stroke.color,
@@ -421,8 +464,9 @@ pub(crate) fn left_pane(
                         Sense::CLICK,
                     );
                     if let Some(colors) = colors {
+                        let painter = ui.painter().with_clip_rect(highlight_clip);
                         // Painted after the content, at the row's left edge.
-                        ui.painter().rect_filled(
+                        painter.rect_filled(
                             Rect::from_min_size(
                                 row_rect.min,
                                 Vec2::new(HIGHLIGHT_BAR_WIDTH, row_rect.height()),
@@ -432,7 +476,7 @@ pub(crate) fn left_pane(
                         );
                         // Painted after the content as an inside stroke, so the
                         // rim outlines the row without covering its text.
-                        ui.painter().rect_stroke(
+                        painter.rect_stroke(
                             row_rect,
                             HIGHLIGHT_CORNER_RADIUS,
                             Stroke::new(HIGHLIGHT_RIM_WIDTH, colors.rim),
