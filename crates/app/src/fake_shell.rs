@@ -38,6 +38,14 @@ pub(crate) struct WriteCall {
     pub(crate) outcome: Result<(), ShellError>,
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) enum ShutdownSettings {
+    #[default]
+    NotProbed,
+    Unreadable,
+    Observed(String),
+}
+
 #[derive(Default)]
 struct FakeState {
     captures: VecDeque<CapturedContent>,
@@ -60,7 +68,7 @@ struct FakeState {
     rebind_keybind_calls: Vec<KeybindChange>,
     shutdown_count: usize,
     shutdown_settings_probe: Option<PathBuf>,
-    shutdown_observed_settings: Option<Option<String>>,
+    shutdown_observed_settings: ShutdownSettings,
     drain_counts: DrainCounts,
     cursor_monitor_calls: usize,
     focus_lost_edges: Vec<bool>,
@@ -189,12 +197,8 @@ impl FakeShell {
         self.state.get_mut().shutdown_settings_probe = Some(path);
     }
 
-    pub(crate) fn shutdown_observed_settings(&self) -> Option<String> {
-        self.state
-            .borrow()
-            .shutdown_observed_settings
-            .clone()
-            .flatten()
+    pub(crate) fn shutdown_observed_settings(&self) -> ShutdownSettings {
+        self.state.borrow().shutdown_observed_settings.clone()
     }
 
     pub(crate) fn drain_counts(&self) -> DrainCounts {
@@ -367,7 +371,10 @@ impl NativeShell for FakeShell {
         let state = self.state.get_mut();
         state.shutdown_count += 1;
         if let Some(path) = state.shutdown_settings_probe.clone() {
-            state.shutdown_observed_settings = Some(fs::read_to_string(path).ok());
+            state.shutdown_observed_settings = match fs::read_to_string(path) {
+                Ok(contents) => ShutdownSettings::Observed(contents),
+                Err(_) => ShutdownSettings::Unreadable,
+            };
         }
     }
 }

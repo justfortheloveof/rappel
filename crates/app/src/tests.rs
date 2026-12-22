@@ -759,7 +759,7 @@ use rappel_core::{
 };
 use rappel_ui_shell::UiShell;
 
-use super::fake_shell::{DrainCounts, FakeShell};
+use super::fake_shell::{DrainCounts, FakeShell, ShutdownSettings};
 use super::{App, build_app};
 
 #[derive(Clone, Debug)]
@@ -1433,10 +1433,9 @@ fn exit_flushes_dirty_settings_before_shutdown() {
     app.exit();
 
     assert_eq!(app.native.shutdown_count(), 1);
-    let observed = app
-        .native
-        .shutdown_observed_settings()
-        .expect("the settings file existed when shutdown ran");
+    let ShutdownSettings::Observed(observed) = app.native.shutdown_observed_settings() else {
+        panic!("the settings file was not observed when shutdown ran");
+    };
     assert_eq!(SettingsStore::parse(&observed).max_entries, 4321);
     assert_eq!(store.load().max_entries, 4321);
 }

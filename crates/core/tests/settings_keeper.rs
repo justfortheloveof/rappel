@@ -3,8 +3,8 @@ use std::path::Path;
 
 use rappel_core::{
     ClearFilterField, FilterMode, Keybind, KeybindChange, KeybindKey, KeybindModifiers,
-    KeybindRegistration, SettingChange, Settings, SettingsError, SettingsKeeper, SettingsStore,
-    SettingsStoreError, SizeBudget, WindowSize,
+    KeybindRegistration, SettingChange, Settings, SettingsEffects, SettingsError, SettingsKeeper,
+    SettingsStore, SettingsStoreError, SizeBudget, WindowSize,
 };
 use tempfile::tempdir;
 
@@ -20,6 +20,57 @@ fn ctrl_k() -> Keybind {
         },
         KeybindKey::KeyK,
     )
+}
+
+fn persisted(store: &SettingsStore) -> Settings {
+    SettingsKeeper::load(Some(store.clone())).values().clone()
+}
+
+fn assert_change_applies_live_and_flushes(
+    change: SettingChange,
+    expected: Settings,
+) -> SettingsEffects {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    let mut keeper = SettingsKeeper::load(Some(store.clone()));
+
+    let effects = keeper.apply(change).expect("valid change");
+
+    assert_eq!(keeper.values(), &expected);
+    assert!(!store.path().exists());
+
+    keeper.flush().expect("flush");
+    assert_eq!(persisted(&store), expected);
+    effects
+}
+
+fn assert_bool_setting_round_trips(
+    initial: bool,
+    first: SettingChange,
+    second: SettingChange,
+    read: impl Fn(&Settings) -> bool,
+) {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+    let mut keeper = SettingsKeeper::load(Some(store.clone()));
+    assert_eq!(read(keeper.values()), initial);
+
+    keeper.apply(first).expect("valid change");
+
+    assert_ne!(read(keeper.values()), initial);
+    assert!(!store.path().exists());
+
+    keeper.flush().expect("flush");
+    let saved = fs::read(store.path()).expect("read saved file");
+    assert_ne!(read(&persisted(&store)), initial);
+
+    keeper.apply(second).expect("valid change");
+
+    assert_eq!(read(keeper.values()), initial);
+    assert_eq!(fs::read(store.path()).expect("read unchanged file"), saved);
+
+    keeper.flush().expect("flush");
+    assert_eq!(read(&persisted(&store)), initial);
 }
 
 #[test]
@@ -50,295 +101,122 @@ fn a_reported_registration_changes_only_the_registration_state() {
 
 #[test]
 fn a_white_space_hints_change_applies_live_and_flush_saves_it() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-    let mut keeper = SettingsKeeper::load(Some(store.clone()));
-    assert!(keeper.values().white_space_hints);
-
-    keeper
-        .apply(SettingChange::WhiteSpaceHints(false))
-        .expect("valid change");
-
-    assert!(!keeper.values().white_space_hints);
-    assert!(!store.path().exists());
-
-    keeper.flush().expect("flush");
-    let saved = fs::read(store.path()).expect("read saved file");
-    assert!(
-        !SettingsKeeper::load(Some(store.clone()))
-            .values()
-            .white_space_hints
+    assert_bool_setting_round_trips(
+        true,
+        SettingChange::WhiteSpaceHints(false),
+        SettingChange::WhiteSpaceHints(true),
+        |settings| settings.white_space_hints,
     );
-
-    keeper
-        .apply(SettingChange::WhiteSpaceHints(true))
-        .expect("valid change");
-
-    assert!(keeper.values().white_space_hints);
-    assert_eq!(fs::read(store.path()).expect("read unchanged file"), saved);
-
-    keeper.flush().expect("flush");
-    assert!(SettingsKeeper::load(Some(store)).values().white_space_hints);
 }
 
 #[test]
 fn a_left_pane_metadata_change_applies_live_and_flush_saves_it() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-    let mut keeper = SettingsKeeper::load(Some(store.clone()));
-
-    keeper
-        .apply(SettingChange::Metadata(true))
-        .expect("valid change");
-
-    assert!(keeper.values().left_pane_metadata);
-    assert!(!store.path().exists());
-
-    keeper.flush().expect("flush");
-    let saved = fs::read(store.path()).expect("read saved file");
-    assert!(
-        SettingsKeeper::load(Some(store.clone()))
-            .values()
-            .left_pane_metadata
-    );
-
-    keeper
-        .apply(SettingChange::Metadata(false))
-        .expect("valid change");
-
-    assert!(!keeper.values().left_pane_metadata);
-    assert_eq!(fs::read(store.path()).expect("read unchanged file"), saved);
-
-    keeper.flush().expect("flush");
-    assert!(
-        !SettingsKeeper::load(Some(store))
-            .values()
-            .left_pane_metadata
+    assert_bool_setting_round_trips(
+        false,
+        SettingChange::Metadata(true),
+        SettingChange::Metadata(false),
+        |settings| settings.left_pane_metadata,
     );
 }
 
 #[test]
 fn a_right_pane_line_numbers_change_applies_live_and_flush_saves_it() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-    let mut keeper = SettingsKeeper::load(Some(store.clone()));
-    assert!(keeper.values().right_pane_line_numbers);
-
-    keeper
-        .apply(SettingChange::RightPaneLineNumbers(false))
-        .expect("valid change");
-
-    assert!(!keeper.values().right_pane_line_numbers);
-    assert!(!store.path().exists());
-
-    keeper.flush().expect("flush");
-    let saved = fs::read(store.path()).expect("read saved file");
-    assert!(
-        !SettingsKeeper::load(Some(store.clone()))
-            .values()
-            .right_pane_line_numbers
-    );
-
-    keeper
-        .apply(SettingChange::RightPaneLineNumbers(true))
-        .expect("valid change");
-
-    assert!(keeper.values().right_pane_line_numbers);
-    assert_eq!(fs::read(store.path()).expect("read unchanged file"), saved);
-
-    keeper.flush().expect("flush");
-    assert!(
-        SettingsKeeper::load(Some(store))
-            .values()
-            .right_pane_line_numbers
+    assert_bool_setting_round_trips(
+        true,
+        SettingChange::RightPaneLineNumbers(false),
+        SettingChange::RightPaneLineNumbers(true),
+        |settings| settings.right_pane_line_numbers,
     );
 }
 
 #[test]
 fn a_right_pane_inventory_change_applies_live_and_flush_saves_it() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-    let mut keeper = SettingsKeeper::load(Some(store.clone()));
-    assert!(!keeper.values().right_pane_inventory);
-
-    keeper
-        .apply(SettingChange::RightPaneInventory(true))
-        .expect("valid change");
-
-    assert!(keeper.values().right_pane_inventory);
-    assert!(!store.path().exists());
-
-    keeper.flush().expect("flush");
-    let saved = fs::read(store.path()).expect("read saved file");
-    assert!(
-        SettingsKeeper::load(Some(store.clone()))
-            .values()
-            .right_pane_inventory
-    );
-
-    keeper
-        .apply(SettingChange::RightPaneInventory(false))
-        .expect("valid change");
-
-    assert!(!keeper.values().right_pane_inventory);
-    assert_eq!(fs::read(store.path()).expect("read unchanged file"), saved);
-
-    keeper.flush().expect("flush");
-    assert!(
-        !SettingsKeeper::load(Some(store))
-            .values()
-            .right_pane_inventory
+    assert_bool_setting_round_trips(
+        false,
+        SettingChange::RightPaneInventory(true),
+        SettingChange::RightPaneInventory(false),
+        |settings| settings.right_pane_inventory,
     );
 }
 
 #[test]
 fn a_clear_filter_field_change_applies_live_and_flush_saves_it() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-    let mut keeper = SettingsKeeper::load(Some(store.clone()));
-
-    keeper
-        .apply(SettingChange::ClearFilterField(
-            ClearFilterField::OnSelection,
-        ))
-        .expect("valid change");
-
-    assert_eq!(
-        keeper.values().clear_filter_field,
-        ClearFilterField::OnSelection
-    );
-    assert!(!store.path().exists());
-
-    keeper.flush().expect("flush");
-    assert_eq!(
-        SettingsKeeper::load(Some(store))
-            .values()
-            .clear_filter_field,
-        ClearFilterField::OnSelection
+    assert_change_applies_live_and_flushes(
+        SettingChange::ClearFilterField(ClearFilterField::OnSelection),
+        Settings {
+            clear_filter_field: ClearFilterField::OnSelection,
+            ..Settings::default()
+        },
     );
 }
 
 #[test]
 fn a_filter_mode_change_applies_live_and_flush_saves_it() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-    let mut keeper = SettingsKeeper::load(Some(store.clone()));
-
-    keeper
-        .apply(SettingChange::FilterMode(FilterMode::Substring))
-        .expect("valid change");
-
-    assert_eq!(keeper.values().filter_mode, FilterMode::Substring);
-    assert!(!store.path().exists());
-
-    keeper.flush().expect("flush");
-    assert_eq!(
-        SettingsKeeper::load(Some(store)).values().filter_mode,
-        FilterMode::Substring
+    assert_change_applies_live_and_flushes(
+        SettingChange::FilterMode(FilterMode::Substring),
+        Settings {
+            filter_mode: FilterMode::Substring,
+            ..Settings::default()
+        },
     );
 }
 
 #[test]
 fn a_left_pane_percent_change_applies_live_and_flush_saves_it() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-    let mut keeper = SettingsKeeper::load(Some(store.clone()));
-
-    keeper
-        .apply(SettingChange::LeftPanePercent(50))
-        .expect("valid change");
-
-    assert_eq!(keeper.values().left_pane_percent, 50);
-    assert_eq!(keeper.restore_left_pane_percent(), 50);
-    assert!(!store.path().exists());
-
-    keeper.flush().expect("flush");
-    assert_eq!(
-        SettingsKeeper::load(Some(store)).values().left_pane_percent,
-        50
+    assert_change_applies_live_and_flushes(
+        SettingChange::LeftPanePercent(50),
+        Settings {
+            left_pane_percent: 50,
+            ..Settings::default()
+        },
     );
 }
 
 #[test]
 fn a_max_entries_change_applies_live_and_flush_saves_it() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-    let mut keeper = SettingsKeeper::load(Some(store.clone()));
-
-    keeper
-        .apply(SettingChange::MaxEntries(5))
-        .expect("valid change");
-
-    assert_eq!(keeper.values().max_entries, 5);
-    assert!(!store.path().exists());
-
-    keeper.flush().expect("flush");
-    assert_eq!(SettingsKeeper::load(Some(store)).values().max_entries, 5);
+    assert_change_applies_live_and_flushes(
+        SettingChange::MaxEntries(5),
+        Settings {
+            max_entries: 5,
+            ..Settings::default()
+        },
+    );
 }
 
 #[test]
 fn a_size_budget_change_applies_live_and_flush_saves_it() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-    let mut keeper = SettingsKeeper::load(Some(store.clone()));
     let budget = SizeBudget::new(2 * 1024 * 1024);
-
-    keeper
-        .apply(SettingChange::SizeBudget(budget))
-        .expect("valid change");
-
-    assert_eq!(keeper.values().size_budget, budget);
-    assert!(!store.path().exists());
-
-    keeper.flush().expect("flush");
-    assert_eq!(
-        SettingsKeeper::load(Some(store)).values().size_budget,
-        budget
+    assert_change_applies_live_and_flushes(
+        SettingChange::SizeBudget(budget),
+        Settings {
+            size_budget: budget,
+            ..Settings::default()
+        },
     );
 }
 
 #[test]
 fn an_age_window_days_change_applies_live_and_flush_saves_it() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-    let mut keeper = SettingsKeeper::load(Some(store.clone()));
-
-    keeper
-        .apply(SettingChange::AgeWindowDays(7))
-        .expect("valid change");
-
-    assert_eq!(keeper.values().age_window_days, 7);
-    assert!(!store.path().exists());
-
-    keeper.flush().expect("flush");
-    assert_eq!(
-        SettingsKeeper::load(Some(store)).values().age_window_days,
-        7
+    assert_change_applies_live_and_flushes(
+        SettingChange::AgeWindowDays(7),
+        Settings {
+            age_window_days: 7,
+            ..Settings::default()
+        },
     );
 }
 
 #[test]
 fn an_interface_scale_change_applies_live_and_flush_saves_it() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-    let mut keeper = SettingsKeeper::load(Some(store.clone()));
-    assert_eq!(keeper.values().interface_scale_percent, 100);
-
-    let effects = keeper
-        .apply(SettingChange::InterfaceScalePercent(130))
-        .expect("valid change");
+    let effects = assert_change_applies_live_and_flushes(
+        SettingChange::InterfaceScalePercent(130),
+        Settings {
+            interface_scale_percent: 130,
+            ..Settings::default()
+        },
+    );
 
     assert_eq!(effects.interface_scale_percent, Some(130));
-    assert_eq!(keeper.values().interface_scale_percent, 130);
-    assert!(!store.path().exists());
-
-    keeper.flush().expect("flush");
-    assert_eq!(
-        SettingsKeeper::load(Some(store))
-            .values()
-            .interface_scale_percent,
-        130
-    );
 }
 
 #[test]

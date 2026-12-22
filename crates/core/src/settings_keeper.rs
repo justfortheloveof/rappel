@@ -117,9 +117,7 @@ impl SettingsKeeper {
         candidate.validate()?;
         let previous = std::mem::replace(&mut self.settings, candidate);
         self.remember_left_pane_percent();
-        if previous != self.settings {
-            self.dirty = true;
-        }
+        self.mark_dirty_if_changed(&previous);
         Ok(SettingsEffects {
             resize: resizes.then(|| self.window_size()),
             rebind: rebinds.then(|| self.rebind_from(previous.keybind)),
@@ -146,9 +144,7 @@ impl SettingsKeeper {
     pub fn restore_defaults(&mut self) -> SettingsEffects {
         let previous = std::mem::take(&mut self.settings);
         self.remember_left_pane_percent();
-        if previous != self.settings {
-            self.dirty = true;
-        }
+        self.mark_dirty_if_changed(&previous);
         SettingsEffects {
             resize: Some(self.window_size()),
             rebind: Some(self.rebind_from(previous.keybind)),
@@ -178,6 +174,12 @@ impl SettingsKeeper {
     fn remember_left_pane_percent(&mut self) {
         if self.settings.left_pane_percent < HIDDEN_PERCENT {
             self.restore_left_pane_percent = self.settings.left_pane_percent;
+        }
+    }
+
+    fn mark_dirty_if_changed(&mut self, previous: &Settings) {
+        if previous != &self.settings {
+            self.dirty = true;
         }
     }
 
