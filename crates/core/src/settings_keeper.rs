@@ -71,8 +71,6 @@ pub struct SettingsEffects {
     pub resize: Option<WindowSize>,
     pub rebind: Option<KeybindChange>,
     pub interface_scale_percent: Option<u16>,
-    /// The settings stay applied in memory even when saving them failed.
-    pub save_error: Option<SettingsStoreError>,
 }
 
 /// The only copy of the settings: every change goes through `apply` or
@@ -83,6 +81,7 @@ pub struct SettingsKeeper {
     keybind_registration: KeybindRegistration,
     /// Kept in memory only: a restart with the right pane hidden forgets it.
     restore_left_pane_percent: u8,
+    dirty: bool,
 }
 
 impl SettingsKeeper {
@@ -98,15 +97,17 @@ impl SettingsKeeper {
             store,
             keybind_registration: KeybindRegistration::Registered,
             restore_left_pane_percent: Settings::default().left_pane_percent,
+            dirty: false,
         };
         keeper.remember_left_pane_percent();
         keeper
     }
 
-    /// Validates, applies and persists one change. An invalid value changes
-    /// and saves nothing; an unchanged one is not written. A form size always
-    /// asks for a resize and a keybind always for a rebind, so recapturing the
-    /// same combo retries a failed registration.
+    /// Validates and applies one change in memory, marking the settings dirty
+    /// when the values actually changed. An invalid value changes nothing; an
+    /// unchanged one leaves dirty state untouched. A form size always asks
+    /// for a resize and a keybind always for a rebind, so recapturing the same
+    /// combo retries a failed registration.
     pub fn apply(&mut self, change: SettingChange) -> Result<SettingsEffects, SettingsError> {
         let resizes = matches!(change, SettingChange::WindowSize { .. });
         let rebinds = matches!(change, SettingChange::Keybind(_));
@@ -116,25 +117,42 @@ impl SettingsKeeper {
         candidate.validate()?;
         let previous = std::mem::replace(&mut self.settings, candidate);
         self.remember_left_pane_percent();
-        let changed = previous != self.settings;
+        if previous != self.settings {
+            self.dirty = true;
+        }
         Ok(SettingsEffects {
             resize: resizes.then(|| self.window_size()),
             rebind: rebinds.then(|| self.rebind_from(previous.keybind)),
             interface_scale_percent: rescales.then_some(self.settings.interface_scale_percent),
-            save_error: if changed { self.save() } else { None },
         })
     }
 
-    /// Resets every knob, always saving and always asking for both the
-    /// default window size and the default keybind.
+    /// Saves dirty settings to the store, if any. A clean keeper or one
+    /// without a store is a no-op; a failed save keeps the settings dirty for
+    /// a later retry.
+    pub fn flush(&mut self) -> Result<(), SettingsStoreError> {
+        if !self.dirty {
+            return Ok(());
+        }
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        store.save(&self.settings)?;
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// Resets every knob and asks for the default window size and keybind.
     pub fn restore_defaults(&mut self) -> SettingsEffects {
         let previous = std::mem::take(&mut self.settings);
         self.remember_left_pane_percent();
+        if previous != self.settings {
+            self.dirty = true;
+        }
         SettingsEffects {
             resize: Some(self.window_size()),
             rebind: Some(self.rebind_from(previous.keybind)),
             interface_scale_percent: Some(self.settings.interface_scale_percent),
-            save_error: self.save(),
         }
     }
 
@@ -175,9 +193,5 @@ impl SettingsKeeper {
             width: self.settings.window_width,
             height: self.settings.window_height,
         }
-    }
-
-    fn save(&self) -> Option<SettingsStoreError> {
-        self.store.as_ref()?.save(&self.settings).err()
     }
 }

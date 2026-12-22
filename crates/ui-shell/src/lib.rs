@@ -616,12 +616,13 @@ impl UiShell {
     fn restore_defaults(&mut self, ctx: &egui::Context) {
         let effects = self.keeper.restore_defaults();
         self.carry_out(ctx, effects);
+        self.flush_settings();
         self.sync_clear_filter_field();
         self.capturing_keybind = false;
         self.settings_form = SettingsForm::from_settings(self.keeper.values());
     }
 
-    /// The Clear Filter Field choice takes effect as soon as it is saved, while
+    /// The Clear Filter Field choice takes effect as soon as it is chosen, while
     /// the other settings wait for settings to close.
     fn sync_clear_filter_field(&mut self) {
         self.picker
@@ -632,6 +633,13 @@ impl UiShell {
     fn apply_setting(&mut self, ctx: &egui::Context, change: SettingChange) {
         if let Ok(effects) = self.keeper.apply(change) {
             self.carry_out(ctx, effects);
+            self.flush_settings();
+        }
+    }
+
+    fn flush_settings(&mut self) {
+        if let Err(error) = self.keeper.flush() {
+            tracing::error!("could not persist settings: {error}");
         }
     }
 
@@ -645,9 +653,6 @@ impl UiShell {
         }
         if let Some(percent) = effects.interface_scale_percent {
             ctx.set_zoom_factor(zoom_factor(percent));
-        }
-        if let Some(error) = effects.save_error {
-            tracing::error!("could not persist settings: {error}");
         }
     }
 
@@ -678,12 +683,8 @@ impl UiShell {
             width: size.width,
             height: size.height,
         };
-        if let Ok(SettingsEffects {
-            save_error: Some(error),
-            ..
-        }) = self.keeper.apply(resized)
-        {
-            tracing::error!("could not persist window size: {error}");
+        if self.keeper.apply(resized).is_ok() {
+            self.flush_settings();
         }
     }
 
