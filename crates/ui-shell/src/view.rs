@@ -2,21 +2,22 @@
 
 use eframe::egui::{
     self, Align, Align2, Color32, FontFamily, FontId, FontSelection, Id, Rect, RichText, Sense,
-    Stroke, StrokeKind, TextStyle, Vec2, WidgetText, text::LayoutJob,
+    Stroke, TextStyle, Vec2, WidgetText, text::LayoutJob,
 };
 use rappel_core::{FilterMode, Focus, Picker, RecencyTime};
 
-use crate::controls;
+use crate::controls::{self, GEAR_SIZE};
 use crate::format::{
     HighlightedEntry, HintMark, HistoryRow, InventoryRow, PreparedSegment, RenderedEntry,
     RenderedLine, gutter_digit_count, history_window_chars,
 };
+use crate::glow::{self, tone_at};
 use crate::image_preview::{PreviewDisplay, UnavailableReason};
 use crate::layout::{Grip, PaneGesture, PaneLayout, RowMeasure};
 use crate::line_window::{LineGeometry, LineMetrics};
 use crate::marked_label::{LabelSelectability, clickable_label_with_marks};
 use crate::{
-    ACCENT, ACCENT_ALPHA, BOLD_FONT_NAME, FILTER_ROW_HEIGHT, GEAR_SIZE, MATCH_CHIP, MATCH_INK,
+    ACCENT, ACCENT_ALPHA, BOLD_FONT_NAME, FILTER_ROW_HEIGHT, MATCH_CHIP, MATCH_INK,
     scroll_content_margin,
 };
 
@@ -34,39 +35,10 @@ const ROW_GAP: f32 = 0.0;
 const ROW_PADDING: f32 = 8.0;
 /// The width of the Highlight bar painted at a highlighted row's left edge.
 const HIGHLIGHT_BAR_WIDTH: f32 = 5.0;
-/// The corner radius shared by the Highlight aura, band and bar.
-pub(crate) const HIGHLIGHT_CORNER_RADIUS: f32 = 3.0;
 /// The outer halo's blur width in points: the soft glow outside the row.
 const HIGHLIGHT_AURA_HALO_BLUR: f32 = 10.0;
 /// The outer halo's translucency, out of 255.
-const HIGHLIGHT_AURA_HALO_ALPHA: u8 = 47;
-/// One inner-glow layer of the Highlight aura.
-#[derive(Clone, Copy)]
-pub(crate) struct HighlightGlow {
-    /// The stroke width drawn inside the row rectangle.
-    pub width: f32,
-    /// The layer's tone alpha, out of 255.
-    pub alpha: u8,
-}
-/// The inner glow's stacked inside strokes, from the border inward.
-pub(crate) const HIGHLIGHT_AURA_GLOWS: [HighlightGlow; 4] = [
-    HighlightGlow {
-        width: 4.75,
-        alpha: 7,
-    },
-    HighlightGlow {
-        width: 3.4,
-        alpha: 10,
-    },
-    HighlightGlow {
-        width: 2.25,
-        alpha: 15,
-    },
-    HighlightGlow {
-        width: 1.6,
-        alpha: 19,
-    },
-];
+const HIGHLIGHT_AURA_HALO_ALPHA: f32 = 47.0;
 /// The metadata line's face, quieter than the 13 px content it accompanies.
 pub(crate) const METADATA_FONT_SIZE: f32 = 11.0;
 /// The gap between the Details pane's Line-number gutter and its text.
@@ -132,11 +104,6 @@ pub(crate) fn highlight_colors(visuals: &egui::Visuals, restorable: bool) -> Hig
     }
 }
 
-/// `tone` at `alpha`, in egui's stored premultiplied form.
-pub(crate) const fn tone_at(tone: Color32, alpha: u8) -> Color32 {
-    Color32::from_rgba_unmultiplied_const(tone.r(), tone.g(), tone.b(), alpha)
-}
-
 /// The row's painter confined to the scroll viewport: the row's width
 /// horizontally (the scroll area does not clip horizontally) and the scroll
 /// viewport vertically, so the blurred halo never reaches the divider.
@@ -147,8 +114,8 @@ fn highlight_painter(ui: &egui::Ui, row_rect: Rect) -> egui::Painter {
 
 /// `tone` at the accent wash's alpha: the translucency every Highlight band
 /// keeps, whichever tone it takes.
-const fn wash(tone: Color32) -> Color32 {
-    tone_at(tone, ACCENT_ALPHA)
+fn wash(tone: Color32) -> Color32 {
+    tone_at(tone, f32::from(ACCENT_ALPHA))
 }
 
 /// A widget-only intent; core policy is applied by the shell.
@@ -355,28 +322,14 @@ pub(crate) fn left_pane(
                         let painter = highlight_painter(ui, row_rect);
                         // Painted beneath the content so the aura and wash
                         // never tint the row's text, marks or metadata.
-                        painter.add(egui::Shape::Rect(
-                            egui::epaint::RectShape::filled(
-                                row_rect,
-                                HIGHLIGHT_CORNER_RADIUS,
-                                tone_at(colors.tone, HIGHLIGHT_AURA_HALO_ALPHA),
-                            )
-                            .with_blur_width(HIGHLIGHT_AURA_HALO_BLUR),
+                        painter.extend(glow::halo(
+                            row_rect,
+                            tone_at(colors.tone, HIGHLIGHT_AURA_HALO_ALPHA),
+                            HIGHLIGHT_AURA_HALO_BLUR,
+                            panel_fill,
                         ));
-                        // Clear the halo's interior so the glow remains only
-                        // outside the row border.
-                        painter.rect_filled(row_rect, HIGHLIGHT_CORNER_RADIUS, panel_fill);
-                        painter.rect_filled(row_rect, HIGHLIGHT_CORNER_RADIUS, colors.band);
-                        // Wider layers first so overlapping strokes build alpha
-                        // nearest the border.
-                        for glow in HIGHLIGHT_AURA_GLOWS {
-                            painter.rect_stroke(
-                                row_rect,
-                                HIGHLIGHT_CORNER_RADIUS,
-                                Stroke::new(glow.width, tone_at(colors.tone, glow.alpha)),
-                                StrokeKind::Inside,
-                            );
-                        }
+                        painter.rect_filled(row_rect, glow::CORNER_RADIUS, colors.band);
+                        painter.extend(glow::inner_glow(row_rect, colors.tone, 1.0));
                     }
                     let ink = colors.map_or_else(
                         || ui.visuals().widgets.inactive.fg_stroke.color,
@@ -449,7 +402,7 @@ pub(crate) fn left_pane(
                                 row_rect.min,
                                 Vec2::new(HIGHLIGHT_BAR_WIDTH, row_rect.height()),
                             ),
-                            HIGHLIGHT_CORNER_RADIUS,
+                            glow::CORNER_RADIUS,
                             colors.bar,
                         );
                     }
@@ -1046,10 +999,6 @@ fn append_styled_text(
             section.format.expand_bg = 0.0;
         }
     }
-}
-
-pub(crate) fn pill_width(label: &str) -> f32 {
-    label.chars().count() as f32 * 6.5 + 14.0
 }
 
 /// Paints the divider (or the edge grip) and reports its gesture.

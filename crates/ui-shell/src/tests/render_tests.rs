@@ -945,7 +945,7 @@ fn labels_rows_controls_and_other_areas_never_open_a_tooltip() {
 
 /// The stroke width of an inner glow's widest layer: every button, selector
 /// and field paints one along its edge, at rest too.
-const EDGE_GLOW_WIDTH: f32 = 4.75;
+const EDGE_GLOW_WIDTH: f32 = EXPECTED_INNER_GLOWS[0].width;
 
 fn is_edge_glow(rect: &PaintedRect) -> bool {
     rect.stroke_width == EDGE_GLOW_WIDTH && rect.stroke_kind == StrokeKind::Inside
@@ -1852,7 +1852,7 @@ fn a_number_field_keeps_its_width_geometry_and_hover_feedback() {
     );
     assert_eq!(
         field_fills(&hovered, settled_rect),
-        [accent_at(FIELD_HOVER_ALPHA)],
+        [expected_tone(ACCENT, FIELD_HOVER_ALPHA)],
         "hovering does not paint the number field's hover fill"
     );
 
@@ -1899,7 +1899,7 @@ fn a_number_field_lights_up_in_the_accent_on_hover_press_and_focus_in_both_theme
             let frame = render_settled_shapes(&mut shell, &ctx);
             assert_eq!(
                 field_fills(&frame, rect),
-                [accent_at(FIELD_HOVER_ALPHA)],
+                [expected_tone(ACCENT, FIELD_HOVER_ALPHA)],
                 "{theme:?}: the {state} field does not paint only the hover fill"
             );
             let borders = focus_borders_in_row(&frame, "Left-Pane Width");
@@ -1914,7 +1914,7 @@ fn a_number_field_lights_up_in_the_accent_on_hover_press_and_focus_in_both_theme
         let rect = number_field_rect_at(&focused, "Left-Pane Width", pos).rect;
         assert_eq!(
             field_fills(&focused, rect),
-            [accent_at(FIELD_FOCUS_ALPHA)],
+            [expected_tone(ACCENT, FIELD_FOCUS_ALPHA)],
             "{theme:?}: the clicked field does not paint only the focus fill"
         );
         assert_one_focus_border(
@@ -1942,7 +1942,7 @@ fn tabbing_to_a_number_field_paints_the_focus_fill_and_border() {
         let rect = number_field_rect_at(&tabbed, "Interface Scale", scale_value.centre).rect;
         assert_eq!(
             field_fills(&tabbed, rect),
-            [accent_at(FIELD_FOCUS_ALPHA)],
+            [expected_tone(ACCENT, FIELD_FOCUS_ALPHA)],
             "{theme:?}: the Tab-focused field does not paint only the focus fill"
         );
         assert_one_focus_border(
@@ -2031,13 +2031,10 @@ const CONTROL_CORNER_RADIUS: CornerRadius = CornerRadius::same(3);
 // The accent fills' alphas, out of 255.
 const LIT_SEGMENT_ALPHA: u8 = 190;
 const HOVERED_SEGMENT_ALPHA: u8 = 54;
+const PRESSED_SEGMENT_ALPHA: u8 = 104;
 const FIELD_HOVER_ALPHA: u8 = 40;
 const FIELD_FOCUS_ALPHA: u8 = 88;
 const FIELD_FOCUS_BORDER_ALPHA: u8 = 200;
-
-fn accent_at(alpha: u8) -> Color32 {
-    Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), alpha)
-}
 
 /// The dark theme's normal control ink, which an unlit choice keeps.
 fn unlit_ink() -> Color32 {
@@ -2084,7 +2081,7 @@ fn accent_fills<'a>(frame: &'a PaintedFrame, row_label: &str, alpha: u8) -> Vec<
     let label = find_text(&frame.texts, row_label);
     rects_in_band(&frame.rects, row_band(label))
         .into_iter()
-        .filter(|rect| rect.fill == accent_at(alpha) && rect.blur_width == 0.0)
+        .filter(|rect| rect.fill == expected_tone(ACCENT, alpha) && rect.blur_width == 0.0)
         .collect()
 }
 
@@ -2204,7 +2201,7 @@ fn assert_no_icon_hover_paint(
             rect.rect.intersects(hit_box)
                 && (rect.fill == ACCENT
                     || rect.stroke_color == ACCENT
-                    || rect.fill == accent_at(HOVERED_SEGMENT_ALPHA))
+                    || rect.fill == expected_tone(ACCENT, HOVERED_SEGMENT_ALPHA))
         })
         .collect();
     assert!(
@@ -2323,7 +2320,8 @@ fn focus_borders_in_row<'a>(frame: &'a PaintedFrame, line: &str) -> Vec<&'a Pain
     rects_in_band(&frame.rects, row_band(label))
         .into_iter()
         .filter(|rect| {
-            rect.stroke_width == 1.0 && rect.stroke_color == accent_at(FIELD_FOCUS_BORDER_ALPHA)
+            rect.stroke_width == 1.0
+                && rect.stroke_color == expected_tone(ACCENT, FIELD_FOCUS_BORDER_ALPHA)
         })
         .collect()
 }
@@ -2837,32 +2835,116 @@ fn the_lit_fill_slides_to_the_clicked_choice() {
     assert_fill_flush_with_lit_cell(fills[0], hide_cell);
 }
 
-/// The gear's glyph is the accent at rest and lightens on hover in the dark
-/// theme, going back to the accent when the pointer leaves.
+/// Holding an unlit choice strengthens its hover fill gradually, not in one
+/// frame.
 #[test]
-fn the_gear_glyph_is_the_accent_at_rest_and_lightens_on_hover() {
+fn a_held_choice_eases_into_its_press_fill() {
+    const ROW: &str = "White-Space Hints";
+    let (mut shell, ctx, settled) = settled_settings_frame();
+    let (_, hide_cell) = choice_cells(settings_container(&settled, ROW));
+    let fills = |frame: &PaintedFrame| field_fills(frame, hide_cell);
+
+    render_frame_shapes(&mut shell, &ctx, move_to(hide_cell.center()));
+    let hovered = render_settled_shapes(&mut shell, &ctx);
+    let hover_fill = expected_tone(ACCENT, HOVERED_SEGMENT_ALPHA);
+    let press_fill = expected_tone(ACCENT, PRESSED_SEGMENT_ALPHA);
+    assert_eq!(fills(&hovered), [hover_fill]);
+
+    let pressed = render_frame_shapes(&mut shell, &ctx, press_at(hide_cell.center()));
+    assert_ne!(fills(&pressed), [press_fill], "the press fill jumps in");
+    let held = render_settled_shapes(&mut shell, &ctx);
+    assert_eq!(fills(&held), [press_fill]);
+}
+
+/// The gear's glyph is the accent at rest and moves towards the ink that
+/// contrasts with the panel on hover, going back when the pointer leaves.
+#[test]
+fn the_gear_glyph_is_the_accent_at_rest_and_moves_towards_the_ink_on_hover() {
+    for (theme, ink) in [
+        (Theme::Dark, Color32::WHITE),
+        (Theme::Light, Color32::BLACK),
+    ] {
+        let mut shell = settled_shell();
+        let ctx = frame_context();
+        ctx.set_theme(theme);
+        let resting = render_settled_shapes(&mut shell, &ctx);
+        let gear = find_text(&resting.texts, GEAR_GLYPH);
+        assert_eq!(gear.colour, ACCENT, "{theme:?}: the resting gear");
+
+        render_frame_shapes(&mut shell, &ctx, move_to(gear.centre));
+        let hovered = render_settled_shapes(&mut shell, &ctx);
+        assert_eq!(
+            find_text(&hovered.texts, GEAR_GLYPH).colour,
+            ACCENT.lerp_to_gamma(ink, 0.55),
+            "{theme:?}: the hovered gear"
+        );
+
+        render_frame_shapes(&mut shell, &ctx, move_to(pos2(5.0, 5.0)));
+        let away = render_settled_shapes(&mut shell, &ctx);
+        assert_eq!(
+            find_text(&away.texts, GEAR_GLYPH).colour,
+            ACCENT,
+            "{theme:?}: the gear after the pointer leaves"
+        );
+    }
+}
+
+/// The focus rings around the text `label`.
+fn focus_rings_around<'a>(frame: &'a PaintedFrame, label: &str) -> Vec<&'a PaintedRect> {
+    let centre = find_text(&frame.texts, label).centre;
+    frame
+        .rects
+        .iter()
+        .filter(|rect| rect.stroke_width == 2.0 && rect.stroke_color == ACCENT)
+        .filter(|rect| rect.rect.contains(centre))
+        .collect()
+}
+
+/// Asserts one focus ring sits 3 px outside the button around `label`.
+fn assert_button_focus_ring(frame: &PaintedFrame, label: &str) {
+    let rings = focus_rings_around(frame, label);
+    assert_eq!(rings.len(), 1, "{label:?} paints {rings:?}, not one ring");
+    assert_eq!(
+        rings[0].rect,
+        outline_around(frame, label).rect.expand(3.0),
+        "the focus ring is not 3 px outside {label:?}"
+    );
+}
+
+/// Keyboard focus rings a text button in the first frame, so tabbing always
+/// shows where focus is.
+#[test]
+fn a_focused_text_button_paints_its_focus_ring_at_once() {
+    let (mut shell, ctx, settled) = settled_settings_frame();
+    for (label, id) in [
+        ("Done", "rappel_settings_done"),
+        ("Restore defaults", "rappel_settings_defaults"),
+    ] {
+        assert!(focus_rings_around(&settled, label).is_empty());
+        ctx.memory_mut(|memory| memory.request_focus(Id::unique(id)));
+        let focused = render_frame_shapes(&mut shell, &ctx, Vec::new());
+        assert_button_focus_ring(&focused, label);
+    }
+}
+
+/// The gear paints the same ring from the shell's own focus.
+#[test]
+fn a_focused_gear_paints_its_focus_ring_at_once() {
     let mut shell = settled_shell();
     let ctx = frame_context();
-    ctx.set_theme(Theme::Dark);
     let resting = render_settled_shapes(&mut shell, &ctx);
-    let gear = find_text(&resting.texts, GEAR_GLYPH);
-    assert_eq!(gear.colour, ACCENT, "the resting gear is not the accent");
+    assert!(focus_rings_around(&resting, GEAR_GLYPH).is_empty());
 
-    render_frame_shapes(&mut shell, &ctx, move_to(gear.centre));
-    let hovered = render_settled_shapes(&mut shell, &ctx);
-    assert_eq!(
-        find_text(&hovered.texts, GEAR_GLYPH).colour,
-        ACCENT.lerp_to_gamma(Color32::WHITE, 0.55),
-        "the hovered gear does not lighten"
+    shell.keyboard.handle(
+        rappel_core::Key::Tab,
+        rappel_core::Modifiers::default(),
+        rappel_core::KeyContext {
+            has_highlight: true,
+        },
     );
-
-    render_frame_shapes(&mut shell, &ctx, move_to(pos2(5.0, 5.0)));
-    let away = render_settled_shapes(&mut shell, &ctx);
-    assert_eq!(
-        find_text(&away.texts, GEAR_GLYPH).colour,
-        ACCENT,
-        "the gear stays light after the pointer leaves"
-    );
+    assert_eq!(shell.keyboard.focus(), Focus::Gear);
+    let focused = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    assert_button_focus_ring(&focused, GEAR_GLYPH);
 }
 
 /// Holding a button shrinks it and drops it a little, and letting go outside
@@ -8861,7 +8943,10 @@ fn the_keybind_field_lights_up_on_hover_and_gains_a_border_on_focus() {
         rect,
         "hovering moved or resized the Global Keybind field"
     );
-    assert_eq!(field_fills(&hovered, rect), [accent_at(FIELD_HOVER_ALPHA)]);
+    assert_eq!(
+        field_fills(&hovered, rect),
+        [expected_tone(ACCENT, FIELD_HOVER_ALPHA)]
+    );
     assert!(focus_borders_in_row(&hovered, "Global Keybind").is_empty());
 
     render_frame_shapes(&mut shell, &ctx, move_to(pos2(5.0, 5.0)));
@@ -8875,7 +8960,10 @@ fn the_keybind_field_lights_up_on_hover_and_gains_a_border_on_focus() {
     let keybind_id = Id::unique("rappel_settings_keybind");
     ctx.memory_mut(|memory| memory.request_focus(keybind_id));
     let focused = render_settled_shapes(&mut shell, &ctx);
-    assert_eq!(field_fills(&focused, rect), [accent_at(FIELD_FOCUS_ALPHA)]);
+    assert_eq!(
+        field_fills(&focused, rect),
+        [expected_tone(ACCENT, FIELD_FOCUS_ALPHA)]
+    );
     assert_one_focus_border(
         &focused,
         "Global Keybind",

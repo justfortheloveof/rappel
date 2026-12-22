@@ -11,13 +11,14 @@ use rappel_core::{
     KeybindKey, KeybindModifiers, KeybindRegistration, SettingsKeeper, WorkArea,
 };
 
+use crate::controls::GEAR_GLYPH;
 use crate::format::{HINT_GLYPH, TAB_HINT_GLYPH};
 use crate::layout::{Grip, PaneGesture};
 
 use super::settings_form::NumberField;
 use super::settings_view::SettingsEvent;
 use super::{
-    ACCENT, FrameEvents, GEAR_GLYPH, PaneEvent, RecencyTime, RowMeasure, Settings, Step, UiShell,
+    ACCENT, FrameEvents, PaneEvent, RecencyTime, RowMeasure, Settings, Step, UiShell,
     VisibilityCommand, install_fonts,
 };
 

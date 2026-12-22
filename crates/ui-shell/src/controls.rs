@@ -6,11 +6,10 @@
 
 use eframe::egui::{
     self, Align2, Color32, FontId, Id, Mesh, Rect, Rgba, Sense, Shape, Stroke, StrokeKind, Vec2,
-    epaint::RectShape,
 };
 
-use crate::view::{HIGHLIGHT_AURA_GLOWS, HIGHLIGHT_CORNER_RADIUS, pill_width, tone_at};
-use crate::{ACCENT, GEAR_FONT_SIZE, GEAR_GLYPH, GEAR_SIZE, GEAR_X_OFFSET};
+use crate::ACCENT;
+use crate::glow::{self, CORNER_RADIUS, inner_glow, tone_at};
 
 pub(crate) const BUTTON_HEIGHT: f32 = 28.0;
 const BUTTON_FONT_SIZE: f32 = 12.0;
@@ -40,6 +39,14 @@ const HOVER_ALPHA: f32 = LIT_ALPHA * 1.12;
 const SECONDARY_REST: f32 = 0.5;
 /// The fill alpha a held button gains.
 const PRESS_ALPHA: f32 = 45.0;
+pub(crate) const GEAR_SIZE: f32 = 28.0;
+// U+EB51 (nf-cod-settings_gear) is supplied by the bundled Regular face.
+pub(crate) const GEAR_GLYPH: &str = "\u{EB51}";
+const GEAR_FONT_SIZE: f32 = 18.0;
+// In that face the glyph has advance 600/1000 em and ink bbox -5…844, so its
+// ink centre sits ((844 - 5) / 2 - 600 / 2) / 1000 × 18 px ≈ 2.15 px right of
+// the advance centre that Align2::CENTER_CENTER uses. Paint that much left.
+const GEAR_X_OFFSET: f32 = 2.15;
 /// The gear's fill stays faint so its accent glyph stands out.
 const GEAR_ALPHA: f32 = 48.0;
 const GEAR_PRESS_ALPHA: f32 = 25.0;
@@ -125,7 +132,7 @@ impl ButtonPaint {
     fn shapes(&self, face: Rect, panel_fill: Color32) -> Vec<Shape> {
         let mut shapes = Vec::new();
         let halo_strength = BUTTON_HALO * lerp(self.rest, HOVERED_BUTTON_HALO, self.hover);
-        halo(&mut shapes, face, panel_fill, halo_strength);
+        shapes.extend(halo(face, panel_fill, halo_strength));
         fill(
             &mut shapes,
             face,
@@ -138,16 +145,13 @@ impl ButtonPaint {
             self.hover_alpha,
             1.0,
         );
-        inner_glow(
-            &mut shapes,
-            face,
-            LIT_GLOW * lerp(self.rest, 1.0, self.hover),
-        );
+        let glow_strength = LIT_GLOW * lerp(self.rest, 1.0, self.hover);
+        shapes.extend(inner_glow(face, ACCENT, glow_strength));
         if self.press > 0.0 {
             shapes.push(Shape::rect_filled(
                 face,
-                HIGHLIGHT_CORNER_RADIUS,
-                tone(Color32::BLACK, PRESS_SHADE_ALPHA * self.press),
+                CORNER_RADIUS,
+                tone_at(Color32::BLACK, PRESS_SHADE_ALPHA * self.press),
             ));
         }
         shapes
@@ -218,7 +222,7 @@ pub(crate) fn gear_button(ui: &egui::Ui, rect: Rect, id: Id, focused: bool) -> e
     if press > 0.0 {
         shapes.push(Shape::rect_stroke(
             face,
-            HIGHLIGHT_CORNER_RADIUS,
+            CORNER_RADIUS,
             Stroke::new(
                 GEAR_PRESS_OUTLINE.width,
                 GEAR_PRESS_OUTLINE.color.gamma_multiply(press),
@@ -242,15 +246,17 @@ pub(crate) fn gear_button(ui: &egui::Ui, rect: Rect, id: Id, focused: bool) -> e
 
 /// A button's hover and press transitions, each from 0 to 1.
 fn button_transitions(ui: &egui::Ui, response: &egui::Response) -> (f32, f32) {
-    let held = response.is_pointer_button_down_on();
-    let press_seconds = if held { PRESS_SECONDS } else { RELEASE_SECONDS };
-    let press = ui
-        .ctx()
-        .animate_bool_with_time(response.id.with("press"), held, press_seconds);
     (
         transition(ui, response.id, "hover", response.hovered()),
-        press,
+        press_transition(ui, response),
     )
+}
+
+fn press_transition(ui: &egui::Ui, response: &egui::Response) -> f32 {
+    let held = response.is_pointer_button_down_on();
+    let seconds = if held { PRESS_SECONDS } else { RELEASE_SECONDS };
+    ui.ctx()
+        .animate_bool_with_time(response.id.with("press"), held, seconds)
 }
 
 /// Paints one selector as adjacent cells inside a glowing outline and reports
@@ -269,7 +275,7 @@ pub(crate) fn segmented_selector(ui: &mut egui::Ui, id: Id, segments: &[Segment]
     let lit_ink = ink_over(panel_fill, LIT_ALPHA);
 
     let mut shapes = Vec::new();
-    inner_glow(&mut shapes, container, TRACK_GLOW);
+    shapes.extend(inner_glow(container, ACCENT, TRACK_GLOW));
     let mut cells = Vec::with_capacity(segments.len());
     let mut lit_cell = None;
     let mut picked = None;
@@ -289,15 +295,11 @@ pub(crate) fn segmented_selector(ui: &mut egui::Ui, id: Id, segments: &[Segment]
         }
         let hovered = response.hovered() && !segment.lit;
         let hover = transition(ui, response.id, "hover", hovered);
+        let press = press_transition(ui, &response);
         if hover > 0.0 {
-            let press_alpha = if response.is_pointer_button_down_on() {
-                SEGMENT_PRESS_ALPHA
-            } else {
-                0.0
-            };
-            let alpha = (SEGMENT_HOVER_ALPHA + press_alpha) * hover;
+            let alpha = (SEGMENT_HOVER_ALPHA + SEGMENT_PRESS_ALPHA * press) * hover;
             fill(&mut shapes, cell, alpha, 0.0);
-            inner_glow(&mut shapes, cell, LIT_GLOW * HOVER_LEVEL * hover);
+            shapes.extend(inner_glow(cell, ACCENT, LIT_GLOW * HOVER_LEVEL * hover));
         }
         let lit = transition(ui, response.id, "lit", segment.lit);
         let ink = quiet_ink.lerp_to_gamma(lit_ink, lit);
@@ -305,9 +307,9 @@ pub(crate) fn segmented_selector(ui: &mut egui::Ui, id: Id, segments: &[Segment]
     }
     if let Some(cell) = lit_cell {
         let sliding = sliding_cell(ui, id, container, cell);
-        halo(&mut shapes, sliding, panel_fill, 1.0);
+        shapes.extend(halo(sliding, panel_fill, 1.0));
         fill(&mut shapes, sliding, LIT_ALPHA, 1.0);
-        inner_glow(&mut shapes, sliding, LIT_GLOW);
+        shapes.extend(inner_glow(sliding, ACCENT, LIT_GLOW));
     }
     ui.painter().extend(shapes);
     // Labels and focus rings go last, so no neighbour's fill covers them.
@@ -358,9 +360,9 @@ pub(crate) fn field_backdrop(
     let mut shapes = Vec::new();
     if active > 0.0 {
         let panel_fill = ui.visuals().panel_fill;
-        halo(&mut shapes, rect, panel_fill, active * level);
+        shapes.extend(halo(rect, panel_fill, active * level));
     }
-    inner_glow(&mut shapes, rect, TRACK_GLOW);
+    shapes.extend(inner_glow(rect, ACCENT, TRACK_GLOW));
     if active > 0.0 {
         fill(
             &mut shapes,
@@ -368,17 +370,21 @@ pub(crate) fn field_backdrop(
             FIELD_ALPHA * level,
             FIELD_SHEEN * active * level,
         );
-        inner_glow(&mut shapes, rect, LIT_GLOW * active * level);
+        shapes.extend(inner_glow(rect, ACCENT, LIT_GLOW * active * level));
     }
     if focus > 0.0 {
         shapes.push(Shape::rect_stroke(
             rect,
-            HIGHLIGHT_CORNER_RADIUS,
-            Stroke::new(1.0, tone(ACCENT, FIELD_FOCUS_EDGE_ALPHA * focus)),
+            CORNER_RADIUS,
+            Stroke::new(1.0, tone_at(ACCENT, FIELD_FOCUS_EDGE_ALPHA * focus)),
             StrokeKind::Inside,
         ));
     }
     Shape::Vec(shapes)
+}
+
+fn pill_width(label: &str) -> f32 {
+    label.chars().count() as f32 * 6.5 + 14.0
 }
 
 fn transition(ui: &egui::Ui, id: Id, part: &str, on: bool) -> f32 {
@@ -386,19 +392,10 @@ fn transition(ui: &egui::Ui, id: Id, part: &str, on: bool) -> f32 {
         .animate_bool_with_time(id.with(part), on, HOVER_SECONDS)
 }
 
-/// The outer glow around `rect`. Its interior is cleared to `under`, so the
-/// glow stays outside.
-fn halo(shapes: &mut Vec<Shape>, rect: Rect, under: Color32, strength: f32) {
-    shapes.push(
-        RectShape::filled(
-            rect,
-            HIGHLIGHT_CORNER_RADIUS,
-            tone(ACCENT, HALO_ALPHA * strength),
-        )
-        .with_blur_width(HALO_BLUR)
-        .into(),
-    );
-    shapes.push(Shape::rect_filled(rect, HIGHLIGHT_CORNER_RADIUS, under));
+/// The accent halo that lit controls share, at `strength`.
+fn halo(rect: Rect, panel_fill: Color32, strength: f32) -> [Shape; 2] {
+    let color = tone_at(ACCENT, HALO_ALPHA * strength);
+    glow::halo(rect, color, HALO_BLUR, panel_fill)
 }
 
 /// The accent fill at `alpha`, with a light along its top at `sheen` strength
@@ -410,13 +407,13 @@ fn fill(shapes: &mut Vec<Shape>, rect: Rect, alpha: f32, sheen: f32) {
     }
     shapes.push(Shape::rect_filled(
         rect,
-        HIGHLIGHT_CORNER_RADIUS,
-        tone(ACCENT, alpha),
+        CORNER_RADIUS,
+        tone_at(ACCENT, alpha),
     ));
     if sheen <= 0.0 {
         return;
     }
-    let light = tone(
+    let light = tone_at(
         ACCENT.lerp_to_gamma(Color32::WHITE, SHEEN_LIFT),
         SHEEN_ALPHA * sheen,
     );
@@ -433,21 +430,10 @@ fn fill(shapes: &mut Vec<Shape>, rect: Rect, alpha: f32, sheen: f32) {
     shapes.push(Shape::mesh(mesh));
 }
 
-fn inner_glow(shapes: &mut Vec<Shape>, rect: Rect, strength: f32) {
-    for glow in HIGHLIGHT_AURA_GLOWS {
-        shapes.push(Shape::rect_stroke(
-            rect,
-            HIGHLIGHT_CORNER_RADIUS,
-            Stroke::new(glow.width, tone(ACCENT, f32::from(glow.alpha) * strength)),
-            StrokeKind::Inside,
-        ));
-    }
-}
-
 fn focus_ring(ui: &egui::Ui, rect: Rect, margin: f32) {
     ui.painter().rect_stroke(
         rect.expand(margin),
-        HIGHLIGHT_CORNER_RADIUS + margin,
+        CORNER_RADIUS + margin,
         Stroke::new(FOCUS_RING_WIDTH, ACCENT),
         StrokeKind::Middle,
     );
@@ -470,11 +456,6 @@ fn ink_over(under: Color32, alpha: f32) -> Color32 {
     } else {
         Color32::WHITE
     }
-}
-
-/// `color` at a fractional `alpha`, out of 255.
-fn tone(color: Color32, alpha: f32) -> Color32 {
-    tone_at(color, alpha.round().clamp(0.0, 255.0) as u8)
 }
 
 fn lerp(from: f32, to: f32, progress: f32) -> f32 {

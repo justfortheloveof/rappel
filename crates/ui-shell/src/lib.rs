@@ -5,6 +5,7 @@
 
 mod controls;
 mod format;
+mod glow;
 mod image_preview;
 mod input;
 mod launch;
@@ -59,14 +60,6 @@ const fn match_chip(alpha: u8) -> egui::Color32 {
 const MATCH_INK: egui::Color32 = egui::Color32::from_rgb(0x50, 0xef, 0x78);
 const MATCH_CHIP: egui::Color32 = match_chip(41);
 pub(crate) const FILTER_ROW_HEIGHT: f32 = 36.0;
-const GEAR_SIZE: f32 = 28.0;
-// U+EB51 (nf-cod-settings_gear) is supplied by the bundled Regular face.
-const GEAR_GLYPH: &str = "\u{EB51}";
-const GEAR_FONT_SIZE: f32 = 18.0;
-// In that face the glyph has advance 600/1000 em and ink bbox -5…844, so its
-// ink centre sits ((844 - 5) / 2 - 600 / 2) / 1000 × 18 px ≈ 2.15 px right of
-// the advance centre that Align2::CENTER_CENTER uses. Paint that much left.
-const GEAR_X_OFFSET: f32 = 2.15;
 
 /// The egui zoom factor for a whole-percent Interface Scale.
 fn zoom_factor(percent: u16) -> f32 {
