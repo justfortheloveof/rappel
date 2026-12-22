@@ -4049,6 +4049,204 @@ fn the_band_keeps_one_geometry_and_alpha_for_both_highlight_tones() {
     );
 }
 
+/// The Highlight band paints beneath the highlighted row's label, marks and
+/// metadata, while the Highlight bar paints after them.
+#[test]
+fn the_highlight_band_paints_beneath_the_row_content_and_the_bar_after_it() {
+    let settings = Settings {
+        left_pane_metadata: true,
+        white_space_hints: true,
+        ..Settings::default()
+    };
+    let mut shell = shell_with_marked_entry_and_settings("alpha\tbeta ", settings);
+    let frame = render_frame_shapes(&mut shell, &frame_context(), Vec::new());
+    let band = highlight_band(&frame);
+    let bar = highlight_bar(&frame, band);
+    let split_x = panes_split_x(&shell);
+    let row_texts: Vec<&PaintedText> = frame
+        .texts
+        .iter()
+        .filter(|text| text.centre.x < split_x && band.rect.contains(text.centre))
+        .collect();
+
+    let label = find_history_text(&frame.texts, &shell, "alpha\tbeta ");
+    assert!(
+        row_texts.iter().any(|text| text.text == label.text),
+        "the band rect {:?} does not cover the row's label at {:?}",
+        band.rect,
+        label.centre
+    );
+    let marks = hint_marks_in_pane(&frame.texts, split_x, PaintedPane::History);
+    assert!(
+        marks.iter().any(|mark| band.rect.contains(mark.centre)),
+        "the band rect {:?} covers none of the row's White-space hints",
+        band.rect
+    );
+    assert!(
+        row_texts.iter().any(|text| is_metadata_line(text)),
+        "the band rect {:?} covers no metadata line",
+        band.rect
+    );
+
+    for text in row_texts {
+        assert!(
+            band.paint_index < text.paint_index,
+            "the Highlight band painted at index {} is not before the row text {:?} at index {}",
+            band.paint_index,
+            text.text,
+            text.paint_index
+        );
+        assert!(
+            text.paint_index < bar.paint_index,
+            "the row text {:?} at index {} is not before the Highlight bar at index {}",
+            text.text,
+            text.paint_index,
+            bar.paint_index
+        );
+    }
+}
+
+/// A highlighted Restorable row paints its History text in pure white in the
+/// dark theme and black in the light theme, while the Details pane and
+/// unhighlighted rows keep the theme's normal ink.
+#[test]
+fn a_highlighted_restorable_rows_ink_is_pure_in_both_themes() {
+    for theme in [Theme::Dark, Theme::Light] {
+        let mut shell = shell_with_entry_metadata();
+        let ctx = frame_context();
+        ctx.set_theme(theme);
+        let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+        let normal_ink = ctx.style_of(theme).visuals.widgets.inactive.fg_stroke.color;
+        let highlighted_ink = if theme == Theme::Dark {
+            Color32::WHITE
+        } else {
+            Color32::BLACK
+        };
+        let highlighted = find_history_text(&frame.texts, &shell, "beta");
+        let unhighlighted = find_history_text(&frame.texts, &shell, "alpha");
+        let details = find_details_text(&frame.texts, &shell, "beta");
+
+        assert_eq!(
+            highlighted.colour, highlighted_ink,
+            "{theme:?}: the highlighted History row's ink is {:?}, not {highlighted_ink:?}",
+            highlighted.colour
+        );
+        assert!(
+            !highlighted.glyph_colours.is_empty(),
+            "{theme:?}: the highlighted History row paints no glyph vertices"
+        );
+        for colour in &highlighted.glyph_colours {
+            assert_eq!(
+                *colour, highlighted_ink,
+                "{theme:?}: a highlighted History glyph is {colour:?}, not {highlighted_ink:?}"
+            );
+        }
+        assert_eq!(
+            unhighlighted.colour, normal_ink,
+            "{theme:?}: an unhighlighted History row's ink changed to {:?}",
+            unhighlighted.colour
+        );
+        assert_eq!(
+            details.colour, normal_ink,
+            "{theme:?}: the Details text ink changed to {:?}",
+            details.colour
+        );
+    }
+}
+
+/// A highlighted View-only row keeps the theme's normal inactive ink in both
+/// themes.
+#[test]
+fn a_highlighted_view_only_row_keeps_the_theme_normal_ink_in_both_themes() {
+    for theme in [Theme::Dark, Theme::Light] {
+        let view_only = image_content(
+            "Image: CF_BITMAP",
+            vec![Representation::with_role(
+                2,
+                "CF_BITMAP",
+                None,
+                None,
+                FormatRole::Content,
+            )],
+        );
+        let mut shell = shell_with_captured_content(view_only, Settings::default());
+        let ctx = frame_context();
+        ctx.set_theme(theme);
+        let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+        let normal_ink = ctx.style_of(theme).visuals.widgets.inactive.fg_stroke.color;
+        let row = find_history_text(&frame.texts, &shell, "Image: CF_BITMAP");
+
+        assert_eq!(
+            row.colour, normal_ink,
+            "{theme:?}: the View-only History row's ink is {:?}, not {normal_ink:?}",
+            row.colour
+        );
+        for colour in &row.glyph_colours {
+            assert_eq!(
+                *colour, normal_ink,
+                "{theme:?}: a View-only History glyph is {colour:?}, not {normal_ink:?}"
+            );
+        }
+    }
+}
+
+/// A highlighted row renders its Match chips and White-space hints with their
+/// normal colours and marks.
+#[test]
+fn match_chips_and_white_space_hints_render_unchanged_in_a_highlighted_row() {
+    let settings = Settings {
+        left_pane_metadata: true,
+        white_space_hints: true,
+        ..Settings::default()
+    };
+    for theme in [Theme::Dark, Theme::Light] {
+        let mut shell = shell_with_marked_entry_and_settings("alpha\tbeta ", settings.clone());
+        shell.picker.set_query("alp");
+        let ctx = frame_context();
+        ctx.set_theme(theme);
+        let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+        let split_x = panes_split_x(&shell);
+        let label = find_history_text(&frame.texts, &shell, "alpha\tbeta ");
+        let highlighted_ink = if theme == Theme::Dark {
+            Color32::WHITE
+        } else {
+            Color32::BLACK
+        };
+
+        assert!(
+            label.background_colours.contains(&crate::MATCH_CHIP),
+            "{theme:?}: the highlighted row's Match chip fill is missing: {:?}",
+            label.background_colours
+        );
+        assert!(
+            label.glyph_colours.contains(&crate::MATCH_INK),
+            "{theme:?}: the highlighted row's Match ink is missing: {:?}",
+            label.glyph_colours
+        );
+        assert!(
+            label.glyph_colours.contains(&highlighted_ink),
+            "{theme:?}: the highlighted row's unmatched ink {highlighted_ink:?} is missing: {:?}",
+            label.glyph_colours
+        );
+
+        let weak = ctx.style_of(theme).visuals.weak_text_color();
+        let marks = hint_marks_in_pane(&frame.texts, split_x, PaintedPane::History);
+        for glyph in [HINT_GLYPH, TAB_HINT_GLYPH] {
+            let mark = marks
+                .iter()
+                .find(|mark| mark.text == glyph.to_string())
+                .unwrap_or_else(|| {
+                    panic!("{theme:?}: the highlighted row paints no {glyph:?} hint mark")
+                });
+            assert_eq!(
+                mark.colour, weak,
+                "{theme:?}: the {glyph:?} hint mark is {:?}, not the weak text colour {weak:?}",
+                mark.colour
+            );
+        }
+    }
+}
+
 /// The row slot the pane measures is the pitch its rows are painted at: the
 /// scroll area and the paging step both rely on the height being known
 /// before any row is drawn.
@@ -4475,6 +4673,10 @@ fn clicking_a_history_row_highlights_that_entry_with_band_and_bar() {
     let ctx = frame_context();
 
     let settled = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let initial_band = highlight_band(&settled);
+    let initial_bar = highlight_bar(&settled, initial_band);
+    let initial_band_rect = initial_band.rect;
+    let initial_bar_rect = initial_bar.rect;
     let alpha = find_history_text(&settled.texts, &shell, "alpha");
     assert_eq!(
         shell.picker.highlight(),
@@ -4524,6 +4726,30 @@ fn clicking_a_history_row_highlights_that_entry_with_band_and_bar() {
     assert_eq!(
         bar.rect.min, band.rect.min,
         "the Highlight bar does not start at the clicked row's Highlight band corner"
+    );
+    assert!(
+        band.rect != initial_band_rect,
+        "the Highlight band stayed on the previous row at {:?}",
+        initial_band_rect
+    );
+    assert!(
+        bar.rect != initial_bar_rect,
+        "the Highlight bar stayed on the previous row at {:?}",
+        initial_bar_rect
+    );
+    assert!(
+        !bar.rect.contains(beta.centre),
+        "the Highlight bar {:?} still marks the previous beta row at {:?}",
+        bar.rect,
+        beta.centre
+    );
+    assert!(
+        !frame
+            .rects
+            .iter()
+            .any(|rect| { rect.rect == initial_band_rect && rect.fill.a() == crate::ACCENT_ALPHA }),
+        "the previous row still paints a Highlight band at {:?}",
+        initial_band_rect
     );
 }
 

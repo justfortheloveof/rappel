@@ -22,6 +22,9 @@ use super::{settle_launch, window_rect};
 /// assertions.
 #[derive(Clone, Debug)]
 pub(super) struct PaintedText {
+    /// The shape's position in the frame's shared paint order across all shape
+    /// kinds.
+    pub(super) paint_index: usize,
     pub(super) text: String,
     pub(super) centre: Pos2,
     /// The top edge of the galley, in screen coordinates: the top of its
@@ -53,23 +56,38 @@ pub(super) struct PaintedText {
     pub(super) elided: bool,
 }
 
+/// Visits every shape the ui's painter painted in paint order, paired with its
+/// position in the layer's full shape stream. Every shape-kind reader uses
+/// this same stream position, so indices stay comparable across kinds.
+fn for_each_painted_shape(
+    ui: &mut eframe::egui::Ui,
+    mut visit: impl FnMut(usize, &eframe::egui::epaint::ClippedShape),
+) {
+    let mut paint_index = 0;
+    ui.painter().for_each_shape(|clipped| {
+        visit(paint_index, clipped);
+        paint_index += 1;
+    });
+}
+
 /// Every text shape the frame painted. The root ui paints into the
 /// background layer, so this sees all panel content.
 fn painted_texts(ui: &mut eframe::egui::Ui) -> Vec<PaintedText> {
     let mut texts = Vec::new();
     let selection_fill = ui.visuals().selection.bg_fill;
-    ui.painter().for_each_shape(|clipped| {
-        if let Some(text) = painted_text_from_shape(clipped, selection_fill) {
+    for_each_painted_shape(ui, |paint_index, clipped| {
+        if let Some(text) = painted_text_from_shape(clipped, selection_fill, paint_index) {
             texts.push(text);
         }
     });
     texts
 }
 
-/// One painted text shape, read from a clipped shape.
+/// One painted text shape, read from a clipped shape at `paint_index`.
 fn painted_text_from_shape(
     clipped: &eframe::egui::epaint::ClippedShape,
     selection_fill: Color32,
+    paint_index: usize,
 ) -> Option<PaintedText> {
     let Shape::Text(shape) = &clipped.shape else {
         return None;
@@ -105,6 +123,7 @@ fn painted_text_from_shape(
     // The galley rect is shape-local, so the pos translates it.
     let centre = shape.galley.rect.center();
     Some(PaintedText {
+        paint_index,
         text: shape.galley.job.text.clone(),
         centre: pos2(shape.pos.x + centre.x, shape.pos.y + centre.y),
         top: shape.pos.y + shape.galley.rect.top(),
@@ -147,8 +166,10 @@ fn painted_tooltips(ui: &mut eframe::egui::Ui) -> Vec<PaintedTooltip> {
         let texts = ctx.graphics(|graphics| {
             let mut texts = Vec::new();
             if let Some(list) = graphics.get(layer_id) {
-                for clipped in list.all_entries() {
-                    if let Some(text) = painted_text_from_shape(clipped, selection_fill) {
+                for (paint_index, clipped) in list.all_entries().enumerate() {
+                    if let Some(text) =
+                        painted_text_from_shape(clipped, selection_fill, paint_index)
+                    {
                         texts.push(text);
                     }
                 }
@@ -215,6 +236,9 @@ pub(super) struct PaintedBrush {
 /// post-tessellation transform, so it is already in screen coordinates.
 #[derive(Clone, Debug)]
 pub(super) struct PaintedRect {
+    /// The shape's position in the frame's shared paint order across all shape
+    /// kinds.
+    pub(super) paint_index: usize,
     pub(super) rect: Rect,
     pub(super) corner_radius: CornerRadius,
     pub(super) fill: Color32,
@@ -227,9 +251,10 @@ pub(super) struct PaintedRect {
 /// Every rect shape the frame painted, in paint order.
 fn painted_rects(ui: &mut eframe::egui::Ui) -> Vec<PaintedRect> {
     let mut rects = Vec::new();
-    ui.painter().for_each_shape(|clipped| {
+    for_each_painted_shape(ui, |paint_index, clipped| {
         if let Shape::Rect(shape) = &clipped.shape {
             rects.push(PaintedRect {
+                paint_index,
                 rect: shape.rect,
                 corner_radius: shape.corner_radius,
                 fill: shape.fill,
@@ -258,7 +283,7 @@ pub(super) struct PaintedLineSegment {
 /// Every line segment shape the frame painted, in paint order.
 fn painted_line_segments(ui: &mut eframe::egui::Ui) -> Vec<PaintedLineSegment> {
     let mut lines = Vec::new();
-    ui.painter().for_each_shape(|clipped| {
+    for_each_painted_shape(ui, |_, clipped| {
         if let Shape::LineSegment { points, stroke } = &clipped.shape {
             lines.push(PaintedLineSegment {
                 points: *points,
@@ -285,7 +310,7 @@ pub(crate) struct PaintedMesh {
 /// Every mesh shape the frame painted, in paint order.
 pub(crate) fn painted_meshes(ui: &mut eframe::egui::Ui) -> Vec<PaintedMesh> {
     let mut meshes = Vec::new();
-    ui.painter().for_each_shape(|clipped| {
+    for_each_painted_shape(ui, |_, clipped| {
         if let Shape::Mesh(shape) = &clipped.shape {
             if shape.vertices.is_empty() {
                 return;

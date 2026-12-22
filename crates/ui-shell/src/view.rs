@@ -50,7 +50,7 @@ pub(crate) const IMAGE_TOO_LARGE_TO_PREVIEW: &str = "Image too large to preview"
 /// wash, the Highlight bar's solid fill, and the ink its text takes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct HighlightColors {
-    /// The band's translucent wash over the row content.
+    /// The band's translucent wash beneath the row content.
     pub band: Color32,
     /// The bar's solid fill at the row's left edge.
     pub bar: Color32,
@@ -58,11 +58,11 @@ pub(crate) struct HighlightColors {
     pub ink: Color32,
 }
 
-/// The bright ink a Restorable highlighted row keeps over the accent wash:
-/// egui's dark and light theme hovered widget ink, decoupled from the app's
-/// widget visuals because the style freezes those to the inactive ink for the
-/// scroll bar.
-const RESTORABLE_INK_DARK: Color32 = Color32::from_gray(245);
+/// The ink a Restorable highlighted row keeps over the accent wash: pure
+/// white in the dark theme and black in the light theme, decoupled from the
+/// app's widget visuals because the style freezes those to the inactive ink
+/// for the scroll bar.
+const RESTORABLE_INK_DARK: Color32 = Color32::WHITE;
 const RESTORABLE_INK_LIGHT: Color32 = Color32::BLACK;
 
 /// The highlighted row's colours: the accent for a Restorable entry, the
@@ -70,9 +70,8 @@ const RESTORABLE_INK_LIGHT: Color32 = Color32::BLACK;
 ///
 /// The band is the chosen tone at the accent wash's alpha in both cases,
 /// so it stays translucent and its text legible in both themes; only the
-/// bar is solid. A Restorable row brightens its ink to stay as bright as
-/// the other rows over the accent wash, while a View-only row keeps the
-/// normal ink.
+/// bar is solid. A Restorable row takes pure white ink in the dark theme and
+/// black ink in the light theme, while a View-only row keeps the normal ink.
 pub(crate) fn highlight_colors(visuals: &egui::Visuals, restorable: bool) -> HighlightColors {
     let widgets = &visuals.widgets;
     let (tone, ink) = if restorable {
@@ -312,10 +311,26 @@ pub(crate) fn left_pane(
                     // escapes the row. Only the painted window of each Entry's
                     // text is prepared.
                     let rendered = HistoryRow::new(result, white_space_hints, window_chars);
-                    let (content, marks, details) =
-                        left_row_parts(ui, &rendered, now, metadata_visible, highlighted);
+                    // The slot is the analytic height of the whole row, so the
+                    // click target, the band and the next row's origin agree
+                    // with what the scroll area reserved for this row.
                     let row_origin = ui.cursor().min;
                     let row_width = ui.available_width();
+                    let row_rect =
+                        Rect::from_min_size(row_origin, Vec2::new(row_width, slot_height));
+                    let highlight = highlighted
+                        .then(|| highlight_colors(ui.visuals(), rendered.is_restorable()));
+                    if let Some(colors) = highlight {
+                        // Painted beneath the content so the wash never tints
+                        // the row's text, marks or metadata.
+                        ui.painter().rect_filled(row_rect, 3.0, colors.band);
+                    }
+                    let foreground = highlight.map_or_else(
+                        || ui.visuals().widgets.inactive.fg_stroke.color,
+                        |colors| colors.ink,
+                    );
+                    let (content, marks, details) =
+                        left_row_parts(ui, &rendered, now, metadata_visible, foreground);
                     egui::Frame::new()
                         .inner_margin(egui::Margin {
                             // The widened left inset reserves the Highlight
@@ -366,11 +381,6 @@ pub(crate) fn left_pane(
                                 },
                             );
                         });
-                    // The slot is the analytic height of the whole row, so the
-                    // click target, the band and the next row's origin agree
-                    // with what the scroll area reserved for this row.
-                    let row_rect =
-                        Rect::from_min_size(row_origin, Vec2::new(row_width, slot_height));
                     // Registered after the frame so the full-width row, not the
                     // inset label, stays the click target.
                     let response = ui.interact(
@@ -378,13 +388,12 @@ pub(crate) fn left_pane(
                         ui.scope_id().with(("left_row", rank)),
                         Sense::CLICK,
                     );
-                    if highlighted {
-                        let colors = highlight_colors(ui.visuals(), rendered.is_restorable());
-                        ui.painter().rect_filled(response.rect, 3.0, colors.band);
+                    if let Some(colors) = highlight {
+                        // Painted after the content, at the row's left edge.
                         ui.painter().rect_filled(
                             Rect::from_min_size(
-                                response.rect.min,
-                                Vec2::new(HIGHLIGHT_BAR_WIDTH, response.rect.height()),
+                                row_rect.min,
+                                Vec2::new(HIGHLIGHT_BAR_WIDTH, row_rect.height()),
                             ),
                             3.0,
                             colors.bar,
@@ -498,16 +507,8 @@ fn left_row_parts<'a>(
     rendered: &'a HistoryRow<'_>,
     now: RecencyTime,
     metadata_visible: bool,
-    highlighted: bool,
+    foreground: Color32,
 ) -> (WidgetText, &'a [HintMark], Option<String>) {
-    // A highlighted row's ink follows its wash: the accent wash calls for the
-    // brighter token so the row stays as bright as the others, while the
-    // neutral wash keeps the normal ink.
-    let foreground = if highlighted {
-        highlight_colors(ui.visuals(), rendered.is_restorable()).ink
-    } else {
-        ui.visuals().widgets.inactive.fg_stroke.color
-    };
     let job = left_content_job(rendered, ui, foreground);
     let details = metadata_visible.then(|| rendered.metadata(now));
     (WidgetText::LayoutJob(job.into()), rendered.marks(), details)

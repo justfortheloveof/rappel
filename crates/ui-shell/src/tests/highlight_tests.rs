@@ -18,7 +18,7 @@ fn expected_band(tone: Color32) -> Color32 {
 }
 
 #[test]
-fn a_restorable_highlighted_row_takes_the_accent_band_bar_and_brightened_ink() {
+fn a_restorable_highlighted_row_takes_the_accent_band_bar_and_pure_ink() {
     for visuals in [Visuals::dark(), Visuals::light()] {
         let colors = highlight_colors(&visuals, true);
         let theme = theme_name(&visuals);
@@ -28,14 +28,14 @@ fn a_restorable_highlighted_row_takes_the_accent_band_bar_and_brightened_ink() {
             expected_band(ACCENT),
             "the {theme} band is not the accent at the named alpha"
         );
-        let bright_ink = if visuals.dark_mode {
-            Color32::from_gray(245)
+        let expected_ink = if visuals.dark_mode {
+            Color32::WHITE
         } else {
             Color32::BLACK
         };
         assert_eq!(
-            colors.ink, bright_ink,
-            "the {theme} ink is not the brightened ink"
+            colors.ink, expected_ink,
+            "the {theme} ink is not the expected pure ink"
         );
     }
 }
