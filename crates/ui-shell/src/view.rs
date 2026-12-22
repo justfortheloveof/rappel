@@ -318,19 +318,19 @@ pub(crate) fn left_pane(
                     let row_width = ui.available_width();
                     let row_rect =
                         Rect::from_min_size(row_origin, Vec2::new(row_width, slot_height));
-                    let highlight = highlighted
+                    let colors = highlighted
                         .then(|| highlight_colors(ui.visuals(), rendered.is_restorable()));
-                    if let Some(colors) = highlight {
+                    if let Some(colors) = colors {
                         // Painted beneath the content so the wash never tints
                         // the row's text, marks or metadata.
                         ui.painter().rect_filled(row_rect, 3.0, colors.band);
                     }
-                    let foreground = highlight.map_or_else(
+                    let ink = colors.map_or_else(
                         || ui.visuals().widgets.inactive.fg_stroke.color,
                         |colors| colors.ink,
                     );
                     let (content, marks, details) =
-                        left_row_parts(ui, &rendered, now, metadata_visible, foreground);
+                        left_row_parts(ui, &rendered, now, metadata_visible, ink);
                     egui::Frame::new()
                         .inner_margin(egui::Margin {
                             // The widened left inset reserves the Highlight
@@ -388,7 +388,7 @@ pub(crate) fn left_pane(
                         ui.scope_id().with(("left_row", rank)),
                         Sense::CLICK,
                     );
-                    if let Some(colors) = highlight {
+                    if let Some(colors) = colors {
                         // Painted after the content, at the row's left edge.
                         ui.painter().rect_filled(
                             Rect::from_min_size(
@@ -507,9 +507,9 @@ fn left_row_parts<'a>(
     rendered: &'a HistoryRow<'_>,
     now: RecencyTime,
     metadata_visible: bool,
-    foreground: Color32,
+    ink: Color32,
 ) -> (WidgetText, &'a [HintMark], Option<String>) {
-    let job = left_content_job(rendered, ui, foreground);
+    let job = left_content_job(rendered, ui, ink);
     let details = metadata_visible.then(|| rendered.metadata(now));
     (WidgetText::LayoutJob(job.into()), rendered.marks(), details)
 }
@@ -519,13 +519,13 @@ fn left_row_parts<'a>(
 /// The replacement is one character for one character, so the prepared marks'
 /// indices still match the painted characters. The text is only the row's
 /// painted window, so the job holds a prefix rather than the whole Display text.
-fn left_content_job(rendered: &HistoryRow<'_>, ui: &egui::Ui, foreground: Color32) -> LayoutJob {
+fn left_content_job(rendered: &HistoryRow<'_>, ui: &egui::Ui, ink: Color32) -> LayoutJob {
     let mut job = LayoutJob::default();
     for segment in rendered.segments() {
         append_styled_text(
             &mut job,
             &segment.text.replace(['\r', '\n'], " "),
-            style_for_bold(segment.bold, foreground),
+            style_for_bold(segment.bold, ink),
             ui.style(),
         );
     }
