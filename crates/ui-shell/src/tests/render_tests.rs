@@ -1082,6 +1082,24 @@ fn the_narrowest_side_by_side_settings_fit_their_controls() {
     );
 }
 
+/// Widening the window past the point where the groups fit side by side leaves
+/// the second group where it was, right next to the first.
+#[test]
+fn side_by_side_setting_groups_stay_next_to_each_other_however_wide_the_window_is() {
+    let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
+    let narrowest = settled_settings_frame_at_width(&mut shell, &ctx, 845.0);
+    let expected = find_text(&narrowest.texts, "Filtering").left;
+
+    for width in [1000.0, 1200.0, 2400.0] {
+        let frame = settled_settings_frame_at_width(&mut shell, &ctx, width);
+        let left = find_text(&frame.texts, "Filtering").left;
+        assert!(
+            (left - expected).abs() <= 0.5,
+            "the second group starts at {left} px in a {width} px window, not at {expected} px"
+        );
+    }
+}
+
 /// Scrolled to its end, the form leaves only its 8 px bottom margin below the
 /// lowest control in both arrangements.
 #[test]

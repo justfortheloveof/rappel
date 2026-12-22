@@ -44,12 +44,13 @@ const GRID_SPACING: f32 = 8.0;
 // Holds the longest setting label with its indent and info glyph, so the
 // separate group grids line their controls up when stacked.
 const LABEL_COLUMN_WIDTH: f32 = 240.0;
-// Holds the label column and a number field with its unit.
-const FIRST_GROUP_MIN_WIDTH: f32 = 365.0;
+// Holds the label column and a number field with its unit. Side by side, the
+// first group never grows past it, so the second stays right next to it.
+const FIRST_GROUP_WIDTH: f32 = 365.0;
 // Holds the label column and the widest segmented selector.
 const SECOND_GROUP_MIN_WIDTH: f32 = 395.0;
 // Holds the label column and the widest control or validation message.
-const GROUP_MAX_WIDTH: f32 = 520.0;
+const SECOND_GROUP_MAX_WIDTH: f32 = 520.0;
 const GROUP_GAP: f32 = 24.0;
 // The gap between the keybind's label and its field when the field is below.
 const KEYBIND_LABEL_GAP: f32 = 4.0;
@@ -183,15 +184,12 @@ enum KeybindFieldPlacement {
     BelowLabel,
 }
 
-/// The two groups' widths when both fit side by side at their minimum widths.
-/// The first group takes any extra width before the second does.
+/// The two groups' widths when both fit side by side. Only the second group
+/// takes extra width, so the space between the two stays fixed.
 fn side_by_side_widths(available: f32) -> Option<(f32, f32)> {
-    if available < FIRST_GROUP_MIN_WIDTH + GROUP_GAP + SECOND_GROUP_MIN_WIDTH {
-        return None;
-    }
-    let first = (available - GROUP_GAP - SECOND_GROUP_MIN_WIDTH).min(GROUP_MAX_WIDTH);
-    let second = (available - GROUP_GAP - first).min(GROUP_MAX_WIDTH);
-    Some((first, second))
+    let second = available - FIRST_GROUP_WIDTH - GROUP_GAP;
+    (second >= SECOND_GROUP_MIN_WIDTH)
+        .then(|| (FIRST_GROUP_WIDTH, second.min(SECOND_GROUP_MAX_WIDTH)))
 }
 
 /// Lays out the two groups of settings, with Restore defaults ending the
