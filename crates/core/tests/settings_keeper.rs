@@ -486,6 +486,7 @@ fn a_change_reverted_to_the_persisted_value_still_flushes_once() {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());
     store.save(&Settings::default()).expect("save defaults");
+    let saved = fs::read(store.path()).expect("read saved file");
     let mut keeper = SettingsKeeper::load(Some(store.clone()));
     fs::remove_file(store.path()).expect("remove saved file");
 
@@ -500,6 +501,7 @@ fn a_change_reverted_to_the_persisted_value_still_flushes_once() {
     assert!(!store.path().exists());
 
     keeper.flush().expect("flush");
+    assert_eq!(fs::read(store.path()).expect("read flushed file"), saved);
     assert_eq!(
         SettingsKeeper::load(Some(store)).values(),
         &Settings::default()
