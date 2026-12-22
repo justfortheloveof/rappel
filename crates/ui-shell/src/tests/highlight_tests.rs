@@ -2,7 +2,6 @@
 
 use eframe::egui::{Color32, Visuals};
 
-use super::expected_rim;
 use crate::view::highlight_colors;
 use crate::{ACCENT, ACCENT_ALPHA};
 
@@ -38,11 +37,6 @@ fn a_restorable_highlighted_row_takes_the_accent_band_bar_and_pure_ink() {
             colors.ink, expected_ink,
             "the {theme} ink is not the expected pure ink"
         );
-        assert_eq!(
-            colors.rim,
-            expected_rim(ACCENT),
-            "the {theme} rim is not the accent lightened 60% toward white at alpha 30"
-        );
     }
 }
 
@@ -64,11 +58,6 @@ fn a_view_only_highlighted_row_takes_the_theme_neutral_band_bar_and_normal_ink()
         assert_eq!(
             colors.ink, visuals.widgets.inactive.fg_stroke.color,
             "the {theme} ink is not the normal ink"
-        );
-        assert_eq!(
-            colors.rim,
-            expected_rim(neutral),
-            "the {theme} rim is not the neutral lightened 60% toward white at alpha 30"
         );
     }
 }

@@ -33,12 +33,12 @@ const ROW_GAP: f32 = 0.0;
 const ROW_PADDING: f32 = 8.0;
 /// The width of the Highlight bar painted at a highlighted row's left edge.
 const HIGHLIGHT_BAR_WIDTH: f32 = 5.0;
-/// The corner radius shared by the Highlight aura, band, bar and rim.
+/// The corner radius shared by the Highlight aura, band and bar.
 const HIGHLIGHT_CORNER_RADIUS: f32 = 3.0;
 /// The outer halo's blur width in points: the soft glow outside the row.
 const HIGHLIGHT_AURA_HALO_BLUR: f32 = 10.0;
 /// The outer halo's translucency, out of 255.
-const HIGHLIGHT_AURA_HALO_ALPHA: u8 = 133;
+const HIGHLIGHT_AURA_HALO_ALPHA: u8 = 47;
 /// One inner-glow layer of the Highlight aura.
 #[derive(Clone, Copy)]
 struct HighlightGlow {
@@ -51,25 +51,21 @@ struct HighlightGlow {
 const HIGHLIGHT_AURA_GLOWS: [HighlightGlow; 4] = [
     HighlightGlow {
         width: 4.75,
-        alpha: 19,
+        alpha: 7,
     },
     HighlightGlow {
         width: 3.4,
-        alpha: 29,
+        alpha: 10,
     },
     HighlightGlow {
         width: 2.25,
-        alpha: 43,
+        alpha: 15,
     },
     HighlightGlow {
         width: 1.6,
-        alpha: 55,
+        alpha: 19,
     },
 ];
-/// The width of the Highlight rim stroke drawn inside the row rectangle.
-const HIGHLIGHT_RIM_WIDTH: f32 = 1.0;
-/// The Highlight rim's translucency, out of 255.
-const HIGHLIGHT_RIM_ALPHA: u8 = 30;
 /// The metadata line's face, quieter than the 13 px content it accompanies.
 pub(crate) const METADATA_FONT_SIZE: f32 = 11.0;
 /// The gap between the Details pane's Line-number gutter and its text.
@@ -83,9 +79,9 @@ pub(crate) const IMAGE_PREVIEW_UNAVAILABLE: &str = "Image preview unavailable";
 /// preview limits.
 pub(crate) const IMAGE_TOO_LARGE_TO_PREVIEW: &str = "Image too large to preview";
 
-/// The colours a highlighted row paints: the Highlight tone the aura, band,
-/// bar and rim derive from, the band's translucent wash, the bar's solid
-/// fill, the rim's outline, and the ink its text takes.
+/// The colours a highlighted row paints: the Highlight tone the aura, band
+/// and bar derive from, the band's translucent wash, the bar's solid fill,
+/// and the ink its text takes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct HighlightColors {
     /// The row's highlight tone before alpha is applied.
@@ -94,8 +90,6 @@ pub(crate) struct HighlightColors {
     pub band: Color32,
     /// The bar's solid fill at the row's left edge.
     pub bar: Color32,
-    /// The rim's outline around the row rectangle.
-    pub rim: Color32,
     /// The row content's ink.
     pub ink: Color32,
 }
@@ -112,10 +106,8 @@ const RESTORABLE_INK_LIGHT: Color32 = Color32::BLACK;
 ///
 /// The band is the chosen tone at the accent wash's alpha in both cases,
 /// so it stays translucent and its text legible in both themes; only the
-/// bar is solid. The rim lightens the tone toward white so it outlines the
-/// row without competing with its content. A Restorable row takes pure white
-/// ink in the dark theme and black ink in the light theme, while a View-only
-/// row keeps the normal ink.
+/// bar is solid. A Restorable row takes pure white ink in the dark theme and
+/// black ink in the light theme, while a View-only row keeps the normal ink.
 pub(crate) fn highlight_colors(visuals: &egui::Visuals, restorable: bool) -> HighlightColors {
     let widgets = &visuals.widgets;
     let (tone, ink) = if restorable {
@@ -135,7 +127,6 @@ pub(crate) fn highlight_colors(visuals: &egui::Visuals, restorable: bool) -> Hig
         tone,
         band: wash(tone),
         bar: tone,
-        rim: rim(tone),
         ink,
     }
 }
@@ -157,25 +148,6 @@ fn highlight_painter(ui: &egui::Ui, row_rect: Rect) -> egui::Painter {
 /// keeps, whichever tone it takes.
 const fn wash(tone: Color32) -> Color32 {
     tone_at(tone, ACCENT_ALPHA)
-}
-
-/// `tone` lightened 60% toward white per channel, rounded, at the rim's alpha.
-/// Derived from the tone so the accent stays the single source of purple.
-const fn rim(tone: Color32) -> Color32 {
-    Color32::from_rgba_unmultiplied_const(
-        rim_channel(tone.r()),
-        rim_channel(tone.g()),
-        rim_channel(tone.b()),
-        HIGHLIGHT_RIM_ALPHA,
-    )
-}
-
-/// One rim channel: `channel` lightened 60% toward white, rounded to the
-/// nearest byte. Kept in integer arithmetic so `rim` stays a const helper.
-const fn rim_channel(channel: u8) -> u8 {
-    // channel + (255 - channel) * 0.6 == (2 * channel + 765) / 5.
-    let scaled = 2 * channel as u16 + 765;
-    ((scaled + 2) / 5) as u8
 }
 
 /// A widget-only intent; core policy is applied by the shell.
@@ -499,14 +471,6 @@ pub(crate) fn left_pane(
                             ),
                             HIGHLIGHT_CORNER_RADIUS,
                             colors.bar,
-                        );
-                        // Painted after the content as an inside stroke, so the
-                        // rim outlines the row without covering its text.
-                        painter.rect_stroke(
-                            row_rect,
-                            HIGHLIGHT_CORNER_RADIUS,
-                            Stroke::new(HIGHLIGHT_RIM_WIDTH, colors.rim),
-                            StrokeKind::Inside,
                         );
                     }
                     if response.double_clicked() {

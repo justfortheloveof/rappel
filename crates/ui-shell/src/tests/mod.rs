@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use eframe::egui::{Color32, Event, Modifiers, Rect, ViewportCommand, pos2};
+use eframe::egui::{Event, Modifiers, Rect, ViewportCommand, pos2};
 
 use rappel_core::Capture;
 
@@ -48,14 +48,6 @@ fn settled_shell() -> UiShell {
 
 fn window_rect() -> Rect {
     Rect::from_min_size(pos2(0.0, 0.0), eframe::egui::vec2(800.0, 600.0))
-}
-
-/// The Highlight rim's expected colour: `tone` lightened 60% toward white per
-/// channel, rounded, at alpha 30, in egui's stored premultiplied form.
-pub(super) fn expected_rim(tone: Color32) -> Color32 {
-    let lighten =
-        |channel: u8| (f32::from(channel) + (255.0 - f32::from(channel)) * 0.6).round() as u8;
-    Color32::from_rgba_unmultiplied(lighten(tone.r()), lighten(tone.g()), lighten(tone.b()), 30)
 }
 
 /// The Linux first-frame launch keeps an initial focus command; Windows does not.
