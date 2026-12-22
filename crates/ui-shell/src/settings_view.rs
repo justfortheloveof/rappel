@@ -264,8 +264,10 @@ fn setting_groups(ui: &mut egui::Ui, view: SettingsView<'_>, events: &mut Vec<Se
         second_width,
         events,
     );
+    // The raised second group starts above the form; counting that overhang
+    // would lengthen the scrolled content past its last control.
     let used = keybind_rect.union(first).union(second).union(restore);
-    ui.advance_cursor_after_rect(used);
+    ui.advance_cursor_after_rect(used.with_min_y(origin.y));
 }
 
 /// The Restore defaults button at `origin`, returning the rect it used.

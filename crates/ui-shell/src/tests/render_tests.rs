@@ -1080,6 +1080,44 @@ fn the_narrowest_side_by_side_settings_fit_their_controls() {
     );
 }
 
+/// Scrolled to its end, the form leaves only its 8 px bottom margin below the
+/// lowest control in both arrangements.
+#[test]
+fn the_settings_form_scrolls_no_further_than_its_bottom_margin() {
+    for (width, side_by_side) in [(800.0, false), (1200.0, true)] {
+        let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
+        let window = Rect::from_min_size(Pos2::ZERO, vec2(width, 300.0));
+        let scroll = vec![
+            Event::PointerMoved(window.center()),
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0.0, -5000.0),
+                phase: eframe::egui::TouchPhase::Move,
+                source: eframe::egui::MouseWheelSource::Unknown,
+                modifiers: Modifiers::NONE,
+            },
+        ];
+        render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        render_frame_shapes_in_window(window, &mut shell, &ctx, scroll);
+        for _ in 0..60 {
+            render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        }
+        let frame = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+
+        let lowest = if side_by_side {
+            let value = number_field_text(&frame, "Window Width", "800").centre;
+            number_field_rect_at(&frame, "Window Width", value)
+        } else {
+            outline_around(&frame, "Restore defaults")
+        };
+        let gap = lowest.clip_rect.bottom() - lowest.rect.bottom();
+        assert!(
+            (gap - 8.0).abs() <= 1.0,
+            "the form ends {gap} px above its viewport in a {width} px window"
+        );
+    }
+}
+
 /// Stacked groups are separate grids, but their controls share one left edge.
 #[test]
 fn stacked_setting_groups_line_up_their_controls() {
