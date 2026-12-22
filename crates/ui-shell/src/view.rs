@@ -32,7 +32,7 @@ const ROW_GAP: f32 = 0.0;
 /// content: a row's band is its full slot in the list.
 const ROW_PADDING: f32 = 8.0;
 /// The width of the Highlight bar painted at a highlighted row's left edge.
-const HIGHLIGHT_BAR_WIDTH: f32 = 3.0;
+const HIGHLIGHT_BAR_WIDTH: f32 = 5.0;
 /// The metadata line's face, quieter than the 13 px content it accompanies.
 pub(crate) const METADATA_FONT_SIZE: f32 = 11.0;
 /// The gap between the Details pane's Line-number gutter and its text.

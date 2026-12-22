@@ -3932,8 +3932,8 @@ fn a_drag_over_one_history_row_selects_and_copies_nothing() {
 
 /// The History rows' Entry text shares one left edge, clear of the Highlight
 /// bar painted at the row's left edge. The edge is pinned literally at
-/// 27 px — the panel margin (16), the pane inset (8) and the bar's width
-/// (3) — so the composition itself is the assertion, not the constants.
+/// 29 px — the panel margin (16), the pane inset (8) and the bar's width
+/// (5) — so the composition itself is the assertion, not the constants.
 #[test]
 fn the_history_rows_share_one_text_column_clear_of_the_highlight_bar() {
     let mut shell = shell_with_entry_metadata();
@@ -3949,7 +3949,7 @@ fn the_history_rows_share_one_text_column_clear_of_the_highlight_bar() {
         "the two rows do not share one text column: {beta_left} vs {alpha_left}"
     );
     assert_eq!(
-        alpha_left, 27.0,
+        alpha_left, 29.0,
         "the Entry text column does not start at the panel margin, the pane inset and the Highlight bar's width"
     );
 }
@@ -3976,7 +3976,7 @@ fn highlight_band(frame: &PaintedFrame) -> &PaintedRect {
     bands[0]
 }
 
-/// The highlighted row's one bar in `frame`: the solid 3 px strip whose left
+/// The highlighted row's one bar in `frame`: the solid 5 px strip whose left
 /// edge and height are the band's, so the bar spans exactly the band it marks.
 /// Its tone is not read here: the band's reach is the contract under test.
 fn highlight_bar<'a>(frame: &'a PaintedFrame, band: &PaintedRect) -> &'a PaintedRect {
@@ -3985,7 +3985,7 @@ fn highlight_bar<'a>(frame: &'a PaintedFrame, band: &PaintedRect) -> &'a Painted
         .iter()
         .filter(|rect| {
             rect.rect.min == band.rect.min
-                && rect.rect.width() == 3.0
+                && rect.rect.width() == 5.0
                 && rect.rect.height() == band.rect.height()
                 && rect.fill.a() == 255
         })
@@ -3993,7 +3993,7 @@ fn highlight_bar<'a>(frame: &'a PaintedFrame, band: &PaintedRect) -> &'a Painted
     assert_eq!(
         bars.len(),
         1,
-        "the frame paints {} solid 3 px bars along the band's left edge, not one",
+        "the frame paints {} solid 5 px bars along the band's left edge, not one",
         bars.len()
     );
     bars[0]
@@ -4001,7 +4001,7 @@ fn highlight_bar<'a>(frame: &'a PaintedFrame, band: &PaintedRect) -> &'a Painted
 
 /// A View-only Entry takes the theme neutral tone, but its band keeps the same
 /// reach: in one 800x600 window a Restorable text row and a View-only Image row
-/// paint the same band rect at the accent wash's alpha, with the same 3 px bar
+/// paint the same band rect at the accent wash's alpha, with the same 5 px bar
 /// along its left edge. Only the tone differs; the ink's readability over it is
 /// judged by eye, not here.
 #[test]
