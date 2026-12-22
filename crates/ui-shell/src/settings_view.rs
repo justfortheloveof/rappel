@@ -184,9 +184,26 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
     events
 }
 
-/// Lays out the two groups of settings, with Restore defaults ending the second: side by side when both fit at their
-/// minimum widths, stacked otherwise. Side by side, the first group takes any
-/// extra width before the second does.
+/// Where the keybind's capture field sits relative to its label.
+#[derive(Clone, Copy)]
+enum KeybindFieldPlacement {
+    BesideLabel,
+    BelowLabel,
+}
+
+/// The two groups' widths when both fit side by side at their minimum widths.
+/// The first group takes any extra width before the second does.
+fn side_by_side_widths(available: f32) -> Option<(f32, f32)> {
+    if available < FIRST_GROUP_MIN_WIDTH + GROUP_GAP + SECOND_GROUP_MIN_WIDTH {
+        return None;
+    }
+    let first = (available - GROUP_GAP - SECOND_GROUP_MIN_WIDTH).min(GROUP_MAX_WIDTH);
+    let second = (available - GROUP_GAP - first).min(GROUP_MAX_WIDTH);
+    Some((first, second))
+}
+
+/// Lays out the two groups of settings, with Restore defaults ending the
+/// second: side by side when both fit, stacked otherwise.
 fn setting_groups(ui: &mut egui::Ui, view: SettingsView<'_>, events: &mut Vec<SettingsEvent>) {
     let SettingsView {
         form,
@@ -199,19 +216,19 @@ fn setting_groups(ui: &mut egui::Ui, view: SettingsView<'_>, events: &mut Vec<Se
     } = view;
     let origin = ui.cursor().min;
     let available = ui.available_width();
-    let side_by_side = available >= FIRST_GROUP_MIN_WIDTH + GROUP_GAP + SECOND_GROUP_MIN_WIDTH;
-    let (first_width, second_width) = if side_by_side {
-        let first = (available - GROUP_GAP - SECOND_GROUP_MIN_WIDTH).min(GROUP_MAX_WIDTH);
-        let second = (available - GROUP_GAP - first).min(GROUP_MAX_WIDTH);
-        (first, second)
+    let widths = side_by_side_widths(available);
+    let side_by_side = widths.is_some();
+    let (first_width, second_width) = widths.unwrap_or((available, available));
+    let placement = if side_by_side {
+        KeybindFieldPlacement::BelowLabel
     } else {
-        (available, available)
+        KeybindFieldPlacement::BesideLabel
     };
 
     let keybind_rect = keybind_setting(
         ui,
         Rect::from_min_size(origin, Vec2::new(first_width, KEYBIND_FIELD_HEIGHT)),
-        side_by_side,
+        placement,
         |ui| keybind_field(ui, keybind, keybind_registration, capturing, events),
     );
     let first_origin = egui::pos2(origin.x, keybind_rect.bottom() + GRID_SPACING);
@@ -241,11 +258,25 @@ fn setting_groups(ui: &mut egui::Ui, view: SettingsView<'_>, events: &mut Vec<Se
             history_limits_section(ui, form, events);
         },
     );
-    let restore_rect = Rect::from_min_size(
+    let restore = restore_defaults(
+        ui,
         egui::pos2(second_origin.x, second.bottom() + RESTORE_DEFAULTS_GAP),
-        Vec2::new(second_width, BUTTON_HEIGHT),
+        second_width,
+        events,
     );
-    let mut restore = ui.new_child(egui::UiBuilder::new().max_rect(restore_rect));
+    let used = keybind_rect.union(first).union(second).union(restore);
+    ui.advance_cursor_after_rect(used);
+}
+
+/// The Restore defaults button at `origin`, returning the rect it used.
+fn restore_defaults(
+    ui: &mut egui::Ui,
+    origin: egui::Pos2,
+    width: f32,
+    events: &mut Vec<SettingsEvent>,
+) -> Rect {
+    let max_rect = Rect::from_min_size(origin, Vec2::new(width, BUTTON_HEIGHT));
+    let mut restore = ui.new_child(egui::UiBuilder::new().max_rect(max_rect));
     if outlined_button(
         &mut restore,
         Id::unique("rappel_settings_defaults"),
@@ -255,12 +286,7 @@ fn setting_groups(ui: &mut egui::Ui, view: SettingsView<'_>, events: &mut Vec<Se
     {
         events.push(SettingsEvent::RestoreDefaults);
     }
-    ui.advance_cursor_after_rect(
-        keybind_rect
-            .union(first)
-            .union(second)
-            .union(restore.min_rect()),
-    );
+    restore.min_rect()
 }
 
 /// One group's label and control grid at `origin`, returning the rect it used.
@@ -289,25 +315,24 @@ fn setting_group(
 }
 
 /// The keybind's label and field, returning the rect they used: the field sits
-/// beside the label in `row`, or below it when `field_below`, so that its width
-/// does not widen the group. The label's explicit scope id keeps its info
-/// icon's focus across the two placements.
+/// beside the label in `row`, or below it so that its width does not widen the
+/// group. The label's explicit scope id keeps its info icon's focus across the
+/// two placements.
 fn keybind_setting(
     ui: &mut egui::Ui,
     row: Rect,
-    field_below: bool,
+    placement: KeybindFieldPlacement,
     add_field: impl FnOnce(&mut egui::Ui),
 ) -> Rect {
-    let (label_height, field_origin) = if field_below {
-        (
+    let (label_height, field_origin) = match placement {
+        KeybindFieldPlacement::BelowLabel => (
             PILL_HEIGHT,
             row.min + Vec2::new(0.0, PILL_HEIGHT + KEYBIND_LABEL_GAP),
-        )
-    } else {
-        (
+        ),
+        KeybindFieldPlacement::BesideLabel => (
             row.height(),
             row.min + Vec2::new(LABEL_COLUMN_WIDTH + GRID_SPACING, 0.0),
-        )
+        ),
     };
     let mut label = ui.new_child(
         egui::UiBuilder::new()

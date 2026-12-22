@@ -967,6 +967,26 @@ fn keybind_field_rect(frame: &PaintedFrame) -> Rect {
         .rect
 }
 
+fn settled_settings_frame_at_width(
+    shell: &mut UiShell,
+    ctx: &eframe::egui::Context,
+    width: f32,
+) -> PaintedFrame {
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(width, 600.0));
+    render_frame_shapes_in_window(window, shell, ctx, Vec::new());
+    render_frame_shapes_in_window(window, shell, ctx, Vec::new())
+}
+
+/// The 1 px outline painted around the text `label`.
+fn outline_around<'a>(frame: &'a PaintedFrame, label: &str) -> &'a PaintedRect {
+    let centre = find_text(&frame.texts, label).centre;
+    frame
+        .rects
+        .iter()
+        .find(|rect| rect.stroke_width == 1.0 && rect.rect.contains(centre))
+        .unwrap_or_else(|| panic!("{label:?} has no outline around it"))
+}
+
 /// The keybind field holds 30 characters plus its 8 px side paddings and grows
 /// no further in a wider window.
 #[test]
@@ -974,9 +994,7 @@ fn the_keybind_field_is_30_characters_wide_however_wide_the_window_is() {
     let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
 
     for window_width in [800.0, 1600.0] {
-        let window = Rect::from_min_size(Pos2::ZERO, vec2(window_width, 600.0));
-        render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
-        let frame = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        let frame = settled_settings_frame_at_width(&mut shell, &ctx, window_width);
         let keybind = find_text(&frame.texts, "alt+backquote");
         let char_width = keybind.width / keybind.text.chars().count() as f32;
         let field = keybind_field_rect(&frame);
@@ -987,16 +1005,6 @@ fn the_keybind_field_is_30_characters_wide_however_wide_the_window_is() {
             field.width()
         );
     }
-}
-
-fn settled_settings_frame_at_width(
-    shell: &mut UiShell,
-    ctx: &eframe::egui::Context,
-    width: f32,
-) -> PaintedFrame {
-    let window = Rect::from_min_size(Pos2::ZERO, vec2(width, 600.0));
-    render_frame_shapes_in_window(window, shell, ctx, Vec::new());
-    render_frame_shapes_in_window(window, shell, ctx, Vec::new())
 }
 
 /// A wide window puts the Filtering and History Limits sections in a second
@@ -1018,12 +1026,7 @@ fn a_wide_window_shows_the_setting_groups_side_by_side() {
     );
     assert_eq!(text("History Limits").left, filtering.left);
 
-    let restore = text("Restore defaults");
-    let button = frame
-        .rects
-        .iter()
-        .find(|rect| rect.stroke_width == 1.0 && rect.rect.contains(restore.centre))
-        .expect("Restore defaults paints no button outline");
+    let button = outline_around(&frame, "Restore defaults");
     assert!(
         (button.rect.left() - filtering.left).abs() <= 0.5,
         "Restore defaults is not in the second column"
@@ -1069,12 +1072,7 @@ fn the_narrowest_side_by_side_settings_fit_their_controls() {
         unit > 0.0 && unit < filtering.left,
         "a number field's unit overruns the first group"
     );
-    let on_selection = find_text(&frame.texts, "On Selection");
-    let selector = frame
-        .rects
-        .iter()
-        .find(|rect| rect.stroke_width == 1.0 && rect.rect.contains(on_selection.centre))
-        .expect("Clear Filter Field paints no container");
+    let selector = outline_around(&frame, "On Selection");
     assert!(
         selector.rect.right() <= 845.0 - PANEL_MARGIN - SCROLL_CONTENT_MARGIN,
         "the widest selector {:?} overruns the form",
@@ -1101,12 +1099,7 @@ fn switching_the_settings_arrangement_keeps_focus_and_never_blanks() {
     let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
     let frame = settled_settings_frame_at_width(&mut shell, &ctx, 800.0);
 
-    for line in ["Window Width", "Maximum Entry Count"] {
-        let value = if line == "Window Width" {
-            "800"
-        } else {
-            "1000"
-        };
+    for (line, value) in [("Window Width", "800"), ("Maximum Entry Count", "1000")] {
         let narrow = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
         let field = number_field_text(&frame, line, value).centre;
         render_frame_shapes_in_window(narrow, &mut shell, &ctx, click_at(field));
@@ -1142,9 +1135,7 @@ fn a_failed_keybind_paints_required_beside_the_field_without_overlap() {
     shell.report_keybind_registration(KeybindRegistration::Failed);
 
     for window_width in [500.0, 800.0, 845.0] {
-        let window = Rect::from_min_size(Pos2::ZERO, vec2(window_width, 600.0));
-        render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
-        let frame = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+        let frame = settled_settings_frame_at_width(&mut shell, &ctx, window_width);
         let field = keybind_field_rect(&frame);
         let placeholder = find_text(&frame.texts, KEYBIND_CAPTURE_PLACEHOLDER);
         let required = find_text(&frame.texts, "Required");
