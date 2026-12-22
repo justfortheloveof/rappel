@@ -777,7 +777,7 @@ fn hovering_an_info_icon_opens_its_tooltip_only_after_the_default_delay() {
             .iter()
             .map(|text| text.text.as_str())
             .collect::<Vec<_>>(),
-        vec!["Scales the whole interface relative size."],
+        vec!["Scales the whole interface relative to its default size."],
         "the Interface Scale tooltip text is not the expected string"
     );
     assert!(
@@ -863,7 +863,7 @@ fn each_info_icon_shows_the_expected_tooltip_copy_verbatim() {
     // In INFO_LABEL_LINES order.
     const EXPECTED_COPY: [&str; 15] = [
         "Global shortcut that summons or hides Rappel. Escape also hides Rappel.",
-        "Scales the whole interface relative size.",
+        "Scales the whole interface relative to its default size.",
         "Shows each entry's metadata line under its row in the left (history) pane.",
         "Width of the left (history) pane as a percentage of the window.",
         "Shows or hides the details pane. Showing it again restores the previous left-pane width.",
@@ -873,10 +873,10 @@ fn each_info_icon_shows_the_expected_tooltip_copy_verbatim() {
         "Window height in logical pixels, independent of Interface Scale. Minimum 300 px.",
         "Window width in logical pixels, independent of Interface Scale. Minimum 500 px.",
         "\"Fuzzy\" matches characters in order and ranks by match quality. \"Substring\" matches the query as one contiguous run. Can be toggled with Ctrl+F from the main screen.",
-        "\"Always\" clears the filter when the window hides. \"On Selection\" keeps it across hides and clears it when you select an entry.",
+        "\"Always\" clears the filter when the window hides. \"On Selection\" keeps it across hide events and clears it when you select an entry.",
         "Entries older than this many days are removed from history.",
-        "Most entries kept in history; older entries are evicted beyond this count.",
-        "Total size limit for held history data (RAM usage).",
+        "Most entries kept in history. Older entries are evicted beyond this count.",
+        "Total size limit for stored history data (RAM usage).",
     ];
 
     for (line, expected) in INFO_LABEL_LINES.into_iter().zip(EXPECTED_COPY) {

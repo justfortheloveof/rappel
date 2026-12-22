@@ -57,7 +57,7 @@ const GLOBAL_KEYBIND: LabelHelp = LabelHelp {
 };
 const INTERFACE_SCALE: LabelHelp = LabelHelp {
     label: "Interface Scale",
-    tooltip: "Scales the whole interface relative size.",
+    tooltip: "Scales the whole interface relative to its default size.",
 };
 const LEFT_PANE_METADATA: LabelHelp = LabelHelp {
     label: "Left-Pane Metadata",
@@ -97,7 +97,7 @@ const FILTERING: LabelHelp = LabelHelp {
 };
 const CLEAR_FILTER_FIELD: LabelHelp = LabelHelp {
     label: "Clear Filter Field",
-    tooltip: "\"Always\" clears the filter when the window hides. \"On Selection\" keeps it across hides and clears it when you select an entry.",
+    tooltip: "\"Always\" clears the filter when the window hides. \"On Selection\" keeps it across hide events and clears it when you select an entry.",
 };
 const AGE_WINDOW: LabelHelp = LabelHelp {
     label: "Age Window",
@@ -105,11 +105,11 @@ const AGE_WINDOW: LabelHelp = LabelHelp {
 };
 const MAXIMUM_ENTRY_COUNT: LabelHelp = LabelHelp {
     label: "Maximum Entry Count",
-    tooltip: "Most entries kept in history; older entries are evicted beyond this count.",
+    tooltip: "Most entries kept in history. Older entries are evicted beyond this count.",
 };
 const TOTAL_HISTORY_SIZE_BUDGET: LabelHelp = LabelHelp {
     label: "Total History Size Budget",
-    tooltip: "Total size limit for held history data (RAM usage).",
+    tooltip: "Total size limit for stored history data (RAM usage).",
 };
 
 /// An intent reported by a settings widget; never a state change itself.
