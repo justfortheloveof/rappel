@@ -1761,6 +1761,49 @@ fn saved_shell(settings: Settings) -> (tempfile::TempDir, SettingsStore, UiShell
     (dir, store, shell)
 }
 
+/// Stands in for a saved settings file so any rewrite, including one that
+/// would produce identical bytes, is visible.
+const UNTOUCHED_SETTINGS_FILE: &str = "# untouched\n";
+
+fn mark_settings_file_untouched(store: &SettingsStore) {
+    std::fs::write(store.path(), UNTOUCHED_SETTINGS_FILE).unwrap();
+}
+
+fn assert_settings_file_untouched(store: &SettingsStore) {
+    assert_eq!(
+        std::fs::read_to_string(store.path()).unwrap(),
+        UNTOUCHED_SETTINGS_FILE
+    );
+}
+
+fn assert_settings_persisted(store: &SettingsStore, expected: &Settings) {
+    let text = std::fs::read_to_string(store.path()).unwrap();
+    assert_ne!(
+        text, UNTOUCHED_SETTINGS_FILE,
+        "the settings file was not rewritten"
+    );
+    assert_eq!(&SettingsStore::parse(&text), expected);
+}
+
+/// A shell whose store path has a regular file as its parent, so every save
+/// fails until the returned blocker is removed.
+fn failing_store_shell(
+    settings: Settings,
+) -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    SettingsStore,
+    UiShell,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("blocked");
+    std::fs::write(&blocker, "block").unwrap();
+    let store = SettingsStore::at(blocker.join("settings.toml"));
+    let mut shell = UiShell::new(SettingsKeeper::new(settings, Some(store.clone())));
+    settle_launch(&mut shell);
+    (dir, blocker, store, shell)
+}
+
 /// Runs one logic-and-ui frame with realistic viewport geometry and reports
 /// the viewport commands it queued.
 fn run_shell_frame(
@@ -2409,15 +2452,21 @@ fn the_bundled_font_reports_its_line_heights() {
 }
 
 #[test]
-fn a_pane_drag_is_saved_only_on_release() {
-    let mut shell = settled_shell();
+fn a_pane_drag_applies_on_release_and_persists_on_hide() {
+    let (_dir, store, mut shell) = saved_shell(Settings::default());
+    settle_launch(&mut shell);
     let ctx = eframe::egui::Context::default();
+    mark_settings_file_untouched(&store);
+
     shell.handle_gesture(
         &ctx,
         PaneGesture::DragStart(Grip::Edge),
         PANES_LEFT,
         PANES_WIDTH,
     );
+    assert_eq!(shell.settings().left_pane_percent, 35);
+    assert_settings_file_untouched(&store);
+
     shell.handle_gesture(
         &ctx,
         PaneGesture::Drag(Grip::Edge, 400.0),
@@ -2425,6 +2474,7 @@ fn a_pane_drag_is_saved_only_on_release() {
         PANES_WIDTH,
     );
     assert_eq!(shell.settings().left_pane_percent, 35);
+    assert_settings_file_untouched(&store);
 
     shell.handle_gesture(
         &ctx,
@@ -2433,6 +2483,17 @@ fn a_pane_drag_is_saved_only_on_release() {
         PANES_WIDTH,
     );
     assert_eq!(shell.settings().left_pane_percent, 50);
+    assert_settings_file_untouched(&store);
+
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_settings_persisted(
+        &store,
+        &Settings {
+            left_pane_percent: 50,
+            ..Settings::default()
+        },
+    );
 }
 
 fn shell_with_settings(settings: Settings) -> UiShell {
@@ -2841,12 +2902,12 @@ fn a_saved_interface_scale_is_applied_before_the_first_rendered_frame() {
 }
 
 #[test]
-fn editing_interface_scale_applies_and_saves_immediately() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SettingsStore::at(dir.path().join("settings.toml"));
-    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+fn editing_interface_scale_applies_live_and_persists_on_hide() {
+    let (_dir, store, mut shell) = saved_shell(Settings::default());
+    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
     shell.open_settings();
+    mark_settings_file_untouched(&store);
 
     shell
         .settings_form
@@ -2858,19 +2919,29 @@ fn editing_interface_scale_applies_and_saves_immediately() {
     );
 
     assert_eq!(shell.settings().interface_scale_percent, 150);
-    assert_eq!(store.load().interface_scale_percent, 150);
+    assert_settings_file_untouched(&store);
     super::harness::render_frame(&mut shell, &ctx, Vec::new());
     assert_eq!(ctx.zoom_factor(), 1.5);
+
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_settings_persisted(
+        &store,
+        &Settings {
+            interface_scale_percent: 150,
+            ..Settings::default()
+        },
+    );
 }
 
 #[test]
-fn settings_zoom_shortcuts_apply_save_and_refresh_the_form_draft() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SettingsStore::at(dir.path().join("settings.toml"));
-    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+fn settings_zoom_shortcuts_apply_live_and_persist_on_hide() {
+    let (_dir, store, mut shell) = saved_shell(Settings::default());
+    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
     shell.logic(&ctx, FrameEvents::default());
     shell.open_settings();
+    mark_settings_file_untouched(&store);
 
     push_key_event(
         &ctx,
@@ -2881,13 +2952,13 @@ fn settings_zoom_shortcuts_apply_save_and_refresh_the_form_draft() {
     );
     shell.logic(&ctx, FrameEvents::default());
     assert_eq!(shell.settings().interface_scale_percent, 110);
-    assert_eq!(store.load().interface_scale_percent, 110);
     assert_eq!(
         shell
             .settings_form
             .draft(NumberField::InterfaceScalePercent),
         110.0
     );
+    assert_settings_file_untouched(&store);
     super::harness::render_frame(&mut shell, &ctx, Vec::new());
     assert_eq!(ctx.zoom_factor(), 1.1);
 
@@ -2900,13 +2971,13 @@ fn settings_zoom_shortcuts_apply_save_and_refresh_the_form_draft() {
     );
     shell.logic(&ctx, FrameEvents::default());
     assert_eq!(shell.settings().interface_scale_percent, 100);
-    assert_eq!(store.load().interface_scale_percent, 100);
     assert_eq!(
         shell
             .settings_form
             .draft(NumberField::InterfaceScalePercent),
         100.0
     );
+    assert_settings_file_untouched(&store);
     super::harness::render_frame(&mut shell, &ctx, Vec::new());
     assert_eq!(ctx.zoom_factor(), 1.0);
 
@@ -2919,6 +2990,7 @@ fn settings_zoom_shortcuts_apply_save_and_refresh_the_form_draft() {
     );
     shell.logic(&ctx, FrameEvents::default());
     assert_eq!(shell.settings().interface_scale_percent, 110);
+    assert_settings_file_untouched(&store);
     super::harness::render_frame(&mut shell, &ctx, Vec::new());
     assert_eq!(ctx.zoom_factor(), 1.1);
     push_key_event(
@@ -2930,25 +3002,29 @@ fn settings_zoom_shortcuts_apply_save_and_refresh_the_form_draft() {
     );
     shell.logic(&ctx, FrameEvents::default());
     assert_eq!(shell.settings().interface_scale_percent, 100);
-    assert_eq!(store.load().interface_scale_percent, 100);
     assert_eq!(
         shell
             .settings_form
             .draft(NumberField::InterfaceScalePercent),
         100.0
     );
+    assert_settings_file_untouched(&store);
     super::harness::render_frame(&mut shell, &ctx, Vec::new());
     assert_eq!(ctx.zoom_factor(), 1.0);
+
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_settings_persisted(&store, &Settings::default());
 }
 
 #[test]
 fn multiple_settings_zoom_shortcuts_in_one_frame_apply_in_order() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SettingsStore::at(dir.path().join("settings.toml"));
-    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    let (_dir, store, mut shell) = saved_shell(Settings::default());
+    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
     shell.logic(&ctx, FrameEvents::default());
     shell.open_settings();
+    mark_settings_file_untouched(&store);
 
     push_key_event(
         &ctx,
@@ -2974,16 +3050,26 @@ fn multiple_settings_zoom_shortcuts_in_one_frame_apply_in_order() {
     shell.logic(&ctx, FrameEvents::default());
 
     assert_eq!(shell.settings().interface_scale_percent, 110);
-    assert_eq!(store.load().interface_scale_percent, 110);
     assert_eq!(
         shell
             .settings_form
             .draft(NumberField::InterfaceScalePercent),
         110.0
     );
+    assert_settings_file_untouched(&store);
     assert!(ctx.input(|input| input.events.is_empty()));
     super::harness::render_frame(&mut shell, &ctx, Vec::new());
     assert_eq!(ctx.zoom_factor(), 1.1);
+
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_settings_persisted(
+        &store,
+        &Settings {
+            interface_scale_percent: 110,
+            ..Settings::default()
+        },
+    );
 }
 
 #[test]
@@ -3031,25 +3117,25 @@ fn settings_zoom_shortcuts_clamp_and_do_not_rewrite_unchanged_scale() {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "# untouched\n");
         super::harness::render_frame(&mut shell, &ctx, Vec::new());
         assert_eq!(ctx.zoom_factor(), zoom);
+        shell.apply_action(&ctx, AppAction::Close);
+        assert!(shell.is_hidden());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# untouched\n");
     }
 }
 
 #[test]
 fn modified_settings_zoom_combos_leave_the_scale_untouched() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SettingsStore::at(dir.path().join("settings.toml"));
-    store
-        .save(&Settings {
-            interface_scale_percent: 150,
-            ..Settings::default()
-        })
-        .unwrap();
-    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    let (_dir, store, mut shell) = saved_shell(Settings {
+        interface_scale_percent: 150,
+        ..Settings::default()
+    });
+    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
-    shell.logic(&ctx, FrameEvents::default());
+    shell.apply_interface_scale(&ctx);
     super::harness::render_frame(&mut shell, &ctx, Vec::new());
     assert_eq!(ctx.zoom_factor(), 1.5);
     shell.open_settings();
+    mark_settings_file_untouched(&store);
 
     let rejected = [
         (
@@ -3091,11 +3177,7 @@ fn modified_settings_zoom_combos_leave_the_scale_untouched() {
             150,
             "{key:?} with {modifiers:?}"
         );
-        assert_eq!(
-            store.load().interface_scale_percent,
-            150,
-            "{key:?} with {modifiers:?}"
-        );
+        assert_settings_file_untouched(&store);
         assert_eq!(
             shell
                 .settings_form
@@ -3106,58 +3188,66 @@ fn modified_settings_zoom_combos_leave_the_scale_untouched() {
     }
     super::harness::render_frame(&mut shell, &ctx, Vec::new());
     assert_eq!(ctx.zoom_factor(), 1.5);
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_settings_file_untouched(&store);
 }
 
 #[test]
 fn normal_screen_zoom_shortcuts_step_and_reset_from_both_focus_states() {
     for focus in [Focus::Filter, Focus::Gear] {
-        let dir = tempfile::tempdir().unwrap();
-        let store = SettingsStore::at(dir.path().join("settings.toml"));
-        let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+        let (_dir, store, mut shell) = saved_shell(Settings::default());
+        settle_launch(&mut shell);
         let ctx = super::harness::frame_context();
-        shell.logic(&ctx, FrameEvents::default());
-        super::harness::render_frame(&mut shell, &ctx, Vec::new());
         if focus == Focus::Gear {
             focus_gear(&mut shell);
         }
+        mark_settings_file_untouched(&store);
 
         push_zoom_key(&ctx, eframe::egui::Key::Equals);
         shell.logic(&ctx, FrameEvents::default());
         assert_eq!(shell.settings().interface_scale_percent, 110, "{focus:?}");
-        assert_eq!(store.load().interface_scale_percent, 110, "{focus:?}");
+        assert_settings_file_untouched(&store);
         super::harness::render_frame(&mut shell, &ctx, Vec::new());
         assert_eq!(ctx.zoom_factor(), 1.1, "{focus:?}");
 
         push_zoom_key(&ctx, eframe::egui::Key::Minus);
         shell.logic(&ctx, FrameEvents::default());
         assert_eq!(shell.settings().interface_scale_percent, 100, "{focus:?}");
-        assert_eq!(store.load().interface_scale_percent, 100, "{focus:?}");
+        assert_settings_file_untouched(&store);
         super::harness::render_frame(&mut shell, &ctx, Vec::new());
         assert_eq!(ctx.zoom_factor(), 1.0, "{focus:?}");
 
         push_zoom_key(&ctx, eframe::egui::Key::Minus);
         shell.logic(&ctx, FrameEvents::default());
         assert_eq!(shell.settings().interface_scale_percent, 90, "{focus:?}");
-        assert_eq!(store.load().interface_scale_percent, 90, "{focus:?}");
+        assert_settings_file_untouched(&store);
         super::harness::render_frame(&mut shell, &ctx, Vec::new());
         assert_eq!(ctx.zoom_factor(), 0.9, "{focus:?}");
 
-        let reset_dir = tempfile::tempdir().unwrap();
-        let reset_store = SettingsStore::at(reset_dir.path().join("settings.toml"));
-        reset_store
-            .save(&Settings {
-                interface_scale_percent: 150,
+        shell.apply_action(&ctx, AppAction::Close);
+        assert!(shell.is_hidden(), "{focus:?}");
+        assert_settings_persisted(
+            &store,
+            &Settings {
+                interface_scale_percent: 90,
                 ..Settings::default()
-            })
-            .unwrap();
-        let mut reset_shell = UiShell::new(SettingsKeeper::load(Some(reset_store.clone())));
+            },
+        );
+
+        let (_reset_dir, reset_store, mut reset_shell) = saved_shell(Settings {
+            interface_scale_percent: 150,
+            ..Settings::default()
+        });
+        settle_launch(&mut reset_shell);
         let reset_ctx = super::harness::frame_context();
-        reset_shell.logic(&reset_ctx, FrameEvents::default());
-        super::harness::render_frame(&mut reset_shell, &reset_ctx, Vec::new());
-        assert_eq!(reset_ctx.zoom_factor(), 1.5, "{focus:?}");
         if focus == Focus::Gear {
             focus_gear(&mut reset_shell);
         }
+        reset_shell.apply_interface_scale(&reset_ctx);
+        super::harness::render_frame(&mut reset_shell, &reset_ctx, Vec::new());
+        assert_eq!(reset_ctx.zoom_factor(), 1.5, "{focus:?}");
+        mark_settings_file_untouched(&reset_store);
 
         push_zoom_key(&reset_ctx, eframe::egui::Key::Num0);
         reset_shell.logic(&reset_ctx, FrameEvents::default());
@@ -3166,9 +3256,13 @@ fn normal_screen_zoom_shortcuts_step_and_reset_from_both_focus_states() {
             100,
             "{focus:?}"
         );
-        assert_eq!(reset_store.load().interface_scale_percent, 100, "{focus:?}");
+        assert_settings_file_untouched(&reset_store);
         super::harness::render_frame(&mut reset_shell, &reset_ctx, Vec::new());
         assert_eq!(reset_ctx.zoom_factor(), 1.0, "{focus:?}");
+
+        reset_shell.apply_action(&reset_ctx, AppAction::Close);
+        assert!(reset_shell.is_hidden(), "{focus:?}");
+        assert_settings_persisted(&reset_store, &Settings::default());
     }
 }
 
@@ -3220,6 +3314,9 @@ fn normal_screen_zoom_shortcuts_clamp_and_do_not_rewrite_unchanged_scale() {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "# untouched\n");
         super::harness::render_frame(&mut shell, &ctx, Vec::new());
         assert_eq!(ctx.zoom_factor(), zoom, "{percent}");
+        shell.apply_action(&ctx, AppAction::Close);
+        assert!(shell.is_hidden());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# untouched\n");
     }
 }
 
@@ -3289,22 +3386,19 @@ fn modified_normal_screen_zoom_combos_leave_the_scale_untouched() {
         (eframe::egui::Key::Equals, Modifiers::MAC_CMD, "="),
     ];
     for focus in [Focus::Filter, Focus::Gear] {
-        let dir = tempfile::tempdir().unwrap();
-        let store = SettingsStore::at(dir.path().join("settings.toml"));
-        store
-            .save(&Settings {
-                interface_scale_percent: 150,
-                ..Settings::default()
-            })
-            .unwrap();
-        let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+        let (_dir, store, mut shell) = saved_shell(Settings {
+            interface_scale_percent: 150,
+            ..Settings::default()
+        });
+        settle_launch(&mut shell);
         let ctx = super::harness::frame_context();
-        shell.logic(&ctx, FrameEvents::default());
+        shell.apply_interface_scale(&ctx);
         super::harness::render_frame(&mut shell, &ctx, Vec::new());
         assert_eq!(ctx.zoom_factor(), 1.5, "{focus:?}");
         if focus == Focus::Gear {
             focus_gear(&mut shell);
         }
+        mark_settings_file_untouched(&store);
 
         for (key, modifiers, companion) in rejected {
             push_key_event(&ctx, key, None, modifiers, Some(companion));
@@ -3315,11 +3409,7 @@ fn modified_normal_screen_zoom_combos_leave_the_scale_untouched() {
                 150,
                 "{focus:?}: {key:?} with {modifiers:?}"
             );
-            assert_eq!(
-                store.load().interface_scale_percent,
-                150,
-                "{focus:?}: {key:?} with {modifiers:?}"
-            );
+            assert_settings_file_untouched(&store);
             super::harness::render_frame(&mut shell, &ctx, Vec::new());
             assert_eq!(
                 ctx.zoom_factor(),
@@ -3327,28 +3417,28 @@ fn modified_normal_screen_zoom_combos_leave_the_scale_untouched() {
                 "{focus:?}: {key:?} with {modifiers:?}"
             );
         }
+        shell.apply_action(&ctx, AppAction::Close);
+        assert!(shell.is_hidden(), "{focus:?}");
+        assert_settings_file_untouched(&store);
     }
 }
 
 #[test]
 fn held_super_prevents_normal_screen_zoom_in_both_focus_states() {
     for focus in [Focus::Filter, Focus::Gear] {
-        let dir = tempfile::tempdir().unwrap();
-        let store = SettingsStore::at(dir.path().join("settings.toml"));
-        store
-            .save(&Settings {
-                interface_scale_percent: 150,
-                ..Settings::default()
-            })
-            .unwrap();
-        let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+        let (_dir, store, mut shell) = saved_shell(Settings {
+            interface_scale_percent: 150,
+            ..Settings::default()
+        });
+        settle_launch(&mut shell);
         let ctx = super::harness::frame_context();
-        shell.logic(&ctx, FrameEvents::default());
+        shell.apply_interface_scale(&ctx);
         super::harness::render_frame(&mut shell, &ctx, Vec::new());
         assert_eq!(ctx.zoom_factor(), 1.5, "{focus:?}");
         if focus == Focus::Gear {
             focus_gear(&mut shell);
         }
+        mark_settings_file_untouched(&store);
 
         ctx.input_mut(|input| {
             input.keys_down.insert(eframe::egui::Key::SuperLeft);
@@ -3364,29 +3454,42 @@ fn held_super_prevents_normal_screen_zoom_in_both_focus_states() {
         ctx.input_mut(|input| input.keys_down.clear());
 
         assert_eq!(shell.settings().interface_scale_percent, 150, "{focus:?}");
-        assert_eq!(store.load().interface_scale_percent, 150, "{focus:?}");
+        assert_settings_file_untouched(&store);
         super::harness::render_frame(&mut shell, &ctx, Vec::new());
         assert_eq!(ctx.zoom_factor(), 1.5, "{focus:?}");
+        shell.apply_action(&ctx, AppAction::Close);
+        assert!(shell.is_hidden(), "{focus:?}");
+        assert_settings_file_untouched(&store);
     }
 }
 
 #[test]
 fn a_single_normal_screen_zoom_key_press_zooms_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SettingsStore::at(dir.path().join("settings.toml"));
-    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    let (_dir, store, mut shell) = saved_shell(Settings::default());
+    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
     shell.logic(&ctx, FrameEvents::default());
     super::harness::render_frame(&mut shell, &ctx, Vec::new());
+    mark_settings_file_untouched(&store);
 
     push_zoom_key(&ctx, eframe::egui::Key::Equals);
     shell.logic(&ctx, FrameEvents::default());
-    super::harness::render_frame(&mut shell, &ctx, Vec::new());
 
     assert_eq!(shell.settings().interface_scale_percent, 110);
-    assert_eq!(store.load().interface_scale_percent, 110);
+    assert_settings_file_untouched(&store);
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
     assert_eq!(ctx.zoom_factor(), 1.1);
     assert!(!ctx.options(|options| options.zoom_with_keyboard));
+
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_settings_persisted(
+        &store,
+        &Settings {
+            interface_scale_percent: 110,
+            ..Settings::default()
+        },
+    );
 }
 
 #[test]
@@ -3440,13 +3543,13 @@ fn normal_screen_zoom_shortcuts_leave_the_search_and_visibility_untouched() {
 
 #[test]
 fn normal_screen_zoom_shortcut_continues_from_a_scale_edited_in_settings() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SettingsStore::at(dir.path().join("settings.toml"));
-    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    let (_dir, store, mut shell) = saved_shell(Settings::default());
+    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
     shell.logic(&ctx, FrameEvents::default());
-    super::harness::render_frame(&mut shell, &ctx, Vec::new());
     shell.open_settings();
+    mark_settings_file_untouched(&store);
+
     shell
         .settings_form
         .set_draft(NumberField::InterfaceScalePercent, 150);
@@ -3456,13 +3559,15 @@ fn normal_screen_zoom_shortcut_continues_from_a_scale_edited_in_settings() {
         PANES_WIDTH,
     );
     assert_eq!(shell.settings().interface_scale_percent, 150);
-    assert_eq!(store.load().interface_scale_percent, 150);
+    assert_settings_file_untouched(&store);
 
     shell.close_settings();
+    assert!(!shell.settings_open());
+    assert_settings_file_untouched(&store);
     push_zoom_key(&ctx, eframe::egui::Key::Equals);
     shell.logic(&ctx, FrameEvents::default());
     assert_eq!(shell.settings().interface_scale_percent, 160);
-    assert_eq!(store.load().interface_scale_percent, 160);
+    assert_settings_file_untouched(&store);
     super::harness::render_frame(&mut shell, &ctx, Vec::new());
     assert_eq!(ctx.zoom_factor(), 1.6);
 
@@ -3470,27 +3575,37 @@ fn normal_screen_zoom_shortcut_continues_from_a_scale_edited_in_settings() {
     push_zoom_key(&ctx, eframe::egui::Key::Equals);
     shell.logic(&ctx, FrameEvents::default());
     assert_eq!(shell.settings().interface_scale_percent, 170);
-    assert_eq!(store.load().interface_scale_percent, 170);
     assert_eq!(
         shell
             .settings_form
             .draft(NumberField::InterfaceScalePercent),
         170.0
     );
+    assert_settings_file_untouched(&store);
     super::harness::render_frame(&mut shell, &ctx, Vec::new());
     assert_eq!(ctx.zoom_factor(), 1.7);
+
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_settings_persisted(
+        &store,
+        &Settings {
+            interface_scale_percent: 170,
+            ..Settings::default()
+        },
+    );
 }
 
 #[test]
 fn keybind_capture_wins_over_ctrl_equals_on_the_settings_screen() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SettingsStore::at(dir.path().join("settings.toml"));
-    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    let (_dir, store, mut shell) = saved_shell(Settings::default());
+    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
     shell.logic(&ctx, FrameEvents::default());
     shell.open_settings();
     shell.start_capture();
     assert!(shell.capturing_keybind);
+    mark_settings_file_untouched(&store);
 
     push_key_event(
         &ctx,
@@ -3501,19 +3616,17 @@ fn keybind_capture_wins_over_ctrl_equals_on_the_settings_screen() {
     );
     shell.logic(&ctx, FrameEvents::default());
 
-    assert_eq!(
-        shell.settings().keybind,
-        Keybind::new(
-            KeybindModifiers {
-                ctrl: true,
-                ..KeybindModifiers::default()
-            },
-            KeybindKey::Equal,
-        )
+    let captured = Keybind::new(
+        KeybindModifiers {
+            ctrl: true,
+            ..KeybindModifiers::default()
+        },
+        KeybindKey::Equal,
     );
+    assert_eq!(shell.settings().keybind, captured);
     assert!(!shell.capturing_keybind);
     assert_eq!(shell.settings().interface_scale_percent, 100);
-    assert_eq!(store.load().interface_scale_percent, 100);
+    assert_settings_file_untouched(&store);
     assert_eq!(
         shell
             .settings_form
@@ -3522,29 +3635,36 @@ fn keybind_capture_wins_over_ctrl_equals_on_the_settings_screen() {
     );
     super::harness::render_frame(&mut shell, &ctx, Vec::new());
     assert_eq!(ctx.zoom_factor(), 1.0);
+
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_settings_persisted(
+        &store,
+        &Settings {
+            keybind: captured,
+            ..Settings::default()
+        },
+    );
 }
 
 #[test]
-fn restore_defaults_applies_and_saves_default_interface_scale() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SettingsStore::at(dir.path().join("settings.toml"));
-    store
-        .save(&Settings {
-            interface_scale_percent: 150,
-            ..Settings::default()
-        })
-        .unwrap();
-    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+fn restore_defaults_applies_live_and_persists_on_hide() {
+    let (_dir, store, mut shell) = saved_shell(Settings {
+        interface_scale_percent: 150,
+        ..Settings::default()
+    });
+    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
-    shell.logic(&ctx, FrameEvents::default());
+    shell.apply_interface_scale(&ctx);
     super::harness::render_frame(&mut shell, &ctx, Vec::new());
     assert_eq!(ctx.zoom_factor(), 1.5);
     shell.open_settings();
+    mark_settings_file_untouched(&store);
 
     shell.restore_defaults(&ctx);
 
     assert_eq!(shell.settings(), &Settings::default());
-    assert_eq!(store.load(), Settings::default());
+    assert_settings_file_untouched(&store);
     assert_eq!(
         shell
             .settings_form
@@ -3553,6 +3673,10 @@ fn restore_defaults_applies_and_saves_default_interface_scale() {
     );
     super::harness::render_frame(&mut shell, &ctx, Vec::new());
     assert_eq!(ctx.zoom_factor(), 1.0);
+
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_settings_persisted(&store, &Settings::default());
 }
 
 #[test]
@@ -3592,9 +3716,11 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
 
 #[test]
 fn an_out_of_range_number_is_neither_applied_nor_persisted() {
-    let mut shell = shell_with_two_entries();
+    let (_dir, store, mut shell) = saved_shell(Settings::default());
+    settle_launch(&mut shell);
     let ctx = eframe::egui::Context::default();
     shell.open_settings();
+    mark_settings_file_untouched(&store);
 
     shell.settings_form.set_draft(NumberField::WindowWidth, 100);
     shell.handle_settings_event(
@@ -3609,7 +3735,15 @@ fn an_out_of_range_number_is_neither_applied_nor_persisted() {
             .validation_message(NumberField::WindowWidth)
             .is_some()
     );
+    assert_settings_file_untouched(&store);
 
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_settings_file_untouched(&store);
+
+    shell.logic(&ctx, summon_events(None));
+    assert!(!shell.is_hidden());
+    shell.open_settings();
     shell.settings_form.set_draft(NumberField::WindowWidth, 900);
     shell.handle_settings_event(
         &ctx,
@@ -3622,6 +3756,17 @@ fn an_out_of_range_number_is_neither_applied_nor_persisted() {
             .settings_form
             .validation_message(NumberField::WindowWidth)
             .is_none()
+    );
+    assert_settings_file_untouched(&store);
+
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_settings_persisted(
+        &store,
+        &Settings {
+            window_width: 900,
+            ..Settings::default()
+        },
     );
 }
 
@@ -3796,8 +3941,8 @@ fn a_tighter_entry_limit_is_enforced_when_settings_close() {
 }
 
 #[test]
-fn editing_window_size_at_150_percent_interface_scale_queues_viewport_points_and_saves_native_logical_size()
- {
+fn editing_window_size_at_150_percent_interface_scale_queues_viewport_points_and_persists_on_hide()
+{
     let (_dir, store, mut shell) = saved_shell(Settings {
         interface_scale_percent: 150,
         ..Settings::default()
@@ -3810,6 +3955,7 @@ fn editing_window_size_at_150_percent_interface_scale_queues_viewport_points_and
         1.5,
     );
     shell.open_settings();
+    mark_settings_file_untouched(&store);
 
     shell.settings_form.set_draft(NumberField::WindowWidth, 900);
     shell.handle_settings_event(
@@ -3818,8 +3964,9 @@ fn editing_window_size_at_150_percent_interface_scale_queues_viewport_points_and
         PANES_WIDTH,
     );
 
-    assert_eq!(store.load().window_width, 900);
-    assert_eq!(store.load().window_height, 600);
+    assert_eq!(shell.settings().window_width, 900);
+    assert_eq!(shell.settings().window_height, 600);
+    assert_settings_file_untouched(&store);
     let commands = inner_size_commands(&viewport_commands(&ctx));
     assert_eq!(commands.len(), 1);
     assert_vec2_close(commands[0], vec2(600.0, 400.0));
@@ -3833,11 +3980,24 @@ fn editing_window_size_at_150_percent_interface_scale_queues_viewport_points_and
         PANES_WIDTH,
     );
 
-    assert_eq!(store.load().window_width, 900);
-    assert_eq!(store.load().window_height, 700);
+    assert_eq!(shell.settings().window_width, 900);
+    assert_eq!(shell.settings().window_height, 700);
+    assert_settings_file_untouched(&store);
     let commands = inner_size_commands(&viewport_commands(&ctx));
     assert_eq!(commands.len(), 2);
     assert_vec2_close(commands[1], vec2(600.0, 466.666_7));
+
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_settings_persisted(
+        &store,
+        &Settings {
+            interface_scale_percent: 150,
+            window_width: 900,
+            window_height: 700,
+            ..Settings::default()
+        },
+    );
 }
 
 #[test]
@@ -3856,18 +4016,24 @@ fn restore_defaults_resizes_at_the_active_interface_scale_before_the_new_scale_a
         1.5,
     );
     shell.open_settings();
+    mark_settings_file_untouched(&store);
 
     shell.restore_defaults(&ctx);
 
+    assert_eq!(shell.settings(), &Settings::default());
+    assert_settings_file_untouched(&store);
     let commands = inner_size_commands(&viewport_commands(&ctx));
     assert_eq!(commands.len(), 1);
     assert_vec2_close(commands[0], vec2(533.333_3, 400.0));
     assert_eq!(ctx.zoom_factor(), 1.5);
-    assert_eq!(store.load(), Settings::default());
+
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_settings_persisted(&store, &Settings::default());
 }
 
 #[test]
-fn a_user_resize_at_150_percent_interface_scale_saves_native_logical_pixels() {
+fn a_user_resize_at_150_percent_interface_scale_persists_native_logical_pixels_on_hide() {
     let (_dir, store, mut shell) = saved_shell(Settings {
         interface_scale_percent: 150,
         ..Settings::default()
@@ -3883,8 +4049,9 @@ fn a_user_resize_at_150_percent_interface_scale_saves_native_logical_pixels() {
         FrameEvents::default(),
     );
     assert!(inner_size_commands(&baseline).is_empty());
-    assert_eq!(store.load().window_width, 800);
-    assert_eq!(store.load().window_height, 600);
+    assert_eq!(shell.settings().window_width, 800);
+    assert_eq!(shell.settings().window_height, 600);
+    mark_settings_file_untouched(&store);
 
     let resized = run_shell_frame(
         &mut shell,
@@ -3895,8 +4062,19 @@ fn a_user_resize_at_150_percent_interface_scale_saves_native_logical_pixels() {
     assert!(inner_size_commands(&resized).is_empty());
     assert_eq!(shell.settings().window_width, 900);
     assert_eq!(shell.settings().window_height, 650);
-    assert_eq!(store.load().window_width, 900);
-    assert_eq!(store.load().window_height, 650);
+    assert_settings_file_untouched(&store);
+
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_settings_persisted(
+        &store,
+        &Settings {
+            interface_scale_percent: 150,
+            window_width: 900,
+            window_height: 650,
+            ..Settings::default()
+        },
+    );
 }
 
 #[test]
@@ -3916,13 +4094,14 @@ fn changing_interface_scale_at_realistic_geometry_leaves_native_size_unchanged()
         FrameEvents::default(),
     );
     assert!(inner_size_commands(&baseline).is_empty());
-    assert_eq!(store.load().window_width, 800);
-    assert_eq!(store.load().window_height, 600);
+    assert_eq!(shell.settings().window_width, 800);
+    assert_eq!(shell.settings().window_height, 600);
+    mark_settings_file_untouched(&store);
 
     shell.apply_action(&ctx, AppAction::Zoom(rappel_core::InterfaceScaleStep::In));
     assert_eq!(shell.settings().interface_scale_percent, 160);
     assert!(inner_size_commands(&viewport_commands(&ctx)).is_empty());
-    assert_eq!(store.load().interface_scale_percent, 160);
+    assert_settings_file_untouched(&store);
 
     let after_scale = run_shell_frame(
         &mut shell,
@@ -3934,9 +4113,19 @@ fn changing_interface_scale_at_realistic_geometry_leaves_native_size_unchanged()
     assert!(inner_size_commands(&after_scale).is_empty());
     assert_eq!(shell.settings().window_width, 800);
     assert_eq!(shell.settings().window_height, 600);
-    assert_eq!(store.load().window_width, 800);
-    assert_eq!(store.load().window_height, 600);
-    assert_eq!(store.load().interface_scale_percent, 160);
+    assert_settings_file_untouched(&store);
+
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_settings_persisted(
+        &store,
+        &Settings {
+            interface_scale_percent: 160,
+            window_width: 800,
+            window_height: 600,
+            ..Settings::default()
+        },
+    );
 }
 
 #[test]
@@ -3983,4 +4172,481 @@ fn startup_with_saved_150_percent_interface_scale_preserves_native_logical_windo
     assert_eq!(store.load().window_width, 900);
     assert_eq!(store.load().window_height, 700);
     assert_eq!(store.load().interface_scale_percent, 150);
+}
+
+#[test]
+fn leaving_settings_writes_nothing_and_keeps_the_change_for_the_next_hide() {
+    for route in ["done", "escape", "keybind", "summon"] {
+        let (_dir, store, mut shell) = saved_shell(Settings::default());
+        settle_launch(&mut shell);
+        let ctx = super::harness::frame_context();
+        shell.open_settings();
+        mark_settings_file_untouched(&store);
+        shell.settings_form.set_draft(NumberField::MaxEntries, 4321);
+        shell.handle_settings_event(
+            &ctx,
+            SettingsEvent::Number(NumberField::MaxEntries),
+            PANES_WIDTH,
+        );
+        assert_eq!(shell.settings().max_entries, 4321, "{route}");
+        assert_settings_file_untouched(&store);
+
+        match route {
+            "done" => shell.handle_settings_event(&ctx, SettingsEvent::Done, PANES_WIDTH),
+            "escape" => {
+                push_key_event(&ctx, eframe::egui::Key::Escape, None, Modifiers::NONE, None);
+                shell.logic(&ctx, FrameEvents::default());
+            }
+            "keybind" => {
+                shell.logic(
+                    &ctx,
+                    FrameEvents {
+                        keybind_pressed: true,
+                        ..Default::default()
+                    },
+                );
+            }
+            "summon" => {
+                shell.logic(
+                    &ctx,
+                    FrameEvents {
+                        tray_clicked: true,
+                        ..Default::default()
+                    },
+                );
+            }
+            other => panic!("unknown route {other}"),
+        }
+
+        assert!(!shell.settings_open(), "{route}");
+        assert!(!shell.is_hidden(), "{route}");
+        assert_eq!(shell.settings().max_entries, 4321, "{route}");
+        assert_settings_file_untouched(&store);
+
+        shell.apply_action(&ctx, AppAction::Close);
+        assert!(shell.is_hidden(), "{route}");
+        assert_settings_persisted(
+            &store,
+            &Settings {
+                max_entries: 4321,
+                ..Settings::default()
+            },
+        );
+    }
+}
+
+#[test]
+fn reconfiguring_the_hidden_picker_closes_settings_without_writing() {
+    let (_dir, store, mut shell) = saved_shell(Settings::default());
+    settle_launch(&mut shell);
+    let ctx = super::harness::frame_context();
+    shell.open_settings();
+    mark_settings_file_untouched(&store);
+    shell.settings_form.set_draft(NumberField::WindowWidth, 900);
+    shell.handle_settings_event(
+        &ctx,
+        SettingsEvent::Number(NumberField::WindowWidth),
+        PANES_WIDTH,
+    );
+    assert_eq!(shell.settings().window_width, 900);
+    assert_settings_file_untouched(&store);
+
+    shell.reconfigure_hidden_picker(&ctx);
+
+    assert!(!shell.settings_open());
+    assert_eq!(shell.settings().window_width, 900);
+    assert_settings_file_untouched(&store);
+
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_settings_persisted(
+        &store,
+        &Settings {
+            window_width: 900,
+            ..Settings::default()
+        },
+    );
+}
+
+#[test]
+fn restore_defaults_resets_live_settings_and_waits_for_hide_to_write() {
+    let initial = Settings {
+        max_entries: 17,
+        left_pane_percent: 60,
+        filter_mode: FilterMode::Substring,
+        clear_filter_field: ClearFilterField::OnSelection,
+        keybind: ctrl_k(),
+        interface_scale_percent: 150,
+        ..Settings::default()
+    };
+    let (_dir, store, mut shell) = saved_shell(initial);
+    settle_launch(&mut shell);
+    let ctx = super::harness::frame_context();
+    shell.open_settings();
+    mark_settings_file_untouched(&store);
+
+    shell.restore_defaults(&ctx);
+
+    assert_eq!(shell.settings(), &Settings::default());
+    assert_settings_file_untouched(&store);
+    assert_eq!(shell.settings_form.draft(NumberField::MaxEntries), 1000.0);
+    assert_eq!(
+        shell.settings_form.draft(NumberField::LeftPanePercent),
+        35.0
+    );
+    assert_eq!(
+        shell
+            .settings_form
+            .draft(NumberField::InterfaceScalePercent),
+        100.0
+    );
+    assert_eq!(shell.take_keybind_change().unwrap().previous, ctrl_k());
+
+    shell.handle_settings_event(&ctx, SettingsEvent::Done, PANES_WIDTH);
+    assert!(!shell.settings_open());
+    assert_settings_file_untouched(&store);
+
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_settings_persisted(&store, &Settings::default());
+}
+
+#[test]
+fn every_hide_route_persists_dirty_settings_once() {
+    for route in [
+        "escape",
+        "keybind",
+        "close",
+        "focus-loss",
+        "workspace-change",
+        "accepted-restore",
+    ] {
+        let (_dir, store, mut shell) = saved_shell(Settings::default());
+        settle_launch(&mut shell);
+        let ctx = super::harness::frame_context();
+        if route == "accepted-restore" {
+            shell.picker.capture(Capture::new(
+                "alpha",
+                RecencyTime::new(Duration::from_secs(1)),
+            ));
+            shell.picker.highlight_rank(0);
+        }
+        mark_settings_file_untouched(&store);
+
+        push_zoom_key(&ctx, eframe::egui::Key::Equals);
+        shell.logic(&ctx, FrameEvents::default());
+        assert_eq!(shell.settings().interface_scale_percent, 110, "{route}");
+        assert_settings_file_untouched(&store);
+
+        match route {
+            "escape" => {
+                push_key_event(&ctx, eframe::egui::Key::Escape, None, Modifiers::NONE, None);
+                shell.logic(&ctx, FrameEvents::default());
+                assert_eq!(hidden_commands(&ctx), 1, "{route}");
+            }
+            "keybind" => {
+                shell.logic(
+                    &ctx,
+                    FrameEvents {
+                        keybind_pressed: true,
+                        ..Default::default()
+                    },
+                );
+                assert_eq!(hidden_commands(&ctx), 1, "{route}");
+            }
+            "close" => {
+                shell.apply_action(&ctx, AppAction::Close);
+                assert_eq!(hidden_commands(&ctx), 1, "{route}");
+            }
+            "focus-loss" => {
+                shell.logic(
+                    &ctx,
+                    FrameEvents {
+                        focus_lost: true,
+                        ..Default::default()
+                    },
+                );
+                assert_eq!(hidden_commands(&ctx), 1, "{route}");
+            }
+            "workspace-change" => {
+                shell.logic(
+                    &ctx,
+                    FrameEvents {
+                        workspace_changed: true,
+                        ..Default::default()
+                    },
+                );
+                assert_eq!(hidden_commands(&ctx), 1, "{route}");
+            }
+            "accepted-restore" => {
+                press_enter(&mut shell);
+                assert!(!shell.is_hidden(), "{route}");
+                assert_settings_file_untouched(&store);
+                let hide_ctx = deliver_restore_outcome(&mut shell, RestoreOutcome::Accepted);
+                assert_eq!(hidden_commands(&hide_ctx), 1, "{route}");
+            }
+            other => panic!("unknown route {other}"),
+        }
+
+        assert!(shell.is_hidden(), "{route}");
+        assert_eq!(shell.settings().interface_scale_percent, 110, "{route}");
+        assert_settings_persisted(
+            &store,
+            &Settings {
+                interface_scale_percent: 110,
+                ..Settings::default()
+            },
+        );
+    }
+}
+
+#[test]
+fn a_hide_while_already_hidden_does_not_flush_again() {
+    let (_dir, store, mut shell) = saved_shell(Settings::default());
+    settle_launch(&mut shell);
+    let ctx = eframe::egui::Context::default();
+    mark_settings_file_untouched(&store);
+
+    push_zoom_key(&ctx, eframe::egui::Key::Equals);
+    shell.logic(&ctx, FrameEvents::default());
+    assert_eq!(shell.settings().interface_scale_percent, 110);
+    assert_settings_file_untouched(&store);
+
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_eq!(hidden_commands(&ctx), 1);
+    assert_settings_persisted(
+        &store,
+        &Settings {
+            interface_scale_percent: 110,
+            ..Settings::default()
+        },
+    );
+
+    mark_settings_file_untouched(&store);
+    shell.apply_action(&ctx, AppAction::Zoom(rappel_core::InterfaceScaleStep::In));
+    assert_eq!(shell.settings().interface_scale_percent, 120);
+    assert_settings_file_untouched(&store);
+
+    shell.apply_action(&ctx, AppAction::Close);
+    shell.handle_escape(&ctx);
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            focus_lost: true,
+            ..Default::default()
+        },
+    );
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            workspace_changed: true,
+            ..Default::default()
+        },
+    );
+    assert!(shell.is_hidden());
+    assert_eq!(hidden_commands(&ctx), 1);
+    assert_settings_file_untouched(&store);
+
+    shell.logic(&ctx, summon_events(None));
+    assert!(!shell.is_hidden());
+    assert_settings_file_untouched(&store);
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_eq!(hidden_commands(&ctx), 2);
+    assert_settings_persisted(
+        &store,
+        &Settings {
+            interface_scale_percent: 120,
+            ..Settings::default()
+        },
+    );
+}
+
+#[test]
+fn a_failed_hide_flush_logs_once_keeps_values_and_retries_on_the_next_hide() {
+    let (_dir, blocker, store, mut shell) = failing_store_shell(Settings::default());
+    let ctx = super::harness::frame_context();
+    shell.open_settings();
+    shell
+        .settings_form
+        .set_draft(NumberField::InterfaceScalePercent, 150);
+    shell.handle_settings_event(
+        &ctx,
+        SettingsEvent::Number(NumberField::InterfaceScalePercent),
+        PANES_WIDTH,
+    );
+    assert_eq!(shell.settings().interface_scale_percent, 150);
+    assert!(!store.path().exists());
+
+    let (subscriber, messages) = super::harness::RecordingSubscriber::new();
+    tracing::subscriber::with_default(subscriber, || {
+        shell.apply_action(&ctx, AppAction::Close);
+        assert!(shell.is_hidden());
+        assert_eq!(shell.settings().interface_scale_percent, 150);
+        assert!(!store.path().exists());
+        assert_eq!(std::fs::read_to_string(&blocker).unwrap(), "block");
+
+        std::fs::remove_file(&blocker).unwrap();
+        assert!(!store.path().exists());
+
+        shell.logic(&ctx, summon_events(None));
+        assert!(!shell.is_hidden());
+        assert!(!store.path().exists());
+
+        shell.apply_action(&ctx, AppAction::Close);
+        assert!(shell.is_hidden());
+        assert_eq!(shell.settings().interface_scale_percent, 150);
+    });
+
+    let messages = messages.lock().unwrap();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(
+        messages[0].starts_with("could not persist settings"),
+        "{messages:?}"
+    );
+    assert!(store.path().exists());
+    assert_settings_persisted(
+        &store,
+        &Settings {
+            interface_scale_percent: 150,
+            ..Settings::default()
+        },
+    );
+}
+
+#[test]
+fn normal_screen_filter_mode_pane_drag_and_zoom_persist_on_hide() {
+    let (_dir, store, mut shell) = saved_shell(Settings::default());
+    settle_launch(&mut shell);
+    let ctx = super::harness::frame_context();
+    mark_settings_file_untouched(&store);
+
+    push_key_event(&ctx, eframe::egui::Key::F, None, Modifiers::CTRL, Some("f"));
+    shell.logic(&ctx, FrameEvents::default());
+    assert_eq!(shell.picker.mode(), FilterMode::Substring);
+    assert_eq!(shell.settings().filter_mode, FilterMode::Substring);
+    assert_settings_file_untouched(&store);
+
+    shell.handle_gesture(
+        &ctx,
+        PaneGesture::DragStart(Grip::Edge),
+        PANES_LEFT,
+        PANES_WIDTH,
+    );
+    shell.handle_gesture(
+        &ctx,
+        PaneGesture::Drag(Grip::Edge, 400.0),
+        PANES_LEFT,
+        PANES_WIDTH,
+    );
+    shell.handle_gesture(
+        &ctx,
+        PaneGesture::DragEnd(Grip::Edge),
+        PANES_LEFT,
+        PANES_WIDTH,
+    );
+    assert_eq!(shell.settings().left_pane_percent, 50);
+    assert_settings_file_untouched(&store);
+
+    push_zoom_key(&ctx, eframe::egui::Key::Equals);
+    shell.logic(&ctx, FrameEvents::default());
+    assert_eq!(shell.settings().interface_scale_percent, 110);
+    assert_settings_file_untouched(&store);
+
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_eq!(hidden_commands(&ctx), 1);
+    assert_settings_persisted(
+        &store,
+        &Settings {
+            filter_mode: FilterMode::Substring,
+            left_pane_percent: 50,
+            interface_scale_percent: 110,
+            ..Settings::default()
+        },
+    );
+}
+
+#[test]
+fn unchanged_settings_and_a_default_restore_write_nothing_on_hide() {
+    let (_dir, store, mut shell) = saved_shell(Settings::default());
+    settle_launch(&mut shell);
+    let ctx = super::harness::frame_context();
+    shell.open_settings();
+    mark_settings_file_untouched(&store);
+
+    shell.settings_form.set_draft(NumberField::MaxEntries, 1000);
+    shell.handle_settings_event(
+        &ctx,
+        SettingsEvent::Number(NumberField::MaxEntries),
+        PANES_WIDTH,
+    );
+    shell.restore_defaults(&ctx);
+    assert_eq!(shell.settings(), &Settings::default());
+    assert_settings_file_untouched(&store);
+
+    shell.handle_settings_event(&ctx, SettingsEvent::Done, PANES_WIDTH);
+    assert!(!shell.settings_open());
+
+    push_zoom_key(&ctx, eframe::egui::Key::Num0);
+    shell.logic(&ctx, FrameEvents::default());
+    assert_eq!(shell.settings().interface_scale_percent, 100);
+    assert_settings_file_untouched(&store);
+
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_eq!(hidden_commands(&ctx), 1);
+    assert_settings_file_untouched(&store);
+}
+
+#[test]
+fn multiple_pre_hide_edits_coalesce_into_one_final_write_at_hide() {
+    let (_dir, store, mut shell) = saved_shell(Settings::default());
+    settle_launch(&mut shell);
+    let ctx = super::harness::frame_context();
+    shell.open_settings();
+    mark_settings_file_untouched(&store);
+
+    for entries in [20_i64, 30] {
+        shell
+            .settings_form
+            .set_draft(NumberField::MaxEntries, entries);
+        shell.handle_settings_event(
+            &ctx,
+            SettingsEvent::Number(NumberField::MaxEntries),
+            PANES_WIDTH,
+        );
+        assert_eq!(shell.settings().max_entries, entries as u32);
+        assert_settings_file_untouched(&store);
+    }
+
+    shell.handle_settings_event(
+        &ctx,
+        SettingsEvent::FilterMode(FilterMode::Substring),
+        PANES_WIDTH,
+    );
+    assert_eq!(shell.settings().filter_mode, FilterMode::Substring);
+    assert_eq!(shell.settings().max_entries, 30);
+    assert_settings_file_untouched(&store);
+
+    shell.close_settings();
+    assert!(!shell.settings_open());
+    assert_settings_file_untouched(&store);
+
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden());
+    assert_settings_persisted(
+        &store,
+        &Settings {
+            max_entries: 30,
+            filter_mode: FilterMode::Substring,
+            ..Settings::default()
+        },
+    );
+    let text = std::fs::read_to_string(store.path()).unwrap();
+    assert!(
+        !text.contains("max_entries = 20"),
+        "an intermediate edit reached the file: {text}"
+    );
 }

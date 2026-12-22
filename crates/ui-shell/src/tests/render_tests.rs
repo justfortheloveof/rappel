@@ -2075,6 +2075,27 @@ fn info_glyph<'a>(frame: &'a PaintedFrame, line: &str) -> &'a PaintedText {
         .unwrap_or_else(|| panic!("{line:?} paints no info glyph"))
 }
 
+/// A store-backed shell past its launch frame with `settings` loaded and its
+/// file replaced by `sentinel`, so writes are visible as content changes.
+fn store_backed_shell_with_sentinel(
+    settings: Settings,
+    sentinel: &str,
+) -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    rappel_core::SettingsStore,
+    UiShell,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    let store = rappel_core::SettingsStore::at(path.clone());
+    store.save(&settings).unwrap();
+    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    settle_launch(&mut shell);
+    std::fs::write(&path, sentinel).unwrap();
+    (dir, path, store, shell)
+}
+
 /// An open settings screen with a saved store and an invalid Window Width
 /// draft, settled past the grid's sizing pass. The tempdir keeps the store
 /// path alive alongside the screen state.
@@ -3818,6 +3839,58 @@ fn a_click_on_the_gear_opens_settings_and_on_done_closes_it() {
 
     render_frame(&mut shell, &ctx, click_at(gear_centre));
     assert!(!shell.settings_open());
+}
+
+#[test]
+fn gear_settings_changes_stay_live_through_done_and_persist_at_hide() {
+    let settings = Settings {
+        window_width: 900,
+        window_height: 700,
+        interface_scale_percent: 150,
+        ..Settings::default()
+    };
+    let sentinel = "# untouched settings\n";
+    let (_dir, path, store, mut shell) = store_backed_shell_with_sentinel(settings, sentinel);
+    let ctx = frame_context();
+
+    let gear_centre = painted_text(&mut shell, &ctx, GEAR_GLYPH).centre;
+    render_frame(&mut shell, &ctx, click_at(gear_centre));
+    assert!(shell.settings_open());
+
+    render_frame(&mut shell, &ctx, Vec::new());
+    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let container = settings_container(&frame, "White-Space Hints");
+    let (_, hide_cell) = choice_cells(container);
+    render_frame_shapes(&mut shell, &ctx, click_at(hide_cell.center()));
+    assert!(!shell.settings().white_space_hints);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), sentinel);
+
+    let live = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    assert_eq!(
+        choice_text(&live, "White-Space Hints", "Hide").colour,
+        Color32::WHITE,
+        "the clicked Hide choice is not painted active before leaving settings"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), sentinel);
+
+    render_frame(&mut shell, &ctx, click_at(gear_centre));
+    assert!(!shell.settings_open());
+    assert!(!shell.settings().white_space_hints);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), sentinel);
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            focus_lost: true,
+            ..Default::default()
+        },
+    );
+    assert!(shell.is_hidden());
+    let persisted = store.load();
+    assert!(!persisted.white_space_hints);
+    assert_eq!(persisted.window_width, 900);
+    assert_eq!(persisted.window_height, 700);
+    assert_eq!(persisted.interface_scale_percent, 150);
 }
 
 /// A press held a full second — past egui's default click-duration limit —

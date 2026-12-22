@@ -9,7 +9,9 @@ use eframe::egui::{
     ViewportId, WindowLevel, pos2, vec2,
 };
 
-use rappel_core::{CapturedContent, RestoreOutcome, Settings, SettingsKeeper, SettingsStore};
+use rappel_core::{
+    CapturedContent, RestoreOutcome, SettingChange, Settings, SettingsKeeper, SettingsStore,
+};
 
 use crate::launch::test_support::Phase;
 use crate::logo::{Logo, LogoError};
@@ -969,10 +971,99 @@ fn splash_uses_zoom_one_until_handoff_then_applies_stored_interface_scale() {
 }
 
 #[test]
+fn splash_handoff_with_clean_settings_leaves_the_settings_file_untouched() {
+    let (dir, _store, mut shell) = saved_splash_shell(stored_splash_settings());
+    let settings_path = dir.path().join("settings.toml");
+    let sentinel = "# untouched\n";
+    std::fs::write(&settings_path, sentinel).unwrap();
+    let ctx = frame_context();
+    let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.0);
+
+    let (first_commands, first_painted) =
+        run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
+    assert!(first_commands.is_empty());
+    assert_eq!(first_painted.meshes.len(), 1);
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), sentinel);
+
+    set_splash_started(&mut shell, Instant::now() - ms(2000));
+    let (hide_commands, hide_painted) =
+        run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
+
+    assert_expiry_commands(&hide_commands);
+    assert_no_paint(&hide_painted);
+    assert_eq!(
+        shell.take_pending_visibility(),
+        Some(VisibilityCommand::Hide)
+    );
+    assert!(shell.is_hidden());
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), sentinel);
+}
+
+#[test]
+fn splash_handoff_persists_dirty_settings_once() {
+    let (dir, store, mut shell) = saved_splash_shell(stored_splash_settings());
+    let settings_path = dir.path().join("settings.toml");
+    let ctx = frame_context();
+    let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.0);
+    let handoff_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.5);
+    let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
+
+    let (first_commands, first_painted) =
+        run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
+    assert!(first_commands.is_empty());
+    assert_eq!(first_painted.meshes.len(), 1);
+
+    let saved_file = std::fs::read_to_string(&settings_path).unwrap();
+    shell.apply_setting(&ctx, SettingChange::WhiteSpaceHints(false));
+    assert!(!shell.settings().white_space_hints);
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+
+    set_splash_started(&mut shell, Instant::now() - ms(2000));
+    let (hide_commands, hide_painted) =
+        run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
+
+    assert_expiry_commands(&hide_commands);
+    assert_eq!(
+        hide_commands
+            .iter()
+            .filter(|command| matches!(command, ViewportCommand::Visible(false)))
+            .count(),
+        1,
+        "the handoff sent more than one hide command: {hide_commands:?}"
+    );
+    assert_no_paint(&hide_painted);
+    assert_eq!(
+        shell.take_pending_visibility(),
+        Some(VisibilityCommand::Hide)
+    );
+    let persisted = store.load();
+    assert!(!persisted.white_space_hints);
+    assert_eq!(persisted.window_width, 900);
+    assert_eq!(persisted.window_height, 700);
+    assert_eq!(persisted.interface_scale_percent, 150);
+    assert_ne!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+
+    let sentinel = "# untouched after handoff\n";
+    std::fs::write(&settings_path, sentinel).unwrap();
+    let (handoff_commands, handoff_painted) =
+        run_shell_frame(&mut shell, &ctx, handoff_geometry, FrameEvents::default());
+    assert!(handoff_commands.is_empty());
+    assert_no_paint(&handoff_painted);
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), sentinel);
+
+    let (land_commands, land_painted) =
+        run_shell_frame(&mut shell, &ctx, stored_geometry, FrameEvents::default());
+    assert!(land_commands.is_empty());
+    assert_no_paint(&land_painted);
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), sentinel);
+}
+
+#[test]
 fn natural_expiry_closes_settings_opened_during_splash_without_saving() {
     let (dir, _store, mut shell) = saved_splash_shell(stored_splash_settings());
     let settings_path = dir.path().join("settings.toml");
-    let saved_file = std::fs::read_to_string(&settings_path).unwrap();
+    let sentinel = "# settings left untouched\n";
+    std::fs::write(&settings_path, sentinel).unwrap();
     let ctx = frame_context();
     shell.open_settings();
     shell.start_capture();
@@ -984,6 +1075,7 @@ fn natural_expiry_closes_settings_opened_during_splash_without_saving() {
         FrameGeometry::native_logical(350.0, 184.0, 1.0),
         FrameEvents::default(),
     );
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), sentinel);
     set_splash_started(&mut shell, Instant::now() - ms(2000));
 
     let (commands, painted) = run_shell_frame(
@@ -998,7 +1090,7 @@ fn natural_expiry_closes_settings_opened_during_splash_without_saving() {
     assert!(!shell.settings_open());
     assert!(!shell.capturing_keybind);
     assert!(shell.uses_transparent_clear());
-    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), sentinel);
 }
 
 #[test]

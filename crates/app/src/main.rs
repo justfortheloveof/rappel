@@ -643,6 +643,7 @@ impl<S: NativeShell> App<S> {
     }
 
     fn exit(&mut self) {
+        self.shell.flush_settings();
         self.native.shutdown();
     }
 }

@@ -1,5 +1,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::fs;
+use std::path::PathBuf;
 
 use rappel_core::{
     CapturedContent, CursorMonitor, Keybind, KeybindChange, KeybindRegistration, NativeShell,
@@ -57,6 +59,8 @@ struct FakeState {
     start_keybind_calls: Vec<Keybind>,
     rebind_keybind_calls: Vec<KeybindChange>,
     shutdown_count: usize,
+    shutdown_settings_probe: Option<PathBuf>,
+    shutdown_observed_settings: Option<Option<String>>,
     drain_counts: DrainCounts,
     cursor_monitor_calls: usize,
     focus_lost_edges: Vec<bool>,
@@ -179,6 +183,18 @@ impl FakeShell {
 
     pub(crate) fn shutdown_count(&self) -> usize {
         self.state.borrow().shutdown_count
+    }
+
+    pub(crate) fn set_shutdown_settings_probe(&mut self, path: PathBuf) {
+        self.state.get_mut().shutdown_settings_probe = Some(path);
+    }
+
+    pub(crate) fn shutdown_observed_settings(&self) -> Option<String> {
+        self.state
+            .borrow()
+            .shutdown_observed_settings
+            .clone()
+            .flatten()
     }
 
     pub(crate) fn drain_counts(&self) -> DrainCounts {
@@ -348,6 +364,10 @@ impl NativeShell for FakeShell {
     }
 
     fn shutdown(&mut self) {
-        self.state.get_mut().shutdown_count += 1;
+        let state = self.state.get_mut();
+        state.shutdown_count += 1;
+        if let Some(path) = state.shutdown_settings_probe.clone() {
+            state.shutdown_observed_settings = Some(fs::read_to_string(path).ok());
+        }
     }
 }

@@ -655,17 +655,15 @@ fn diagnostics_file_records_only_errors_after_truncating() {
         tracing::info!("clipboard write failed: filtered");
         tracing::error!("clipboard write failed: denied");
         tracing::error!("clipboard monitor did not start: busy");
-        tracing::error!("could not persist window size: io");
         tracing::error!("could not persist settings: io");
     });
 
     let text = fs::read_to_string(&file).unwrap();
     let lines: Vec<_> = text.lines().filter(|line| !line.is_empty()).collect();
-    assert_eq!(lines.len(), 4, "{text}");
+    assert_eq!(lines.len(), 3, "{text}");
     for (line, message) in lines.iter().zip([
         "clipboard write failed: denied",
         "clipboard monitor did not start: busy",
-        "could not persist window size: io",
         "could not persist settings: io",
     ]) {
         assert!(line.contains("ERROR"), "{line}");
@@ -756,8 +754,8 @@ use eframe::egui::{
 };
 use rappel_core::{
     CapturedContent, CursorMonitor, Keybind, KeybindChange, KeybindKey, KeybindModifiers,
-    KeybindRegistration, NativeShell, RestoreOutcome, SettingsKeeper, ShellError, SizeBudget,
-    WorkArea,
+    KeybindRegistration, NativeShell, RestoreOutcome, SettingChange, SettingsKeeper, SettingsStore,
+    ShellError, SizeBudget, WorkArea,
 };
 use rappel_ui_shell::UiShell;
 
@@ -1417,4 +1415,103 @@ fn exit_shuts_down_the_shell() {
     app.exit();
 
     assert_eq!(app.native.shutdown_count(), 1);
+}
+
+#[test]
+fn exit_flushes_dirty_settings_before_shutdown() {
+    let dir = TempDir::new("exit-flush");
+    let store = SettingsStore::at(dir.0.join("settings.toml"));
+    let mut keeper = SettingsKeeper::load(Some(store.clone()));
+    keeper
+        .apply(SettingChange::MaxEntries(4321))
+        .expect("the change is valid");
+    assert_eq!(store.load().max_entries, 1000);
+    let mut fake = FakeShell::new();
+    fake.set_shutdown_settings_probe(store.path().to_path_buf());
+    let mut app = App::new(UiShell::new(keeper), fake);
+
+    app.exit();
+
+    assert_eq!(app.native.shutdown_count(), 1);
+    let observed = app
+        .native
+        .shutdown_observed_settings()
+        .expect("the settings file existed when shutdown ran");
+    assert_eq!(SettingsStore::parse(&observed).max_entries, 4321);
+    assert_eq!(store.load().max_entries, 4321);
+}
+
+#[test]
+fn exit_logs_one_persist_error_on_a_failing_store_and_still_shuts_down() {
+    let dir = TempDir::new("exit-flush-failure");
+    let blocker = dir.0.join("blocked");
+    fs::write(&blocker, "block").unwrap();
+    let store = SettingsStore::at(blocker.join("settings.toml"));
+    let mut keeper = SettingsKeeper::load(Some(store));
+    keeper
+        .apply(SettingChange::MaxEntries(4321))
+        .expect("the change is valid");
+    let (file, subscriber) = diagnostics_writer(&dir);
+    let mut app = App::new(UiShell::new(keeper), FakeShell::new());
+
+    tracing::subscriber::with_default(subscriber, || {
+        app.exit();
+    });
+
+    assert_eq!(app.native.shutdown_count(), 1);
+    let log = fs::read_to_string(&file).unwrap();
+    let errors: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("could not persist settings"))
+        .collect();
+    assert_eq!(errors.len(), 1, "{log}");
+    assert!(errors[0].contains("ERROR"), "{log}");
+    assert_eq!(
+        log.lines().filter(|line| line.contains("ERROR")).count(),
+        1,
+        "{log}"
+    );
+}
+
+#[test]
+fn quit_after_failed_hide_flush_retries_and_persists() {
+    let dir = TempDir::new("hide-failure-then-quit");
+    let blocker = dir.0.join("blocked");
+    fs::write(&blocker, "block").unwrap();
+    let store = SettingsStore::at(blocker.join("settings.toml"));
+    let mut keeper = SettingsKeeper::load(Some(store.clone()));
+    keeper
+        .apply(SettingChange::MaxEntries(4321))
+        .expect("the change is valid");
+    let (file, subscriber) = diagnostics_writer(&dir);
+    let (ctx, _repaints) = app_test_context();
+    let mut app = App::new(UiShell::new(keeper), FakeShell::new());
+
+    tracing::subscriber::with_default(subscriber, || {
+        let _ = run_app_frame(&mut app, &ctx, Vec::new());
+        let _ = run_app_frame(&mut app, &ctx, vec![Event::WindowFocused(false)]);
+    });
+    assert_eq!(app.native.hide_count(), 1);
+    assert!(app.shell.is_hidden());
+    assert!(!store.path().exists());
+    let log = fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        log.lines()
+            .filter(|line| line.contains("could not persist settings"))
+            .count(),
+        1,
+        "{log}"
+    );
+
+    fs::remove_file(&blocker).unwrap();
+    app.exit();
+
+    assert_eq!(app.native.shutdown_count(), 1);
+    assert_eq!(store.load().max_entries, 4321);
+    let log = fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        log.lines().filter(|line| line.contains("ERROR")).count(),
+        1,
+        "{log}"
+    );
 }

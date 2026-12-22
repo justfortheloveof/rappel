@@ -437,9 +437,10 @@ impl UiShell {
     }
 
     /// The one shell hide step, reached once per transition to hidden. It
-    /// sends the single `Visible(false)` command, then closes the Picker's
-    /// window and, under Always, clears the edit buffer too.
+    /// flushes dirty settings, sends the single `Visible(false)` command, then
+    /// closes the Picker's window and, under Always, clears the edit buffer too.
     fn hide_viewport(&mut self, ctx: &egui::Context) {
+        self.flush_settings();
         self.pending_visibility = Some(VisibilityCommand::Hide);
         self.picker_placement_target = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -616,7 +617,6 @@ impl UiShell {
     fn restore_defaults(&mut self, ctx: &egui::Context) {
         let effects = self.keeper.restore_defaults();
         self.carry_out(ctx, effects);
-        self.flush_settings();
         self.sync_clear_filter_field();
         self.capturing_keybind = false;
         self.settings_form = SettingsForm::from_settings(self.keeper.values());
@@ -633,11 +633,12 @@ impl UiShell {
     fn apply_setting(&mut self, ctx: &egui::Context, change: SettingChange) {
         if let Ok(effects) = self.keeper.apply(change) {
             self.carry_out(ctx, effects);
-            self.flush_settings();
         }
     }
 
-    fn flush_settings(&mut self) {
+    /// Writes dirty settings to their store and logs a single error on failure.
+    /// A failed flush keeps the values active and dirty for the next checkpoint.
+    pub fn flush_settings(&mut self) {
         if let Err(error) = self.keeper.flush() {
             tracing::error!("could not persist settings: {error}");
         }
@@ -683,9 +684,7 @@ impl UiShell {
             width: size.width,
             height: size.height,
         };
-        if self.keeper.apply(resized).is_ok() {
-            self.flush_settings();
-        }
+        let _ = self.keeper.apply(resized);
     }
 
     fn observe_window_size(&mut self, ctx: &egui::Context) -> Option<WindowSize> {
