@@ -48,6 +48,20 @@ const SECTION_HEADER_PAD: f32 = 10.0;
 // The step one setting row's label takes inside its section, matching the
 // form's own inset from the panel margin so header and row read as two levels.
 const SECTION_ROW_INDENT: f32 = PANE_INSET;
+const GRID_SPACING: f32 = 8.0;
+// Holds the longest setting label with its indent and info glyph, so the
+// separate group grids line their controls up when stacked.
+const LABEL_COLUMN_WIDTH: f32 = 240.0;
+// Holds the label column and a number field with its unit.
+const FIRST_GROUP_MIN_WIDTH: f32 = 365.0;
+// Holds the label column and the widest segmented selector.
+const SECOND_GROUP_MIN_WIDTH: f32 = 395.0;
+// Holds the label column and the widest control or validation message.
+const GROUP_MAX_WIDTH: f32 = 520.0;
+const GROUP_GAP: f32 = 24.0;
+// The gap between the keybind's label and its field when the field is below.
+const KEYBIND_LABEL_GAP: f32 = 4.0;
+const RESTORE_DEFAULTS_GAP: f32 = 36.0;
 
 /// A setting label and the help text presented beside its info glyph.
 #[derive(Clone, Copy)]
@@ -160,165 +174,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
         .auto_shrink([false, false])
         .content_margin(form_content_margin())
         .show(ui, |ui| {
-            egui::Grid::new("rappel_settings_grid")
-                .num_columns(2)
-                .striped(false)
-                .spacing(Vec2::new(8.0, 8.0))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        label_with_help(
-                            ui,
-                            RichText::new(GLOBAL_KEYBIND.label).strong(),
-                            GLOBAL_KEYBIND,
-                        );
-                    });
-                    keybind_field(
-                        ui,
-                        view.keybind,
-                        view.keybind_registration,
-                        view.capturing,
-                        &mut events,
-                    );
-                    ui.end_row();
-
-                    section_header(ui, "Display", None, |_| {});
-
-                    number(
-                        ui,
-                        view.form,
-                        NumberField::InterfaceScalePercent,
-                        "%",
-                        &mut events,
-                    );
-                    ui.end_row();
-
-                    setting_row_label(ui, LEFT_PANE_METADATA);
-                    if let Some(visible) = segmented_selector(
-                        ui,
-                        Id::unique("rappel_settings_metadata"),
-                        &[(true, "Show"), (false, "Hide")],
-                        view.settings.left_pane_metadata,
-                    ) {
-                        events.push(SettingsEvent::Metadata(visible));
-                    }
-                    ui.end_row();
-
-                    number(
-                        ui,
-                        view.form,
-                        NumberField::LeftPanePercent,
-                        "%",
-                        &mut events,
-                    );
-                    ui.end_row();
-
-                    setting_row_label(ui, RIGHT_PANE_VISIBILITY);
-                    if let Some(visible) = segmented_selector(
-                        ui,
-                        Id::unique("rappel_settings_right_pane"),
-                        &[(true, "Show"), (false, "Hide")],
-                        view.right_visible,
-                    ) {
-                        events.push(SettingsEvent::RightPane(visible));
-                    }
-                    ui.end_row();
-
-                    setting_row_label(ui, RIGHT_PANE_FORMAT_INVENTORY);
-                    if let Some(visible) = segmented_selector(
-                        ui,
-                        Id::unique("rappel_settings_right_pane_inventory"),
-                        &[(true, "Show"), (false, "Hide")],
-                        view.settings.right_pane_inventory,
-                    ) {
-                        events.push(SettingsEvent::RightPaneInventory(visible));
-                    }
-                    ui.end_row();
-
-                    setting_row_label(ui, RIGHT_PANE_LINE_NUMBERS);
-                    if let Some(visible) = segmented_selector(
-                        ui,
-                        Id::unique("rappel_settings_right_pane_line_numbers"),
-                        &[(true, "Show"), (false, "Hide")],
-                        view.settings.right_pane_line_numbers,
-                    ) {
-                        events.push(SettingsEvent::RightPaneLineNumbers(visible));
-                    }
-                    ui.end_row();
-
-                    setting_row_label(ui, WHITE_SPACE_HINTS);
-                    if let Some(hints) = segmented_selector(
-                        ui,
-                        Id::unique("rappel_settings_white_space_hints"),
-                        &[(true, "Show"), (false, "Hide")],
-                        view.settings.white_space_hints,
-                    ) {
-                        events.push(SettingsEvent::WhiteSpaceHints(hints));
-                    }
-                    ui.end_row();
-
-                    number(ui, view.form, NumberField::WindowHeight, "px", &mut events);
-                    ui.end_row();
-                    number(ui, view.form, NumberField::WindowWidth, "px", &mut events);
-                    ui.end_row();
-
-                    section_header(ui, FILTERING.label, Some(FILTERING), |ui| {
-                        if let Some(mode) = segmented_selector(
-                            ui,
-                            Id::unique("rappel_settings_filter_mode"),
-                            &[
-                                (FilterMode::Fuzzy, "Fuzzy"),
-                                (FilterMode::Substring, "Substring"),
-                            ],
-                            view.settings.filter_mode,
-                        ) {
-                            events.push(SettingsEvent::FilterMode(mode));
-                        }
-                    });
-
-                    setting_row_label(ui, CLEAR_FILTER_FIELD);
-                    if let Some(choice) = segmented_selector(
-                        ui,
-                        Id::unique("rappel_settings_clear_filter_field"),
-                        &[
-                            (ClearFilterField::Always, "Always"),
-                            (ClearFilterField::OnSelection, "On Selection"),
-                        ],
-                        view.settings.clear_filter_field,
-                    ) {
-                        events.push(SettingsEvent::ClearFilterField(choice));
-                    }
-                    ui.end_row();
-
-                    section_header(ui, "History Limits", None, |_| {});
-
-                    number(
-                        ui,
-                        view.form,
-                        NumberField::AgeWindowDays,
-                        "days",
-                        &mut events,
-                    );
-                    ui.end_row();
-                    number(ui, view.form, NumberField::MaxEntries, "", &mut events);
-                    ui.end_row();
-                    number(
-                        ui,
-                        view.form,
-                        NumberField::SizeBudgetMib,
-                        "MiB",
-                        &mut events,
-                    );
-                    ui.end_row();
-
-                    spacer_row(ui, 10.0);
-                    let restore_label = "Restore defaults";
-                    if outlined_button(ui, Id::unique("rappel_settings_defaults"), restore_label)
-                        .clicked()
-                    {
-                        events.push(SettingsEvent::RestoreDefaults);
-                    }
-                    ui.end_row();
-                });
+            setting_groups(ui, view, &mut events);
         });
     // An outside click while capturing cancels only: return just that intent so
     // the same frame's other fall-through control events cannot also apply.
@@ -326,6 +182,275 @@ pub(crate) fn show(ui: &mut egui::Ui, view: SettingsView<'_>) -> Vec<SettingsEve
         return vec![SettingsEvent::CancelCapture];
     }
     events
+}
+
+/// Lays out the two groups of settings, with Restore defaults ending the second: side by side when both fit at their
+/// minimum widths, stacked otherwise. Side by side, the first group takes any
+/// extra width before the second does.
+fn setting_groups(ui: &mut egui::Ui, view: SettingsView<'_>, events: &mut Vec<SettingsEvent>) {
+    let SettingsView {
+        form,
+        settings,
+        keybind,
+        keybind_registration,
+        capturing,
+        right_visible,
+        header_logo: _,
+    } = view;
+    let origin = ui.cursor().min;
+    let available = ui.available_width();
+    let side_by_side = available >= FIRST_GROUP_MIN_WIDTH + GROUP_GAP + SECOND_GROUP_MIN_WIDTH;
+    let (first_width, second_width) = if side_by_side {
+        let first = (available - GROUP_GAP - SECOND_GROUP_MIN_WIDTH).min(GROUP_MAX_WIDTH);
+        let second = (available - GROUP_GAP - first).min(GROUP_MAX_WIDTH);
+        (first, second)
+    } else {
+        (available, available)
+    };
+
+    let keybind_rect = keybind_setting(
+        ui,
+        Rect::from_min_size(origin, Vec2::new(first_width, KEYBIND_FIELD_HEIGHT)),
+        side_by_side,
+        |ui| keybind_field(ui, keybind, keybind_registration, capturing, events),
+    );
+    let first_origin = egui::pos2(origin.x, keybind_rect.bottom() + GRID_SPACING);
+    let first = setting_group(
+        ui,
+        "rappel_settings_display_group",
+        first_origin,
+        first_width,
+        |ui| {
+            display_section(ui, form, settings, right_visible, events);
+        },
+    );
+    let second_origin = if side_by_side {
+        // Raised by its first header's own top gap, so that header is level
+        // with the keybind's label.
+        origin + Vec2::new(first_width + GROUP_GAP, -SECTION_HEADER_PAD)
+    } else {
+        egui::pos2(origin.x, first.bottom() + GRID_SPACING)
+    };
+    let second = setting_group(
+        ui,
+        "rappel_settings_history_group",
+        second_origin,
+        second_width,
+        |ui| {
+            filtering_section(ui, settings, events);
+            history_limits_section(ui, form, events);
+        },
+    );
+    let restore_rect = Rect::from_min_size(
+        egui::pos2(second_origin.x, second.bottom() + RESTORE_DEFAULTS_GAP),
+        Vec2::new(second_width, BUTTON_HEIGHT),
+    );
+    let mut restore = ui.new_child(egui::UiBuilder::new().max_rect(restore_rect));
+    if outlined_button(
+        &mut restore,
+        Id::unique("rappel_settings_defaults"),
+        "Restore defaults",
+    )
+    .clicked()
+    {
+        events.push(SettingsEvent::RestoreDefaults);
+    }
+    ui.advance_cursor_after_rect(
+        keybind_rect
+            .union(first)
+            .union(second)
+            .union(restore.min_rect()),
+    );
+}
+
+/// One group's label and control grid at `origin`, returning the rect it used.
+/// Its explicit scope id keeps the grid's sizes and the keyboard focus when a
+/// window or scale change moves the group between the two arrangements.
+fn setting_group(
+    ui: &mut egui::Ui,
+    id: &str,
+    origin: egui::Pos2,
+    width: f32,
+    add_rows: impl FnOnce(&mut egui::Ui),
+) -> Rect {
+    let bottom = ui.max_rect().bottom().max(origin.y);
+    let max_rect = Rect::from_min_max(origin, egui::pos2(origin.x + width, bottom));
+    let mut group = ui.new_child(
+        egui::UiBuilder::new()
+            .scope_id(Id::unique(id))
+            .max_rect(max_rect),
+    );
+    egui::Grid::new("grid")
+        .num_columns(2)
+        .striped(false)
+        .spacing(Vec2::splat(GRID_SPACING))
+        .show(&mut group, add_rows);
+    group.min_rect()
+}
+
+/// The keybind's label and field, returning the rect they used: the field sits
+/// beside the label in `row`, or below it when `field_below`, so that its width
+/// does not widen the group. The label's explicit scope id keeps its info
+/// icon's focus across the two placements.
+fn keybind_setting(
+    ui: &mut egui::Ui,
+    row: Rect,
+    field_below: bool,
+    add_field: impl FnOnce(&mut egui::Ui),
+) -> Rect {
+    let (label_height, field_origin) = if field_below {
+        (
+            PILL_HEIGHT,
+            row.min + Vec2::new(0.0, PILL_HEIGHT + KEYBIND_LABEL_GAP),
+        )
+    } else {
+        (
+            row.height(),
+            row.min + Vec2::new(LABEL_COLUMN_WIDTH + GRID_SPACING, 0.0),
+        )
+    };
+    let mut label = ui.new_child(
+        egui::UiBuilder::new()
+            .scope_id(Id::unique("rappel_settings_keybind_label"))
+            .max_rect(Rect::from_min_size(
+                row.min,
+                Vec2::new(LABEL_COLUMN_WIDTH, label_height),
+            ))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    label_with_help(
+        &mut label,
+        RichText::new(GLOBAL_KEYBIND.label).strong(),
+        GLOBAL_KEYBIND,
+    );
+    let field_rect = Rect::from_min_max(
+        field_origin,
+        egui::pos2(row.right(), field_origin.y + KEYBIND_FIELD_HEIGHT),
+    );
+    let mut field = ui.new_child(egui::UiBuilder::new().max_rect(field_rect));
+    add_field(&mut field);
+    label.min_rect().union(field.min_rect())
+}
+
+fn display_section(
+    ui: &mut egui::Ui,
+    form: &mut SettingsForm,
+    settings: &Settings,
+    right_visible: bool,
+    events: &mut Vec<SettingsEvent>,
+) {
+    section_header(ui, "Display", None, |_| {});
+
+    number(ui, form, NumberField::InterfaceScalePercent, "%", events);
+    ui.end_row();
+
+    setting_row_label(ui, LEFT_PANE_METADATA);
+    if let Some(visible) = segmented_selector(
+        ui,
+        Id::unique("rappel_settings_metadata"),
+        &[(true, "Show"), (false, "Hide")],
+        settings.left_pane_metadata,
+    ) {
+        events.push(SettingsEvent::Metadata(visible));
+    }
+    ui.end_row();
+
+    number(ui, form, NumberField::LeftPanePercent, "%", events);
+    ui.end_row();
+
+    setting_row_label(ui, RIGHT_PANE_VISIBILITY);
+    if let Some(visible) = segmented_selector(
+        ui,
+        Id::unique("rappel_settings_right_pane"),
+        &[(true, "Show"), (false, "Hide")],
+        right_visible,
+    ) {
+        events.push(SettingsEvent::RightPane(visible));
+    }
+    ui.end_row();
+
+    setting_row_label(ui, RIGHT_PANE_FORMAT_INVENTORY);
+    if let Some(visible) = segmented_selector(
+        ui,
+        Id::unique("rappel_settings_right_pane_inventory"),
+        &[(true, "Show"), (false, "Hide")],
+        settings.right_pane_inventory,
+    ) {
+        events.push(SettingsEvent::RightPaneInventory(visible));
+    }
+    ui.end_row();
+
+    setting_row_label(ui, RIGHT_PANE_LINE_NUMBERS);
+    if let Some(visible) = segmented_selector(
+        ui,
+        Id::unique("rappel_settings_right_pane_line_numbers"),
+        &[(true, "Show"), (false, "Hide")],
+        settings.right_pane_line_numbers,
+    ) {
+        events.push(SettingsEvent::RightPaneLineNumbers(visible));
+    }
+    ui.end_row();
+
+    setting_row_label(ui, WHITE_SPACE_HINTS);
+    if let Some(hints) = segmented_selector(
+        ui,
+        Id::unique("rappel_settings_white_space_hints"),
+        &[(true, "Show"), (false, "Hide")],
+        settings.white_space_hints,
+    ) {
+        events.push(SettingsEvent::WhiteSpaceHints(hints));
+    }
+    ui.end_row();
+
+    number(ui, form, NumberField::WindowHeight, "px", events);
+    ui.end_row();
+    number(ui, form, NumberField::WindowWidth, "px", events);
+    ui.end_row();
+}
+
+fn filtering_section(ui: &mut egui::Ui, settings: &Settings, events: &mut Vec<SettingsEvent>) {
+    section_header(ui, FILTERING.label, Some(FILTERING), |ui| {
+        if let Some(mode) = segmented_selector(
+            ui,
+            Id::unique("rappel_settings_filter_mode"),
+            &[
+                (FilterMode::Fuzzy, "Fuzzy"),
+                (FilterMode::Substring, "Substring"),
+            ],
+            settings.filter_mode,
+        ) {
+            events.push(SettingsEvent::FilterMode(mode));
+        }
+    });
+
+    setting_row_label(ui, CLEAR_FILTER_FIELD);
+    if let Some(choice) = segmented_selector(
+        ui,
+        Id::unique("rappel_settings_clear_filter_field"),
+        &[
+            (ClearFilterField::Always, "Always"),
+            (ClearFilterField::OnSelection, "On Selection"),
+        ],
+        settings.clear_filter_field,
+    ) {
+        events.push(SettingsEvent::ClearFilterField(choice));
+    }
+    ui.end_row();
+}
+
+fn history_limits_section(
+    ui: &mut egui::Ui,
+    form: &mut SettingsForm,
+    events: &mut Vec<SettingsEvent>,
+) {
+    section_header(ui, "History Limits", None, |_| {});
+
+    number(ui, form, NumberField::AgeWindowDays, "days", events);
+    ui.end_row();
+    number(ui, form, NumberField::MaxEntries, "", events);
+    ui.end_row();
+    number(ui, form, NumberField::SizeBudgetMib, "MiB", events);
+    ui.end_row();
 }
 
 fn logo_paint_width() -> f32 {
@@ -384,16 +509,11 @@ fn header(ui: &mut egui::Ui, header_logo: &mut Logo, events: &mut Vec<SettingsEv
     ui.advance_cursor_after_rect(rect);
 }
 
-// egui debug-asserts on `add_space` inside a grid, so bands reserve space directly.
-fn spacer_row(ui: &mut egui::Ui, height: f32) {
-    ui.allocate_space(Vec2::new(0.0, height));
-    ui.end_row();
-}
-
 /// One setting row's label cell, indented by the section row step; the nested
 /// horizontal scope is what makes the leading space legal inside the grid.
 fn setting_row_label(ui: &mut egui::Ui, help: LabelHelp) {
     ui.horizontal(|ui| {
+        ui.set_min_width(LABEL_COLUMN_WIDTH);
         ui.add_space(SECTION_ROW_INDENT);
         label_with_help(ui, help.label, help);
     });

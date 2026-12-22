@@ -957,11 +957,12 @@ fn labels_rows_controls_and_other_areas_never_open_a_tooltip() {
     }
 }
 
+/// The keybind field's rect: the one filled 28 px tall rect on the screen.
 fn keybind_field_rect(frame: &PaintedFrame) -> Rect {
-    let label = find_text(&frame.texts, "Global Keybind");
-    rects_in_band(&frame.rects, row_band(label))
-        .into_iter()
-        .find(|rect| rect.fill != Color32::TRANSPARENT)
+    frame
+        .rects
+        .iter()
+        .find(|rect| rect.fill != Color32::TRANSPARENT && (rect.rect.height() - 28.0).abs() <= 0.5)
         .expect("Global Keybind paints no field rect")
         .rect
 }
@@ -988,6 +989,151 @@ fn the_keybind_field_is_30_characters_wide_however_wide_the_window_is() {
     }
 }
 
+fn settled_settings_frame_at_width(
+    shell: &mut UiShell,
+    ctx: &eframe::egui::Context,
+    width: f32,
+) -> PaintedFrame {
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(width, 600.0));
+    render_frame_shapes_in_window(window, shell, ctx, Vec::new());
+    render_frame_shapes_in_window(window, shell, ctx, Vec::new())
+}
+
+/// A wide window puts the Filtering and History Limits sections in a second
+/// column that starts level with Global Keybind and ends with Restore defaults.
+#[test]
+fn a_wide_window_shows_the_setting_groups_side_by_side() {
+    let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
+    let frame = settled_settings_frame_at_width(&mut shell, &ctx, 1200.0);
+    let text = |name| find_text(&frame.texts, name);
+
+    let filtering = text("Filtering");
+    assert!(
+        (filtering.centre.y - text("Global Keybind").centre.y).abs() <= 1.0,
+        "the second column does not start level with Global Keybind"
+    );
+    assert!(
+        filtering.left > keybind_field_rect(&frame).right(),
+        "the second column overlaps the first"
+    );
+    assert_eq!(text("History Limits").left, filtering.left);
+
+    let restore = text("Restore defaults");
+    let button = frame
+        .rects
+        .iter()
+        .find(|rect| rect.stroke_width == 1.0 && rect.rect.contains(restore.centre))
+        .expect("Restore defaults paints no button outline");
+    assert!(
+        (button.rect.left() - filtering.left).abs() <= 0.5,
+        "Restore defaults is not in the second column"
+    );
+    assert!(button.rect.top() > text("Total History Size Budget").centre.y);
+}
+
+/// The narrowest window with side-by-side groups still fits every control: the
+/// capture placeholder is whole and the widest selector is inside the form.
+#[test]
+fn the_narrowest_side_by_side_settings_fit_their_controls() {
+    let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
+    let stacked = settled_settings_frame_at_width(&mut shell, &ctx, 840.0);
+    assert!(
+        find_text(&stacked.texts, "Filtering").centre.y
+            > find_text(&stacked.texts, "Window Width").centre.y,
+        "the groups are side by side at 840 px"
+    );
+
+    shell.capturing_keybind = true;
+    let frame = settled_settings_frame_at_width(&mut shell, &ctx, 845.0);
+    let filtering = find_text(&frame.texts, "Filtering");
+    assert!(
+        (filtering.centre.y - find_text(&frame.texts, "Global Keybind").centre.y).abs() <= 1.0,
+        "the groups are stacked at 845 px"
+    );
+    assert!(!find_text(&frame.texts, KEYBIND_CAPTURE_PLACEHOLDER).elided);
+    let field = keybind_field_rect(&frame);
+    let keybind_label = find_text(&frame.texts, "Global Keybind");
+    assert!(
+        field.top() > keybind_label.centre.y,
+        "the field is not below"
+    );
+    assert!((field.left() - keybind_label.left).abs() <= 0.5);
+    assert!(field.right() < filtering.left);
+    let unit = frame
+        .texts
+        .iter()
+        .filter(|text| text.text == "px")
+        .map(|text| text.left + text.width)
+        .fold(0.0, f32::max);
+    assert!(
+        unit > 0.0 && unit < filtering.left,
+        "a number field's unit overruns the first group"
+    );
+    let on_selection = find_text(&frame.texts, "On Selection");
+    let selector = frame
+        .rects
+        .iter()
+        .find(|rect| rect.stroke_width == 1.0 && rect.rect.contains(on_selection.centre))
+        .expect("Clear Filter Field paints no container");
+    assert!(
+        selector.rect.right() <= 845.0 - PANEL_MARGIN - SCROLL_CONTENT_MARGIN,
+        "the widest selector {:?} overruns the form",
+        selector.rect
+    );
+}
+
+/// Stacked groups are separate grids, but their controls share one left edge.
+#[test]
+fn stacked_setting_groups_line_up_their_controls() {
+    let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
+    let frame = settled_settings_frame_at_width(&mut shell, &ctx, 800.0);
+
+    let display = settings_container(&frame, "Left-Pane Metadata").rect;
+    let filtering = settings_container(&frame, "Clear Filter Field").rect;
+    assert_eq!(display.left(), filtering.left());
+    assert_eq!(display.left(), keybind_field_rect(&frame).left());
+}
+
+/// Editing the window width can switch the arrangement mid-edit, so the
+/// focused control must stay focused and visible in the very next frame.
+#[test]
+fn switching_the_settings_arrangement_keeps_focus_and_never_blanks() {
+    let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
+    let frame = settled_settings_frame_at_width(&mut shell, &ctx, 800.0);
+
+    for line in ["Window Width", "Maximum Entry Count"] {
+        let value = if line == "Window Width" {
+            "800"
+        } else {
+            "1000"
+        };
+        let narrow = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let field = number_field_text(&frame, line, value).centre;
+        render_frame_shapes_in_window(narrow, &mut shell, &ctx, click_at(field));
+        render_frame_shapes_in_window(narrow, &mut shell, &ctx, Vec::new());
+        let focused = ctx.memory(|memory| memory.focused());
+        assert!(focused.is_some(), "clicking {line:?} focused nothing");
+
+        for width in [1200.0, 800.0] {
+            let window = Rect::from_min_size(Pos2::ZERO, vec2(width, 600.0));
+            let switched = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+            find_text(&switched.texts, line);
+            let value_centre = number_field_text(&switched, line, value).centre;
+            assert!(
+                accent_stroked_rects_in_row(&switched, line)
+                    .iter()
+                    .any(|border| border.rect.contains(value_centre)),
+                "{line:?} paints no focus border at {width} px"
+            );
+            assert_eq!(
+                ctx.memory(|memory| memory.focused()),
+                focused,
+                "{line:?} lost focus switching to {width} px"
+            );
+        }
+    }
+}
+
 /// A failed keybind keeps its placeholder inside the field and its message
 /// beside it, in view down to the narrowest window.
 #[test]
@@ -995,7 +1141,7 @@ fn a_failed_keybind_paints_required_beside_the_field_without_overlap() {
     let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
     shell.report_keybind_registration(KeybindRegistration::Failed);
 
-    for window_width in [500.0, 800.0] {
+    for window_width in [500.0, 800.0, 845.0] {
         let window = Rect::from_min_size(Pos2::ZERO, vec2(window_width, 600.0));
         render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
         let frame = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
