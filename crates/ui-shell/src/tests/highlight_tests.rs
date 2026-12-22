@@ -38,9 +38,9 @@ fn a_restorable_highlighted_row_takes_the_accent_band_bar_and_pure_ink() {
             colors.ink, expected_ink,
             "the {theme} ink is not the expected pure ink"
         );
-        let expected_rim = Color32::from_rgba_unmultiplied(201, 185, 249, 30);
         assert_eq!(
-            colors.rim, expected_rim,
+            colors.rim,
+            expected_rim(ACCENT),
             "the {theme} rim is not the accent lightened 60% toward white at alpha 30"
         );
     }

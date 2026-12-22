@@ -4293,6 +4293,19 @@ fn assert_clip_inside_viewport(clip: Rect, viewport: Rect, context: &str) {
     );
 }
 
+/// Asserts `clip` matches the History scroll viewport on every edge, within
+/// the fractional rounding the layout introduces.
+fn assert_clip_matches_viewport(clip: Rect, viewport: Rect, context: &str) {
+    let close = |a: f32, b: f32| (a - b).abs() <= 0.5;
+    assert!(
+        close(clip.min.x, viewport.min.x)
+            && close(clip.max.x, viewport.max.x)
+            && close(clip.min.y, viewport.min.y)
+            && close(clip.max.y, viewport.max.y),
+        "{context}: clip rect {clip:?} does not match the History scroll viewport {viewport:?}"
+    );
+}
+
 /// The panel fill the current theme paints behind the History rows.
 fn current_panel_fill(ctx: &eframe::egui::Context) -> Color32 {
     ctx.style_of(ctx.theme()).visuals.panel_fill
@@ -4308,16 +4321,7 @@ fn the_band_keeps_one_geometry_and_alpha_for_both_highlight_tones() {
     let mut text_shell = shell_with_marked_entry("alpha");
     let text_frame = render_frame_shapes(&mut text_shell, &frame_context(), Vec::new());
 
-    let view_only = image_content(
-        "Image: CF_BITMAP",
-        vec![Representation::with_role(
-            2,
-            "CF_BITMAP",
-            None,
-            None,
-            FormatRole::Content,
-        )],
-    );
+    let view_only = view_only_bitmap_content();
     let mut image_shell = shell_with_captured_content(view_only, Settings::default());
     let image_frame = render_frame_shapes(&mut image_shell, &frame_context(), Vec::new());
 
@@ -4565,16 +4569,7 @@ fn a_view_only_highlighted_row_paints_the_same_aura_geometry_in_the_neutral_tone
             render_frame_shapes(&mut restorable_shell, &restorable_ctx, Vec::new());
         let restorable_band = highlight_band(&restorable_frame);
 
-        let view_only = image_content(
-            "Image: CF_BITMAP",
-            vec![Representation::with_role(
-                2,
-                "CF_BITMAP",
-                None,
-                None,
-                FormatRole::Content,
-            )],
-        );
+        let view_only = view_only_bitmap_content();
         let mut shell = shell_with_captured_content(view_only, Settings::default());
         let ctx = frame_context();
         ctx.set_theme(theme);
@@ -4663,62 +4658,6 @@ fn a_view_only_highlighted_row_paints_the_same_aura_geometry_in_the_neutral_tone
     }
 }
 
-/// A highlighted View-only entry paints the same rim geometry as a
-/// Restorable row, using the theme neutral lightened 60% toward white at
-/// alpha 30, and none of its highlight shapes takes the accent.
-#[test]
-fn a_view_only_highlighted_row_paints_a_neutral_rim_without_the_accent() {
-    let view_only = image_content(
-        "Image: CF_BITMAP",
-        vec![Representation::with_role(
-            2,
-            "CF_BITMAP",
-            None,
-            None,
-            FormatRole::Content,
-        )],
-    );
-    for theme in [Theme::Dark, Theme::Light] {
-        let mut shell = shell_with_captured_content(view_only.clone(), Settings::default());
-        let ctx = frame_context();
-        ctx.set_theme(theme);
-        let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
-        let band = highlight_band(&frame);
-        let bar = highlight_bar(&frame, band);
-        let rim = highlight_rim(&frame, band);
-        let neutral = ctx
-            .style_of(theme)
-            .visuals
-            .widgets
-            .noninteractive
-            .fg_stroke
-            .color;
-
-        assert_rim_geometry(rim, band, &format!("{theme:?} View-only"));
-        assert_eq!(
-            rim.stroke_color,
-            expected_rim(neutral),
-            "{theme:?}: the rim is {:?}, not the neutral lightened 60% toward white at alpha 30",
-            rim.stroke_color
-        );
-        assert_ne!(
-            band.fill,
-            accent_fill(),
-            "{theme:?}: the View-only band takes the accent wash"
-        );
-        assert_ne!(
-            bar.fill,
-            crate::ACCENT,
-            "{theme:?}: the View-only bar takes the accent"
-        );
-        assert_ne!(
-            rim.stroke_color,
-            expected_rim(crate::ACCENT),
-            "{theme:?}: the View-only rim takes the accent-derived colour"
-        );
-    }
-}
-
 /// With no Highlighted entry — empty History or no Filter match — the History
 /// pane paints none of the highlight shapes: band, halo, clear, inner glows,
 /// bar or rim.
@@ -4796,16 +4735,7 @@ fn a_highlighted_restorable_rows_ink_is_pure_in_both_themes() {
 #[test]
 fn a_highlighted_view_only_row_keeps_the_theme_normal_ink_in_both_themes() {
     for theme in [Theme::Dark, Theme::Light] {
-        let view_only = image_content(
-            "Image: CF_BITMAP",
-            vec![Representation::with_role(
-                2,
-                "CF_BITMAP",
-                None,
-                None,
-                FormatRole::Content,
-            )],
-        );
+        let view_only = view_only_bitmap_content();
         let mut shell = shell_with_captured_content(view_only, Settings::default());
         let ctx = frame_context();
         ctx.set_theme(theme);
@@ -5443,7 +5373,7 @@ fn the_outer_halo_is_clipped_to_the_history_scroll_viewport_at_the_pane_edges() 
         visual.left() < viewport.left() && visual.top() < viewport.top(),
         "the top-left row's halo visual bounds {visual:?} do not reach past the viewport edge {viewport:?}"
     );
-    assert_clip_inside_viewport(halo.clip_rect, viewport, "top-left row");
+    assert_clip_matches_viewport(halo.clip_rect, viewport, "top-left row");
 
     let mut shell = UiShell::new(SettingsKeeper::new(Settings::default(), None));
     settle_launch(&mut shell);
@@ -5471,7 +5401,7 @@ fn the_outer_halo_is_clipped_to_the_history_scroll_viewport_at_the_pane_edges() 
         visual.bottom() > viewport.bottom(),
         "the bottom row's halo visual bounds {visual:?} do not reach past the viewport bottom {viewport:?}"
     );
-    assert_clip_inside_viewport(halo.clip_rect, viewport, "bottom row");
+    assert_clip_matches_viewport(halo.clip_rect, viewport, "bottom row");
 }
 
 /// Double-clicking a Restorable History row performs Selection through the
@@ -5978,6 +5908,20 @@ fn the_numbered_details_scroll_reaches_the_last_line_and_inventory() {
         label.top,
         last.top,
     );
+}
+
+/// One View-only bitmap entry fixture for the highlight tests.
+fn view_only_bitmap_content() -> CapturedContent {
+    image_content(
+        "Image: CF_BITMAP",
+        vec![Representation::with_role(
+            2,
+            "CF_BITMAP",
+            None,
+            None,
+            FormatRole::Content,
+        )],
+    )
 }
 
 /// One Image CapturedContent for the Details pane fixtures, identified by its

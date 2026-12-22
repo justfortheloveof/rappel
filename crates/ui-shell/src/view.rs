@@ -145,8 +145,9 @@ const fn tone_at(tone: Color32, alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied_const(tone.r(), tone.g(), tone.b(), alpha)
 }
 
-/// The row's painter confined to the scroll viewport vertically and the row's
-/// width horizontally, so the blurred halo never reaches the divider.
+/// The row's painter confined to the scroll viewport: the row's width
+/// horizontally (the scroll area does not clip horizontally) and the scroll
+/// viewport vertically, so the blurred halo never reaches the divider.
 fn highlight_painter(ui: &egui::Ui, row_rect: Rect) -> egui::Painter {
     let clip = Rect::from_x_y_ranges(row_rect.x_range(), ui.clip_rect().y_range());
     ui.painter().with_clip_rect(clip)
