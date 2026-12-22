@@ -46,10 +46,12 @@ use crate::viewport_units::ViewportUnits;
 use crate::visibility::{Step, Visibility};
 use crate::window_size::WindowSizeWatch;
 
-/// The accent colour is the only hardcoded purple, and every other purple in
-/// the interface is computed from it, never retyped; the match green stays an
-/// independent hardcoded semantic colour, and egui's named constants (red,
-/// white, transparent) stay as they are.
+/// The accent colour is the only hardcoded purple in the interface's styling,
+/// and every other purple there is computed from it, never retyped. The logo
+/// artwork is the one exception: its gradient keeps its own fixed purples and
+/// does not follow this constant. The match green stays an independent
+/// hardcoded semantic colour, and egui's named constants (red, white, black,
+/// transparent) stay as they are.
 pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x78, 0x50, 0xef);
 /// The accent family's translucent alpha, out of 255.
 pub(crate) const ACCENT_ALPHA: u8 = 64;
