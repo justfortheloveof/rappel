@@ -2,15 +2,18 @@
 //! core values, validation and persistence belong to the shell.
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontFamily, FontId, Id, Rect, RichText, Sense, Stroke,
-    StrokeKind, TextStyle, TextWrapMode, Vec2, WidgetText,
+    self, Align2, Color32, FontFamily, FontId, Id, Rect, RichText, Sense, Stroke, TextStyle,
+    TextWrapMode, Vec2, WidgetText,
 };
 use rappel_core::{ClearFilterField, FilterMode, Keybind, KeybindRegistration, Settings};
 
+use crate::controls::{
+    self, BUTTON_HEIGHT, ButtonTreatment, PILL_HEIGHT, Segment, field_backdrop, text_button,
+};
 use crate::logo::Logo;
 use crate::settings_form::{NumberField, SIZE_BUDGET_DECIMALS, SettingsForm};
-use crate::view::{PANE_INSET, pill_width};
-use crate::{ACCENT, BOLD_FONT_NAME, FILTER_ROW_HEIGHT, accent_fill, scroll_content_margin};
+use crate::view::PANE_INSET;
+use crate::{ACCENT, BOLD_FONT_NAME, FILTER_ROW_HEIGHT, scroll_content_margin};
 
 const CAPTURE_PLACEHOLDER: &str = "Press a key combination…";
 const KEYBIND_FIELD_MAX_CHARS: f32 = 30.0;
@@ -23,17 +26,6 @@ const INFO_HIT_SIZE: f32 = 16.0;
 const NUMBER_FIELD_WIDTH: f32 = 92.0;
 const INLINE_GAP: f32 = 4.0;
 const VALIDATION_FONT_SIZE: f32 = 11.0;
-const BUTTON_HEIGHT: f32 = 24.0;
-const BUTTON_CORNER_RADIUS: f32 = 4.0;
-const BUTTON_FONT_SIZE: f32 = 12.0;
-const BUTTON_CHAR_WIDTH: f32 = 7.0;
-const BUTTON_PADDING: f32 = 20.0;
-const BUTTON_OUTLINE_WIDTH: f32 = 1.0;
-const BUTTON_FOCUS_MARGIN: f32 = 2.0;
-const BUTTON_FOCUS_WIDTH: f32 = 2.0;
-// The height of a pill row. A header title that shares its row with pills
-// takes the same height, so the two keep one centre line.
-const PILL_HEIGHT: f32 = 20.0;
 // Must stay the Filter row's height: both screens share one panel margin and
 // draw their top band first, so the Done button centers on the gear only while
 // the two bands are equal tall.
@@ -279,10 +271,11 @@ fn restore_defaults(
 ) -> Rect {
     let max_rect = Rect::from_min_size(origin, Vec2::new(width, BUTTON_HEIGHT));
     let mut restore = ui.new_child(egui::UiBuilder::new().max_rect(max_rect));
-    if outlined_button(
+    if text_button(
         &mut restore,
         Id::unique("rappel_settings_defaults"),
         "Restore defaults",
+        ButtonTreatment::Secondary,
     )
     .clicked()
     {
@@ -527,7 +520,14 @@ fn header(ui: &mut egui::Ui, header_logo: &mut Logo, events: &mut Vec<SettingsEv
                     .color(ACCENT),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if primary_button(ui, Id::unique("rappel_settings_done"), "Done").clicked() {
+                if text_button(
+                    ui,
+                    Id::unique("rappel_settings_done"),
+                    "Done",
+                    ButtonTreatment::Primary,
+                )
+                .clicked()
+                {
                     events.push(SettingsEvent::Done);
                 }
             });
@@ -657,15 +657,9 @@ fn keybind_field(
     let rect = Rect::from_min_size(ui.cursor().min, Vec2::new(width, KEYBIND_FIELD_HEIGHT));
     let response = ui.interact(rect, Id::unique("rappel_settings_keybind"), Sense::click());
     ui.advance_cursor_after_rect(rect.with_max_x(rect.right() + message_width));
-    let stroke = if capturing || response.has_focus() || response.hovered() {
-        Stroke::new(1.0, ACCENT)
-    } else {
-        ui.visuals().widgets.inactive.bg_stroke
-    };
-    ui.painter()
-        .rect_filled(rect, 4.0, ui.visuals().widgets.inactive.weak_bg_fill);
-    ui.painter()
-        .rect_stroke(rect, 4.0, stroke, StrokeKind::Inside);
+    let focused = capturing || response.has_focus();
+    let backdrop = field_backdrop(ui, response.id, rect, response.hovered(), focused);
+    ui.painter().add(backdrop);
 
     let text = if capturing || failed {
         CAPTURE_PLACEHOLDER.to_owned()
@@ -731,34 +725,11 @@ fn number(
             .scope(|ui| {
                 let id = ui.next_auto_id();
                 let focused = ui.memory(|m| m.has_focus(id));
-                // The active text-edit frame outlines itself in the selection
-                // colour and fills itself with the extreme background. Zero only
-                // that outline's width so selected digits keep the theme's
-                // selection colour while the field paints its own accent focus
-                // border, and keep the field's pre-focus fill: the hovered fill
-                // while the pointer rests over it, the inactive fill otherwise.
-                if focused {
-                    ui.visuals_mut().selection.stroke.width = 0.0;
-                    let fill = if pointer_over_widget(ui, id) {
-                        ui.visuals().widgets.hovered.weak_bg_fill
-                    } else {
-                        ui.visuals().widgets.inactive.weak_bg_fill
-                    };
-                    ui.visuals_mut().text_edit_bg_color = Some(fill);
-                } else {
-                    // Hovering keeps the stock hovered fill but outlines the field
-                    // in the accent, matching the focused border. Pressing the
-                    // unfocused button drops back to the pre-hover inactive fill
-                    // and keeps the accent border rather than the theme's active
-                    // fill and outline.
-                    let (stroke, corner_radius) = accent_field_border(ui);
-                    let inactive_fill = ui.visuals().widgets.inactive.weak_bg_fill;
-                    ui.visuals_mut().widgets.hovered.bg_stroke = stroke;
-                    ui.visuals_mut().widgets.hovered.corner_radius = corner_radius;
-                    ui.visuals_mut().widgets.active.weak_bg_fill = inactive_fill;
-                    ui.visuals_mut().widgets.active.bg_stroke = stroke;
-                    ui.visuals_mut().widgets.active.corner_radius = corner_radius;
-                }
+                clear_field_frame(ui.visuals_mut());
+                // The backdrop goes beneath the widget, whose rect is known
+                // only once it is added, so its place in the paint order is
+                // reserved here.
+                let backdrop = ui.painter().add(egui::Shape::Noop);
                 let input = match form.draft_mut(field) {
                     Some(draft) => {
                         capped(egui::DragValue::new(draft), SettingsForm::input_cap(field))
@@ -770,9 +741,10 @@ fn number(
                         .speed(0.0)
                         .min_size(Vec2::new(NUMBER_FIELD_WIDTH, 0.0)),
                 );
-                if focused {
-                    paint_accent_focus_border(ui, response.rect);
-                }
+                ui.painter().set(
+                    backdrop,
+                    field_backdrop(ui, id, response.rect, response.hovered(), focused),
+                );
                 // DragValue sets a resize cursor on its button mode even at zero
                 // speed. Keep the default arrow while unfocused; focused editing
                 // keeps egui's text cursor.
@@ -799,29 +771,20 @@ fn number(
     });
 }
 
-/// The accent border shared by a hovered and a focused number field: the
-/// active widget's stroke width and corner radius.
-fn accent_field_border(ui: &egui::Ui) -> (Stroke, CornerRadius) {
-    let active = ui.visuals().widgets.active;
-    (
-        Stroke::new(active.bg_stroke.width, ACCENT),
-        active.corner_radius,
-    )
-}
-
-/// Whether the pointer rests over the widget `id`, read from its previous-frame
-/// rect because its response is not known until after the widget is added.
-fn pointer_over_widget(ui: &egui::Ui, id: Id) -> bool {
-    ui.ctx()
-        .read_response(id)
-        .is_some_and(|previous| ui.rect_contains_pointer(previous.rect))
-}
-
-/// Paints the field's single rounded focus border in the accent colour.
-fn paint_accent_focus_border(ui: &egui::Ui, rect: Rect) {
-    let (stroke, corner_radius) = accent_field_border(ui);
-    ui.painter()
-        .rect_stroke(rect, corner_radius, stroke, StrokeKind::Inside);
+/// Clears the frame a number field paints itself in both of its modes, so only
+/// the shared backdrop shows. The text edit's outline is the selection stroke:
+/// zeroing its width keeps the theme's selection colour for selected digits.
+fn clear_field_frame(visuals: &mut egui::Visuals) {
+    visuals.text_edit_bg_color = Some(Color32::TRANSPARENT);
+    visuals.selection.stroke.width = 0.0;
+    for widget in [
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+    ] {
+        widget.weak_bg_fill = Color32::TRANSPARENT;
+        widget.bg_stroke = Stroke::NONE;
+    }
 }
 
 /// Input above the cap is clamped to it rather than shown as out of range.
@@ -853,89 +816,6 @@ fn label_help_for(field: NumberField) -> LabelHelp {
     }
 }
 
-/// One segment of a segmented selector: its label and whether the container
-/// paints it lit.
-struct Segment {
-    label: &'static str,
-    lit: bool,
-}
-
-/// The corner rounding of a lit segment's fill: its outer end follows the
-/// container's capsule curve while the edges where options meet stay square,
-/// so the fill reaches the outline with no gap.
-fn segment_fill_radius(index: usize, count: usize) -> CornerRadius {
-    let outer = (PILL_HEIGHT / 2.0) as u8;
-    let mut radius = CornerRadius::ZERO;
-    if index == 0 {
-        radius.nw = outer;
-        radius.sw = outer;
-    }
-    if index + 1 == count {
-        radius.ne = outer;
-        radius.se = outer;
-    }
-    radius
-}
-
-/// The shared segmented painting: one rounded container holds the segments as
-/// adjacent cells, with no gap between them, and reports the index of the
-/// segment that was clicked. A lit segment's accent fill spans its whole cell,
-/// flush with the container's outline, rounding only its outer end; the others
-/// show accent text on the container's transparent fill. Hovering or focusing
-/// an unlit segment fills its cell with the accent's translucent hover fill,
-/// rounding only its outer end like the lit segment. Each segment is its own
-/// click widget, so Tab order and Space/Enter behave as they do with the pills.
-fn segmented_container(ui: &mut egui::Ui, id: Id, segments: &[Segment]) -> Option<usize> {
-    // The container is allocated in one space, so it never wraps internally.
-    let width: f32 = segments
-        .iter()
-        .map(|segment| pill_width(segment.label))
-        .sum();
-    let (_, container) = ui.allocate_space(Vec2::new(width, PILL_HEIGHT));
-    let radius = PILL_HEIGHT / 2.0;
-    ui.painter().rect_stroke(
-        container,
-        radius,
-        Stroke::new(1.0, ACCENT),
-        StrokeKind::Middle,
-    );
-
-    let mut picked = None;
-    let mut left = container.left();
-    for (index, segment) in segments.iter().enumerate() {
-        let segment_width = pill_width(segment.label);
-        let cell = Rect::from_min_size(
-            egui::pos2(left, container.top()),
-            Vec2::new(segment_width, PILL_HEIGHT),
-        );
-        let response = ui.interact(cell, id.with(segment.label), Sense::click());
-        if segment.lit {
-            ui.painter()
-                .rect_filled(cell, segment_fill_radius(index, segments.len()), ACCENT);
-        } else if response.hovered() || response.has_focus() {
-            // The hovered or focused segment's cell fills with the accent's
-            // translucent hover fill — the same feedback the pills gave on hover.
-            ui.painter().rect_filled(
-                cell,
-                segment_fill_radius(index, segments.len()),
-                accent_fill(),
-            );
-        }
-        ui.painter().text(
-            cell.center(),
-            Align2::CENTER_CENTER,
-            segment.label,
-            FontId::proportional(11.0),
-            if segment.lit { Color32::WHITE } else { ACCENT },
-        );
-        if response.clicked() {
-            picked = Some(index);
-        }
-        left += segment_width;
-    }
-    picked
-}
-
 /// The unified segmented selector for one exclusive choice: exactly the
 /// option equal to `selected` lights its segment, and a click on any segment
 /// reports that option's value.
@@ -952,64 +832,5 @@ fn segmented_selector<T: Copy + Eq>(
             lit: *value == selected,
         })
         .collect();
-    segmented_container(ui, id, &segments).map(|index| options[index].0)
-}
-
-fn button_width(label: &str) -> f32 {
-    label.chars().count() as f32 * BUTTON_CHAR_WIDTH + BUTTON_PADDING
-}
-
-/// Filled means primary action; outlined means secondary action.
-#[derive(Clone, Copy)]
-enum ButtonTreatment {
-    Primary,
-    Secondary,
-}
-
-fn outlined_button(ui: &mut egui::Ui, id: Id, label: &str) -> egui::Response {
-    button(ui, id, label, ButtonTreatment::Secondary)
-}
-
-fn primary_button(ui: &mut egui::Ui, id: Id, label: &str) -> egui::Response {
-    button(ui, id, label, ButtonTreatment::Primary)
-}
-
-fn button(ui: &mut egui::Ui, id: Id, label: &str, treatment: ButtonTreatment) -> egui::Response {
-    // Allocate through the layout so a wrapping row can move the button to the
-    // next line; a hand-placed rect bypasses wrapping entirely.
-    let (_, rect) = ui.allocate_space(Vec2::new(button_width(label), BUTTON_HEIGHT));
-    let response = ui.interact(rect, id, Sense::click());
-    let (fill, stroke, text_color) = match treatment {
-        ButtonTreatment::Primary => (ACCENT, None, Color32::WHITE),
-        ButtonTreatment::Secondary => (
-            if response.hovered() {
-                accent_fill()
-            } else {
-                Color32::TRANSPARENT
-            },
-            Some(Stroke::new(BUTTON_OUTLINE_WIDTH, ACCENT)),
-            ACCENT,
-        ),
-    };
-    ui.painter().rect_filled(rect, BUTTON_CORNER_RADIUS, fill);
-    if let Some(stroke) = stroke {
-        ui.painter()
-            .rect_stroke(rect, BUTTON_CORNER_RADIUS, stroke, StrokeKind::Middle);
-    }
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            rect.expand(BUTTON_FOCUS_MARGIN),
-            BUTTON_CORNER_RADIUS,
-            Stroke::new(BUTTON_FOCUS_WIDTH, ACCENT),
-            StrokeKind::Middle,
-        );
-    }
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(BUTTON_FONT_SIZE),
-        text_color,
-    );
-    response
+    controls::segmented_selector(ui, id, &segments).map(|index| options[index].0)
 }

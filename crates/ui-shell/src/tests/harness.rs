@@ -57,16 +57,30 @@ pub(super) struct PaintedText {
 }
 
 /// Visits every shape the ui's painter painted in paint order, paired with its
-/// position in the layer's full shape stream. Every shape-kind reader uses
-/// this same stream position, so indices stay comparable across kinds.
+/// position in the layer's full shape stream, with grouped shapes visited one
+/// by one. Every shape-kind reader uses this same stream position, so indices
+/// stay comparable across kinds.
 fn for_each_painted_shape(
     ui: &mut eframe::egui::Ui,
     mut visit: impl FnMut(usize, &eframe::egui::epaint::ClippedShape),
 ) {
     let mut paint_index = 0;
     ui.painter().for_each_shape(|clipped| {
-        visit(paint_index, clipped);
-        paint_index += 1;
+        let mut pending = vec![clipped.clone()];
+        while let Some(clipped) = pending.pop() {
+            if let Shape::Vec(shapes) = clipped.shape {
+                pending.extend(shapes.into_iter().rev().map(|shape| {
+                    eframe::egui::epaint::ClippedShape {
+                        clip_rect: clipped.clip_rect,
+                        shape,
+                        transform_after_tessellation: clipped.transform_after_tessellation,
+                    }
+                }));
+                continue;
+            }
+            visit(paint_index, &clipped);
+            paint_index += 1;
+        }
     });
 }
 
@@ -477,6 +491,18 @@ pub(super) fn render_frame_shapes(
     events: Vec<Event>,
 ) -> PaintedFrame {
     render_frame_shapes_in_window(window_rect(), shell, ctx, events)
+}
+
+/// Renders idle frames until every hover, press, focus and selection
+/// transition has ended, and reports the last one's painted shapes.
+pub(super) fn render_settled_shapes(
+    shell: &mut UiShell,
+    ctx: &eframe::egui::Context,
+) -> PaintedFrame {
+    for _ in 0..30 {
+        render_frame_shapes(shell, ctx, Vec::new());
+    }
+    render_frame_shapes(shell, ctx, Vec::new())
 }
 
 /// Renders one frame in a window of the given size and reports its painted

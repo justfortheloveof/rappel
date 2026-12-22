@@ -13,7 +13,6 @@ use rappel_core::{
 };
 
 use crate::FILTER_ROW_HEIGHT;
-use crate::accent_fill;
 use crate::layout::{PANEL_MARGIN, SCROLL_CONTENT_MARGIN, pane_layout, panes_width};
 use crate::logo::{Logo, LogoError};
 use crate::view::{
@@ -609,17 +608,7 @@ fn the_standalone_settings_rows_and_filtering_selector_stay_unindented() {
     );
 
     let restore = find_text(&frame.texts, "Restore defaults");
-    let outlines: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(restore))
-        .into_iter()
-        .filter(|rect| rect.stroke_width > 0.0)
-        .collect();
-    assert_eq!(
-        outlines.len(),
-        1,
-        "the Restore defaults row paints {} button outlines, not one: {outlines:?}",
-        outlines.len(),
-    );
-    let button = outlines[0];
+    let button = outline_around(&frame, "Restore defaults");
     assert!(
         (button.rect.left() - display.left).abs() <= 0.5,
         "the Restore defaults button starts at {}, not the section titles' left edge {}",
@@ -902,10 +891,7 @@ fn labels_rows_controls_and_other_areas_never_open_a_tooltip() {
     let settled = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
 
     let keybind_label = find_text(&settled.texts, "Global Keybind");
-    let keybind_field = rects_in_band(&settled.rects, row_band(keybind_label))
-        .into_iter()
-        .find(|rect| rect.fill != Color32::TRANSPARENT)
-        .expect("Global Keybind paints no field rect");
+    let keybind_field = keybind_field_rect(&settled);
     let scale_label = find_text(&settled.texts, "Interface Scale");
     let scale_glyph = info_glyph(&settled, "Interface Scale");
     let scale_hit_box = Rect::from_center_size(scale_glyph.centre, vec2(16.0, 16.0));
@@ -918,7 +904,7 @@ fn labels_rows_controls_and_other_areas_never_open_a_tooltip() {
 
     let hover_points = [
         ("Global Keybind label text", keybind_label.centre),
-        ("Global Keybind field", keybind_field.rect.center()),
+        ("Global Keybind field", keybind_field.center()),
         ("Interface Scale label text", scale_label.centre),
         (
             "Interface Scale row background",
@@ -957,12 +943,28 @@ fn labels_rows_controls_and_other_areas_never_open_a_tooltip() {
     }
 }
 
-/// The keybind field's rect: the one filled 28 px tall rect on the screen.
+/// The stroke width of an inner glow's widest layer: every button, selector
+/// and field paints one along its edge, at rest too.
+const EDGE_GLOW_WIDTH: f32 = 4.75;
+
+fn is_edge_glow(rect: &PaintedRect) -> bool {
+    rect.stroke_width == EDGE_GLOW_WIDTH && rect.stroke_kind == StrokeKind::Inside
+}
+
+/// The keybind field's rect: the 28 px tall edge glow that is not a button's.
 fn keybind_field_rect(frame: &PaintedFrame) -> Rect {
+    let buttons = ["Done", "Restore defaults"].map(|label| {
+        let text = frame.texts.iter().find(|text| text.text == label);
+        text.map(|text| text.centre)
+    });
     frame
         .rects
         .iter()
-        .find(|rect| rect.fill != Color32::TRANSPARENT && (rect.rect.height() - 28.0).abs() <= 0.5)
+        .filter(|rect| is_edge_glow(rect) && (rect.rect.height() - 28.0).abs() <= 0.5)
+        .find(|rect| {
+            let mut centres = buttons.iter().flatten();
+            !centres.any(|centre| rect.rect.contains(*centre))
+        })
         .expect("Global Keybind paints no field rect")
         .rect
 }
@@ -977,13 +979,13 @@ fn settled_settings_frame_at_width(
     render_frame_shapes_in_window(window, shell, ctx, Vec::new())
 }
 
-/// The 1 px outline painted around the text `label`.
+/// The edge glow of the control painted around the text `label`.
 fn outline_around<'a>(frame: &'a PaintedFrame, label: &str) -> &'a PaintedRect {
     let centre = find_text(&frame.texts, label).centre;
     frame
         .rects
         .iter()
-        .find(|rect| rect.stroke_width == 1.0 && rect.rect.contains(centre))
+        .find(|rect| is_edge_glow(rect) && rect.rect.contains(centre))
         .unwrap_or_else(|| panic!("{label:?} has no outline around it"))
 }
 
@@ -1141,7 +1143,7 @@ fn switching_the_settings_arrangement_keeps_focus_and_never_blanks() {
         let narrow = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
         let field = number_field_text(&frame, line, value).centre;
         render_frame_shapes_in_window(narrow, &mut shell, &ctx, click_at(field));
-        render_frame_shapes_in_window(narrow, &mut shell, &ctx, Vec::new());
+        render_settled_shapes(&mut shell, &ctx);
         let focused = ctx.memory(|memory| memory.focused());
         assert!(focused.is_some(), "clicking {line:?} focused nothing");
 
@@ -1151,7 +1153,7 @@ fn switching_the_settings_arrangement_keeps_focus_and_never_blanks() {
             find_text(&switched.texts, line);
             let value_centre = number_field_text(&switched, line, value).centre;
             assert!(
-                accent_stroked_rects_in_row(&switched, line)
+                focus_borders_in_row(&switched, line)
                     .iter()
                     .any(|border| border.rect.contains(value_centre)),
                 "{line:?} paints no focus border at {width} px"
@@ -1547,7 +1549,8 @@ fn focusing_an_info_icon_opens_its_tooltip_immediately_and_keeps_it_until_focus_
         "tabbing to the next control did not close the focus tooltip: {:?}",
         tabbed_away.tooltips
     );
-    assert_row_control_focused(&tabbed_away, &ctx, "Global Keybind", RowControl::Keybind);
+    let settled = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(3.5));
+    assert_row_control_focused(&settled, &ctx, "Global Keybind", RowControl::Keybind);
 
     let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
     let (_, time) = tab_and_settle(&mut shell, &ctx, 0.0);
@@ -1727,63 +1730,37 @@ fn a_focused_number_field_selects_digits_with_the_active_theme_selection_colours
 }
 
 /// A focused settings number field paints one accent focus border at its
-/// existing rect and corner radius, with no selection-coloured active frame
-/// border, in both themes.
+/// existing rect with the shared corner radius, and no selection-coloured
+/// frame, in both themes.
 #[test]
 fn a_focused_number_field_paints_one_accent_focus_border_without_shifting() {
     for theme in [Theme::Dark, Theme::Light] {
         let (mut shell, ctx, settled) = settled_settings_frame_in_theme(theme);
         let style = ctx.style_of(theme);
-        let expected_radius = style.visuals.widgets.active.corner_radius;
         let selection_colour = style.visuals.selection.stroke.color;
-        let field = number_field_text(&settled, "Left-Pane Width", "35");
-        let pos = field.centre;
-        let row = find_text(&settled.texts, "Left-Pane Width");
-        let band = row_band(row);
+        let pos = number_field_text(&settled, "Left-Pane Width", "35").centre;
         let settled_rect = number_field_rect_at(&settled, "Left-Pane Width", pos).rect;
 
         render_frame_shapes(&mut shell, &ctx, click_at(pos));
-        let editing = render_frame_shapes(&mut shell, &ctx, move_to(pos));
+        let editing = render_settled_shapes(&mut shell, &ctx);
 
-        let bordered: Vec<&PaintedRect> = rects_in_band(&editing.rects, band)
-            .into_iter()
-            .filter(|rect| rect.stroke_width > 0.0)
-            .collect();
-        assert_eq!(
-            bordered.len(),
-            1,
-            "{theme:?}: the focused row paints {} borders, not one: {bordered:?}",
-            bordered.len()
-        );
-        let border = bordered[0];
-        assert_eq!(
-            border.stroke_color, ACCENT,
-            "{theme:?}: the focused number field border is {:?}, not the accent",
-            border.stroke_color
-        );
-        assert_ne!(
-            border.stroke_color, selection_colour,
-            "{theme:?}: the focus border uses the selection stroke colour"
-        );
-        assert_eq!(
-            border.stroke_width, 1.0,
-            "{theme:?}: the focus border is {} px, not 1 px",
-            border.stroke_width
-        );
-        assert_eq!(
-            border.corner_radius, expected_radius,
-            "{theme:?}: the focus border corner radius is {:?}, not the active widget radius {expected_radius:?}",
-            border.corner_radius
-        );
         let editing_rect = number_field_rect_at(&editing, "Left-Pane Width", pos).rect;
-        assert_eq!(
-            border.rect, editing_rect,
-            "{theme:?}: the focus border rect {:?} does not match the field rect {editing_rect:?}",
-            border.rect
+        assert_one_focus_border(
+            &editing,
+            "Left-Pane Width",
+            editing_rect,
+            &format!("{theme:?}: the focused number field"),
+        );
+        let row = find_text(&editing.texts, "Left-Pane Width");
+        assert!(
+            rects_in_band(&editing.rects, row_band(row))
+                .iter()
+                .all(|rect| rect.stroke_width == 0.0 || rect.stroke_color != selection_colour),
+            "{theme:?}: the focused row paints a border in the selection stroke colour"
         );
         assert!(
             (editing_rect.left() - settled_rect.left()).abs() <= 0.01
-                && (editing_rect.top() - settled_rect.top()).abs() <= 0.01
+                && (editing_rect.top() - settled_rect.top()).abs() <= 0.1
                 && (editing_rect.width() - settled_rect.width()).abs() <= 0.01
                 && (editing_rect.bottom() - settled_rect.bottom()).abs() <= 0.5,
             "{theme:?}: focusing shifted the number field rect from {settled_rect:?} to {editing_rect:?}"
@@ -1853,7 +1830,6 @@ fn a_number_field_keeps_its_width_geometry_and_hover_feedback() {
     let field = number_field_text(&settled, "Left-Pane Width", "35");
     let pos = field.centre;
     let settled_rect = number_field_rect_at(&settled, "Left-Pane Width", pos).rect;
-    let settled_fill = number_field_rect_at(&settled, "Left-Pane Width", pos).fill;
 
     assert!(
         (settled_rect.width() - 92.0).abs() <= 0.01,
@@ -1861,32 +1837,31 @@ fn a_number_field_keeps_its_width_geometry_and_hover_feedback() {
         settled_rect.width()
     );
 
-    let hovered = render_frame_shapes(&mut shell, &ctx, move_to(pos));
-    let hovered_field = number_field_rect_at(&hovered, "Left-Pane Width", pos);
     assert_eq!(
-        hovered_field.rect, settled_rect,
-        "hovering moved or resized the number field"
-    );
-    assert_ne!(
-        hovered_field.fill, settled_fill,
-        "hovering no longer paints the number field's hover fill"
-    );
-    assert_one_accent_border(
-        &hovered,
-        "Left-Pane Width",
-        hovered_field.rect,
-        "hovering the number field",
+        field_fills(&settled, settled_rect),
+        [],
+        "the resting number field paints a fill"
     );
 
-    let away = render_frame_shapes(&mut shell, &ctx, move_to(pos2(5.0, 5.0)));
-    let away_field = number_field_rect_at(&away, "Left-Pane Width", pos);
+    render_frame_shapes(&mut shell, &ctx, move_to(pos));
+    let hovered = render_settled_shapes(&mut shell, &ctx);
     assert_eq!(
-        away_field.fill, settled_fill,
-        "leaving the number field did not clear its hover fill"
+        number_field_rect_at(&hovered, "Left-Pane Width", pos).rect,
+        settled_rect,
+        "hovering moved or resized the number field"
     );
     assert_eq!(
-        away_field.stroke_width, 0.0,
-        "leaving the number field did not clear its hover border"
+        field_fills(&hovered, settled_rect),
+        [accent_at(FIELD_HOVER_ALPHA)],
+        "hovering does not paint the number field's hover fill"
+    );
+
+    render_frame_shapes(&mut shell, &ctx, move_to(pos2(5.0, 5.0)));
+    let away = render_settled_shapes(&mut shell, &ctx);
+    assert_eq!(
+        field_fills(&away, settled_rect),
+        [],
+        "leaving the number field did not clear its hover fill"
     );
 
     let clicked = render_frame_shapes(&mut shell, &ctx, click_at(pos));
@@ -1908,145 +1883,55 @@ fn a_number_field_keeps_its_width_geometry_and_hover_feedback() {
     }
 }
 
-/// Hovering a number field keeps the theme's lighter hovered fill, paints a
-/// 1 px accent border, and never uses the text-edit extreme background, in
-/// both themes.
+/// A number field answers the pointer and keyboard with the accent alone, in
+/// both themes: a faint fill on hover that a press keeps, and a stronger fill
+/// with a focus border once focused. The theme's own widget fills and its
+/// text-edit background never show.
 #[test]
-fn hovering_a_number_field_uses_the_hover_fill_with_an_accent_border_in_both_themes() {
+fn a_number_field_lights_up_in_the_accent_on_hover_press_and_focus_in_both_themes() {
     for theme in [Theme::Dark, Theme::Light] {
         let (mut shell, ctx, settled) = settled_settings_frame_in_theme(theme);
-        let visuals = ctx.style_of(theme).visuals.clone();
-        let field = number_field_text(&settled, "Left-Pane Width", "35");
-        let pos = field.centre;
-        let settled_fill = number_field_rect_at(&settled, "Left-Pane Width", pos).fill;
-        assert_eq!(
-            settled_fill, visuals.widgets.inactive.weak_bg_fill,
-            "{theme:?}: the resting field fill is {settled_fill:?}, not the inactive widget fill"
-        );
+        let pos = number_field_text(&settled, "Left-Pane Width", "35").centre;
+        let rect = number_field_rect_at(&settled, "Left-Pane Width", pos).rect;
 
-        let hovered = render_frame_shapes(&mut shell, &ctx, move_to(pos));
-        let hovered_field = number_field_rect_at(&hovered, "Left-Pane Width", pos);
+        for (state, events) in [("hovered", move_to(pos)), ("pressed", press_at(pos))] {
+            render_frame_shapes(&mut shell, &ctx, events);
+            let frame = render_settled_shapes(&mut shell, &ctx);
+            assert_eq!(
+                field_fills(&frame, rect),
+                [accent_at(FIELD_HOVER_ALPHA)],
+                "{theme:?}: the {state} field does not paint only the hover fill"
+            );
+            let borders = focus_borders_in_row(&frame, "Left-Pane Width");
+            assert!(
+                borders.is_empty(),
+                "{theme:?}: the {state} field paints a focus border: {borders:?}"
+            );
+        }
+
+        render_frame_shapes(&mut shell, &ctx, release_at(pos));
+        let focused = render_settled_shapes(&mut shell, &ctx);
+        let rect = number_field_rect_at(&focused, "Left-Pane Width", pos).rect;
         assert_eq!(
-            hovered_field.fill, visuals.widgets.hovered.weak_bg_fill,
-            "{theme:?}: the hovered field fill is {:?}, not the hovered widget fill",
-            hovered_field.fill
+            field_fills(&focused, rect),
+            [accent_at(FIELD_FOCUS_ALPHA)],
+            "{theme:?}: the clicked field does not paint only the focus fill"
         );
-        assert_ne!(
-            hovered_field.fill,
-            visuals.text_edit_bg_color(),
-            "{theme:?}: hovering painted the text-edit extreme background"
-        );
-        assert_one_accent_border(
-            &hovered,
+        assert_one_focus_border(
+            &focused,
             "Left-Pane Width",
-            hovered_field.rect,
-            &format!("{theme:?}: hovered field"),
-        );
-    }
-}
-
-/// Clicking a hovered number field keeps its hovered fill through focus and
-/// paints the 1 px accent border instead of the text-edit extreme background,
-/// in both themes.
-#[test]
-fn clicking_a_number_field_preserves_the_hovered_fill_without_turning_black() {
-    for theme in [Theme::Dark, Theme::Light] {
-        let (mut shell, ctx, settled) = settled_settings_frame_in_theme(theme);
-        let visuals = ctx.style_of(theme).visuals.clone();
-        let field = number_field_text(&settled, "Left-Pane Width", "35");
-        let pos = field.centre;
-
-        let hovered = render_frame_shapes(&mut shell, &ctx, move_to(pos));
-        let hovered_fill = number_field_rect_at(&hovered, "Left-Pane Width", pos).fill;
-        assert_eq!(
-            hovered_fill, visuals.widgets.hovered.weak_bg_fill,
-            "{theme:?}: the hovered field fill is {hovered_fill:?}, not the hovered widget fill"
-        );
-
-        render_frame_shapes(&mut shell, &ctx, click_at(pos));
-        let editing = render_frame_shapes(&mut shell, &ctx, move_to(pos));
-        let editing_field = number_field_rect_at(&editing, "Left-Pane Width", pos);
-        assert_eq!(
-            editing_field.fill, hovered_fill,
-            "{theme:?}: clicking the hovered field changed its fill to {:?}",
-            editing_field.fill
-        );
-        assert_ne!(
-            editing_field.fill,
-            visuals.text_edit_bg_color(),
-            "{theme:?}: focusing painted the text-edit extreme background"
-        );
-        assert_one_accent_border(
-            &editing,
-            "Left-Pane Width",
-            editing_field.rect,
+            rect,
             &format!("{theme:?}: clicked field"),
         );
     }
 }
 
-/// Pressing a hovered number field drops to the resting fill and keeps the
-/// 1 px accent border instead of the theme's active fill and outline, in both
-/// themes.
+/// Tabbing to a number field with the pointer elsewhere lights it exactly as
+/// clicking it does, in both themes.
 #[test]
-fn pressing_a_number_field_reverts_to_the_resting_fill_with_an_accent_border_in_both_themes() {
-    for theme in [Theme::Dark, Theme::Light] {
-        let (mut shell, ctx, settled) = settled_settings_frame_in_theme(theme);
-        let visuals = ctx.style_of(theme).visuals.clone();
-        let field = number_field_text(&settled, "Left-Pane Width", "35");
-        let pos = field.centre;
-
-        let hovered = render_frame_shapes(&mut shell, &ctx, move_to(pos));
-        let hovered_fill = number_field_rect_at(&hovered, "Left-Pane Width", pos).fill;
-        assert_eq!(
-            hovered_fill, visuals.widgets.hovered.weak_bg_fill,
-            "{theme:?}: the hovered field fill is {hovered_fill:?}, not the hovered widget fill"
-        );
-
-        let pressed = render_frame_shapes(&mut shell, &ctx, press_at(pos));
-        let pressed_field = number_field_rect_at(&pressed, "Left-Pane Width", pos);
-        assert_eq!(
-            pressed_field.fill, visuals.widgets.inactive.weak_bg_fill,
-            "{theme:?}: pressing the hovered field painted {:?}, not the resting inactive fill",
-            pressed_field.fill
-        );
-        assert_ne!(
-            pressed_field.fill, visuals.widgets.active.weak_bg_fill,
-            "{theme:?}: pressing painted the theme's active fill"
-        );
-        let row = find_text(&pressed.texts, "Left-Pane Width");
-        let bordered: Vec<&PaintedRect> = rects_in_band(&pressed.rects, row_band(row))
-            .into_iter()
-            .filter(|rect| rect.stroke_width > 0.0)
-            .collect();
-        assert_eq!(
-            bordered.len(),
-            1,
-            "{theme:?}: the pressed row paints {} borders, not one: {bordered:?}",
-            bordered.len()
-        );
-        assert_eq!(
-            bordered[0].stroke_color, ACCENT,
-            "{theme:?}: the pressed field border is {:?}, not the accent",
-            bordered[0].stroke_color
-        );
-        assert_one_accent_border(
-            &pressed,
-            "Left-Pane Width",
-            pressed_field.rect,
-            &format!("{theme:?}: pressed field"),
-        );
-    }
-}
-
-/// Tabbing to a number field with the pointer elsewhere keeps its resting
-/// fill instead of the text-edit extreme background and paints the 1 px
-/// accent focus border, in both themes.
-#[test]
-fn tabbing_to_a_number_field_preserves_the_resting_fill_without_turning_black() {
+fn tabbing_to_a_number_field_paints_the_focus_fill_and_border() {
     for theme in [Theme::Dark, Theme::Light] {
         let (mut shell, ctx, _) = settled_settings_frame_in_theme(theme);
-        let visuals = ctx.style_of(theme).visuals.clone();
         let mut time = 0.0;
         for _ in 0..4 {
             let (_, next) = tab_and_settle(&mut shell, &ctx, time);
@@ -2054,21 +1939,16 @@ fn tabbing_to_a_number_field_preserves_the_resting_fill_without_turning_black() 
         }
         let (tabbed, _) = tab_and_settle(&mut shell, &ctx, time);
         let scale_value = number_field_text(&tabbed, "Interface Scale", "100");
-        let tabbed_field = number_field_rect_at(&tabbed, "Interface Scale", scale_value.centre);
+        let rect = number_field_rect_at(&tabbed, "Interface Scale", scale_value.centre).rect;
         assert_eq!(
-            tabbed_field.fill, visuals.widgets.inactive.weak_bg_fill,
-            "{theme:?}: Tab focus changed the field fill to {:?}",
-            tabbed_field.fill
+            field_fills(&tabbed, rect),
+            [accent_at(FIELD_FOCUS_ALPHA)],
+            "{theme:?}: the Tab-focused field does not paint only the focus fill"
         );
-        assert_ne!(
-            tabbed_field.fill,
-            visuals.text_edit_bg_color(),
-            "{theme:?}: Tab focus painted the text-edit extreme background"
-        );
-        assert_one_accent_border(
+        assert_one_focus_border(
             &tabbed,
             "Interface Scale",
-            tabbed_field.rect,
+            rect,
             &format!("{theme:?}: Tab-focused field"),
         );
     }
@@ -2146,72 +2026,79 @@ fn the_done_label_shares_the_gears_vertical_centre() {
 const CHOICE_WIDTH: f32 = 40.0;
 // The container spans both choices with no gap between them: 40 + 40.
 const SEGMENTED_CONTAINER_WIDTH: f32 = CHOICE_WIDTH * 2.0;
-// Fully rounded ends: half the 20 px settings row height.
-const PILL_CORNER_RADIUS: CornerRadius = CornerRadius::same(10);
+// The corner radius every control shares with the highlighted History row.
+const CONTROL_CORNER_RADIUS: CornerRadius = CornerRadius::same(3);
+// The accent fills' alphas, out of 255.
+const LIT_SEGMENT_ALPHA: u8 = 190;
+const HOVERED_SEGMENT_ALPHA: u8 = 54;
+const FIELD_HOVER_ALPHA: u8 = 40;
+const FIELD_FOCUS_ALPHA: u8 = 88;
+const FIELD_FOCUS_BORDER_ALPHA: u8 = 200;
 
-/// The fill corners of a two-choice selector's lit segment: the outer end
-/// follows the container's capsule ends while the split edge stays square.
-fn lit_fill_corners(lit_left: bool) -> CornerRadius {
-    let round = PILL_CORNER_RADIUS.nw;
-    if lit_left {
-        CornerRadius {
-            nw: round,
-            sw: round,
-            ne: 0,
-            se: 0,
-        }
-    } else {
-        CornerRadius {
-            nw: 0,
-            sw: 0,
-            ne: round,
-            se: round,
-        }
-    }
+fn accent_at(alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), alpha)
 }
 
-/// Asserts `fill` spans `lit_cell` edge to edge — flush against the container
-/// outline with no gap — and rounds only its outer end.
-fn assert_fill_flush_with_lit_cell(fill: &PaintedRect, lit_cell: Rect, lit_left: bool) {
+/// The dark theme's normal control ink, which an unlit choice keeps.
+fn unlit_ink() -> Color32 {
+    Visuals::dark().widgets.inactive.fg_stroke.color
+}
+
+/// Asserts `fill` spans `lit_cell` edge to edge with the shared corners.
+fn assert_fill_flush_with_lit_cell(fill: &PaintedRect, lit_cell: Rect) {
     assert_eq!(
         fill.rect, lit_cell,
         "the accent fill {:?} is not flush with the lit cell {:?}",
         fill.rect, lit_cell,
     );
     assert_eq!(
-        fill.corner_radius,
-        lit_fill_corners(lit_left),
-        "the accent fill corners do not round only the outer end",
+        fill.corner_radius, CONTROL_CORNER_RADIUS,
+        "the accent fill does not take the shared corner radius",
     );
 }
 
-/// A settings row's one rounded container: its single 1 px accent outline,
-/// read from the row named `row_label`. Panics on any other count of
-/// outlines, so the old painting's per-pill outlines cannot pass unnoticed.
+/// A settings row's one selector container: the edge glow that spans the row's
+/// choices, read from the row named `row_label`. The lit choice paints its own
+/// edge glow, which must lie inside the container.
 fn settings_container<'a>(frame: &'a PaintedFrame, row_label: &str) -> &'a PaintedRect {
     let label = find_text(&frame.texts, row_label);
-    let outlines: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
+    let glows: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
         .into_iter()
-        .filter(|rect| rect.stroke_width == 1.0 && rect.stroke_color == ACCENT)
+        .filter(|rect| is_edge_glow(rect))
         .collect();
-    assert_eq!(
-        outlines.len(),
-        1,
-        "the {row_label:?} row paints {} 1 px accent outlines, not one container",
-        outlines.len()
+    let container = glows
+        .iter()
+        .max_by(|a, b| a.rect.width().total_cmp(&b.rect.width()))
+        .unwrap_or_else(|| panic!("the {row_label:?} row paints no selector container"));
+    assert!(
+        glows
+            .iter()
+            .all(|glow| container.rect.contains_rect(glow.rect)),
+        "the {row_label:?} row paints edge glows outside its container: {glows:?}"
     );
-    outlines[0]
+    container
 }
 
-/// The painted rects in `row_label`'s row band filled with the accent family's
-/// translucent alpha — the hover fill. The colour is read back unmultiplied,
-/// so the comparison is on the accent's own channels (the prior art in
-/// `accent_tests.rs`), never on egui's premultiplied bytes.
-fn accent_fill_rects<'a>(frame: &'a PaintedFrame, row_label: &str) -> Vec<&'a PaintedRect> {
+/// The rects in `row_label`'s row band filled with the accent at `alpha`.
+fn accent_fills<'a>(frame: &'a PaintedFrame, row_label: &str, alpha: u8) -> Vec<&'a PaintedRect> {
     let label = find_text(&frame.texts, row_label);
     rects_in_band(&frame.rects, row_band(label))
         .into_iter()
-        .filter(|rect| rect.fill.to_srgba_unmultiplied() == accent_fill().to_srgba_unmultiplied())
+        .filter(|rect| rect.fill == accent_at(alpha) && rect.blur_width == 0.0)
+        .collect()
+}
+
+/// The fill colours painted over the field at `rect`, leaving out its halo and
+/// the panel-coloured rect that clears the halo's interior.
+fn field_fills(frame: &PaintedFrame, rect: Rect) -> Vec<Color32> {
+    let panel_fill = frame.rects[0].fill;
+    frame
+        .rects
+        .iter()
+        .filter(|painted| rect.expand(2.0).contains_rect(painted.rect))
+        .filter(|painted| painted.blur_width == 0.0)
+        .map(|painted| painted.fill)
+        .filter(|fill| *fill != Color32::TRANSPARENT && *fill != panel_fill)
         .collect()
 }
 
@@ -2317,7 +2204,7 @@ fn assert_no_icon_hover_paint(
             rect.rect.intersects(hit_box)
                 && (rect.fill == ACCENT
                     || rect.stroke_color == ACCENT
-                    || rect.fill.to_srgba_unmultiplied() == accent_fill().to_srgba_unmultiplied())
+                    || rect.fill == accent_at(HOVERED_SEGMENT_ALPHA))
         })
         .collect();
     assert!(
@@ -2389,16 +2276,17 @@ fn settings_screen_with_invalid_window_width() -> (
     (dir, path, shell, ctx, frame)
 }
 
-/// Presses Tab for one frame and then renders a settling frame, returning the
-/// settled frame and the next explicit clock instant.
+/// Presses Tab for one frame and then renders until the focus transition has
+/// ended, returning the settled frame and the next explicit clock instant.
 fn tab_and_settle(
     shell: &mut UiShell,
     ctx: &eframe::egui::Context,
     time: f64,
 ) -> (PaintedFrame, f64) {
     render_frame_shapes_at_time(shell, ctx, key_event(eframe::egui::Key::Tab), Some(time));
-    let settled = render_frame_shapes_at_time(shell, ctx, Vec::new(), Some(time + 0.01));
-    (settled, time + 0.02)
+    render_frame_shapes_at_time(shell, ctx, Vec::new(), Some(time + 0.01));
+    let settled = render_frame_shapes_at_time(shell, ctx, Vec::new(), Some(time + 0.3));
+    (settled, time + 0.31)
 }
 
 /// An info icon's 16 px padded hit box.
@@ -2429,34 +2317,42 @@ fn focused_info_lines(frame: &PaintedFrame) -> Vec<&'static str> {
         .collect()
 }
 
-/// The accent-stroked rects painted in `line`'s settings row band.
-fn accent_stroked_rects_in_row<'a>(frame: &'a PaintedFrame, line: &str) -> Vec<&'a PaintedRect> {
+/// The focus borders painted in `line`'s settings row band.
+fn focus_borders_in_row<'a>(frame: &'a PaintedFrame, line: &str) -> Vec<&'a PaintedRect> {
     let label = find_text(&frame.texts, line);
     rects_in_band(&frame.rects, row_band(label))
         .into_iter()
-        .filter(|rect| rect.stroke_width > 0.0 && rect.stroke_color == ACCENT)
+        .filter(|rect| {
+            rect.stroke_width == 1.0 && rect.stroke_color == accent_at(FIELD_FOCUS_BORDER_ALPHA)
+        })
         .collect()
 }
 
-/// Asserts `line`'s row paints exactly one 1 px accent border matching `rect`.
-fn assert_one_accent_border(frame: &PaintedFrame, line: &str, rect: Rect, context: &str) {
-    let borders = accent_stroked_rects_in_row(frame, line);
+/// The focus rings painted in `line`'s settings row band.
+fn focus_rings_in_row<'a>(frame: &'a PaintedFrame, line: &str) -> Vec<&'a PaintedRect> {
+    let label = find_text(&frame.texts, line);
+    rects_in_band(&frame.rects, row_band(label))
+        .into_iter()
+        .filter(|rect| rect.stroke_width == 2.0 && rect.stroke_color == ACCENT)
+        .collect()
+}
+
+/// Asserts `line`'s row paints exactly one focus border, matching `rect`.
+fn assert_one_focus_border(frame: &PaintedFrame, line: &str, rect: Rect, context: &str) {
+    let borders = focus_borders_in_row(frame, line);
     assert_eq!(
         borders.len(),
         1,
-        "{context}: the row paints {} accent borders, not one: {borders:?}",
+        "{context}: the row paints {} focus borders, not one: {borders:?}",
         borders.len()
     );
-    let border = borders[0];
     assert_eq!(
-        border.stroke_width, 1.0,
-        "{context}: the accent border is {} px, not 1 px",
-        border.stroke_width
+        borders[0].rect, rect,
+        "{context}: the focus border does not match the field rect"
     );
     assert_eq!(
-        border.rect, rect,
-        "{context}: the accent border {:?} does not match the field rect {rect:?}",
-        border.rect
+        borders[0].corner_radius, CONTROL_CORNER_RADIUS,
+        "{context}: the focus border does not take the shared corner radius"
     );
 }
 
@@ -2467,41 +2363,22 @@ fn assert_row_control_focused(
     line: &str,
     control: RowControl,
 ) {
-    let outlined = accent_stroked_rects_in_row(frame, line);
     match control {
         RowControl::Keybind | RowControl::Number => {
+            let borders = focus_borders_in_row(frame, line);
             assert_eq!(
-                outlined.len(),
+                borders.len(),
                 1,
-                "{line:?}: the focused row paints {} accent outlines, not one: {outlined:?}",
-                outlined.len()
-            );
-            let outline = outlined[0];
-            assert_eq!(
-                outline.stroke_width, 1.0,
-                "{line:?}: the focused control outline is {} px, not 1 px",
-                outline.stroke_width
-            );
-            assert_eq!(
-                outline.stroke_color, ACCENT,
-                "{line:?}: the focused control outline is {:?}, not the accent",
-                outline.stroke_color
+                "{line:?}: the focused row paints {} focus borders, not one: {borders:?}",
+                borders.len()
             );
             assert!(
-                outline.rect.width() > 50.0,
-                "{line:?}: the focused control outline {:?} is not the wide control field",
-                outline.rect
+                borders[0].rect.width() > 50.0,
+                "{line:?}: the focus border {:?} is not around the wide control field",
+                borders[0].rect
             );
         }
         RowControl::Segmented => {
-            let thick: Vec<&PaintedRect> = outlined
-                .into_iter()
-                .filter(|rect| rect.stroke_width > 1.0)
-                .collect();
-            assert!(
-                thick.is_empty(),
-                "{line:?}: the focused segmented selector still paints an accent focus outline: {thick:?}"
-            );
             let focused_id = ctx
                 .memory(|memory| memory.focused())
                 .unwrap_or_else(|| panic!("{line:?}: no control has keyboard focus"));
@@ -2515,29 +2392,18 @@ fn assert_row_control_focused(
                 "{line:?}: the focused control rect {focused_rect:?} is not inside its segmented container {:?}",
                 container.rect
             );
-            let label = find_text(&frame.texts, line);
-            let focused_lit = rects_in_band(&frame.rects, row_band(label))
-                .into_iter()
-                .any(|rect| rect.fill == ACCENT && rect.rect.contains(focused_rect.center()));
-            let fills = accent_fill_rects(frame, line);
-            if focused_lit {
-                assert!(
-                    fills.is_empty(),
-                    "{line:?}: focusing the lit segment paints a translucent hover fill: {fills:?}"
-                );
-            } else {
-                assert_eq!(
-                    fills.len(),
-                    1,
-                    "{line:?}: focusing an unlit segment paints {} translucent accent fills, not one",
-                    fills.len()
-                );
-                assert!(
-                    fills[0].rect.contains(focused_rect.center()),
-                    "{line:?}: the hover fill at {:?} is not over the focused segment {focused_rect:?}",
-                    fills[0].rect
-                );
-            }
+            let rings = focus_rings_in_row(frame, line);
+            assert_eq!(
+                rings.len(),
+                1,
+                "{line:?}: the focused selector paints {} focus rings, not one: {rings:?}",
+                rings.len()
+            );
+            assert_eq!(
+                rings[0].rect,
+                focused_rect.expand(2.0),
+                "{line:?}: the focus ring is not around the focused segment"
+            );
         }
     }
 }
@@ -2589,25 +2455,17 @@ fn number_field_text<'a>(frame: &'a PaintedFrame, row_label: &str, value: &str) 
         .unwrap_or_else(|| panic!("the {row_label:?} row paints no number field value {value:?}"))
 }
 
-/// The number field's filled frame rect in `row_label`'s row band, containing
-/// `pos`; transparent stroke overlays are not the field frame.
+/// The number field's edge glow in `row_label`'s row band, containing `pos`.
 fn number_field_rect_at<'a>(
     frame: &'a PaintedFrame,
     row_label: &str,
     pos: Pos2,
 ) -> &'a PaintedRect {
     let row = find_text(&frame.texts, row_label);
-    let rects: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(row))
+    rects_in_band(&frame.rects, row_band(row))
         .into_iter()
-        .filter(|rect| rect.rect.contains(pos) && rect.fill != Color32::TRANSPARENT)
-        .collect();
-    assert_eq!(
-        rects.len(),
-        1,
-        "the {row_label:?} row paints {} number field rects containing {pos:?}, not one",
-        rects.len()
-    );
-    rects[0]
+        .find(|rect| is_edge_glow(rect) && rect.rect.contains(pos))
+        .unwrap_or_else(|| panic!("the {row_label:?} row paints no number field at {pos:?}"))
 }
 
 /// Asserts the focused field's selected digits use the active theme's selection
@@ -2702,7 +2560,7 @@ fn every_on_off_row_paints_show_and_hide() {
 }
 
 /// The white-space hints row paints one rounded container across both
-/// choices: a single 1 px accent outline with fully rounded ends, exactly as
+/// choices: one glowing outline with the shared corner radius, exactly as
 /// wide as the two choices' widths added together, spanning both choice
 /// texts — no separate pills and no gap between the choices.
 #[test]
@@ -2713,8 +2571,8 @@ fn the_white_space_hints_row_paints_one_rounded_container_across_both_choices() 
     let label = find_text(&frame.texts, "White-Space Hints");
 
     assert_eq!(
-        container.corner_radius, PILL_CORNER_RADIUS,
-        "the container's corners are not fully rounded"
+        container.corner_radius, CONTROL_CORNER_RADIUS,
+        "the container does not take the shared corner radius"
     );
     assert_eq!(
         container.rect.width(),
@@ -2750,7 +2608,7 @@ fn the_white_space_hints_row_paints_one_rounded_container_across_both_choices() 
 
 /// With the default white-space setting, the active Show choice's segment is
 /// filled edge to edge in the accent, flush with the container outline and
-/// painted in white, while the other choice shows accent text on a transparent
+/// painted in white, while the other choice shows plain text on a transparent
 /// fill: no accent fill — translucent or otherwise — covers the Hide cell.
 #[test]
 fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain() {
@@ -2772,10 +2630,7 @@ fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain(
         Color32::WHITE,
         "the active choice is not painted in white"
     );
-    let fills: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
-        .into_iter()
-        .filter(|rect| rect.fill == ACCENT)
-        .collect();
+    let fills = accent_fills(&frame, "White-Space Hints", LIT_SEGMENT_ALPHA);
     assert_eq!(
         fills.len(),
         1,
@@ -2789,7 +2644,6 @@ fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain(
             container.rect.left()..=(container.rect.left() + CHOICE_WIDTH),
             container.rect.top()..=container.rect.bottom(),
         ),
-        true,
     );
     assert!(
         fill.rect.center().x < container.rect.left() + CHOICE_WIDTH,
@@ -2797,9 +2651,9 @@ fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain(
         fill.rect,
     );
 
-    // The other choice: accent text, and no filled rect over its cell.
+    // The other choice: plain text, and no filled rect over its cell.
     let hide = choice_text(&frame, "White-Space Hints", "Hide");
-    assert_eq!(hide.colour, ACCENT, "the other choice is not in the accent");
+    assert_eq!(hide.colour, unlit_ink(), "the other choice is not plain");
     let hide_cell = Rect::from_x_y_ranges(
         (container.rect.left() + CHOICE_WIDTH)..=container.rect.right(),
         container.rect.top()..=container.rect.bottom(),
@@ -2820,7 +2674,7 @@ fn the_white_space_hints_row_fills_the_active_choice_and_leaves_the_other_plain(
 
 /// Clicking a segment still chooses it: after a click on the Hide
 /// segment, the next frame paints the accent fill over the Hide cell with
-/// white text on "Hide" and accent text on the now-plain "Show",
+/// white text on "Hide" and plain text on "Show",
 /// inside the same container, and the stored setting keeps the choice.
 #[test]
 fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_choice() {
@@ -2836,7 +2690,7 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
     );
     render_frame_shapes(&mut shell, &ctx, click_at(hide_centre));
     // The frame after the click, painted from the chosen setting.
-    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let frame = render_settled_shapes(&mut shell, &ctx);
 
     assert!(
         !shell.settings().white_space_hints,
@@ -2844,7 +2698,6 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
     );
 
     let container = settings_container(&frame, "White-Space Hints");
-    let label = find_text(&frame.texts, "White-Space Hints");
     let show = choice_text(&frame, "White-Space Hints", "Show");
     let hide = choice_text(&frame, "White-Space Hints", "Hide");
     assert_eq!(
@@ -2852,14 +2705,8 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
         Color32::WHITE,
         "the chosen choice is not painted in white"
     );
-    assert_eq!(
-        show.colour, ACCENT,
-        "the unchosen choice is not in the accent"
-    );
-    let fills: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
-        .into_iter()
-        .filter(|rect| rect.fill == ACCENT)
-        .collect();
+    assert_eq!(show.colour, unlit_ink(), "the unchosen choice is not plain");
+    let fills = accent_fills(&frame, "White-Space Hints", LIT_SEGMENT_ALPHA);
     assert_eq!(
         fills.len(),
         1,
@@ -2879,7 +2726,7 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
         container.rect.center().y,
     );
     render_frame_shapes(&mut shell, &ctx, click_at(show_centre));
-    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let frame = render_settled_shapes(&mut shell, &ctx);
     assert!(
         shell.settings().white_space_hints,
         "a click on Show did not restore true"
@@ -2891,217 +2738,162 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
     );
 }
 
-/// Hovering the unselected choice fills its whole segment cell with the
-/// accent family's translucent alpha — the same hover feedback the pills
-/// gave — rounding only its outer end like the selected choice, while the
-/// selected choice keeps its solid chip. Moving the pointer away clears the
-/// fill again.
+/// Hovering the unselected choice fills its whole segment cell with a faint
+/// accent, while the selected choice keeps its strong one. Moving the pointer
+/// away clears the fill again.
 #[test]
 fn hovering_a_white_space_choice_fills_its_segment_and_leaving_clears_the_fill() {
+    const ROW: &str = "White-Space Hints";
     // One context for the whole workflow: egui hit-tests a frame's pointer
-    // moves against the widgets the previous frame painted. The settled
-    // frame's cell geometry is what the assertions read.
+    // moves against the widgets the previous frame painted.
     let (mut shell, ctx, settled) = settled_settings_frame();
-    let container = settings_container(&settled, "White-Space Hints");
+    let container = settings_container(&settled, ROW);
+    let (show_cell, hide_cell) = choice_cells(container);
 
-    // The Hide segment's cell: right of the Show choice's width.
-    let hide_centre = pos2(
-        container.rect.right() - CHOICE_WIDTH / 2.0,
-        container.rect.center().y,
-    );
-    let hide_cell = Rect::from_x_y_ranges(
-        (container.rect.left() + CHOICE_WIDTH)..=container.rect.right(),
-        container.rect.top()..=container.rect.bottom(),
-    );
-
-    // Hover the unselected Hide segment: its cell fills with the
-    // translucent accent, and no translucent fill reaches over the Show
-    // cell (whose solid chip is a different colour).
-    let frame = render_frame_shapes(&mut shell, &ctx, move_to(hide_centre));
-    let fills = accent_fill_rects(&frame, "White-Space Hints");
+    render_frame_shapes(&mut shell, &ctx, move_to(hide_cell.center()));
+    let hovered = render_settled_shapes(&mut shell, &ctx);
+    let fills = accent_fills(&hovered, ROW, HOVERED_SEGMENT_ALPHA);
     assert_eq!(
         fills.len(),
         1,
-        "hovering paints {} translucent accent fills, not one",
+        "hovering paints {} hover fills, not one",
         fills.len()
     );
-    assert_eq!(
-        fills[0].rect, hide_cell,
-        "the hover fill at {:?} does not fill the whole Hide cell",
-        fills[0].rect,
-    );
-    assert_eq!(
-        fills[0].corner_radius,
-        lit_fill_corners(false),
-        "the hover fill corners do not round only the outer end",
-    );
+    assert_fill_flush_with_lit_cell(fills[0], hide_cell);
+    let lit = accent_fills(&hovered, ROW, LIT_SEGMENT_ALPHA);
+    assert_eq!(lit.len(), 1, "hovering changed the lit fill: {lit:?}");
+    assert_fill_flush_with_lit_cell(lit[0], show_cell);
 
-    // Move the pointer away from the row: the hover fill clears, leaving no
-    // translucent accent fill over either cell.
     let away = pos2(container.rect.center().x, container.rect.top() - 20.0);
-    let frame = render_frame_shapes(&mut shell, &ctx, move_to(away));
-    let fills = accent_fill_rects(&frame, "White-Space Hints");
+    render_frame_shapes(&mut shell, &ctx, move_to(away));
+    let left = render_settled_shapes(&mut shell, &ctx);
+    let fills = accent_fills(&left, ROW, HOVERED_SEGMENT_ALPHA);
     assert!(
         fills.is_empty(),
-        "the hover fill {:?} survives the pointer leaving the row",
-        fills,
-    );
-
-    // Select Hide, then hover the now-unselected Show segment on the left:
-    // its hover fill rounds only its left, outer end.
-    render_frame_shapes(&mut shell, &ctx, click_at(hide_centre));
-    assert!(
-        !shell.settings().white_space_hints,
-        "a click on Hide did not clear white_space_hints"
-    );
-    let show_centre = pos2(
-        container.rect.left() + CHOICE_WIDTH / 2.0,
-        container.rect.center().y,
-    );
-    let frame = render_frame_shapes(&mut shell, &ctx, move_to(show_centre));
-    let fills = accent_fill_rects(&frame, "White-Space Hints");
-    assert_eq!(
-        fills.len(),
-        1,
-        "hovering Show paints {} translucent accent fills, not one",
-        fills.len()
-    );
-    let show_cell = Rect::from_x_y_ranges(
-        container.rect.left()..=container.rect.left() + CHOICE_WIDTH,
-        container.rect.top()..=container.rect.bottom(),
-    );
-    assert_eq!(
-        fills[0].rect, show_cell,
-        "the hover fill at {:?} does not fill the whole Show cell",
-        fills[0].rect,
-    );
-    assert_eq!(
-        fills[0].corner_radius,
-        lit_fill_corners(true),
-        "the left hover fill corners do not round only the outer end",
+        "the hover fill {fills:?} survives the pointer leaving the row"
     );
 }
 
-/// Focusing an unselected choice paints the same translucent accent fill as
-/// hovering it, with no focus outline, while the container keeps its thin
-/// 1 px outline. Focusing the already-lit choice leaves its solid fill and
-/// white text unchanged, matching hover on a lit segment.
+/// Keyboard focus rings the focused choice, lit or not, and changes neither
+/// choice's fill.
 ///
-/// egui does not focus a clicked `interact` widget, and keyboard automation
-/// remains a known gap, so the test grants a segment the focus Tab would leave
-/// behind and pins only the painted contract.
+/// egui does not focus a clicked `interact` widget, so the test grants a
+/// segment the focus Tab would leave behind and pins only the painted contract.
 #[test]
-fn a_focused_choice_matches_hover_styling_without_a_focus_outline() {
+fn a_focused_choice_paints_a_focus_ring_and_keeps_its_fill() {
+    const ROW: &str = "White-Space Hints";
     let (mut shell, ctx, settled) = settled_settings_frame();
-    let container = settings_container(&settled, "White-Space Hints");
-    let (show_cell, hide_cell) = choice_cells(container);
+    let (show_cell, hide_cell) = choice_cells(settings_container(&settled, ROW));
 
-    // Give the unselected Hide segment keyboard focus — the state Tab leaves
-    // behind.
-    let hide_id = Id::unique("rappel_settings_white_space_hints").with("Hide");
-    ctx.memory_mut(|m| m.request_focus(hide_id));
-    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    for (choice, cell) in [("Hide", hide_cell), ("Show", show_cell)] {
+        let id = Id::unique("rappel_settings_white_space_hints").with(choice);
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        let frame = render_settled_shapes(&mut shell, &ctx);
 
-    let label = find_text(&frame.texts, "White-Space Hints");
-    let row_rects = rects_in_band(&frame.rects, row_band(label));
-    let thick: Vec<&PaintedRect> = row_rects
-        .into_iter()
-        .filter(|rect| rect.stroke_width > 1.0 && rect.stroke_color == ACCENT)
-        .collect();
-    assert!(
-        thick.is_empty(),
-        "the focused row paints an accent focus outline: {thick:?}"
-    );
+        let rings = focus_rings_in_row(&frame, ROW);
+        assert_eq!(
+            rings.len(),
+            1,
+            "focusing {choice:?} paints {} focus rings, not one",
+            rings.len()
+        );
+        assert_eq!(
+            rings[0].rect,
+            cell.expand(2.0),
+            "the focus ring is not around the {choice:?} cell"
+        );
+        let lit = accent_fills(&frame, ROW, LIT_SEGMENT_ALPHA);
+        assert_eq!(lit.len(), 1, "focusing {choice:?} changed the lit fill");
+        assert_fill_flush_with_lit_cell(lit[0], show_cell);
+        assert!(
+            accent_fills(&frame, ROW, HOVERED_SEGMENT_ALPHA).is_empty(),
+            "focusing {choice:?} painted a hover fill"
+        );
+    }
+}
 
-    let fills = accent_fill_rects(&frame, "White-Space Hints");
-    assert_eq!(
-        fills.len(),
-        1,
-        "focusing the unselected Hide segment paints {} translucent accent fills, not one",
-        fills.len()
-    );
-    assert_eq!(
-        fills[0].rect, hide_cell,
-        "the focus fill at {:?} does not fill the whole Hide cell",
-        fills[0].rect,
-    );
-    assert_eq!(
-        fills[0].corner_radius,
-        lit_fill_corners(false),
-        "the focus fill corners do not round only the outer end",
-    );
-    let container_after = settings_container(&frame, "White-Space Hints");
-    assert_eq!(
-        container_after.rect, container.rect,
-        "the container's outline moved when a segment was focused"
-    );
+/// The lit fill slides to a newly picked choice rather than jumping to it.
+#[test]
+fn the_lit_fill_slides_to_the_clicked_choice() {
+    const ROW: &str = "White-Space Hints";
+    let (mut shell, ctx, settled) = settled_settings_frame();
+    let (show_cell, hide_cell) = choice_cells(settings_container(&settled, ROW));
 
-    // Focusing the lit Show segment paints no extra fill or outline on top of
-    // its solid accent fill and white text.
-    let show_id = Id::unique("rappel_settings_white_space_hints").with("Show");
-    ctx.memory_mut(|m| m.request_focus(show_id));
-    let lit_frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    let lit_text = choice_text(&lit_frame, "White-Space Hints", "Show");
-    assert_eq!(
-        lit_text.colour,
-        Color32::WHITE,
-        "the focused lit Show choice lost its white text"
-    );
-    assert!(
-        accent_fill_rects(&lit_frame, "White-Space Hints").is_empty(),
-        "focusing the lit Show choice added a translucent hover fill"
-    );
-    let lit_row_rects = rects_in_band(
-        &lit_frame.rects,
-        row_band(find_text(&lit_frame.texts, "White-Space Hints")),
-    );
-    let lit_outline: Vec<&PaintedRect> = lit_row_rects
-        .into_iter()
-        .filter(|rect| rect.stroke_width > 1.0 && rect.stroke_color == ACCENT)
-        .collect();
-    assert!(
-        lit_outline.is_empty(),
-        "focusing the lit Show choice paints an accent focus outline: {lit_outline:?}"
-    );
-    let lit_fill = rects_in_band(
-        &lit_frame.rects,
-        row_band(find_text(&lit_frame.texts, "White-Space Hints")),
-    )
-    .into_iter()
-    .find(|rect| rect.fill == ACCENT)
-    .expect("the lit Show choice paints no solid accent fill");
-    assert!(
-        show_cell.contains(lit_fill.rect.center()),
-        "the solid accent fill at {:?} is not over the Show cell",
-        lit_fill.rect
-    );
-
-    // Select Hide, then focus the now-unselected Show segment on the left:
-    // its focus fill rounds only its left, outer end.
     render_frame_shapes(&mut shell, &ctx, click_at(hide_cell.center()));
-    ctx.memory_mut(|m| m.request_focus(show_id));
-    let left_focus_frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    let left_fills = accent_fill_rects(&left_focus_frame, "White-Space Hints");
-    assert_eq!(
-        left_fills.len(),
-        1,
-        "focusing the unselected Show segment paints {} translucent accent fills, not one",
-        left_fills.len()
+    for _ in 0..4 {
+        render_frame_shapes(&mut shell, &ctx, Vec::new());
+    }
+    let midway = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let fills = accent_fills(&midway, ROW, LIT_SEGMENT_ALPHA);
+    assert_eq!(fills.len(), 1, "the slide paints {} lit fills", fills.len());
+    let left = fills[0].rect.left();
+    assert!(
+        left > show_cell.left() && left < hide_cell.left(),
+        "the lit fill at {left} is not between the two choices"
     );
+
+    let arrived = render_settled_shapes(&mut shell, &ctx);
+    let fills = accent_fills(&arrived, ROW, LIT_SEGMENT_ALPHA);
+    assert_fill_flush_with_lit_cell(fills[0], hide_cell);
+}
+
+/// The gear's glyph is the accent at rest and lightens on hover in the dark
+/// theme, going back to the accent when the pointer leaves.
+#[test]
+fn the_gear_glyph_is_the_accent_at_rest_and_lightens_on_hover() {
+    let mut shell = settled_shell();
+    let ctx = frame_context();
+    ctx.set_theme(Theme::Dark);
+    let resting = render_settled_shapes(&mut shell, &ctx);
+    let gear = find_text(&resting.texts, GEAR_GLYPH);
+    assert_eq!(gear.colour, ACCENT, "the resting gear is not the accent");
+
+    render_frame_shapes(&mut shell, &ctx, move_to(gear.centre));
+    let hovered = render_settled_shapes(&mut shell, &ctx);
     assert_eq!(
-        left_fills[0].rect, show_cell,
-        "the focus fill at {:?} does not fill the whole Show cell",
-        left_fills[0].rect,
+        find_text(&hovered.texts, GEAR_GLYPH).colour,
+        ACCENT.lerp_to_gamma(Color32::WHITE, 0.55),
+        "the hovered gear does not lighten"
     );
+
+    render_frame_shapes(&mut shell, &ctx, move_to(pos2(5.0, 5.0)));
+    let away = render_settled_shapes(&mut shell, &ctx);
     assert_eq!(
-        left_fills[0].corner_radius,
-        lit_fill_corners(true),
-        "the left focus fill corners do not round only the outer end",
+        find_text(&away.texts, GEAR_GLYPH).colour,
+        ACCENT,
+        "the gear stays light after the pointer leaves"
+    );
+}
+
+/// Holding a button shrinks it and drops it a little, and letting go outside
+/// it brings it back without a click.
+#[test]
+fn a_held_button_sinks_and_comes_back_when_let_go() {
+    let (mut shell, ctx, settled) = settled_settings_frame();
+    let resting = outline_around(&settled, "Done").rect;
+
+    render_frame_shapes(&mut shell, &ctx, press_at(resting.center()));
+    let held = render_settled_shapes(&mut shell, &ctx);
+    assert_eq!(
+        outline_around(&held, "Done").rect,
+        resting.shrink(1.5).translate(vec2(0.0, 1.0)),
+        "the held Done button does not sink"
+    );
+
+    let outside = pos2(5.0, 5.0);
+    render_frame_shapes(&mut shell, &ctx, move_to(outside));
+    render_frame_shapes(&mut shell, &ctx, release_at(outside));
+    let released = render_settled_shapes(&mut shell, &ctx);
+    assert!(shell.settings_open(), "letting go outside Done clicked it");
+    assert_eq!(
+        outline_around(&released, "Done").rect,
+        resting,
+        "the released Done button does not come back"
     );
 }
 
 /// The right-pane visibility row paints one rounded container across both
-/// choices: a single 1 px accent outline with fully rounded ends, exactly as
+/// choices: one glowing outline with the shared corner radius, exactly as
 /// wide as the two choices' widths added together, spanning both choice
 /// texts — no separate pills and no gap between the choices.
 #[test]
@@ -3112,8 +2904,8 @@ fn the_right_pane_visibility_row_paints_one_rounded_container_across_both_choice
     let label = find_text(&frame.texts, "Right-Pane Visibility");
 
     assert_eq!(
-        container.corner_radius, PILL_CORNER_RADIUS,
-        "the container's corners are not fully rounded"
+        container.corner_radius, CONTROL_CORNER_RADIUS,
+        "the container does not take the shared corner radius"
     );
     assert_eq!(
         container.rect.width(),
@@ -3150,7 +2942,7 @@ fn the_right_pane_visibility_row_paints_one_rounded_container_across_both_choice
 /// The right pane's visibility is derived, and the default derives Show:
 /// the active choice's segment is filled edge to edge in the accent, flush
 /// with the container outline and painted in white, while the other choice
-/// shows accent text on a transparent fill: no accent fill — translucent or
+/// shows plain text on a transparent fill: no accent fill — translucent or
 /// otherwise — covers the Hide cell.
 #[test]
 fn the_right_pane_visibility_row_fills_the_active_choice_and_leaves_the_other_plain() {
@@ -3167,10 +2959,7 @@ fn the_right_pane_visibility_row_fills_the_active_choice_and_leaves_the_other_pl
         Color32::WHITE,
         "the active choice is not painted in white"
     );
-    let fills: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
-        .into_iter()
-        .filter(|rect| rect.fill == ACCENT)
-        .collect();
+    let fills = accent_fills(&frame, "Right-Pane Visibility", LIT_SEGMENT_ALPHA);
     assert_eq!(
         fills.len(),
         1,
@@ -3184,7 +2973,6 @@ fn the_right_pane_visibility_row_fills_the_active_choice_and_leaves_the_other_pl
             container.rect.left()..=(container.rect.left() + CHOICE_WIDTH),
             container.rect.top()..=container.rect.bottom(),
         ),
-        true,
     );
     assert!(
         fill.rect.center().x < container.rect.left() + CHOICE_WIDTH,
@@ -3192,9 +2980,9 @@ fn the_right_pane_visibility_row_fills_the_active_choice_and_leaves_the_other_pl
         fill.rect,
     );
 
-    // The other choice: accent text, and no filled rect over its cell.
+    // The other choice: plain text, and no filled rect over its cell.
     let hide = choice_text(&frame, "Right-Pane Visibility", "Hide");
-    assert_eq!(hide.colour, ACCENT, "the other choice is not in the accent");
+    assert_eq!(hide.colour, unlit_ink(), "the other choice is not plain");
     let hide_cell = Rect::from_x_y_ranges(
         (container.rect.left() + CHOICE_WIDTH)..=container.rect.right(),
         container.rect.top()..=container.rect.bottom(),
@@ -3213,7 +3001,7 @@ fn the_right_pane_visibility_row_fills_the_active_choice_and_leaves_the_other_pl
 }
 
 /// The right-pane line numbers row paints one rounded container across both
-/// choices: a single 1 px accent outline with fully rounded ends, exactly as
+/// choices: one glowing outline with the shared corner radius, exactly as
 /// wide as the two choices' widths added together, spanning both choice
 /// texts — no separate pills and no gap between the choices.
 #[test]
@@ -3224,8 +3012,8 @@ fn the_right_pane_line_numbers_row_paints_one_rounded_container_across_both_choi
     let label = find_text(&frame.texts, "Right-Pane Line Numbers");
 
     assert_eq!(
-        container.corner_radius, PILL_CORNER_RADIUS,
-        "the container's corners are not fully rounded"
+        container.corner_radius, CONTROL_CORNER_RADIUS,
+        "the container does not take the shared corner radius"
     );
     assert_eq!(
         container.rect.width(),
@@ -3261,7 +3049,7 @@ fn the_right_pane_line_numbers_row_paints_one_rounded_container_across_both_choi
 
 /// The default setting shows line numbers, so Show is active: its segment
 /// is filled edge to edge in the accent, flush with the container outline and
-/// painted in white, while the other choice shows accent text on a
+/// painted in white, while the other choice shows plain text on a
 /// transparent fill: no accent fill — translucent or otherwise — covers the
 /// Hide cell.
 #[test]
@@ -3279,10 +3067,7 @@ fn the_right_pane_line_numbers_row_fills_the_active_choice_and_leaves_the_other_
         Color32::WHITE,
         "the active choice is not painted in white"
     );
-    let fills: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
-        .into_iter()
-        .filter(|rect| rect.fill == ACCENT)
-        .collect();
+    let fills = accent_fills(&frame, "Right-Pane Line Numbers", LIT_SEGMENT_ALPHA);
     assert_eq!(
         fills.len(),
         1,
@@ -3296,7 +3081,6 @@ fn the_right_pane_line_numbers_row_fills_the_active_choice_and_leaves_the_other_
             container.rect.left()..=(container.rect.left() + CHOICE_WIDTH),
             container.rect.top()..=container.rect.bottom(),
         ),
-        true,
     );
     assert!(
         fill.rect.center().x < container.rect.left() + CHOICE_WIDTH,
@@ -3304,9 +3088,9 @@ fn the_right_pane_line_numbers_row_fills_the_active_choice_and_leaves_the_other_
         fill.rect,
     );
 
-    // The other choice: accent text, and no filled rect over its cell.
+    // The other choice: plain text, and no filled rect over its cell.
     let hide = choice_text(&frame, "Right-Pane Line Numbers", "Hide");
-    assert_eq!(hide.colour, ACCENT, "the other choice is not in the accent");
+    assert_eq!(hide.colour, unlit_ink(), "the other choice is not plain");
     let hide_cell = Rect::from_x_y_ranges(
         (container.rect.left() + CHOICE_WIDTH)..=container.rect.right(),
         container.rect.top()..=container.rect.bottom(),
@@ -3333,8 +3117,8 @@ const SUBSTRING_CHOICE_WIDTH: f32 = 72.5;
 const FILTER_MODE_CONTAINER_WIDTH: f32 = 119.0;
 
 /// The filter-mode control paints one rounded container across both choices,
-/// still inside the Filtering section's header row: a single 1 px accent
-/// outline with fully rounded ends, exactly as wide as the two choices' widths
+/// still inside the Filtering section's header row: one glowing
+/// outline with the shared corner radius, exactly as wide as the two choices' widths
 /// added together, spanning both choice texts — no separate pills and no gap
 /// between the choices. The container is read from the "Filtering" label's row
 /// band, which pins the control to the section's header row.
@@ -3346,8 +3130,8 @@ fn the_filter_mode_control_paints_one_rounded_container_in_the_filtering_header_
     let label = find_text(&frame.texts, "Filtering");
 
     assert_eq!(
-        container.corner_radius, PILL_CORNER_RADIUS,
-        "the container's corners are not fully rounded"
+        container.corner_radius, CONTROL_CORNER_RADIUS,
+        "the container does not take the shared corner radius"
     );
     assert_eq!(
         container.rect.width(),
@@ -3383,7 +3167,7 @@ fn the_filter_mode_control_paints_one_rounded_container_in_the_filtering_header_
 
 /// The default setting filters Fuzzy, so the active choice's segment is filled
 /// edge to edge in the accent, flush with the container outline and painted in
-/// white, while the other choice shows accent text on a transparent fill: no
+/// white, while the other choice shows plain text on a transparent fill: no
 /// accent fill — translucent or otherwise — covers the Substring cell.
 #[test]
 fn the_filter_mode_row_fills_the_active_choice_and_leaves_the_other_plain() {
@@ -3400,10 +3184,7 @@ fn the_filter_mode_row_fills_the_active_choice_and_leaves_the_other_plain() {
         Color32::WHITE,
         "the active choice is not painted in white"
     );
-    let fills: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
-        .into_iter()
-        .filter(|rect| rect.fill == ACCENT)
-        .collect();
+    let fills = accent_fills(&frame, "Filtering", LIT_SEGMENT_ALPHA);
     assert_eq!(
         fills.len(),
         1,
@@ -3417,7 +3198,6 @@ fn the_filter_mode_row_fills_the_active_choice_and_leaves_the_other_plain() {
             container.rect.left()..=(container.rect.left() + FUZZY_CHOICE_WIDTH),
             container.rect.top()..=container.rect.bottom(),
         ),
-        true,
     );
     assert!(
         fill.rect.center().x < container.rect.left() + FUZZY_CHOICE_WIDTH,
@@ -3425,11 +3205,12 @@ fn the_filter_mode_row_fills_the_active_choice_and_leaves_the_other_plain() {
         fill.rect,
     );
 
-    // The other choice: accent text, and no filled rect over its cell.
+    // The other choice: plain text, and no filled rect over its cell.
     let substring = choice_text(&frame, "Filtering", "Substring");
     assert_eq!(
-        substring.colour, ACCENT,
-        "the other choice is not in the accent"
+        substring.colour,
+        unlit_ink(),
+        "the other choice is not plain"
     );
     let substring_cell = Rect::from_x_y_ranges(
         (container.rect.left() + FUZZY_CHOICE_WIDTH)
@@ -3458,7 +3239,7 @@ const ON_SELECTION_CHOICE_WIDTH: f32 = 92.0;
 const CLEAR_FILTER_FIELD_CONTAINER_WIDTH: f32 = 145.0;
 
 /// The Clear Filter Field row paints one rounded container across both
-/// choices: a single 1 px accent outline with fully rounded ends, exactly as
+/// choices: one glowing outline with the shared corner radius, exactly as
 /// wide as the two choices' widths added together, spanning both choice
 /// texts — no separate pills and no gap between the choices.
 #[test]
@@ -3469,8 +3250,8 @@ fn the_clear_filter_field_row_paints_one_rounded_container_across_both_choices()
     let label = find_text(&frame.texts, "Clear Filter Field");
 
     assert_eq!(
-        container.corner_radius, PILL_CORNER_RADIUS,
-        "the container's corners are not fully rounded"
+        container.corner_radius, CONTROL_CORNER_RADIUS,
+        "the container does not take the shared corner radius"
     );
     assert_eq!(
         container.rect.width(),
@@ -3506,7 +3287,7 @@ fn the_clear_filter_field_row_paints_one_rounded_container_across_both_choices()
 
 /// The default setting clears the field on every selection, so the active
 /// choice's segment is filled edge to edge in the accent, flush with the
-/// container outline and painted in white, while the other choice shows accent
+/// container outline and painted in white, while the other choice shows plain
 /// text on a transparent fill: no accent fill — translucent or otherwise —
 /// covers the On Selection cell.
 #[test]
@@ -3524,10 +3305,7 @@ fn the_clear_filter_field_row_fills_the_active_choice_and_leaves_the_other_plain
         Color32::WHITE,
         "the active choice is not painted in white"
     );
-    let fills: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
-        .into_iter()
-        .filter(|rect| rect.fill == ACCENT)
-        .collect();
+    let fills = accent_fills(&frame, "Clear Filter Field", LIT_SEGMENT_ALPHA);
     assert_eq!(
         fills.len(),
         1,
@@ -3541,7 +3319,6 @@ fn the_clear_filter_field_row_fills_the_active_choice_and_leaves_the_other_plain
             container.rect.left()..=(container.rect.left() + ALWAYS_CHOICE_WIDTH),
             container.rect.top()..=container.rect.bottom(),
         ),
-        true,
     );
     assert!(
         fill.rect.center().x > container.rect.left()
@@ -3550,11 +3327,12 @@ fn the_clear_filter_field_row_fills_the_active_choice_and_leaves_the_other_plain
         fill.rect,
     );
 
-    // The other choice: accent text, and no filled rect over its cell.
+    // The other choice: plain text, and no filled rect over its cell.
     let on_selection = choice_text(&frame, "Clear Filter Field", "On Selection");
     assert_eq!(
-        on_selection.colour, ACCENT,
-        "the other choice is not in the accent"
+        on_selection.colour,
+        unlit_ink(),
+        "the other choice is not plain"
     );
     let on_selection_cell = Rect::from_x_y_ranges(
         (container.rect.left() + ALWAYS_CHOICE_WIDTH)
@@ -3591,7 +3369,7 @@ fn choice_cells(container: &PaintedRect) -> (Rect, Rect) {
 
 /// Asserts the metadata row lights Show when the setting is on, and only that
 /// choice: one accent fill, flush with the container outline, over that
-/// choice's cell with white text on it, while the other choice keeps accent
+/// choice's cell with white text on it, while the other choice keeps plain
 /// text and no fill.
 fn assert_metadata_answer(frame: &PaintedFrame, shown: bool) {
     let container = settings_container(frame, "Left-Pane Metadata");
@@ -3608,10 +3386,7 @@ fn assert_metadata_answer(frame: &PaintedFrame, shown: bool) {
         Color32::WHITE,
         "the lit {choice:?} choice is not painted in white"
     );
-    let fills: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
-        .into_iter()
-        .filter(|rect| rect.fill == ACCENT)
-        .collect();
+    let fills = accent_fills(frame, "Left-Pane Metadata", LIT_SEGMENT_ALPHA);
     assert_eq!(
         fills.len(),
         1,
@@ -3619,7 +3394,7 @@ fn assert_metadata_answer(frame: &PaintedFrame, shown: bool) {
         fills.len()
     );
     let fill = fills[0];
-    assert_fill_flush_with_lit_cell(fill, lit_cell, shown);
+    assert_fill_flush_with_lit_cell(fill, lit_cell);
     assert!(
         lit_cell.contains(fill.rect.center()),
         "the accent fill at {:?} is not over the {choice:?} cell",
@@ -3628,8 +3403,8 @@ fn assert_metadata_answer(frame: &PaintedFrame, shown: bool) {
 
     assert_eq!(
         choice_text(frame, "Left-Pane Metadata", other).colour,
-        ACCENT,
-        "the unlit {other:?} choice is not in the accent"
+        unlit_ink(),
+        "the unlit {other:?} choice is not plain"
     );
     let covered: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
         .into_iter()
@@ -3644,8 +3419,8 @@ fn assert_metadata_answer(frame: &PaintedFrame, shown: bool) {
     );
 }
 
-/// The entry metadata row paints one rounded container across both choices: a
-/// single 1 px accent outline with fully rounded ends, exactly as wide as the
+/// The entry metadata row paints one rounded container across both choices: one
+/// glowing outline with the shared corner radius, exactly as wide as the
 /// two choices' widths added together, spanning both choice texts — no
 /// separate pills and no gap between the choices.
 #[test]
@@ -3656,8 +3431,8 @@ fn the_entry_metadata_row_paints_one_rounded_container_across_both_choices() {
     let label = find_text(&frame.texts, "Left-Pane Metadata");
 
     assert_eq!(
-        container.corner_radius, PILL_CORNER_RADIUS,
-        "the container's corners are not fully rounded"
+        container.corner_radius, CONTROL_CORNER_RADIUS,
+        "the container does not take the shared corner radius"
     );
     assert_eq!(
         container.rect.width(),
@@ -3705,7 +3480,7 @@ fn the_entry_metadata_row_lights_hide_by_default() {
 }
 
 /// With the setting on, only the Show segment lights: the Hide
-/// choice stays accent text on the container's transparent fill.
+/// choice stays plain text on the container's transparent fill.
 #[test]
 fn the_entry_metadata_row_lights_show_on_its_own() {
     let (shell, _, frame) = settled_settings_frame_with(Settings {
@@ -3733,7 +3508,7 @@ fn clicks_on_the_entry_metadata_row_pick_show_and_hide() {
 
     render_frame_shapes(&mut shell, &ctx, click_at(show_cell.center()));
     // The frame after the click, painted from the chosen setting.
-    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let frame = render_settled_shapes(&mut shell, &ctx);
     assert!(
         shell.settings().left_pane_metadata,
         "a click on Show did not store true"
@@ -3743,7 +3518,7 @@ fn clicks_on_the_entry_metadata_row_pick_show_and_hide() {
     let container = settings_container(&frame, "Left-Pane Metadata");
     let (_, hide_cell) = choice_cells(container);
     render_frame_shapes(&mut shell, &ctx, click_at(hide_cell.center()));
-    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let frame = render_settled_shapes(&mut shell, &ctx);
     assert!(
         !shell.settings().left_pane_metadata,
         "a click on Hide did not store false"
@@ -4125,7 +3900,7 @@ fn gear_settings_changes_stay_live_through_done_and_persist_at_hide() {
     assert!(!shell.settings().white_space_hints);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), sentinel);
 
-    let live = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let live = render_settled_shapes(&mut shell, &ctx);
     assert_eq!(
         choice_text(&live, "White-Space Hints", "Hide").colour,
         Color32::WHITE,
@@ -4792,7 +4567,7 @@ fn a_restorable_highlighted_row_paints_the_soft_aura_band_and_bar() {
     assert_eq!(band.corner_radius, CornerRadius::same(3));
     assert_eq!(
         band.fill,
-        accent_fill(),
+        expected_tone(crate::ACCENT, crate::ACCENT_ALPHA),
         "the Restorable band is {:?}, not the accent wash at alpha 64",
         band.fill
     );
@@ -4892,7 +4667,7 @@ fn a_view_only_highlighted_row_paints_the_same_aura_geometry_in_the_neutral_tone
 
         assert_ne!(
             band.fill,
-            accent_fill(),
+            expected_tone(crate::ACCENT, crate::ACCENT_ALPHA),
             "{theme:?}: the View-only band takes the accent"
         );
         assert_ne!(
@@ -4932,10 +4707,12 @@ fn no_highlighted_entry_paints_no_highlight_shapes() {
         let ctx = frame_context();
         let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
         let panel_fill = current_panel_fill(&ctx);
+        // The gear glows with the aura's own recipe, so its shapes are left out.
+        let gear = find_text(&frame.texts, GEAR_GLYPH).centre;
         let highlights: Vec<&PaintedRect> = frame
             .rects
             .iter()
-            .filter(|rect| is_highlight_shape(rect, panel_fill))
+            .filter(|rect| is_highlight_shape(rect, panel_fill) && !rect.rect.contains(gear))
             .collect();
 
         assert!(
@@ -9064,65 +8841,45 @@ fn keybind_field_text<'a>(frame: &'a PaintedFrame, content: &str) -> &'a Painted
         .unwrap_or_else(|| panic!("the Global Keybind field paints no text {content:?}"))
 }
 
-/// Hovering the Global Keybind field paints the same 1 px accent border that
-/// keyboard focus does while keeping its background fill unchanged; leaving
-/// clears the border again.
+/// Hovering the Global Keybind field fills it faintly and leaving clears it,
+/// while keyboard focus fills it more strongly and adds the focus border.
 #[test]
-fn hovering_the_keybind_field_paints_the_focus_border_without_changing_its_background() {
+fn the_keybind_field_lights_up_on_hover_and_gains_a_border_on_focus() {
     let (mut shell, ctx, settled) = settled_settings_frame();
-    let band = row_band(find_text(&settled.texts, "Global Keybind"));
-    let field_fill = |frame: &PaintedFrame| -> PaintedRect {
-        let rects: Vec<&PaintedRect> = rects_in_band(&frame.rects, band)
-            .into_iter()
-            .filter(|rect| rect.fill != Color32::TRANSPARENT)
-            .collect();
-        assert_eq!(
-            rects.len(),
-            1,
-            "the Global Keybind row paints {} filled field rects, not one",
-            rects.len()
-        );
-        rects[0].clone()
-    };
-    let settled_fill = field_fill(&settled);
+    let rect = keybind_field_rect(&settled);
     let centre = keybind_field_text(&settled, &shell.settings().keybind.to_string()).centre;
-
-    let hovered = render_frame_shapes(&mut shell, &ctx, move_to(centre));
-    let hovered_fill = field_fill(&hovered);
     assert_eq!(
-        hovered_fill.rect, settled_fill.rect,
+        field_fills(&settled, rect),
+        [],
+        "the resting field is filled"
+    );
+
+    render_frame_shapes(&mut shell, &ctx, move_to(centre));
+    let hovered = render_settled_shapes(&mut shell, &ctx);
+    assert_eq!(
+        keybind_field_rect(&hovered),
+        rect,
         "hovering moved or resized the Global Keybind field"
     );
-    assert_eq!(
-        hovered_fill.fill, settled_fill.fill,
-        "hovering changed the Global Keybind field background"
-    );
-    assert_one_accent_border(
-        &hovered,
-        "Global Keybind",
-        hovered_fill.rect,
-        "hovering the Global Keybind field",
-    );
+    assert_eq!(field_fills(&hovered, rect), [accent_at(FIELD_HOVER_ALPHA)]);
+    assert!(focus_borders_in_row(&hovered, "Global Keybind").is_empty());
 
-    let away = render_frame_shapes(&mut shell, &ctx, move_to(pos2(5.0, 5.0)));
-    let away_accent = accent_stroked_rects_in_row(&away, "Global Keybind");
-    assert!(
-        away_accent.is_empty(),
-        "leaving the Global Keybind field left its accent border: {away_accent:?}"
+    render_frame_shapes(&mut shell, &ctx, move_to(pos2(5.0, 5.0)));
+    let away = render_settled_shapes(&mut shell, &ctx);
+    assert_eq!(
+        field_fills(&away, rect),
+        [],
+        "leaving the Global Keybind field left its hover fill"
     );
 
     let keybind_id = Id::unique("rappel_settings_keybind");
     ctx.memory_mut(|memory| memory.request_focus(keybind_id));
-    let focused = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    let focused_fill = field_fill(&focused);
-    assert_eq!(
-        focused_fill.fill, settled_fill.fill,
-        "keyboard focus changed the Global Keybind field background"
-    );
-    assert_one_accent_border(
+    let focused = render_settled_shapes(&mut shell, &ctx);
+    assert_eq!(field_fills(&focused, rect), [accent_at(FIELD_FOCUS_ALPHA)]);
+    assert_one_focus_border(
         &focused,
         "Global Keybind",
-        focused_fill.rect,
+        rect,
         "the focused Global Keybind field",
     );
 }

@@ -21,7 +21,6 @@ use super::{
     VisibilityCommand, install_fonts,
 };
 
-mod accent_tests;
 pub(crate) mod harness;
 mod highlight_tests;
 mod image_preview_tests;

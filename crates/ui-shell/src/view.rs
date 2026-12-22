@@ -6,6 +6,7 @@ use eframe::egui::{
 };
 use rappel_core::{FilterMode, Focus, Picker, RecencyTime};
 
+use crate::controls;
 use crate::format::{
     HighlightedEntry, HintMark, HistoryRow, InventoryRow, PreparedSegment, RenderedEntry,
     RenderedLine, gutter_digit_count, history_window_chars,
@@ -15,8 +16,8 @@ use crate::layout::{Grip, PaneGesture, PaneLayout, RowMeasure};
 use crate::line_window::{LineGeometry, LineMetrics};
 use crate::marked_label::{LabelSelectability, clickable_label_with_marks};
 use crate::{
-    ACCENT, ACCENT_ALPHA, BOLD_FONT_NAME, FILTER_ROW_HEIGHT, GEAR_FONT_SIZE, GEAR_GLYPH, GEAR_SIZE,
-    GEAR_X_OFFSET, MATCH_CHIP, MATCH_INK, accent_fill, scroll_content_margin,
+    ACCENT, ACCENT_ALPHA, BOLD_FONT_NAME, FILTER_ROW_HEIGHT, GEAR_SIZE, MATCH_CHIP, MATCH_INK,
+    scroll_content_margin,
 };
 
 pub(crate) const NO_CLIPBOARD_HISTORY: &str = "No clipboard history";
@@ -34,21 +35,21 @@ const ROW_PADDING: f32 = 8.0;
 /// The width of the Highlight bar painted at a highlighted row's left edge.
 const HIGHLIGHT_BAR_WIDTH: f32 = 5.0;
 /// The corner radius shared by the Highlight aura, band and bar.
-const HIGHLIGHT_CORNER_RADIUS: f32 = 3.0;
+pub(crate) const HIGHLIGHT_CORNER_RADIUS: f32 = 3.0;
 /// The outer halo's blur width in points: the soft glow outside the row.
 const HIGHLIGHT_AURA_HALO_BLUR: f32 = 10.0;
 /// The outer halo's translucency, out of 255.
 const HIGHLIGHT_AURA_HALO_ALPHA: u8 = 47;
 /// One inner-glow layer of the Highlight aura.
 #[derive(Clone, Copy)]
-struct HighlightGlow {
+pub(crate) struct HighlightGlow {
     /// The stroke width drawn inside the row rectangle.
-    width: f32,
+    pub width: f32,
     /// The layer's tone alpha, out of 255.
-    alpha: u8,
+    pub alpha: u8,
 }
 /// The inner glow's stacked inside strokes, from the border inward.
-const HIGHLIGHT_AURA_GLOWS: [HighlightGlow; 4] = [
+pub(crate) const HIGHLIGHT_AURA_GLOWS: [HighlightGlow; 4] = [
     HighlightGlow {
         width: 4.75,
         alpha: 7,
@@ -132,7 +133,7 @@ pub(crate) fn highlight_colors(visuals: &egui::Visuals, restorable: bool) -> Hig
 }
 
 /// `tone` at `alpha`, in egui's stored premultiplied form.
-const fn tone_at(tone: Color32, alpha: u8) -> Color32 {
+pub(crate) const fn tone_at(tone: Color32, alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied_const(tone.r(), tone.g(), tone.b(), alpha)
 }
 
@@ -230,7 +231,7 @@ pub(crate) fn filter_row(
     .inner
 }
 
-/// A borderless gear glyph in ACCENT with a translucent accent hover fill.
+/// The settings gear at the end of the filter row, centred on `center_y`.
 fn gear(ui: &mut egui::Ui, id: Id, center_y: f32, focus: Focus) -> bool {
     let allocation = ui.allocate_rect(
         Rect::from_center_size(
@@ -239,30 +240,9 @@ fn gear(ui: &mut egui::Ui, id: Id, center_y: f32, focus: Focus) -> bool {
         ),
         Sense::hover(),
     );
-    let response = ui.interact(allocation.rect, id, Sense::CLICK);
-    let painter = ui.painter();
-    if response.hovered() {
-        painter.rect_filled(allocation.rect, 4.0, accent_fill());
-    }
-
-    painter.text(
-        allocation.rect.center() - Vec2::new(GEAR_X_OFFSET, 0.0),
-        Align2::CENTER_CENTER,
-        GEAR_GLYPH,
-        FontId::proportional(GEAR_FONT_SIZE),
-        ACCENT,
-    );
     // Core focus is the source of truth: a non-focusable sense cannot report
     // egui focus, and native navigation must stay off the normal screen.
-    if focus == Focus::Gear {
-        painter.rect_stroke(
-            allocation.rect,
-            4.0,
-            Stroke::new(2.0, ACCENT),
-            StrokeKind::Middle,
-        );
-    }
-    response.clicked()
+    controls::gear_button(ui, allocation.rect, id, focus == Focus::Gear).clicked()
 }
 
 /// Presentation inputs that change how the left pane is drawn this frame.

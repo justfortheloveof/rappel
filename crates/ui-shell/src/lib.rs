@@ -3,6 +3,7 @@
 //! Widgets translate egui events and core state; all policy stays in
 //! `rappel-core`. The shell owns no clipboard or keybind handles.
 
+mod controls;
 mod format;
 mod image_preview;
 mod input;
@@ -51,11 +52,6 @@ use crate::window_size::WindowSizeWatch;
 pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x78, 0x50, 0xef);
 /// The accent family's translucent alpha, out of 255.
 pub(crate) const ACCENT_ALPHA: u8 = 64;
-/// The accent at the family's translucent alpha, computed from the accent
-/// constant's own channels.
-pub(crate) const fn accent_fill() -> egui::Color32 {
-    egui::Color32::from_rgba_unmultiplied_const(ACCENT.r(), ACCENT.g(), ACCENT.b(), ACCENT_ALPHA)
-}
 // Chips are the match green composited over the panel at a low alpha.
 const fn match_chip(alpha: u8) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied_const(0x50, 0xef, 0x78, alpha)
@@ -63,7 +59,7 @@ const fn match_chip(alpha: u8) -> egui::Color32 {
 const MATCH_INK: egui::Color32 = egui::Color32::from_rgb(0x50, 0xef, 0x78);
 const MATCH_CHIP: egui::Color32 = match_chip(41);
 pub(crate) const FILTER_ROW_HEIGHT: f32 = 36.0;
-const GEAR_SIZE: f32 = 22.0;
+const GEAR_SIZE: f32 = 28.0;
 // U+EB51 (nf-cod-settings_gear) is supplied by the bundled Regular face.
 const GEAR_GLYPH: &str = "\u{EB51}";
 const GEAR_FONT_SIZE: f32 = 18.0;
