@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use eframe::egui::{
     AreaState, Color32, CornerRadius, CursorIcon, Event, FontId, LayerId, Modifiers, Order,
-    OutputCommand, PointerButton, Pos2, RawInput, Rect, Shape, TextureId, pos2,
+    OutputCommand, PointerButton, Pos2, RawInput, Rect, Shape, StrokeKind, TextureId, pos2,
 };
 
 use rappel_core::{Capture, CapturedContent, RecencyTime, Settings, SettingsKeeper};
@@ -244,6 +244,7 @@ pub(super) struct PaintedRect {
     pub(super) fill: Color32,
     pub(super) stroke_width: f32,
     pub(super) stroke_color: Color32,
+    pub(super) stroke_kind: StrokeKind,
     pub(super) clip_rect: Rect,
     pub(super) brush: Option<PaintedBrush>,
 }
@@ -260,6 +261,7 @@ fn painted_rects(ui: &mut eframe::egui::Ui) -> Vec<PaintedRect> {
                 fill: shape.fill,
                 stroke_width: shape.stroke.width,
                 stroke_color: shape.stroke.color,
+                stroke_kind: shape.stroke_kind,
                 clip_rect: clipped.clip_rect,
                 brush: shape.brush.as_ref().map(|brush| PaintedBrush {
                     texture_id: brush.fill_texture_id,

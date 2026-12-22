@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use eframe::egui::{
     Color32, CornerRadius, CursorIcon, Event, FontId, Id, Modifiers, MouseWheelUnit, PointerButton,
-    Pos2, Rect, TextStyle, Theme, TouchPhase, Visuals, pos2, vec2,
+    Pos2, Rect, StrokeKind, TextStyle, Theme, TouchPhase, Visuals, pos2, vec2,
 };
 use rappel_core::{
     Bundle, Capture, CapturedContent, ContentFingerprint, FormatRole, Kind, Representation,
@@ -4010,6 +4010,7 @@ fn highlight_rim<'a>(frame: &'a PaintedFrame, band: &PaintedRect) -> &'a Painted
             rect.rect == band.rect
                 && rect.corner_radius == CornerRadius::same(3)
                 && rect.stroke_width == 1.0
+                && rect.stroke_kind == StrokeKind::Inside
                 && rect.fill.a() == 0
         })
         .collect();
@@ -4022,12 +4023,28 @@ fn highlight_rim<'a>(frame: &'a PaintedFrame, band: &PaintedRect) -> &'a Painted
     rims[0]
 }
 
-/// The rim colour derived from `tone`: lightened 60% toward white per
-/// channel, rounded, at alpha 30, in egui's stored premultiplied form.
-fn expected_rim(tone: Color32) -> Color32 {
-    let lighten =
-        |channel: u8| (f32::from(channel) + (255.0 - f32::from(channel)) * 0.6).round() as u8;
-    Color32::from_rgba_unmultiplied(lighten(tone.r()), lighten(tone.g()), lighten(tone.b()), 30)
+/// Asserts the rim outlines the whole band rectangle with a 1 px inside
+/// stroke at the row's 3 px corner radius.
+fn assert_rim_geometry(rim: &PaintedRect, band: &PaintedRect, context: &str) {
+    assert_eq!(
+        rim.rect, band.rect,
+        "{context}: the rim spans {:?}, not the band's {:?}",
+        rim.rect, band.rect
+    );
+    assert_eq!(
+        rim.corner_radius,
+        CornerRadius::same(3),
+        "{context}: the rim's corner radius is not the row's 3 px"
+    );
+    assert_eq!(
+        rim.stroke_width, 1.0,
+        "{context}: the rim is not a 1 px stroke"
+    );
+    assert_eq!(
+        rim.stroke_kind,
+        StrokeKind::Inside,
+        "{context}: the rim is not an inside stroke"
+    );
 }
 
 /// A View-only Entry takes the theme neutral tone, but its band keeps the same
@@ -4083,7 +4100,7 @@ fn the_band_keeps_one_geometry_and_alpha_for_both_highlight_tones() {
 /// The Highlight band paints beneath the highlighted row's label, marks and
 /// metadata, while the Highlight bar and rim paint after them.
 #[test]
-fn the_highlight_band_paints_beneath_the_row_content_and_the_bar_after_it() {
+fn the_highlight_band_paints_beneath_the_row_content_and_the_bar_and_rim_after_it() {
     let settings = Settings {
         left_pane_metadata: true,
         white_space_hints: true,
@@ -4158,27 +4175,12 @@ fn a_restorable_highlighted_row_paints_a_faint_rim_around_the_band() {
     let rim = highlight_rim(&frame, band);
     let label = find_history_text(&frame.texts, &shell, "alpha");
 
-    assert_eq!(
-        rim.rect, band.rect,
-        "the rim spans {:?}, not the band's {:?}",
-        rim.rect, band.rect
-    );
-    assert_eq!(
-        rim.corner_radius,
-        CornerRadius::same(3),
-        "the rim's corner radius is not the row's 3 px"
-    );
-    assert_eq!(rim.stroke_width, 1.0, "the rim is not a 1 px stroke");
+    assert_rim_geometry(rim, band, "Restorable");
     let expected = Color32::from_rgba_unmultiplied(201, 185, 249, 30);
     assert_eq!(
         rim.stroke_color, expected,
         "the rim is {:?}, not the accent lightened 60% toward white at alpha 30",
         rim.stroke_color
-    );
-    assert_eq!(
-        rim.stroke_color.a(),
-        30,
-        "the rim's stroke is not at alpha 30"
     );
     assert!(
         label.paint_index < rim.paint_index,
@@ -4225,30 +4227,12 @@ fn a_view_only_highlighted_row_paints_a_neutral_rim_without_the_accent() {
             .fg_stroke
             .color;
 
-        assert_eq!(
-            rim.rect, band.rect,
-            "{theme:?}: the rim spans {:?}, not the band's {:?}",
-            rim.rect, band.rect
-        );
-        assert_eq!(
-            rim.corner_radius,
-            CornerRadius::same(3),
-            "{theme:?}: the rim's corner radius is not the row's 3 px"
-        );
-        assert_eq!(
-            rim.stroke_width, 1.0,
-            "{theme:?}: the rim is not a 1 px stroke"
-        );
+        assert_rim_geometry(rim, band, &format!("{theme:?} View-only"));
         assert_eq!(
             rim.stroke_color,
             expected_rim(neutral),
             "{theme:?}: the rim is {:?}, not the neutral lightened 60% toward white at alpha 30",
             rim.stroke_color
-        );
-        assert_eq!(
-            rim.stroke_color.a(),
-            30,
-            "{theme:?}: the rim's stroke is not at alpha 30"
         );
         assert_ne!(
             band.fill,
@@ -4831,7 +4815,7 @@ fn a_drag_over_details_text_paints_a_selection_highlight() {
 /// clicked row and its Highlight band, bar and rim span that row, not the
 /// other.
 #[test]
-fn clicking_a_history_row_highlights_that_entry_with_band_and_bar() {
+fn clicking_a_history_row_highlights_that_entry_with_band_bar_and_rim() {
     let mut shell = shell_with_entry_metadata();
     let ctx = frame_context();
 
