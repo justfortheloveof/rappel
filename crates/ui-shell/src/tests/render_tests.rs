@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui::{
-    Color32, CornerRadius, CursorIcon, Event, FontId, Id, Modifiers, MouseWheelUnit, PointerButton,
-    Pos2, Rect, StrokeKind, TextStyle, Theme, TouchPhase, Visuals, pos2, vec2,
+    Color32, CornerRadius, CursorIcon, Event, FontId, Id, ImeEvent, Modifiers, MouseWheelUnit,
+    PointerButton, Pos2, Rect, StrokeKind, TextStyle, Theme, TouchPhase, Visuals, pos2, vec2,
 };
 use rappel_core::{
     Bundle, Capture, CapturedContent, ContentFingerprint, FormatRole, Kind, Representation,
@@ -2963,6 +2963,84 @@ fn a_focused_gear_paints_its_focus_ring_at_once() {
     assert_eq!(shell.keyboard.focus(), Focus::Gear);
     let focused = render_frame_shapes(&mut shell, &ctx, Vec::new());
     assert_button_focus_ring(&focused, GEAR_GLYPH);
+}
+
+/// Focuses the gear through the real Tab route so follow-up frames start from
+/// the normal-screen gear state with the filter's egui focus surrendered.
+fn settled_gear_after_tab() -> (UiShell, eframe::egui::Context) {
+    let mut shell = shell_with_marked_entry("alpha");
+    let ctx = frame_context();
+    for _ in 0..2 {
+        render_frame_with_logic_shapes(&mut shell, &ctx, Vec::new());
+    }
+    assert_eq!(shell.keyboard.focus(), Focus::Filter);
+    assert!(ctx.memory(|memory| memory.has_focus(shell.filter_id)));
+
+    let tabbed =
+        render_frame_with_logic_shapes(&mut shell, &ctx, key_event(eframe::egui::Key::Tab));
+    assert_eq!(shell.keyboard.focus(), Focus::Gear);
+    assert!(!ctx.memory(|memory| memory.has_focus(shell.filter_id)));
+    assert_button_focus_ring(&tabbed, GEAR_GLYPH);
+    (shell, ctx)
+}
+
+#[test]
+fn tab_from_the_settled_filter_focuses_the_gear_and_surrenders_filter_focus() {
+    let (shell, ctx) = settled_gear_after_tab();
+    assert_eq!(shell.keyboard.focus(), Focus::Gear);
+    assert!(!ctx.memory(|memory| memory.has_focus(shell.filter_id)));
+}
+
+#[test]
+fn empty_ime_updates_on_the_gear_keep_core_focus_egui_focus_and_the_ring() {
+    let (mut shell, ctx) = settled_gear_after_tab();
+    for event in [
+        Event::Ime(ImeEvent::Preedit {
+            text: String::new(),
+            active_range_chars: None,
+        }),
+        Event::Ime(ImeEvent::Commit(String::new())),
+    ] {
+        let frame = render_frame_with_logic_shapes(&mut shell, &ctx, vec![event.clone()]);
+
+        assert_eq!(
+            shell.keyboard.focus(),
+            Focus::Gear,
+            "{event:?} moved core focus off the gear"
+        );
+        assert!(
+            !ctx.memory(|memory| memory.has_focus(shell.filter_id)),
+            "{event:?} gave egui focus back to the filter"
+        );
+        assert_button_focus_ring(&frame, GEAR_GLYPH);
+        assert_eq!(shell.query, "", "{event:?} changed the query");
+    }
+}
+
+#[test]
+fn text_or_ime_commit_on_the_gear_returns_focus_and_types_in_the_same_frame() {
+    for (event, expected) in [
+        (Event::Text("typed".to_owned()), "typed"),
+        (
+            Event::Ime(ImeEvent::Commit("composed".to_owned())),
+            "composed",
+        ),
+    ] {
+        let (mut shell, ctx) = settled_gear_after_tab();
+
+        render_frame_with_logic(&mut shell, &ctx, vec![event.clone()]);
+
+        assert_eq!(
+            shell.keyboard.focus(),
+            Focus::Filter,
+            "{event:?} did not move focus to the filter"
+        );
+        assert_eq!(shell.query, expected, "{event:?} was not typed");
+        assert!(
+            ctx.memory(|memory| memory.has_focus(shell.filter_id)),
+            "{event:?} did not request egui focus on the filter"
+        );
+    }
 }
 
 /// Holding a button shrinks it and drops it a little, and letting go outside

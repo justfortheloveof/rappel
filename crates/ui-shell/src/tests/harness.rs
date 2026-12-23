@@ -467,20 +467,26 @@ pub(super) fn render_frame_with_logic(
     ctx: &eframe::egui::Context,
     events: Vec<Event>,
 ) -> Vec<PaintedText> {
+    render_frame_with_logic_shapes(shell, ctx, events).texts
+}
+
+/// Renders one frame through shell logic and painting, reporting the frame's
+/// painted shapes as well.
+pub(super) fn render_frame_with_logic_shapes(
+    shell: &mut UiShell,
+    ctx: &eframe::egui::Context,
+    events: Vec<Event>,
+) -> PaintedFrame {
     let raw = RawInput {
         screen_rect: Some(window_rect()),
         events,
         time: None,
         ..Default::default()
     };
-    let mut texts = Vec::new();
-    let output = ctx.run_ui(raw, |ui| {
+    run_painted_frame(ctx, raw, |ui| {
         shell.logic(ui.ctx(), crate::FrameEvents::default());
         shell.ui(ui);
-        texts.extend(painted_texts(ui));
-    });
-    output.drop_without_applying_deltas();
-    texts
+    })
 }
 
 /// Renders one frame and reports its painted texts and rects together, since
@@ -568,21 +574,39 @@ fn render_frame_shapes_in_window_at_time(
     {
         info.native_pixels_per_point = Some(pixels_per_point);
     }
-    let mut frame = PaintedFrame::default();
-    let output = ctx.run_ui(raw, |ui| {
+    run_painted_frame(ctx, raw, |ui| {
         shell.ui(ui);
-        frame = PaintedFrame {
-            texts: painted_texts(ui),
-            rects: painted_rects(ui),
-            lines: painted_line_segments(ui),
-            meshes: painted_meshes(ui),
-            tooltips: painted_tooltips(ui),
-            cursor_icon: CursorIcon::Default,
-        };
+    })
+}
+
+/// Runs one egui pass, paints through `paint` and reports the pass's painted
+/// shapes with the cursor icon it emitted.
+fn run_painted_frame(
+    ctx: &eframe::egui::Context,
+    raw: RawInput,
+    mut paint: impl FnMut(&mut eframe::egui::Ui),
+) -> PaintedFrame {
+    let mut frame = None;
+    let output = ctx.run_ui(raw, |ui| {
+        paint(ui);
+        frame = Some(snapshot_painted_frame(ui));
     });
+    let mut frame = frame.expect("the frame runs one pass");
     frame.cursor_icon = output.platform_output.cursor_icon;
     output.drop_without_applying_deltas();
     frame
+}
+
+/// Snapshots the shapes currently painted into `ui`.
+fn snapshot_painted_frame(ui: &mut eframe::egui::Ui) -> PaintedFrame {
+    PaintedFrame {
+        texts: painted_texts(ui),
+        rects: painted_rects(ui),
+        lines: painted_line_segments(ui),
+        meshes: painted_meshes(ui),
+        tooltips: painted_tooltips(ui),
+        cursor_icon: CursorIcon::Default,
+    }
 }
 
 pub(super) fn find_text<'a>(texts: &'a [PaintedText], content: &str) -> &'a PaintedText {

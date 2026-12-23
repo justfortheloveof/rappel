@@ -9,7 +9,7 @@
 //! core's classifier: the settings screen sits outside core's keyboard policy,
 //! so a capture press is turned directly into a `Keybind` here.
 
-use eframe::egui::{Event, InputState, Key as EguiKey, Modifiers as EguiModifiers};
+use eframe::egui::{Event, ImeEvent, InputState, Key as EguiKey, Modifiers as EguiModifiers};
 use rappel_core::{
     AppAction, InterfaceScaleStep, Key as CoreKey, KeyCommand, KeyContext, Keybind, KeybindKey,
     KeybindModifiers, Keyboard, Modifiers as CoreModifiers,
@@ -96,7 +96,17 @@ fn key_input(event: &Event, super_held: bool) -> Option<KeyInput> {
         Event::Copy => Some(KeyInput::new(CoreKey::Copy)),
         Event::Cut => Some(KeyInput::new(CoreKey::Cut)),
         Event::Paste(_) => Some(KeyInput::new(CoreKey::Paste)),
-        Event::Text(_) | Event::Ime(_) => Some(KeyInput::new(CoreKey::Text)),
+        Event::Text(_) => Some(KeyInput::new(CoreKey::Text)),
+        Event::Ime(ime) => match ime {
+            ImeEvent::Preedit { text, .. } if !text.is_empty() => {
+                Some(KeyInput::new(CoreKey::Text))
+            }
+            ImeEvent::Commit(text) if !text.is_empty() => Some(KeyInput::new(CoreKey::Text)),
+            ImeEvent::DeleteSurrounding { .. } => Some(KeyInput::new(CoreKey::Text)),
+            // Empty preedit and commit updates, and the deprecated
+            // enabled/disabled notifications, carry no text to classify.
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -519,7 +529,21 @@ mod tests {
     fn gear_focus_types_text_ime_and_clipboard_events_through_to_filter() {
         for (event, clears_selection) in [
             (Event::Text("typed".to_owned()), true),
+            (
+                Event::Ime(ImeEvent::Preedit {
+                    text: "preedit".to_owned(),
+                    active_range_chars: None,
+                }),
+                true,
+            ),
             (Event::Ime(ImeEvent::Commit("composition".to_owned())), true),
+            (
+                Event::Ime(ImeEvent::DeleteSurrounding {
+                    before_chars: 1,
+                    after_chars: 1,
+                }),
+                true,
+            ),
             (Event::Copy, false),
             (Event::Cut, false),
             (Event::Paste("pasted".to_owned()), true),
@@ -542,6 +566,50 @@ mod tests {
                 routed.clear_label_selection, clears_selection,
                 "{event:?} cleared a label selection incorrectly"
             );
+        }
+    }
+
+    #[allow(deprecated)]
+    fn textless_ime_events() -> Vec<Event> {
+        vec![
+            Event::Ime(ImeEvent::Preedit {
+                text: String::new(),
+                active_range_chars: None,
+            }),
+            Event::Ime(ImeEvent::Commit(String::new())),
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Disabled),
+        ]
+    }
+
+    #[test]
+    fn textless_ime_events_leave_focus_events_and_selection_alone() {
+        for (mut keyboard, focus) in [
+            (gear_focused(), Focus::Gear),
+            (Keyboard::new(), Focus::Filter),
+        ] {
+            for event in textless_ime_events() {
+                let mut input = InputState::default();
+                input.events = vec![event.clone()];
+                let expected = input.events.clone();
+
+                let routed = route(&mut input, &mut keyboard, KeyContext::default());
+
+                assert!(routed.actions.is_empty(), "{event:?} produced an action");
+                assert_eq!(
+                    keyboard.focus(),
+                    focus,
+                    "{event:?} moved focus off {focus:?}"
+                );
+                assert!(
+                    !routed.clear_label_selection,
+                    "{event:?} cleared a label selection"
+                );
+                assert_eq!(
+                    input.events, expected,
+                    "{event:?} was not left for the widget"
+                );
+            }
         }
     }
 

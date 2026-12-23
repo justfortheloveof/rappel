@@ -819,14 +819,20 @@ impl UiShell {
         self.apply_left_pane_percent(ctx, percent);
     }
 
-    /// egui surrenders filter focus on a click anywhere on the screen, so core
-    /// focus on the filter is requested again on every frame egui no longer
-    /// has it. The request never fires on a frame the filter already holds,
-    /// where it would interrupt an in-progress IME composition.
-    fn keep_filter_focused(&self, ctx: &egui::Context) {
+    /// Keeps egui's filter focus aligned with core focus on the normal screen.
+    /// A request never fires on a frame the filter already holds, where it
+    /// would interrupt an in-progress IME composition, and egui focus is
+    /// surrendered once core focus moves to the gear.
+    fn sync_filter_focus(&self, ctx: &egui::Context) {
         let has_focus = ctx.memory(|memory| memory.has_focus(self.filter_id));
-        if self.keyboard.focus() == Focus::Filter && !has_focus {
-            ctx.memory_mut(|memory| memory.request_focus(self.filter_id));
+        match self.keyboard.focus() {
+            Focus::Filter if !has_focus => {
+                ctx.memory_mut(|memory| memory.request_focus(self.filter_id));
+            }
+            Focus::Gear if has_focus => {
+                ctx.memory_mut(|memory| memory.surrender_focus(self.filter_id));
+            }
+            Focus::Filter | Focus::Gear => {}
         }
     }
 }
@@ -1002,7 +1008,7 @@ impl UiShell {
                     .lock()
                     .clear_selection();
             }
-            self.keep_filter_focused(ctx);
+            self.sync_filter_focus(ctx);
         }
 
         let snapshot = self.highlight_snapshot();
