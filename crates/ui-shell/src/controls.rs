@@ -10,6 +10,7 @@ use eframe::egui::{
 
 use crate::ACCENT;
 use crate::glow::{self, CORNER_RADIUS, inner_glow, tone_at};
+use crate::sweep::{Covered, sweep};
 
 pub(crate) const BUTTON_HEIGHT: f32 = 28.0;
 const BUTTON_FONT_SIZE: f32 = 12.0;
@@ -110,13 +111,13 @@ pub(crate) struct Segment {
 }
 
 /// What a button's fill and glow paint this frame.
-#[derive(Clone, Copy)]
 struct ButtonPaint {
     /// How lit the button is at rest, from 0 to 1.
     rest: f32,
     rest_alpha: f32,
-    /// The alpha of the fill that slides in on hover.
+    /// The alpha of the fill that slides in on hover, and where it lies.
     hover_alpha: f32,
+    hover_fill: Covered,
     /// The hover and press transitions, from 0 to 1.
     hover: f32,
     press: f32,
@@ -139,12 +140,9 @@ impl ButtonPaint {
             self.rest_alpha,
             RESTING_SHEEN * self.rest,
         );
-        fill(
-            &mut shapes,
-            slide_from_left(face, self.hover),
-            self.hover_alpha,
-            1.0,
-        );
+        for part in self.hover_fill.within(face) {
+            fill(&mut shapes, part, self.hover_alpha, 1.0);
+        }
         let glow_strength = LIT_GLOW * lerp(self.rest, 1.0, self.hover);
         shapes.extend(inner_glow(face, ACCENT, glow_strength));
         if self.press > 0.0 {
@@ -183,6 +181,7 @@ pub(crate) fn text_button(
         rest,
         rest_alpha: REST_ALPHA * rest,
         hover_alpha: (HOVER_ALPHA + PRESS_ALPHA * press).min(255.0),
+        hover_fill: sweeping_fill(ui, id, response.hovered()),
         hover,
         press,
     };
@@ -213,6 +212,7 @@ pub(crate) fn gear_button(ui: &egui::Ui, rect: Rect, id: Id, focused: bool) -> e
         rest: SECONDARY_REST,
         rest_alpha: GEAR_ALPHA,
         hover_alpha: GEAR_ALPHA + GEAR_PRESS_ALPHA * press,
+        hover_fill: sweeping_fill(ui, id, response.hovered()),
         hover,
         press,
     };
@@ -363,13 +363,15 @@ pub(crate) fn field_backdrop(
         shapes.extend(halo(rect, panel_fill, active * level));
     }
     shapes.extend(inner_glow(rect, ACCENT, TRACK_GLOW));
-    if active > 0.0 {
+    for part in sweeping_fill(ui, id, hovered || focused).within(rect) {
         fill(
             &mut shapes,
-            slide_from_left(rect, active),
+            part,
             FIELD_ALPHA * level,
             FIELD_SHEEN * active * level,
         );
+    }
+    if active > 0.0 {
         shapes.extend(inner_glow(rect, ACCENT, LIT_GLOW * active * level));
     }
     if focus > 0.0 {
@@ -390,6 +392,11 @@ fn pill_width(label: &str) -> f32 {
 fn transition(ui: &egui::Ui, id: Id, part: &str, on: bool) -> f32 {
     ui.ctx()
         .animate_bool_with_time(id.with(part), on, HOVER_SECONDS)
+}
+
+/// Where a control's fill lies on its way in or out.
+fn sweeping_fill(ui: &egui::Ui, id: Id, on: bool) -> Covered {
+    sweep(ui.ctx(), id.with("fill"), on, HOVER_SECONDS)
 }
 
 /// The accent halo that lit controls share, at `strength`.
@@ -437,11 +444,6 @@ fn focus_ring(ui: &egui::Ui, rect: Rect, margin: f32) {
         Stroke::new(FOCUS_RING_WIDTH, ACCENT),
         StrokeKind::Middle,
     );
-}
-
-/// The part of `rect` a fill sliding in from the left covers at `progress`.
-fn slide_from_left(rect: Rect, progress: f32) -> Rect {
-    rect.with_max_x(lerp(rect.left(), rect.right(), progress))
 }
 
 /// White or black, whichever contrasts more with the accent at `alpha` over

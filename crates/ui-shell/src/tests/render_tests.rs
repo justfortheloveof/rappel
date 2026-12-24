@@ -1944,6 +1944,34 @@ fn a_number_field_lights_up_in_the_accent_on_hover_press_and_focus_in_both_theme
     }
 }
 
+/// A field's hover fill comes in from the right and, once the pointer leaves,
+/// drains out to the left.
+#[test]
+fn a_fields_hover_fill_moves_left_on_the_way_in_and_out() {
+    let (mut shell, ctx, settled) = settled_settings_frame();
+    let pos = number_field_text(&settled, "Left-Pane Width", "35").centre;
+    let field = number_field_rect_at(&settled, "Left-Pane Width", pos).rect;
+    let mut midway_fill = |target: Pos2| {
+        render_frame_shapes(&mut shell, &ctx, move_to(target));
+        for _ in 0..4 {
+            render_frame_shapes(&mut shell, &ctx, Vec::new());
+        }
+        let midway = render_frame_shapes(&mut shell, &ctx, Vec::new());
+        render_settled_shapes(&mut shell, &ctx);
+        let fills = accent_fills(&midway, "Left-Pane Width", FIELD_HOVER_ALPHA);
+        assert_eq!(fills.len(), 1, "midway, the field paints {fills:?}");
+        fills[0].rect
+    };
+
+    let entering = midway_fill(pos);
+    assert_eq!(entering.right(), field.right());
+    assert!(entering.left() > field.left(), "the fill jumps in");
+
+    let leaving = midway_fill(pos2(5.0, 5.0));
+    assert_eq!(leaving.left(), field.left());
+    assert!(leaving.right() < field.right(), "the fill does not drain");
+}
+
 /// Tabbing to a number field with the pointer elsewhere lights it exactly as
 /// clicking it does, in both themes.
 #[test]

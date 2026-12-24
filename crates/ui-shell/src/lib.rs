@@ -15,6 +15,7 @@ mod logo;
 mod marked_label;
 mod settings_form;
 mod settings_view;
+mod sweep;
 mod view;
 mod viewport_units;
 mod visibility;
