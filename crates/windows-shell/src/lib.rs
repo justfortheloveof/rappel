@@ -118,7 +118,7 @@ impl NativeShell for WindowsShell {
     ///
     /// Call from the UI thread that pumps the win32 message loop: `global-hotkey`
     /// only receives `WM_HOTKEY` on the manager's creation thread. `saved` is
-    /// supplied by the caller (`Keybind::default()` is `alt+backquote`); the
+    /// supplied by the caller (`Keybind::default()` is `ctrl+alt+h`); the
     /// adapter never changes or discards it. Only a manager-creation failure
     /// leaves no adapter; a failed registration still has an adapter and
     /// queues its failed outcome. A later rebind retries creating the manager

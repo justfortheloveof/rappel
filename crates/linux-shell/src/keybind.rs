@@ -889,13 +889,13 @@ mod tests {
     }
 
     #[test]
-    fn the_default_combo_maps_to_alt_plus_the_grave_keysym() {
+    fn the_default_combo_maps_to_ctrl_alt_plus_the_h_keysym() {
         let binding = binding_for(&Keybind::default());
         assert_eq!(
             binding,
             Binding {
-                keysym: 0x60,
-                modifiers: 4,
+                keysym: 0x68,
+                modifiers: 6,
             }
         );
     }

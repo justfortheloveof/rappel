@@ -1347,7 +1347,7 @@ fn a_keybind_change_rebinds_through_the_port_and_drains_the_outcome() {
     let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
     let initial = run_app_frame(&mut app, &ctx, Vec::new());
     let settled = click_gear_to_open_settings(&mut app, &ctx, &initial);
-    let field = find_app_text(&settled.texts, "alt+backquote").centre;
+    let field = find_app_text(&settled.texts, "ctrl+alt+h").centre;
     let _ = run_app_frame(&mut app, &ctx, click_app_at(field));
     let _ = run_app_frame(&mut app, &ctx, Vec::new());
 

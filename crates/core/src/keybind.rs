@@ -404,10 +404,11 @@ impl Default for Keybind {
     fn default() -> Self {
         Self::new(
             KeybindModifiers {
+                ctrl: true,
                 alt: true,
                 ..KeybindModifiers::default()
             },
-            KeybindKey::Backquote,
+            KeybindKey::KeyH,
         )
     }
 }

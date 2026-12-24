@@ -1079,7 +1079,7 @@ mod tests {
     }
 
     #[test]
-    fn a_backtick_with_alt_becomes_the_shipped_keybind_text() {
+    fn a_backtick_with_alt_becomes_the_backquote_keybind_text() {
         let modifiers = EguiModifiers {
             alt: true,
             ..EguiModifiers::NONE

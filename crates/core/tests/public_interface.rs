@@ -24,7 +24,7 @@ fn settings_ship_the_shipped_defaults() {
     assert!(!settings.left_pane_metadata);
     assert_eq!(settings.window_width, 800);
     assert_eq!(settings.window_height, 600);
-    assert_eq!(settings.keybind.to_string(), "alt+backquote");
+    assert_eq!(settings.keybind.to_string(), "ctrl+alt+h");
     assert!(settings.white_space_hints);
     assert_eq!(settings.interface_scale_percent, 100);
     assert_eq!(settings.validate(), Ok(()));

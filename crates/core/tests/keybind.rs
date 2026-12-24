@@ -11,7 +11,7 @@ const ALL_MODIFIERS: KeybindModifiers = KeybindModifiers {
 
 #[test]
 fn the_default_keybind_writes_the_shipped_text() {
-    assert_eq!(Keybind::default().to_string(), "alt+backquote");
+    assert_eq!(Keybind::default().to_string(), "ctrl+alt+h");
 }
 
 #[test]
@@ -32,7 +32,7 @@ fn every_key_round_trips_through_its_text() {
 #[test]
 fn shipped_strings_parse_to_the_same_value() {
     assert_eq!(
-        Keybind::from_str("alt+backquote").expect("shipped default"),
+        Keybind::from_str("ctrl+alt+h").expect("shipped default"),
         Keybind::default()
     );
     assert_eq!(

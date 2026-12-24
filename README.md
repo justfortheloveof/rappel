@@ -14,7 +14,7 @@ cargo build
 ```
 
 or `cargo build --release`. There is nothing to install. On Linux the picker is
-summoned and hidden with a global keybind, Alt+grave by default (rebindable in
+summoned and hidden with a global keybind, Ctrl+Alt+H by default (rebindable in
 settings); there is no tray icon. Settings live at
 `~/.config/rappel/settings.toml` and the log at
 `~/.local/state/rappel/rappel.log`.

@@ -997,7 +997,7 @@ fn the_keybind_field_is_30_characters_wide_however_wide_the_window_is() {
 
     for window_width in [800.0, 1600.0] {
         let frame = settled_settings_frame_at_width(&mut shell, &ctx, window_width);
-        let keybind = find_text(&frame.texts, "alt+backquote");
+        let keybind = find_text(&frame.texts, "ctrl+alt+h");
         let char_width = keybind.width / keybind.text.chars().count() as f32;
         let field = keybind_field_rect(&frame);
 
