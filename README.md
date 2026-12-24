@@ -1,66 +1,111 @@
 # Rappel
 
-Clipboard manager for Windows and Linux (Wayland)
+<p align="center"><img src="crates/ui-shell/assets/logo.svg" alt="Rappel" width="340"></p>
 
-## Development
+<p align="center">A fast, keyboard-driven clipboard manager for Windows.</p>
 
-### Build and run on Linux
+Rappel is a productivity tool, meant to be a replacement for the Windows clipboard (`win+v`).
 
-The app runs natively on Linux under Wayland, verified on Hyprland. A plain
-workspace build is all it takes:
+It provides a **searchable** history of your clipboard and configurable convenience features.
 
-```bash
-cargo build
-```
+## Features
 
-or `cargo build --release`. There is nothing to install. On Linux the picker is
-summoned and hidden with a global keybind, Ctrl+Alt+H by default (rebindable in
-settings); there is no tray icon. Settings live at
-`~/.config/rappel/settings.toml` and the log at
-`~/.local/state/rappel/rappel.log`.
+- **Clipboard history** - control the total size, count and/or age of historical entries
+- **Instant filtering** - fuzzy and substring mode. Matches are highlighted in both panes as you type
+- **Details pane** - show the full entry with optional line numbers, white-space hints and metadata
+- **Keyboard first** - open, search, navigate, restore, and hide without touching the mouse. Mouse interactions also work
+- **Image previews** - images are shown inline in the details pane
+- **Files** - when you copy one or more files, Rappel stores and displays the list of file paths
+- **Every clipboard format** - stores text, images, file lists, HTML/RTF, and custom formats together as one entry, and restores the retained formats faithfully
+- **Private and local** - history lives only in memory and starts empty on each launch. Only your settings (and errors, if any) are written to disk. No analytics, no telemetry, no network usage at all
 
-Known gaps compared with the Windows build:
+## Usage
 
-- Copies made by XWayland (X11) apps are invisible to the clipboard monitor:
-  capture is Wayland-only.
-- Clipboard content the app itself wrote dies with the app's process; on a
-  desktop with a system clipboard manager a pasteable copy may persist, but the
-  app's own copy does not survive its exit.
-- There is no in-app quit on Linux: the process ends by kill or logout.
+### Normal view
 
-When the Hyprland IPC environment is absent — `HYPRLAND_INSTANCE_SIGNATURE`
-or `XDG_RUNTIME_DIR` unset — the app logs one ERROR and window hide/summon
-and the global keybind are disabled, while clipboard capture, filtering and
-selection keep working. This is the expected degradation.
+Rappel opens centered on the monitor that has the cursor. The filter field is always focused, you can type/filter at any time. The left pane lists matches: with no query, results are newest first. Substring keeps that order, while Fuzzy ranks the best matches first. The right pane shows the details of the highlighted entry in full.
 
-### Build on Ubuntu on WSL
+![Rappel normal view showing the filter, entry list, and details pane](docs/assets/screenshots/normal-view.png)
 
-WSL is used to build and test the app. Cross-compiling to a Windows
-executable from Linux needs the GNU Rust target and a MinGW linker.
+| Shortcut                              | Action                                              |
+| ------------------------------------- | --------------------------------------------------- |
+| Global keybind (`ctrl+alt+h` default) | Show or hide Rappel                                 |
+| `Up` / `Down` / `Single Click`        | Move cursor through the list of entries             |
+| `Enter` / `Double Click`              | Restore the highlighted entry and hide Rappel       |
+| `Escape` / focus loss                 | Hide Rappel                                         |
+| `Ctrl+F`                              | Toggle Fuzzy / Substring matching                   |
+| `Tab` / `Shift+Tab`                   | Move focus between the filter and the settings gear |
 
-One-time setup:
+> [!WARNING]
+> Entries with no restorable content are marked **view only**: you can search and inspect them, but selecting one does nothing.
 
-```bash
-mise install
-sudo apt update
-sudo apt install mingw-w64
-```
+Rappel hides when it loses focus and stays in the notification area. Choose **Quit** from the tray menu to exit.
 
-Rust is pinned in the repository's `rust-toolchain.toml` toolchain file, which
-mise reads as an idiomatic version file. If `mise run` reports the config is
-untrusted, trust it locally with `mise trust`. The usual checks are:
+### Tray icon
 
-```bash
-mise run fmt-check
-mise run lint
-mise run test
-mise run check
-```
+Rappel lives in the notification area. Left-click the tray icon to show and focus Rappel. Right-click it to open a menu with a single **Quit** option.
 
-Build the release executable:
+### Settings
+
+Open settings with the gear button. When you later return to the main screen, your query and highlight are preserved.
+
+![Rappel settings screen showing keybind, display, filtering, and history options](docs/assets/screenshots/settings.png)
+Hover over the information icons () to view tooltips describing the settings.
+
+> [!NOTE]
+> **Global Keybind** - click the field and press a key combination. If the combination is already taken, the field is marked as required so you can pick another one.
+
+Changes take effect immediately and are saved to disk when Rappel hides or exits.
+A missing, corrupt, or out-of-range value in the settings file falls back to the default for that setting.
+
+### Other Keyboard Shortcuts
+
+| Shortcut                       | Action                                    |
+| ------------------------------ | ----------------------------------------- |
+| `PageUp` / `PageDown`          | Move the highlight by one page            |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Scale interface in / out / reset          |
+| `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Native copy, cut, and paste in the filter |
+| `Ctrl+Z` / `Ctrl+Y`            | Undo / redo filter edits                  |
+
+## Configuration and data
+
+| File     | Location                              |
+| -------- | ------------------------------------- |
+| Settings | `%LOCALAPPDATA%\rappel\settings.toml` |
+| Logs     | `%LOCALAPPDATA%\rappel\rappel.log`    |
+
+The diagnostics log is truncated at each startup and records errors only. It never contains clipboard content.
+
+## Getting started
+
+Rappel is a single self-contained executable. Build the release executable from source:
 
 ```bash
 mise run build-windows-release
 ```
 
-It is written to `target/x86_64-pc-windows-gnu/release/rappel.exe`.
+The result is `target/x86_64-pc-windows-gnu/release/rappel.exe`. See [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) for toolchain setup and development builds.
+
+Launch the executable and copy something. Rappel shows a brief splash on launch, then lives in the notification area and creates no taskbar button. Press `ctrl+alt+h` (its default global shortcut) to open Rappel from any application.
+
+> [!TIP]
+> Add Rappel to your Windows Startup apps if you want it available automatically after sign-in
+
+## Troubleshooting
+
+- **The shortcut does nothing.** Another application may already have claimed the combination. Open Rappel from the tray icon, click the settings gear, and bind a different combination.
+- **An entry says view only.** The copy offered no content Rappel can write back, for example a format owned by another process that only exposes a live handle. You can still read it, but it cannot be restored.
+- **History is empty after restarting.** History is intentionally in memory only. Only settings persist.
+- **A copied item is missing or incomplete.** Some applications delay or restrict clipboard formats so the data cannot be read at capture time. We read what comes in and try to handle it.
+
+## Limitations
+
+- History is in memory only and is cleared when Rappel exits.
+- Only copies made while Rappel is running are captured, the existing clipboard is not imported at startup.
+- One entry can exceed the total size budget, Rappel keeps the most recent copy as a one-entry floor rather than discarding it.
+- Restore is best effort per format: if one retained format cannot be written, the remaining formats are still attempted.
+- Running a second instance creates a second tray icon and is not prevented.
+
+## License
+
+Rappel is released under the MIT License. See [`LICENSE`](LICENSE).
