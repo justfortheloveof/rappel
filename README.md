@@ -91,6 +91,7 @@ Launch the executable and copy something. Rappel shows a brief splash on launch,
 
 ## Troubleshooting
 
+- **Rappel shows an error or does not start.** Check both `rappel.log` and `rappel.previous.log`, in the location given under [Configuration and Data](#configuration-and-data).
 - **The shortcut does nothing.** Another application may already have claimed the combination. Open Rappel from the tray icon, click the settings gear, and bind a different combination.
 - **An entry says view only.** The copy offered no content Rappel can write back, for example a format owned by another process that only exposes a live handle. You can still read it, but it cannot be restored.
 - **History is empty after restarting.** History is intentionally in memory only. Only settings persist.

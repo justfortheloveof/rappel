@@ -21,7 +21,7 @@ mod window;
 #[cfg(target_os = "windows")]
 pub use window::{
     cloak_window, disable_window_transitions, enable_transparent_background, focus_window,
-    uncloak_window,
+    show_fatal_notice, uncloak_window,
 };
 
 #[cfg(target_os = "windows")]

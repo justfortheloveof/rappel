@@ -1,4 +1,4 @@
-//! Per-pixel transparent composition for a top-level window.
+//! Top-level window composition and focus, and the fatal error message box.
 
 use std::mem::size_of;
 
@@ -11,8 +11,10 @@ use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject};
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+    BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, MB_ICONERROR, MB_OK,
+    MB_SETFOREGROUND, MessageBoxW, SetForegroundWindow,
 };
+use windows_sys::w;
 
 /// Opts a top-level window into DWM per-pixel alpha composition.
 ///
@@ -99,6 +101,21 @@ pub fn focus_window(hwnd: isize) -> Result<(), i32> {
     } else {
         Err(E_FAIL)
     }
+}
+
+/// Shows a modal error box and blocks until the user dismisses it.
+pub fn show_fatal_notice(text: &str) {
+    let text: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `text` and the static title are NUL-terminated UTF-16 buffers
+    // that outlive the call, and a null owner is explicitly allowed.
+    unsafe {
+        MessageBoxW(
+            0,
+            text.as_ptr(),
+            w!("Rappel"),
+            MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+        )
+    };
 }
 
 fn is_foreground(hwnd: isize) -> bool {

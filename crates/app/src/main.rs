@@ -18,6 +18,8 @@ use rappel_core::{
 use rappel_core::{WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE};
 use rappel_ui_shell::{FrameEvents, UiShell, VisibilityCommand};
 #[cfg(target_os = "windows")]
+use rappel_windows_shell::show_fatal_notice;
+#[cfg(target_os = "windows")]
 use raw_window_handle::HasWindowHandle;
 #[cfg(any(target_os = "windows", test))]
 use raw_window_handle::RawWindowHandle;
@@ -39,6 +41,10 @@ mod fake_shell;
 type PlatformShell = rappel_linux_shell::LinuxShell;
 #[cfg(target_os = "windows")]
 type PlatformShell = rappel_windows_shell::WindowsShell;
+
+/// Linux reports a fatal end on stderr only.
+#[cfg(target_os = "linux")]
+fn show_fatal_notice(_text: &str) {}
 
 #[cfg(any(target_os = "windows", test))]
 const SPLASH_SIZE: [f32; 2] = rappel_ui_shell::Logo::logical_size();
@@ -697,11 +703,15 @@ fn main() -> eframe::Result {
     // are built from the same pair. When the user directories cannot be
     // resolved, the app runs with shipped defaults and no diagnostics file.
     let paths = paths::from_user_directories();
-    startup::install_diagnostics(paths.as_ref().map(|paths| paths.diagnostics()));
-    startup::install_panic_hook();
-    let store = paths
-        .as_ref()
-        .map(|paths| SettingsStore::at(paths.settings()));
+    startup::run(
+        paths.as_ref().map(|paths| paths.diagnostics()),
+        || run_app(paths.as_ref()),
+        show_fatal_notice,
+    )
+}
+
+fn run_app(paths: Option<&paths::DataPaths>) -> eframe::Result {
+    let store = paths.map(|paths| SettingsStore::at(paths.settings()));
     let keeper = SettingsKeeper::load(store);
 
     #[cfg(target_os = "linux")]

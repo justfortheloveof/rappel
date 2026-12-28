@@ -1,10 +1,15 @@
-//! Process startup: the diagnostics file and subscriber, and the panic hook
-//! that reports through them.
+//! Process startup: the diagnostics file and subscriber, the panic hook that
+//! reports through them, and the supervised app run.
 
+use std::any::Any;
+use std::cell::RefCell;
+use std::fmt::Display;
 use std::fs::{self, OpenOptions};
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 
+use tracing::Dispatch;
 use tracing_appender::rolling::RollingFileAppender;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::fmt::{self, MakeWriter};
@@ -12,10 +17,29 @@ use tracing_subscriber::prelude::*;
 
 use crate::paths::PREVIOUS_DIAGNOSTICS_FILE;
 
+thread_local! {
+    /// What the panic hook last saw on this thread, so that a background
+    /// panic cannot supply the text of the notice.
+    static PANIC_DETAIL: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
 const HAS_CONSOLE: bool = cfg!(any(debug_assertions, feature = "dev-console"));
 
 /// Names a writer type because a bare `None` would leave it undetermined.
-pub const NO_CONSOLE: Option<fn() -> io::Stderr> = None;
+pub(crate) const NO_CONSOLE: Option<fn() -> io::Stderr> = None;
+
+/// Runs the app with its failures recorded in the diagnostics file. An error or
+/// a panic that ends the run is also passed to `notify`, then returned or
+/// resumed.
+pub fn run<E: Display>(
+    diagnostics: Option<&Path>,
+    app: impl FnOnce() -> Result<(), E>,
+    notify: impl FnOnce(&str),
+) -> Result<(), E> {
+    let available_log = install_diagnostics(diagnostics);
+    install_panic_hook();
+    supervise(available_log, app, notify)
+}
 
 /// Keeps the last non-empty diagnostics file as the previous one, then opens
 /// the current file for appending.
@@ -23,7 +47,7 @@ pub const NO_CONSOLE: Option<fn() -> io::Stderr> = None;
 /// The file is opened here first because `tracing_appender::rolling::never`
 /// panics when it cannot open it. Returns `None` when the path has no parent
 /// or file name, or when the file cannot be opened.
-pub fn open_diagnostics_file(path: &Path) -> Option<RollingFileAppender> {
+pub(crate) fn open_diagnostics_file(path: &Path) -> Option<RollingFileAppender> {
     let root = path.parent()?;
     let file_name = path.file_name()?;
     fs::create_dir_all(root).ok()?;
@@ -38,7 +62,7 @@ pub fn open_diagnostics_file(path: &Path) -> Option<RollingFileAppender> {
 
 /// The file receives only Rappel's own errors, because library messages may
 /// quote clipboard content.
-pub fn diagnostics_subscriber<W>(
+pub(crate) fn diagnostics_subscriber<W>(
     file: Option<RollingFileAppender>,
     console: Option<W>,
 ) -> impl tracing::Subscriber
@@ -74,36 +98,71 @@ fn keep_previous_diagnostics(path: &Path) {
 
 /// Startup installs the only global subscriber; a pre-existing one (for
 /// example a test harness's) is left untouched.
-pub fn install_diagnostics(path: Option<&Path>) {
+///
+/// Returns the path only when events really reach that file.
+fn install_diagnostics(path: Option<&Path>) -> Option<&Path> {
     let file = path.and_then(open_diagnostics_file);
-    if HAS_CONSOLE {
-        // Unlike `set_global_default`, `try_init` also forwards `log` records.
-        let _ = diagnostics_subscriber(file, Some(io::stderr)).try_init();
-    } else if file.is_some() {
-        let _ = tracing::subscriber::set_global_default(diagnostics_subscriber(file, NO_CONSOLE));
-    }
+    let has_file = file.is_some();
+    let installed = if HAS_CONSOLE {
+        install_with_log_forwarding(Dispatch::new(diagnostics_subscriber(
+            file,
+            Some(io::stderr),
+        )))
+    } else {
+        has_file
+            && tracing::subscriber::set_global_default(diagnostics_subscriber(file, NO_CONSOLE))
+                .is_ok()
+    };
+    path.filter(|_| has_file && installed)
 }
 
-/// Panic details go through the active subscriber so a console-detached build
-/// still records them; with no subscriber the event is dropped.
-///
-/// Only a fixed `&'static str` message is recorded. A message built at runtime
-/// can quote clipboard content, as a failed string slice does, so it is
-/// withheld and the location and backtrace identify the panic instead.
-fn report_panic(info: &std::panic::PanicHookInfo<'_>) {
-    let payload = info.payload();
-    let message = if let Some(fixed) = payload.downcast_ref::<&'static str>() {
-        *fixed
+/// Unlike `set_global_default`, `try_init` also forwards `log` records. It
+/// fails too when only that forwarding fails, so its result does not tell
+/// whether the subscriber was installed. A rejected subscriber is dropped,
+/// while an installed one lives as long as the process.
+fn install_with_log_forwarding(subscriber: Dispatch) -> bool {
+    let installed = subscriber.downgrade();
+    let _ = subscriber.try_init();
+    installed.upgrade().is_some()
+}
+
+/// Only a fixed `&'static str` message is used. A message built at runtime can
+/// quote clipboard content, as a failed string slice does, so it is withheld
+/// and the location and backtrace identify the panic instead.
+fn panic_message(payload: &(dyn Any + Send)) -> &'static str {
+    if let Some(fixed) = payload.downcast_ref::<&'static str>() {
+        fixed
     } else if payload.is::<String>() {
         "panic message withheld"
     } else {
         "panic with a non-string payload"
-    };
+    }
+}
+
+/// Called from the panic hook, where a second panic would abort the process, so
+/// an unavailable slot is skipped.
+fn store_panic_detail(detail: String) {
+    let _ = PANIC_DETAIL.try_with(|slot| {
+        if let Ok(mut slot) = slot.try_borrow_mut() {
+            *slot = Some(detail);
+        }
+    });
+}
+
+fn take_panic_detail() -> Option<String> {
+    PANIC_DETAIL.take()
+}
+
+/// Panic details go through the active subscriber so a console-detached build
+/// still records them; with no subscriber the event is dropped.
+fn report_panic(info: &std::panic::PanicHookInfo<'_>) {
+    let message = panic_message(info.payload());
     let location = info.location();
     let file = location.map_or("unknown", |location| location.file());
     let line = location.map_or(0, |location| location.line());
     let column = location.map_or(0, |location| location.column());
 
+    store_panic_detail(format!("{message} ({file}:{line}:{column})"));
     tracing::error!(
         panic.file = file,
         panic.line = line,
@@ -115,7 +174,7 @@ fn report_panic(info: &std::panic::PanicHookInfo<'_>) {
 
 /// Global and installed once at startup: `set_hook` panics on a panicking
 /// thread, and panics before `main()` runs cannot be captured.
-pub fn install_panic_hook() {
+fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         report_panic(info);
@@ -123,14 +182,52 @@ pub fn install_panic_hook() {
     }));
 }
 
+/// Runs the app and, when it ends in failure, notifies once after it has
+/// unwound.
+fn supervise<E: Display>(
+    available_log: Option<&Path>,
+    app: impl FnOnce() -> Result<(), E>,
+    notify: impl FnOnce(&str),
+) -> Result<(), E> {
+    // A panic caught before this run must not describe it.
+    take_panic_detail();
+    match catch_unwind(AssertUnwindSafe(app)) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => {
+            tracing::error!("rappel stopped: {error}");
+            notify(&fatal_notice(available_log, &error.to_string()));
+            Err(error)
+        }
+        Err(payload) => {
+            let detail =
+                take_panic_detail().unwrap_or_else(|| panic_message(payload.as_ref()).to_owned());
+            notify(&fatal_notice(available_log, &detail));
+            resume_unwind(payload)
+        }
+    }
+}
+
+fn fatal_notice(available_log: Option<&Path>, detail: &str) -> String {
+    let details = match available_log {
+        Some(log) => format!("Details were saved to:\n{}", log.display()),
+        None => format!("Details could not be saved:\n{detail}"),
+    };
+    format!("Rappel ran into a problem and has to close.\n\n{details}")
+}
+
 #[cfg(test)]
 mod tests {
+    use std::any::Any;
+    use std::cell::RefCell;
     use std::fs::{self, File};
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard};
 
-    use super::{NO_CONSOLE, diagnostics_subscriber, install_panic_hook, open_diagnostics_file};
+    use super::{
+        NO_CONSOLE, diagnostics_subscriber, install_panic_hook, open_diagnostics_file, supervise,
+    };
     use crate::diagnostics_fixture::{TempDir, diagnostics_writer};
     use crate::paths::DIAGNOSTICS_FILE;
 
@@ -307,6 +404,18 @@ mod tests {
         LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Silences the default panic output and restores the original hook even
+    /// when `run` panics.
+    fn with_panic_hook<T>(run: impl FnOnce() -> T) -> T {
+        let _guard = panic_hook_lock();
+        let original_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        install_panic_hook();
+        let outcome = catch_unwind(AssertUnwindSafe(run));
+        std::panic::set_hook(original_hook);
+        outcome.unwrap_or_else(|payload| resume_unwind(payload))
+    }
+
     #[test]
     fn installed_panic_hook_reports_once_and_chains() {
         let _guard = panic_hook_lock();
@@ -345,19 +454,15 @@ mod tests {
 
     #[test]
     fn a_runtime_panic_message_is_withheld_from_diagnostics() {
-        let _guard = panic_hook_lock();
         let dir = TempDir::new("panic-withheld");
         let (file, subscriber) = diagnostics_writer(&dir);
 
-        let original_hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        install_panic_hook();
-
         let copied = String::from("é copied secret");
-        let outcome = tracing::subscriber::with_default(subscriber, || {
-            std::panic::catch_unwind(|| copied[1..].len())
+        let outcome = with_panic_hook(|| {
+            tracing::subscriber::with_default(subscriber, || {
+                std::panic::catch_unwind(|| copied[1..].len())
+            })
         });
-        std::panic::set_hook(original_hook);
 
         assert!(outcome.is_err());
         let text = fs::read_to_string(&file).unwrap();
@@ -385,5 +490,274 @@ mod tests {
 
         assert!(outcome.is_err());
         assert_eq!(previous_calls.load(Ordering::Relaxed), 1);
+    }
+
+    fn error_lines(text: &str) -> Vec<&str> {
+        text.lines().filter(|line| line.contains("ERROR")).collect()
+    }
+
+    #[test]
+    fn a_failing_run_is_logged_once_notified_once_and_returned() {
+        let dir = TempDir::new("failing-run");
+        let (file, subscriber) = diagnostics_writer(&dir);
+        let mut notices = Vec::new();
+
+        let outcome = tracing::subscriber::with_default(subscriber, || {
+            supervise(
+                Some(Path::new("/state/rappel/rappel.log")),
+                || Err("no OpenGL context"),
+                |text| notices.push(text.to_owned()),
+            )
+        });
+
+        assert_eq!(outcome, Err("no OpenGL context"));
+        assert_eq!(
+            notices,
+            ["Rappel ran into a problem and has to close.\n\n\
+              Details were saved to:\n\
+              /state/rappel/rappel.log"]
+        );
+        let text = fs::read_to_string(&file).unwrap();
+        let errors = error_lines(&text);
+        assert_eq!(errors.len(), 1, "{text}");
+        assert!(
+            errors[0].ends_with("rappel stopped: no OpenGL context"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn without_a_log_a_failing_run_shows_the_error() {
+        let dir = TempDir::new("failing-run-without-log");
+        let (_file, subscriber) = diagnostics_writer(&dir);
+        let mut notices = Vec::new();
+
+        let outcome = tracing::subscriber::with_default(subscriber, || {
+            supervise(
+                None,
+                || Err("no OpenGL context"),
+                |text| notices.push(text.to_owned()),
+            )
+        });
+
+        assert_eq!(outcome, Err("no OpenGL context"));
+        assert_eq!(
+            notices,
+            ["Rappel ran into a problem and has to close.\n\n\
+              Details could not be saved:\n\
+              no OpenGL context"]
+        );
+    }
+
+    /// Supervises an app run that must panic, returning the resumed payload
+    /// and the notices.
+    fn supervise_panicking(
+        available_log: Option<&Path>,
+        app: impl FnOnce(),
+    ) -> (Box<dyn Any + Send>, Vec<String>) {
+        let mut notices = Vec::new();
+        let payload = catch_unwind(AssertUnwindSafe(|| {
+            supervise::<&str>(
+                available_log,
+                || {
+                    app();
+                    Ok(())
+                },
+                |text| notices.push(text.to_owned()),
+            )
+        }))
+        .expect_err("the panic is resumed");
+        (payload, notices)
+    }
+
+    #[test]
+    fn a_panicking_run_is_logged_once_notified_once_and_resumed() {
+        let dir = TempDir::new("panicking-run");
+        let (file, subscriber) = diagnostics_writer(&dir);
+
+        let (payload, notices) = with_panic_hook(|| {
+            tracing::subscriber::with_default(subscriber, || {
+                supervise_panicking(Some(Path::new("/state/rappel/rappel.log")), || {
+                    panic!("synthetic panic payload")
+                })
+            })
+        });
+
+        assert_eq!(
+            payload.downcast_ref::<&'static str>(),
+            Some(&"synthetic panic payload")
+        );
+        assert_eq!(
+            notices,
+            ["Rappel ran into a problem and has to close.\n\n\
+              Details were saved to:\n\
+              /state/rappel/rappel.log"]
+        );
+        let text = fs::read_to_string(&file).unwrap();
+        let errors = error_lines(&text);
+        assert_eq!(errors.len(), 1, "{text}");
+        assert!(errors[0].contains("synthetic panic payload"), "{text}");
+    }
+
+    #[test]
+    fn without_a_log_a_panicking_run_shows_the_message_and_location() {
+        let mut line = 0;
+
+        let (_, notices) = with_panic_hook(|| {
+            supervise_panicking(None, || {
+                line = line!() + 1;
+                panic!("synthetic panic payload");
+            })
+        });
+
+        assert_eq!(
+            notices,
+            [format!(
+                "Rappel ran into a problem and has to close.\n\n\
+                 Details could not be saved:\n\
+                 synthetic panic payload ({}:{line}:17)",
+                file!()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_runtime_panic_message_is_withheld_from_the_notice_and_the_log() {
+        let dir = TempDir::new("notice-withheld");
+        let (file, subscriber) = diagnostics_writer(&dir);
+        let copied = String::from("copied secret");
+
+        let (with_log, without_log) = with_panic_hook(|| {
+            tracing::subscriber::with_default(subscriber, || {
+                let (_, with_log) =
+                    supervise_panicking(Some(Path::new("/state/rappel/rappel.log")), || {
+                        panic!("cannot use {copied}")
+                    });
+                let (_, without_log) = supervise_panicking(None, || panic!("cannot use {copied}"));
+                (with_log, without_log)
+            })
+        });
+
+        assert_eq!(
+            with_log,
+            ["Rappel ran into a problem and has to close.\n\n\
+              Details were saved to:\n\
+              /state/rappel/rappel.log"]
+        );
+        assert_eq!(without_log.len(), 1);
+        assert!(
+            without_log[0].starts_with(
+                "Rappel ran into a problem and has to close.\n\n\
+                 Details could not be saved:\n\
+                 panic message withheld ("
+            ),
+            "{without_log:?}"
+        );
+        assert!(!without_log[0].contains("copied secret"), "{without_log:?}");
+        let text = fs::read_to_string(&file).unwrap();
+        assert_eq!(error_lines(&text).len(), 2, "{text}");
+        assert!(!text.contains("copied secret"), "{text}");
+    }
+
+    #[test]
+    fn a_payload_that_skipped_the_hook_ignores_an_earlier_panic() {
+        let (_, notices) = with_panic_hook(|| {
+            let earlier = catch_unwind(|| panic!("earlier panic"));
+            assert!(earlier.is_err());
+            supervise_panicking(None, || {
+                resume_unwind(Box::new(String::from("copied secret")))
+            })
+        });
+
+        assert_eq!(
+            notices,
+            ["Rappel ran into a problem and has to close.\n\n\
+              Details could not be saved:\n\
+              panic message withheld"]
+        );
+    }
+
+    #[test]
+    fn the_notice_appears_after_the_app_run_has_unwound() {
+        struct Cleanup<'a>(&'a RefCell<Vec<&'static str>>);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                self.0.borrow_mut().push("cleanup");
+            }
+        }
+        let steps = RefCell::new(Vec::new());
+
+        let outcome = with_panic_hook(|| {
+            catch_unwind(AssertUnwindSafe(|| {
+                supervise::<&str>(
+                    None,
+                    || {
+                        let _cleanup = Cleanup(&steps);
+                        panic!("synthetic panic payload");
+                    },
+                    |_| steps.borrow_mut().push("notice"),
+                )
+            }))
+        });
+
+        assert!(outcome.is_err());
+        assert_eq!(steps.into_inner(), ["cleanup", "notice"]);
+    }
+
+    #[test]
+    fn a_background_panic_during_a_successful_run_notifies_nothing() {
+        let mut notices = Vec::new();
+
+        let outcome = with_panic_hook(|| {
+            supervise::<&str>(
+                None,
+                || {
+                    let background = std::thread::spawn(|| panic!("background panic"));
+                    assert!(background.join().is_err());
+                    Ok(())
+                },
+                |text| notices.push(text.to_owned()),
+            )
+        });
+
+        assert_eq!(outcome, Ok(()));
+        assert!(notices.is_empty(), "{notices:?}");
+    }
+
+    #[test]
+    fn a_background_panic_does_not_supply_the_notice_text() {
+        let (_, notices) = with_panic_hook(|| {
+            supervise_panicking(None, || {
+                let background = std::thread::spawn(|| panic!("background panic"));
+                assert!(background.join().is_err());
+                resume_unwind(Box::new("main thread panic"))
+            })
+        });
+
+        assert_eq!(
+            notices,
+            ["Rappel ran into a problem and has to close.\n\n\
+              Details could not be saved:\n\
+              main thread panic"]
+        );
+    }
+
+    #[test]
+    fn a_successful_run_logs_and_notifies_nothing() {
+        let dir = TempDir::new("successful-run");
+        let (file, subscriber) = diagnostics_writer(&dir);
+        let mut notices = Vec::new();
+
+        let outcome = tracing::subscriber::with_default(subscriber, || {
+            supervise::<&str>(
+                Some(Path::new("/state/rappel/rappel.log")),
+                || Ok(()),
+                |text| notices.push(text.to_owned()),
+            )
+        });
+
+        assert_eq!(outcome, Ok(()));
+        assert!(notices.is_empty(), "{notices:?}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "");
     }
 }
