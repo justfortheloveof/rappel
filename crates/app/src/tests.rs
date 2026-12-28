@@ -1,18 +1,16 @@
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui::{Event, WindowLevel, pos2, vec2};
 use raw_window_handle::{AppKitWindowHandle, HandleError, RawWindowHandle, Win32WindowHandle};
 
-use super::paths::DIAGNOSTICS_FILE;
+use super::diagnostics_fixture::{TempDir, diagnostics_writer};
 use super::{
     CloakPurpose, CloakedRoot, PendingFocus, REVEAL_FALLBACK_PASSES, TRANSPARENT_CLEAR_COLOR,
-    WindowExposure, cancel_picker_cloak, configure_splash_window, focus_lost, install_panic_hook,
-    open_diagnostics_subscriber, picker_clear_color, placement_landed, repaint_delay,
-    restore_picker_shadow_once, scheduled_repaint_delay, should_arm_picker_cloak, splash_viewport,
+    WindowExposure, cancel_picker_cloak, configure_splash_window, focus_lost, picker_clear_color,
+    placement_landed, repaint_delay, restore_picker_shadow_once, scheduled_repaint_delay,
+    should_arm_picker_cloak, splash_viewport,
 };
 
 #[test]
@@ -582,193 +580,6 @@ fn activation_empty_and_unrelated_events_are_not_a_focus_loss() {
         Event::PointerMoved(pos2(1.0, 2.0)),
         Event::WindowFocused(true),
     ]));
-}
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(test: &str) -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "rappel-diagnostics-{}-{test}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-
-    fn diagnostics_path(&self) -> PathBuf {
-        self.0.join(DIAGNOSTICS_FILE)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn diagnostics_writer(dir: &TempDir) -> (PathBuf, impl tracing::Subscriber) {
-    let file = dir.diagnostics_path();
-    let subscriber = open_diagnostics_subscriber(&file).expect("diagnostics file ready");
-    (file, subscriber)
-}
-
-#[test]
-fn diagnostics_events_are_written_to_the_given_path() {
-    let dir = TempDir::new("explicit-writer");
-    let file = dir.0.join("nested").join("diagnostics.log");
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-
-    let subscriber = open_diagnostics_subscriber(&file).expect("diagnostics file ready");
-    tracing::subscriber::with_default(subscriber, || {
-        tracing::error!("clipboard write failed: denied");
-    });
-
-    let text = fs::read_to_string(&file).unwrap();
-    assert!(text.contains("ERROR"), "{text}");
-    assert!(text.contains("clipboard write failed: denied"), "{text}");
-    assert!(!dir.0.join("nested").join(DIAGNOSTICS_FILE).exists());
-}
-
-#[test]
-fn the_diagnostics_file_is_truncated_at_the_given_path() {
-    let dir = TempDir::new("explicit-path");
-    let file = dir.0.join("nested").join("diagnostics.log");
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(&file, "stale content\n").unwrap();
-
-    let _subscriber = open_diagnostics_subscriber(&file).expect("diagnostics file ready");
-
-    assert_eq!(fs::read_to_string(&file).unwrap(), "");
-    assert!(!dir.0.join("nested").join(DIAGNOSTICS_FILE).exists());
-}
-
-#[test]
-fn diagnostics_file_records_only_errors_after_truncating() {
-    let dir = TempDir::new("errors");
-    fs::write(dir.diagnostics_path(), "stale content\n").unwrap();
-
-    let (file, subscriber) = diagnostics_writer(&dir);
-    tracing::subscriber::with_default(subscriber, || {
-        tracing::info!("clipboard write failed: filtered");
-        tracing::error!("clipboard write failed: denied");
-        tracing::error!("clipboard monitor did not start: busy");
-        tracing::error!("could not persist settings: io");
-    });
-
-    let text = fs::read_to_string(&file).unwrap();
-    let lines: Vec<_> = text.lines().filter(|line| !line.is_empty()).collect();
-    assert_eq!(lines.len(), 3, "{text}");
-    for (line, message) in lines.iter().zip([
-        "clipboard write failed: denied",
-        "clipboard monitor did not start: busy",
-        "could not persist settings: io",
-    ]) {
-        assert!(line.contains("ERROR"), "{line}");
-        assert!(line.contains(message), "{line}");
-    }
-}
-
-#[test]
-fn unopenable_diagnostics_file_yields_no_subscriber() {
-    let dir = TempDir::new("unopenable");
-    let blocker = dir.0.join("not-a-directory");
-    fs::write(&blocker, "block").unwrap();
-
-    assert!(open_diagnostics_subscriber(&blocker.join(DIAGNOSTICS_FILE)).is_none());
-}
-
-#[test]
-fn a_path_without_a_parent_or_file_name_yields_no_subscriber() {
-    assert!(open_diagnostics_subscriber(Path::new("")).is_none());
-    assert!(open_diagnostics_subscriber(Path::new("..")).is_none());
-}
-
-fn panic_hook_lock() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-#[test]
-fn installed_panic_hook_reports_once_and_chains() {
-    let _guard = panic_hook_lock();
-    let dir = TempDir::new("panic");
-    let (file, subscriber) = diagnostics_writer(&dir);
-
-    let original_hook = std::panic::take_hook();
-    let previous_calls = Arc::new(AtomicUsize::new(0));
-    let previous_calls_for_hook = Arc::clone(&previous_calls);
-    let test_thread = std::thread::current().id();
-    std::panic::set_hook(Box::new(move |_| {
-        if std::thread::current().id() == test_thread {
-            previous_calls_for_hook.fetch_add(1, Ordering::Relaxed);
-        }
-    }));
-    install_panic_hook();
-
-    tracing::subscriber::with_default(subscriber, || {
-        let outcome = std::panic::catch_unwind(|| panic!("synthetic panic payload"));
-        assert!(outcome.is_err());
-    });
-
-    std::panic::set_hook(original_hook);
-    assert_eq!(previous_calls.load(Ordering::Relaxed), 1);
-
-    let text = fs::read_to_string(&file).unwrap();
-    let errors: Vec<_> = text.lines().filter(|line| line.contains("ERROR")).collect();
-    assert_eq!(errors.len(), 1, "{text}");
-    let event = errors[0];
-    assert!(event.contains("synthetic panic payload"), "{event}");
-    assert!(event.contains("panic.file="), "{event}");
-    assert!(event.contains("panic.line="), "{event}");
-    assert!(event.contains("panic.column="), "{event}");
-    assert!(event.contains("backtrace="), "{event}");
-}
-
-#[test]
-fn a_runtime_panic_message_is_withheld_from_diagnostics() {
-    let _guard = panic_hook_lock();
-    let dir = TempDir::new("panic-withheld");
-    let (file, subscriber) = diagnostics_writer(&dir);
-
-    let original_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
-    install_panic_hook();
-
-    let copied = String::from("é copied secret");
-    let outcome = tracing::subscriber::with_default(subscriber, || {
-        std::panic::catch_unwind(|| copied[1..].len())
-    });
-    std::panic::set_hook(original_hook);
-
-    assert!(outcome.is_err());
-    let text = fs::read_to_string(&file).unwrap();
-    assert!(text.contains("panic message withheld"), "{text}");
-    assert!(text.contains("panic.file="), "{text}");
-    assert!(!text.contains("copied secret"), "{text}");
-}
-
-#[test]
-fn panic_hook_without_subscriber_still_chains() {
-    let _guard = panic_hook_lock();
-    let original_hook = std::panic::take_hook();
-    let previous_calls = Arc::new(AtomicUsize::new(0));
-    let previous_calls_for_hook = Arc::clone(&previous_calls);
-    let test_thread = std::thread::current().id();
-    std::panic::set_hook(Box::new(move |_| {
-        if std::thread::current().id() == test_thread {
-            previous_calls_for_hook.fetch_add(1, Ordering::Relaxed);
-        }
-    }));
-    install_panic_hook();
-
-    let outcome = std::panic::catch_unwind(|| panic!("no subscriber"));
-    std::panic::set_hook(original_hook);
-
-    assert!(outcome.is_err());
-    assert_eq!(previous_calls.load(Ordering::Relaxed), 1);
 }
 
 use eframe::egui::{

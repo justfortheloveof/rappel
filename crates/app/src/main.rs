@@ -5,8 +5,6 @@
     windows_subsystem = "windows"
 )]
 
-use std::fs::{self, OpenOptions};
-use std::path::Path;
 use std::sync::Arc;
 #[cfg(any(target_os = "windows", test))]
 use std::time::Duration;
@@ -30,7 +28,10 @@ use winit::platform::windows::WindowExtWindows as _;
 mod tray;
 
 mod paths;
+mod startup;
 
+#[cfg(test)]
+mod diagnostics_fixture;
 #[cfg(test)]
 mod fake_shell;
 
@@ -671,83 +672,6 @@ impl<S: NativeShell> eframe::App for App<S> {
     }
 }
 
-/// Creates and clears the diagnostics file, then builds the ERROR-only
-/// subscriber that writes it.
-///
-/// `tracing-appender` 0.2.5 opens with append+create and cannot truncate, so
-/// the file is cleared here before the rolling writer opens it. Returns `None`
-/// when the path has no parent or file name, or when the file cannot be
-/// created or truncated.
-fn open_diagnostics_subscriber(path: &Path) -> Option<impl tracing::Subscriber + use<>> {
-    let root = path.parent()?;
-    let file_name = path.file_name()?;
-    fs::create_dir_all(root).ok()?;
-    OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)
-        .ok()?;
-    let writer = tracing_appender::rolling::never(root, file_name);
-    Some(
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::ERROR)
-            .with_ansi(false)
-            .with_writer(writer)
-            .finish(),
-    )
-}
-
-/// There is no single-instance guard: a second launch truncates the file held
-/// open by the first process, and both append to it.
-fn install_diagnostics(path: &Path) {
-    let Some(subscriber) = open_diagnostics_subscriber(path) else {
-        return;
-    };
-    // Startup installs the only global subscriber; leave a pre-existing one
-    // (for example a test harness's) untouched.
-    let _ = tracing::subscriber::set_global_default(subscriber);
-}
-
-/// Panic details go through the active subscriber so a console-detached build
-/// still records them; with no subscriber the event is dropped.
-///
-/// Only a fixed `&'static str` message is recorded. A message built at runtime
-/// can quote clipboard content, as a failed string slice does, so it is
-/// withheld and the location and backtrace identify the panic instead.
-fn report_panic(info: &std::panic::PanicHookInfo<'_>) {
-    let payload = info.payload();
-    let message = if let Some(fixed) = payload.downcast_ref::<&'static str>() {
-        *fixed
-    } else if payload.is::<String>() {
-        "panic message withheld"
-    } else {
-        "panic with a non-string payload"
-    };
-    let location = info.location();
-    let file = location.map_or("unknown", |location| location.file());
-    let line = location.map_or(0, |location| location.line());
-    let column = location.map_or(0, |location| location.column());
-
-    tracing::error!(
-        panic.file = file,
-        panic.line = line,
-        panic.column = column,
-        backtrace = %std::backtrace::Backtrace::force_capture(),
-        "{message}"
-    );
-}
-
-/// Global and installed once at startup: `set_hook` panics on a panicking
-/// thread, and panics before `main()` runs cannot be captured.
-fn install_panic_hook() {
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        report_panic(info);
-        previous(info);
-    }));
-}
-
 fn build_app<S: NativeShell>(mut native: S, keeper: SettingsKeeper, ctx: &egui::Context) -> App<S> {
     let wake_ctx = ctx.clone();
     let wake: WakeSignal = Arc::new(move || wake_ctx.request_repaint());
@@ -774,9 +698,9 @@ fn main() -> eframe::Result {
     // resolved, the app runs with shipped defaults and no diagnostics file.
     let paths = paths::from_user_directories();
     if let Some(paths) = &paths {
-        install_diagnostics(paths.diagnostics());
+        startup::install_diagnostics(paths.diagnostics());
     }
-    install_panic_hook();
+    startup::install_panic_hook();
     let store = paths
         .as_ref()
         .map(|paths| SettingsStore::at(paths.settings()));
