@@ -66,12 +66,13 @@ A missing, corrupt, or out-of-range value in the settings file falls back to the
 
 ## Configuration and Data
 
-| File     | Location                              |
-| -------- | ------------------------------------- |
-| Settings | `%LOCALAPPDATA%\rappel\settings.toml` |
-| Logs     | `%LOCALAPPDATA%\rappel\rappel.log`    |
+| File          | Location                                    |
+| ------------- | ------------------------------------------- |
+| Settings      | `%LOCALAPPDATA%\rappel\settings.toml`       |
+| Logs          | `%LOCALAPPDATA%\rappel\rappel.log`          |
+| Previous logs | `%LOCALAPPDATA%\rappel\rappel.previous.log` |
 
-The diagnostics log is truncated at each startup and records errors only. It never contains clipboard content.
+At startup, a non-empty diagnostics log becomes the previous log, replacing any older one, and Rappel starts a new log. The diagnostics logs record errors only and never contain clipboard content.
 
 ## Getting Started
 

@@ -1,11 +1,12 @@
-//! Where the two persisted files live: the settings file and the diagnostics
-//! file, resolved once at startup.
+//! Where the persisted files live: the settings file and the diagnostics file,
+//! resolved once at startup, and the name the previous diagnostics file takes.
 
 use std::path::{Path, PathBuf};
 
 const APP_FOLDER: &str = "rappel";
 const SETTINGS_FILE: &str = "settings.toml";
 pub const DIAGNOSTICS_FILE: &str = "rappel.log";
+pub const PREVIOUS_DIAGNOSTICS_FILE: &str = "rappel.previous.log";
 
 /// Both data-file paths, resolved together so they cannot drift apart.
 #[derive(Clone, Debug, Eq, PartialEq)]

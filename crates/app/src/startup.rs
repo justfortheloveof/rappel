@@ -4,21 +4,22 @@
 use std::fs::{self, OpenOptions};
 use std::path::Path;
 
-/// Creates and clears the diagnostics file, then builds the ERROR-only
-/// subscriber that writes it.
+use crate::paths::PREVIOUS_DIAGNOSTICS_FILE;
+
+/// Keeps the last non-empty diagnostics file as the previous one, then builds
+/// the ERROR-only subscriber that appends to the current file.
 ///
-/// `tracing-appender` 0.2.5 opens with append+create and cannot truncate, so
-/// the file is cleared here before the rolling writer opens it. Returns `None`
-/// when the path has no parent or file name, or when the file cannot be
-/// created or truncated.
+/// The file is opened here first because `tracing_appender::rolling::never`
+/// panics when it cannot open it. Returns `None` when the path has no parent
+/// or file name, or when the file cannot be opened.
 pub fn open_diagnostics_subscriber(path: &Path) -> Option<impl tracing::Subscriber + use<>> {
     let root = path.parent()?;
     let file_name = path.file_name()?;
     fs::create_dir_all(root).ok()?;
+    keep_previous_diagnostics(path);
     OpenOptions::new()
-        .write(true)
         .create(true)
-        .truncate(true)
+        .append(true)
         .open(path)
         .ok()?;
     let writer = tracing_appender::rolling::never(root, file_name);
@@ -31,8 +32,14 @@ pub fn open_diagnostics_subscriber(path: &Path) -> Option<impl tracing::Subscrib
     )
 }
 
-/// There is no single-instance guard: a second launch truncates the file held
-/// open by the first process, and both append to it.
+/// A failed rename is ignored: the old content then stays in the current file.
+fn keep_previous_diagnostics(path: &Path) {
+    let has_content = fs::metadata(path).is_ok_and(|log| log.is_file() && log.len() > 0);
+    if has_content {
+        let _ = fs::rename(path, path.with_file_name(PREVIOUS_DIAGNOSTICS_FILE));
+    }
+}
+
 pub fn install_diagnostics(path: &Path) {
     let Some(subscriber) = open_diagnostics_subscriber(path) else {
         return;
@@ -110,20 +117,64 @@ mod tests {
     }
 
     #[test]
-    fn the_diagnostics_file_is_truncated_at_the_given_path() {
-        let dir = TempDir::new("explicit-path");
-        let file = dir.0.join("nested").join("diagnostics.log");
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, "stale content\n").unwrap();
+    fn a_non_empty_log_replaces_the_previous_file() {
+        let dir = TempDir::new("keep-previous");
+        let previous = dir.0.join("rappel.previous.log");
+        fs::write(dir.diagnostics_path(), "last failure\n").unwrap();
+        fs::write(&previous, "older failure\n").unwrap();
 
-        let _subscriber = open_diagnostics_subscriber(&file).expect("diagnostics file ready");
+        let (file, _subscriber) = diagnostics_writer(&dir);
 
+        assert_eq!(fs::read_to_string(&previous).unwrap(), "last failure\n");
         assert_eq!(fs::read_to_string(&file).unwrap(), "");
-        assert!(!dir.0.join("nested").join(DIAGNOSTICS_FILE).exists());
     }
 
     #[test]
-    fn diagnostics_file_records_only_errors_after_truncating() {
+    fn an_empty_log_leaves_the_previous_file_untouched() {
+        let dir = TempDir::new("empty-log");
+        let previous = dir.0.join("rappel.previous.log");
+        fs::write(dir.diagnostics_path(), "").unwrap();
+        fs::write(&previous, "older failure\n").unwrap();
+
+        let (file, _subscriber) = diagnostics_writer(&dir);
+
+        assert_eq!(fs::read_to_string(&previous).unwrap(), "older failure\n");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "");
+    }
+
+    #[test]
+    fn a_missing_log_creates_no_previous_file() {
+        let dir = TempDir::new("missing-log");
+
+        let (file, _subscriber) = diagnostics_writer(&dir);
+
+        assert!(!dir.0.join("rappel.previous.log").exists());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "");
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_moved_is_kept_and_appended_to() {
+        let dir = TempDir::new("blocked-previous");
+        fs::write(dir.diagnostics_path(), "last failure\n").unwrap();
+        fs::create_dir(dir.0.join("rappel.previous.log")).unwrap();
+
+        let (file, subscriber) = diagnostics_writer(&dir);
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::error!("clipboard write failed: denied");
+        });
+
+        let text = fs::read_to_string(&file).unwrap();
+        let appended = text
+            .strip_prefix("last failure\n")
+            .expect("old content kept");
+        assert!(
+            appended.contains("clipboard write failed: denied"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn diagnostics_file_records_only_errors_after_moving_old_content() {
         let dir = TempDir::new("errors");
         fs::write(dir.diagnostics_path(), "stale content\n").unwrap();
 
