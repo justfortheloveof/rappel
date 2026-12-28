@@ -2,17 +2,28 @@
 //! that reports through them.
 
 use std::fs::{self, OpenOptions};
+use std::io;
 use std::path::Path;
+
+use tracing_appender::rolling::RollingFileAppender;
+use tracing_subscriber::filter::{LevelFilter, Targets};
+use tracing_subscriber::fmt::{self, MakeWriter};
+use tracing_subscriber::prelude::*;
 
 use crate::paths::PREVIOUS_DIAGNOSTICS_FILE;
 
-/// Keeps the last non-empty diagnostics file as the previous one, then builds
-/// the ERROR-only subscriber that appends to the current file.
+const HAS_CONSOLE: bool = cfg!(any(debug_assertions, feature = "dev-console"));
+
+/// Names a writer type because a bare `None` would leave it undetermined.
+pub const NO_CONSOLE: Option<fn() -> io::Stderr> = None;
+
+/// Keeps the last non-empty diagnostics file as the previous one, then opens
+/// the current file for appending.
 ///
 /// The file is opened here first because `tracing_appender::rolling::never`
 /// panics when it cannot open it. Returns `None` when the path has no parent
 /// or file name, or when the file cannot be opened.
-pub fn open_diagnostics_subscriber(path: &Path) -> Option<impl tracing::Subscriber + use<>> {
+pub fn open_diagnostics_file(path: &Path) -> Option<RollingFileAppender> {
     let root = path.parent()?;
     let file_name = path.file_name()?;
     fs::create_dir_all(root).ok()?;
@@ -22,14 +33,35 @@ pub fn open_diagnostics_subscriber(path: &Path) -> Option<impl tracing::Subscrib
         .append(true)
         .open(path)
         .ok()?;
-    let writer = tracing_appender::rolling::never(root, file_name);
-    Some(
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::ERROR)
+    Some(tracing_appender::rolling::never(root, file_name))
+}
+
+/// The file receives only Rappel's own errors, because library messages may
+/// quote clipboard content.
+pub fn diagnostics_subscriber<W>(
+    file: Option<RollingFileAppender>,
+    console: Option<W>,
+) -> impl tracing::Subscriber
+where
+    W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
+{
+    // The prefix also matches the other Rappel crates.
+    let rappel_errors = Targets::new().with_target("rappel", LevelFilter::ERROR);
+    let file_layer = file.map(|writer| {
+        fmt::layer()
             .with_ansi(false)
             .with_writer(writer)
-            .finish(),
-    )
+            .with_filter(rappel_errors)
+    });
+    let console_layer = console.map(|writer| {
+        fmt::layer()
+            .with_ansi(false)
+            .with_writer(writer)
+            .with_filter(LevelFilter::DEBUG)
+    });
+    tracing_subscriber::registry()
+        .with(file_layer)
+        .with(console_layer)
 }
 
 /// A failed rename is ignored: the old content then stays in the current file.
@@ -40,13 +72,16 @@ fn keep_previous_diagnostics(path: &Path) {
     }
 }
 
-pub fn install_diagnostics(path: &Path) {
-    let Some(subscriber) = open_diagnostics_subscriber(path) else {
-        return;
-    };
-    // Startup installs the only global subscriber; leave a pre-existing one
-    // (for example a test harness's) untouched.
-    let _ = tracing::subscriber::set_global_default(subscriber);
+/// Startup installs the only global subscriber; a pre-existing one (for
+/// example a test harness's) is left untouched.
+pub fn install_diagnostics(path: Option<&Path>) {
+    let file = path.and_then(open_diagnostics_file);
+    if HAS_CONSOLE {
+        // Unlike `set_global_default`, `try_init` also forwards `log` records.
+        let _ = diagnostics_subscriber(file, Some(io::stderr)).try_init();
+    } else if file.is_some() {
+        let _ = tracing::subscriber::set_global_default(diagnostics_subscriber(file, NO_CONSOLE));
+    }
 }
 
 /// Panic details go through the active subscriber so a console-detached build
@@ -90,12 +125,12 @@ pub fn install_panic_hook() {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::fs::{self, File};
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard};
 
-    use super::{install_panic_hook, open_diagnostics_subscriber};
+    use super::{NO_CONSOLE, diagnostics_subscriber, install_panic_hook, open_diagnostics_file};
     use crate::diagnostics_fixture::{TempDir, diagnostics_writer};
     use crate::paths::DIAGNOSTICS_FILE;
 
@@ -105,7 +140,8 @@ mod tests {
         let file = dir.0.join("nested").join("diagnostics.log");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
 
-        let subscriber = open_diagnostics_subscriber(&file).expect("diagnostics file ready");
+        let writer = open_diagnostics_file(&file).expect("diagnostics file ready");
+        let subscriber = diagnostics_subscriber(Some(writer), NO_CONSOLE);
         tracing::subscriber::with_default(subscriber, || {
             tracing::error!("clipboard write failed: denied");
         });
@@ -174,16 +210,17 @@ mod tests {
     }
 
     #[test]
-    fn diagnostics_file_records_only_errors_after_moving_old_content() {
+    fn diagnostics_file_records_only_rappel_errors_after_moving_old_content() {
         let dir = TempDir::new("errors");
         fs::write(dir.diagnostics_path(), "stale content\n").unwrap();
 
         let (file, subscriber) = diagnostics_writer(&dir);
         tracing::subscriber::with_default(subscriber, || {
             tracing::info!("clipboard write failed: filtered");
+            tracing::error!(target: "winit", "library failure: filtered");
             tracing::error!("clipboard write failed: denied");
             tracing::error!("clipboard monitor did not start: busy");
-            tracing::error!("could not persist settings: io");
+            tracing::error!(target: "rappel_core", "could not persist settings: io");
         });
 
         let text = fs::read_to_string(&file).unwrap();
@@ -200,18 +237,69 @@ mod tests {
     }
 
     #[test]
-    fn unopenable_diagnostics_file_yields_no_subscriber() {
+    fn console_records_debug_and_above_from_every_target_outside_the_file() {
+        let dir = TempDir::new("console");
+        let file = dir.diagnostics_path();
+        let console = dir.0.join("console.txt");
+
+        let subscriber = diagnostics_subscriber(
+            open_diagnostics_file(&file),
+            Some(File::create(&console).unwrap()),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::trace!(target: "eframe", "repaint requested");
+            tracing::debug!(target: "eframe", "using glow renderer");
+            tracing::error!("clipboard write failed: denied");
+        });
+
+        let printed = fs::read_to_string(&console).unwrap();
+        let lines: Vec<_> = printed.lines().collect();
+        assert_eq!(lines.len(), 2, "{printed}");
+        assert!(
+            lines[0].contains("DEBUG eframe: using glow renderer"),
+            "{printed}"
+        );
+        assert!(
+            lines[1].contains("clipboard write failed: denied"),
+            "{printed}"
+        );
+        assert!(!printed.contains('\u{1b}'), "{printed:?}");
+
+        let recorded = fs::read_to_string(&file).unwrap();
+        assert_eq!(recorded.lines().count(), 1, "{recorded}");
+        assert!(
+            recorded.contains("clipboard write failed: denied"),
+            "{recorded}"
+        );
+    }
+
+    #[test]
+    fn console_works_without_a_file() {
+        let dir = TempDir::new("console-only");
+        let console = dir.0.join("console.txt");
+
+        let subscriber = diagnostics_subscriber(None, Some(File::create(&console).unwrap()));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::debug!(target: "eframe", "using glow renderer");
+        });
+
+        let printed = fs::read_to_string(&console).unwrap();
+        assert!(printed.contains("using glow renderer"), "{printed}");
+    }
+
+    #[test]
+    fn unopenable_diagnostics_file_yields_no_writer() {
         let dir = TempDir::new("unopenable");
         let blocker = dir.0.join("not-a-directory");
         fs::write(&blocker, "block").unwrap();
 
-        assert!(open_diagnostics_subscriber(&blocker.join(DIAGNOSTICS_FILE)).is_none());
+        assert!(open_diagnostics_file(&blocker.join(DIAGNOSTICS_FILE)).is_none());
     }
 
     #[test]
-    fn a_path_without_a_parent_or_file_name_yields_no_subscriber() {
-        assert!(open_diagnostics_subscriber(Path::new("")).is_none());
-        assert!(open_diagnostics_subscriber(Path::new("..")).is_none());
+    fn a_path_without_a_parent_or_file_name_yields_no_writer() {
+        assert!(open_diagnostics_file(Path::new("")).is_none());
+        assert!(open_diagnostics_file(Path::new("..")).is_none());
     }
 
     fn panic_hook_lock() -> MutexGuard<'static, ()> {

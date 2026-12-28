@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::paths::DIAGNOSTICS_FILE;
-use super::startup::open_diagnostics_subscriber;
+use super::startup::{NO_CONSOLE, diagnostics_subscriber, open_diagnostics_file};
 
 pub(crate) struct TempDir(pub(crate) PathBuf);
 
@@ -32,6 +32,6 @@ impl Drop for TempDir {
 
 pub(crate) fn diagnostics_writer(dir: &TempDir) -> (PathBuf, impl tracing::Subscriber) {
     let file = dir.diagnostics_path();
-    let subscriber = open_diagnostics_subscriber(&file).expect("diagnostics file ready");
-    (file, subscriber)
+    let writer = open_diagnostics_file(&file).expect("diagnostics file ready");
+    (file, diagnostics_subscriber(Some(writer), NO_CONSOLE))
 }

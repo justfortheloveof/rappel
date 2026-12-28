@@ -697,9 +697,7 @@ fn main() -> eframe::Result {
     // are built from the same pair. When the user directories cannot be
     // resolved, the app runs with shipped defaults and no diagnostics file.
     let paths = paths::from_user_directories();
-    if let Some(paths) = &paths {
-        startup::install_diagnostics(paths.diagnostics());
-    }
+    startup::install_diagnostics(paths.as_ref().map(|paths| paths.diagnostics()));
     startup::install_panic_hook();
     let store = paths
         .as_ref()
