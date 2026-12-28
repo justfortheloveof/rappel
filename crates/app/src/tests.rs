@@ -728,6 +728,29 @@ fn installed_panic_hook_reports_once_and_chains() {
 }
 
 #[test]
+fn a_runtime_panic_message_is_withheld_from_diagnostics() {
+    let _guard = panic_hook_lock();
+    let dir = TempDir::new("panic-withheld");
+    let (file, subscriber) = diagnostics_writer(&dir);
+
+    let original_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    install_panic_hook();
+
+    let copied = String::from("é copied secret");
+    let outcome = tracing::subscriber::with_default(subscriber, || {
+        std::panic::catch_unwind(|| copied[1..].len())
+    });
+    std::panic::set_hook(original_hook);
+
+    assert!(outcome.is_err());
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("panic message withheld"), "{text}");
+    assert!(text.contains("panic.file="), "{text}");
+    assert!(!text.contains("copied secret"), "{text}");
+}
+
+#[test]
 fn panic_hook_without_subscriber_still_chains() {
     let _guard = panic_hook_lock();
     let original_hook = std::panic::take_hook();

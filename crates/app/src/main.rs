@@ -711,15 +711,19 @@ fn install_diagnostics(path: &Path) {
 
 /// Panic details go through the active subscriber so a console-detached build
 /// still records them; with no subscriber the event is dropped.
+///
+/// Only a fixed `&'static str` message is recorded. A message built at runtime
+/// can quote clipboard content, as a failed string slice does, so it is
+/// withheld and the location and backtrace identify the panic instead.
 fn report_panic(info: &std::panic::PanicHookInfo<'_>) {
     let payload = info.payload();
-    // `dyn Any` has no Display impl, so only the string payloads produced by
-    // `panic!` can be rendered as the message.
-    let message = payload
-        .downcast_ref::<&str>()
-        .copied()
-        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-        .unwrap_or("panic with a non-string payload");
+    let message = if let Some(fixed) = payload.downcast_ref::<&'static str>() {
+        *fixed
+    } else if payload.is::<String>() {
+        "panic message withheld"
+    } else {
+        "panic with a non-string payload"
+    };
     let location = info.location();
     let file = location.map_or("unknown", |location| location.file());
     let line = location.map_or(0, |location| location.line());
