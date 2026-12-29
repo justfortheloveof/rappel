@@ -73,9 +73,15 @@ pub(crate) fn start(
         wake,
         budget,
         Timings::default(),
+        current_sequence(),
         Win32MonitorPort,
         OwnerPorts::new(Win32Observer, Win32TextDecoder, RawClipboard),
     )
+}
+
+/// Reads the clipboard sequence once for startup and self-write tracking.
+fn current_sequence() -> Sequence {
+    raw::seq_num().map(|sequence| sequence.get())
 }
 
 /// Opens read observations through the Win32 clipboard port.
@@ -110,7 +116,7 @@ impl ClipboardWrite for RawClipboard {
     }
 
     fn sequence(&mut self) -> Sequence {
-        raw::seq_num().map(|value| value.get())
+        current_sequence()
     }
 
     fn close(&mut self) -> bool {

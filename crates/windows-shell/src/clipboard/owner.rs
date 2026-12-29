@@ -10,7 +10,7 @@ use rappel_core::{CapturedContent, RestoreOutcome};
 
 use super::budget::SharedSizeBudget;
 use super::capture_policy::{ClipboardSource, TextDecoder, capture_from};
-use super::echo::{EchoGuard, Probe, Verdict};
+use super::echo::{EchoGuard, Probe, Sequence, Verdict};
 use super::mailbox::{Mailbox, Work};
 use super::restore::{ClipboardWrite, RestoreFailure, execute};
 
@@ -63,11 +63,14 @@ where
         decoder: D,
         writer: W,
         outputs: Out,
+        initial_sequence: Sequence,
     ) -> Self {
+        let mut guard = EchoGuard::new();
+        guard.record_handled(initial_sequence);
         Self {
             mailbox,
             budget,
-            guard: EchoGuard::new(),
+            guard,
             observer,
             decoder,
             writer,
@@ -201,7 +204,7 @@ mod tests {
     #[derive(Default)]
     struct FakeState {
         formats: Vec<(u32, Option<Vec<u8>>)>,
-        sequence: Option<u32>,
+        sequence: Sequence,
         read_open_fails: bool,
         write_open_fails: bool,
         empty_fails: bool,
@@ -229,13 +232,13 @@ mod tests {
             }
         }
 
-        fn set_text(&self, bytes: &[u8], sequence: Option<u32>) {
+        fn set_text(&self, bytes: &[u8], sequence: Sequence) {
             let mut state = self.state.borrow_mut();
             state.formats = vec![(CF_TEXT, Some(bytes.to_vec()))];
             state.sequence = sequence;
         }
 
-        fn set_formats(&self, formats: &[(u32, Option<&[u8]>)], sequence: Option<u32>) {
+        fn set_formats(&self, formats: &[(u32, Option<&[u8]>)], sequence: Sequence) {
             let mut state = self.state.borrow_mut();
             state.formats = formats
                 .iter()
@@ -244,7 +247,7 @@ mod tests {
             state.sequence = sequence;
         }
 
-        fn set_empty(&self, sequence: Option<u32>) {
+        fn set_empty(&self, sequence: Sequence) {
             let mut state = self.state.borrow_mut();
             state.formats.clear();
             state.sequence = sequence;
@@ -530,6 +533,10 @@ mod tests {
 
     impl Harness {
         fn new() -> Self {
+            Self::with_initial_sequence(None)
+        }
+
+        fn with_initial_sequence(initial_sequence: Sequence) -> Self {
             let mailbox = Mailbox::new();
             let lease = mailbox.acquire_owner();
             let clipboard = FakeClipboard::new();
@@ -548,6 +555,7 @@ mod tests {
                 FakeDecoder,
                 writer,
                 outputs.clone(),
+                initial_sequence,
             );
             Self {
                 mailbox,
@@ -1377,6 +1385,32 @@ mod tests {
             ]
         );
         assert_eq!(harness.step(), Step::Idle);
+    }
+
+    #[test]
+    fn an_initial_sequence_is_recorded_as_handled_before_the_first_observation() {
+        let mut harness = Harness::with_initial_sequence(Some(5));
+        harness.clipboard.set_text(b"before launch", Some(5));
+        harness.mailbox.request_change();
+
+        assert_eq!(harness.step(), Step::Handled);
+
+        assert_eq!(harness.clipboard.sequence_reads(), 1);
+        assert_eq!(harness.clipboard.descriptor_reads(), 0);
+        assert!(harness.outputs.captures().is_empty());
+        assert!(harness.outputs.events().is_empty());
+
+        harness.clipboard.set_text(b"after launch", Some(6));
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+
+        let captures = harness.outputs.captures();
+        assert_eq!(captures.len(), 1);
+        assert_eq!(captures[0].display_text(), "after launch");
+        assert_eq!(
+            harness.outputs.events(),
+            vec![Event::QueueCapture("after launch".to_owned()), Event::Wake,]
+        );
     }
 
     #[test]
