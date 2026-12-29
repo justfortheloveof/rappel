@@ -1,10 +1,11 @@
 //! Platform-independent clipboard owner policy.
 //!
 //! The owner chooses work strictly in order: stop, pending change, oldest
-//! queued write. It owns echo judgement and the read/write ports, so Win32
-//! wiring stays a thin edge around this loop.
+//! queued write, then a due read retry. It owns echo judgement and the
+//! read/write ports, so Win32 wiring stays a thin edge around this loop.
 
 use std::panic::{self, AssertUnwindSafe};
+use std::time::{Duration, Instant};
 
 use rappel_core::{CapturedContent, RestoreOutcome};
 
@@ -13,6 +14,7 @@ use super::capture_policy::{ClipboardSource, TextDecoder, capture_from};
 use super::echo::{EchoGuard, Probe, Sequence, Verdict};
 use super::mailbox::{Mailbox, Work};
 use super::restore::{ClipboardWrite, RestoreFailure, execute};
+use super::timings::Timings;
 
 /// Opens one read observation of the clipboard.
 pub(crate) trait ClipboardObserver {
@@ -24,6 +26,8 @@ pub(crate) trait ClipboardObserver {
 /// Where the owner reports captures, logs, outcomes and UI wake-ups.
 pub(crate) trait OwnerOutputs {
     fn log_restore_failure(&mut self, failure: RestoreFailure);
+    /// Logs that a clipboard copy could not be read, without its content.
+    fn log_unreadable_copy(&mut self);
     fn queue_capture(&mut self, content: CapturedContent) -> bool;
     fn queue_outcome(&mut self, outcome: RestoreOutcome) -> bool;
     fn wake(&mut self);
@@ -38,6 +42,13 @@ pub(crate) enum Step {
     Stopped,
 }
 
+/// A pending retry after a read could not open the clipboard.
+#[derive(Clone, Copy, Debug)]
+struct ReadRetry {
+    delay_index: usize,
+    due: Instant,
+}
+
 /// The clipboard owner's decision loop and echo state.
 pub(crate) struct Owner<O, D, W, Out> {
     mailbox: Mailbox,
@@ -47,6 +58,10 @@ pub(crate) struct Owner<O, D, W, Out> {
     decoder: D,
     writer: W,
     outputs: Out,
+    read_retry_delays: [Duration; 3],
+    retry: Option<ReadRetry>,
+    #[cfg(test)]
+    fixed_now: Option<Instant>,
 }
 
 impl<O, D, W, Out> Owner<O, D, W, Out>
@@ -63,25 +78,57 @@ where
         decoder: D,
         writer: W,
         outputs: Out,
-        initial_sequence: Sequence,
+        timings: Timings,
     ) -> Self {
-        let mut guard = EchoGuard::new();
-        guard.record_handled(initial_sequence);
         Self {
             mailbox,
             budget,
-            guard,
+            guard: EchoGuard::new(),
             observer,
             decoder,
             writer,
             outputs,
+            read_retry_delays: timings.read_retry_delays,
+            retry: None,
+            #[cfg(test)]
+            fixed_now: None,
         }
+    }
+
+    /// Records an already-handled sequence before the first observation.
+    pub(crate) fn with_initial_sequence(mut self, sequence: Sequence) -> Self {
+        self.guard.record_handled(sequence);
+        self
+    }
+
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        {
+            if let Some(now) = self.fixed_now {
+                return now;
+            }
+        }
+        Instant::now()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_now(&mut self, now: Instant) {
+        self.fixed_now = Some(now);
     }
 
     #[cfg(any(target_os = "windows", test))]
     pub(crate) fn run(mut self) {
         loop {
-            let work = self.mailbox.next();
+            let work = match self.retry {
+                Some(retry) => match self.mailbox.next_until(retry.due) {
+                    Some(work) => work,
+                    None => {
+                        self.retry_observe();
+                        continue;
+                    }
+                },
+                None => self.mailbox.next(),
+            };
             if !self.handle(work) {
                 break;
             }
@@ -91,45 +138,97 @@ where
     /// Drives one available work item without blocking.
     #[cfg(test)]
     pub(crate) fn step(&mut self) -> Step {
-        let Some(work) = self.mailbox.try_next() else {
-            return Step::Idle;
-        };
-        if self.handle(work) {
-            Step::Handled
-        } else {
-            Step::Stopped
+        if let Some(work) = self.mailbox.try_next() {
+            return if self.handle(work) {
+                Step::Handled
+            } else {
+                Step::Stopped
+            };
         }
+        if self.retry_due() {
+            self.retry_observe();
+            return Step::Handled;
+        }
+        Step::Idle
+    }
+
+    #[cfg(test)]
+    fn retry_due(&self) -> bool {
+        self.retry.is_some_and(|retry| self.now() >= retry.due)
     }
 
     /// Handles one work item, returning whether the owner should keep going.
     fn handle(&mut self, work: Work) -> bool {
         match work {
             Work::Stop => return false,
-            Work::Change => self.observe(),
-            Work::Write(content) => self.restore(content),
+            Work::Change => self.observe_change(),
+            Work::Write(content) => self.write(content),
         }
         true
     }
 
-    /// Reads the clipboard once for one change and queues an accepted capture.
+    /// Tries one last read before a Restore that waits behind a read retry.
+    fn write(&mut self, content: CapturedContent) {
+        let pre_read_failed = self.retry.is_some() && !self.attempt_observe();
+        let outcome = self.restore(content);
+        if pre_read_failed && outcome == RestoreOutcome::Accepted {
+            self.retry = None;
+            self.outputs.log_unreadable_copy();
+        }
+    }
+
+    fn observe_change(&mut self) {
+        if !self.attempt_observe() {
+            self.schedule_first_retry();
+        }
+    }
+
+    fn schedule_first_retry(&mut self) {
+        self.retry = Some(ReadRetry {
+            delay_index: 0,
+            due: self.now() + self.read_retry_delays[0],
+        });
+    }
+
+    fn retry_observe(&mut self) {
+        let Some(retry) = self.retry else {
+            return;
+        };
+        if self.attempt_observe() {
+            return;
+        }
+        let next_index = retry.delay_index + 1;
+        if next_index < self.read_retry_delays.len() {
+            self.retry = Some(ReadRetry {
+                delay_index: next_index,
+                due: self.now() + self.read_retry_delays[next_index],
+            });
+        } else {
+            self.retry = None;
+            self.outputs.log_unreadable_copy();
+        }
+    }
+
+    /// Attempts one observation and queues an accepted capture.
     ///
     /// The sequence is sampled before anything else so an echo or an already
     /// handled state can close the clipboard without reading descriptors or
-    /// blocks.
-    fn observe(&mut self) {
+    /// blocks. Returns whether the clipboard opened.
+    fn attempt_observe(&mut self) -> bool {
         let Some(mut source) = self.observer.open() else {
-            return;
+            return false;
         };
+        self.retry = None;
         let sequence = source.sequence();
         match self.guard.probe(sequence) {
             Probe::Echo => {
                 self.guard.record_handled(sequence);
                 drop(source);
-                return;
+                return true;
             }
             Probe::Handled => {
                 drop(source);
-                return;
+                return true;
             }
             Probe::Read => {}
         }
@@ -139,16 +238,17 @@ where
         drop(source);
 
         let verdict = self.guard.observe(sequence, captured.as_ref());
-        let Some(content) = captured else {
-            return;
-        };
-        if matches!(verdict, Verdict::Accept) && self.outputs.queue_capture(content) {
+        if let Some(content) = captured
+            && matches!(verdict, Verdict::Accept)
+            && self.outputs.queue_capture(content)
+        {
             self.outputs.wake();
         }
+        true
     }
 
     /// Replaces the clipboard with one capture and reports its outcome.
-    fn restore(&mut self, content: CapturedContent) {
+    fn restore(&mut self, content: CapturedContent) -> RestoreOutcome {
         let outcome = match catch_panic(|| execute(&content, &mut self.guard, &mut self.writer)) {
             Some(report) => {
                 for &failure in report.failures() {
@@ -161,6 +261,7 @@ where
         if self.outputs.queue_outcome(outcome) {
             self.outputs.wake();
         }
+        outcome
     }
 }
 
@@ -457,6 +558,7 @@ mod tests {
     #[derive(Clone, Debug, Eq, PartialEq)]
     enum Event {
         Log(RestoreFailure),
+        UnreadableCopy,
         QueueCapture(String),
         QueueOutcome(RestoreOutcome),
         Wake,
@@ -502,6 +604,10 @@ mod tests {
             self.events.borrow_mut().push(Event::Log(failure));
         }
 
+        fn log_unreadable_copy(&mut self) {
+            self.events.borrow_mut().push(Event::UnreadableCopy);
+        }
+
         fn queue_capture(&mut self, content: CapturedContent) -> bool {
             let display = content.display_text().to_owned();
             self.events.borrow_mut().push(Event::QueueCapture(display));
@@ -529,14 +635,23 @@ mod tests {
         budget: SharedSizeBudget,
         outputs: FakeOutputs,
         owner: Owner<FakeObserver, FakeDecoder, FakeWriter, FakeOutputs>,
+        now: Instant,
     }
 
     impl Harness {
         fn new() -> Self {
-            Self::with_initial_sequence(None)
+            Self::with_timings(Timings::default())
         }
 
         fn with_initial_sequence(initial_sequence: Sequence) -> Self {
+            Self::with_timings_and_sequence(Timings::default(), initial_sequence)
+        }
+
+        fn with_timings(timings: Timings) -> Self {
+            Self::with_timings_and_sequence(timings, None)
+        }
+
+        fn with_timings_and_sequence(timings: Timings, initial_sequence: Sequence) -> Self {
             let mailbox = Mailbox::new();
             let lease = mailbox.acquire_owner();
             let clipboard = FakeClipboard::new();
@@ -548,15 +663,18 @@ mod tests {
             let writer = FakeWriter {
                 state: Rc::clone(&clipboard.state),
             };
-            let owner = Owner::new(
+            let now = Instant::now();
+            let mut owner = Owner::new(
                 mailbox.clone(),
                 budget.clone(),
                 observer,
                 FakeDecoder,
                 writer,
                 outputs.clone(),
-                initial_sequence,
-            );
+                timings,
+            )
+            .with_initial_sequence(initial_sequence);
+            owner.set_now(now);
             Self {
                 mailbox,
                 _lease: lease,
@@ -564,12 +682,29 @@ mod tests {
                 budget,
                 outputs,
                 owner,
+                now,
             }
         }
 
+        fn advance(&mut self, duration: Duration) {
+            self.now += duration;
+        }
+
         fn step(&mut self) -> Step {
+            self.owner.set_now(self.now);
             self.owner.step()
         }
+    }
+
+    fn start_with_pending_retry() -> Harness {
+        let mut harness = Harness::new();
+        harness.clipboard.set_text(b"external", Some(1));
+        harness.clipboard.read_open_fails();
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 1);
+        assert_eq!(harness.step(), Step::Idle);
+        harness
     }
 
     #[test]
@@ -1135,6 +1270,421 @@ mod tests {
         assert_eq!(harness.clipboard.descriptor_reads(), 0);
         assert_eq!(harness.clipboard.block_reads(), 0);
         assert_eq!(harness.outputs.events(), events);
+    }
+
+    #[test]
+    fn a_busy_read_is_retried_at_the_production_delays_until_it_succeeds() {
+        let mut harness = Harness::new();
+        harness.clipboard.set_text(b"arrived", Some(1));
+        harness.clipboard.read_open_fails();
+        harness.mailbox.request_change();
+
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 1);
+        assert!(harness.outputs.events().is_empty());
+
+        harness.advance(Duration::from_millis(250) - Duration::from_nanos(1));
+        assert_eq!(harness.step(), Step::Idle);
+        assert_eq!(harness.clipboard.read_opens(), 1);
+
+        harness.advance(Duration::from_nanos(1));
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 2);
+        assert!(harness.outputs.events().is_empty());
+
+        harness.advance(Duration::from_millis(500) - Duration::from_nanos(1));
+        assert_eq!(harness.step(), Step::Idle);
+        assert_eq!(harness.clipboard.read_opens(), 2);
+
+        harness.advance(Duration::from_nanos(1));
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 3);
+        assert!(harness.outputs.events().is_empty());
+
+        harness.advance(Duration::from_secs(1) - Duration::from_nanos(1));
+        assert_eq!(harness.step(), Step::Idle);
+        assert_eq!(harness.clipboard.read_opens(), 3);
+
+        harness.clipboard.clear_read_open_failure();
+        harness.advance(Duration::from_nanos(1));
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 4);
+
+        let captures = harness.outputs.captures();
+        assert_eq!(captures.len(), 1);
+        assert_eq!(captures[0].display_text(), "arrived");
+        assert_eq!(
+            harness.outputs.events(),
+            vec![Event::QueueCapture("arrived".to_owned()), Event::Wake]
+        );
+
+        harness.advance(Duration::from_secs(10));
+        assert_eq!(harness.step(), Step::Idle);
+        assert_eq!(harness.clipboard.read_opens(), 4);
+        assert_eq!(harness.outputs.captures().len(), 1);
+        assert_eq!(
+            harness.outputs.events(),
+            vec![Event::QueueCapture("arrived".to_owned()), Event::Wake]
+        );
+    }
+
+    #[test]
+    fn a_read_that_stays_busy_through_the_last_retry_logs_once_and_gives_up() {
+        let mut harness = Harness::new();
+        harness.clipboard.set_text(b"secret", Some(1));
+        harness.clipboard.read_open_fails();
+        harness.mailbox.request_change();
+
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 1);
+        assert!(harness.outputs.events().is_empty());
+
+        harness.advance(Duration::from_millis(250));
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 2);
+        assert!(harness.outputs.events().is_empty());
+
+        harness.advance(Duration::from_millis(500));
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 3);
+        assert!(harness.outputs.events().is_empty());
+
+        harness.advance(Duration::from_secs(1));
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 4);
+        assert_eq!(harness.outputs.events(), vec![Event::UnreadableCopy]);
+
+        harness.advance(Duration::from_secs(60));
+        assert_eq!(harness.step(), Step::Idle);
+        assert_eq!(harness.clipboard.read_opens(), 4);
+        assert_eq!(harness.outputs.events(), vec![Event::UnreadableCopy]);
+        assert!(harness.outputs.captures().is_empty());
+    }
+
+    #[test]
+    fn stop_wins_over_a_due_retry() {
+        let mut harness = start_with_pending_retry();
+        harness.advance(Duration::from_millis(250));
+        harness.mailbox.stop();
+
+        assert_eq!(harness.step(), Step::Stopped);
+        assert_eq!(harness.clipboard.read_opens(), 1);
+        assert!(harness.outputs.events().is_empty());
+    }
+
+    #[test]
+    fn a_pending_change_wins_over_a_due_retry_and_restarts_the_schedule() {
+        let mut harness = start_with_pending_retry();
+        harness.advance(Duration::from_millis(300));
+        harness.mailbox.request_change();
+
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 2);
+
+        harness.advance(Duration::from_millis(250) - Duration::from_nanos(1));
+        assert_eq!(harness.step(), Step::Idle);
+        assert_eq!(harness.clipboard.read_opens(), 2);
+
+        harness.advance(Duration::from_nanos(1));
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 3);
+    }
+
+    #[test]
+    fn a_due_retry_runs_only_when_no_higher_priority_work_is_ready() {
+        let mut harness = start_with_pending_retry();
+        harness.advance(Duration::from_millis(250));
+
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 2);
+
+        harness.advance(Duration::from_millis(500) - Duration::from_nanos(1));
+        assert_eq!(harness.step(), Step::Idle);
+        assert_eq!(harness.clipboard.read_opens(), 2);
+    }
+
+    #[test]
+    fn a_new_change_during_a_retry_wait_restarts_the_schedule_from_the_first_delay() {
+        let mut harness = start_with_pending_retry();
+        harness.advance(Duration::from_millis(100));
+        harness.mailbox.request_change();
+
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 2);
+
+        harness.advance(Duration::from_millis(150));
+        assert_eq!(harness.step(), Step::Idle);
+        assert_eq!(harness.clipboard.read_opens(), 2);
+
+        harness.advance(Duration::from_millis(100) - Duration::from_nanos(1));
+        assert_eq!(harness.step(), Step::Idle);
+        assert_eq!(harness.clipboard.read_opens(), 2);
+
+        harness.advance(Duration::from_nanos(1));
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 3);
+        assert!(harness.outputs.events().is_empty());
+    }
+
+    #[test]
+    fn a_successful_new_change_during_a_retry_wait_captures_and_clears_the_retry() {
+        let mut harness = start_with_pending_retry();
+        harness.advance(Duration::from_millis(100));
+        harness.clipboard.clear_read_open_failure();
+        harness.clipboard.set_text(b"fresh", Some(2));
+        harness.mailbox.request_change();
+
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 2);
+        let captures = harness.outputs.captures();
+        assert_eq!(captures.len(), 1);
+        assert_eq!(captures[0].display_text(), "fresh");
+        assert_eq!(
+            harness.outputs.events(),
+            vec![Event::QueueCapture("fresh".to_owned()), Event::Wake]
+        );
+
+        harness.advance(Duration::from_secs(10));
+        assert_eq!(harness.step(), Step::Idle);
+        assert_eq!(harness.clipboard.read_opens(), 2);
+        assert_eq!(
+            harness.outputs.events(),
+            vec![Event::QueueCapture("fresh".to_owned()), Event::Wake]
+        );
+    }
+
+    #[test]
+    fn a_queued_write_wins_over_a_due_retry() {
+        let mut harness = start_with_pending_retry();
+        harness.advance(Duration::from_millis(250));
+        harness.clipboard.clear_read_open_failure();
+        harness.clipboard.set_text(b"external", Some(1));
+        harness
+            .mailbox
+            .write(CapturedContent::text("restore"))
+            .expect("the owner is alive");
+
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 2);
+        assert_eq!(
+            harness.outputs.events(),
+            vec![
+                Event::QueueCapture("external".to_owned()),
+                Event::Wake,
+                Event::QueueOutcome(RestoreOutcome::Accepted),
+                Event::Wake,
+            ]
+        );
+
+        harness.advance(Duration::from_secs(10));
+        assert_eq!(harness.step(), Step::Idle);
+        assert_eq!(harness.clipboard.read_opens(), 2);
+    }
+
+    #[test]
+    fn a_write_during_a_retry_wait_captures_when_the_pre_read_succeeds() {
+        let mut harness = start_with_pending_retry();
+        harness.advance(Duration::from_millis(100));
+        harness.clipboard.clear_read_open_failure();
+        harness.clipboard.set_text(b"external", Some(1));
+        harness
+            .mailbox
+            .write(CapturedContent::text("restore"))
+            .expect("the owner is alive");
+
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 2);
+        assert_eq!(
+            harness.outputs.events(),
+            vec![
+                Event::QueueCapture("external".to_owned()),
+                Event::Wake,
+                Event::QueueOutcome(RestoreOutcome::Accepted),
+                Event::Wake,
+            ]
+        );
+        let captures = harness.outputs.captures();
+        assert_eq!(captures.len(), 1);
+        assert_eq!(captures[0].display_text(), "external");
+
+        harness.advance(Duration::from_secs(10));
+        assert_eq!(harness.step(), Step::Idle);
+        assert_eq!(harness.clipboard.read_opens(), 2);
+        assert_eq!(harness.outputs.captures().len(), 1);
+        assert_eq!(
+            harness.outputs.events(),
+            vec![
+                Event::QueueCapture("external".to_owned()),
+                Event::Wake,
+                Event::QueueOutcome(RestoreOutcome::Accepted),
+                Event::Wake,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_write_during_a_retry_wait_that_fails_to_read_and_restores_logs_the_lost_copy_and_cancels_the_retry()
+     {
+        let mut harness = start_with_pending_retry();
+        harness.advance(Duration::from_millis(100));
+        harness
+            .mailbox
+            .write(CapturedContent::text("restore"))
+            .expect("the owner is alive");
+
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 2);
+        assert_eq!(
+            harness.outputs.events(),
+            vec![
+                Event::QueueOutcome(RestoreOutcome::Accepted),
+                Event::Wake,
+                Event::UnreadableCopy,
+            ]
+        );
+        assert!(harness.outputs.captures().is_empty());
+
+        harness.advance(Duration::from_secs(10));
+        assert_eq!(harness.step(), Step::Idle);
+        assert_eq!(harness.clipboard.read_opens(), 2);
+        assert_eq!(
+            harness.outputs.events(),
+            vec![
+                Event::QueueOutcome(RestoreOutcome::Accepted),
+                Event::Wake,
+                Event::UnreadableCopy,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_write_during_a_retry_wait_that_fails_to_read_and_is_rejected_keeps_the_retry_schedule() {
+        let mut harness = start_with_pending_retry();
+        harness.advance(Duration::from_millis(100));
+        harness.clipboard.write_open_fails();
+        harness
+            .mailbox
+            .write(CapturedContent::text("restore"))
+            .expect("the owner is alive");
+
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 2);
+        assert_eq!(
+            harness.outputs.events(),
+            vec![
+                Event::Log(RestoreFailure::Open),
+                Event::QueueOutcome(RestoreOutcome::Rejected),
+                Event::Wake,
+            ]
+        );
+
+        harness.advance(Duration::from_millis(149));
+        assert_eq!(harness.step(), Step::Idle);
+        assert_eq!(harness.clipboard.read_opens(), 2);
+
+        harness.advance(Duration::from_millis(1));
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 3);
+
+        harness.advance(Duration::from_millis(500));
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 4);
+
+        harness.clipboard.clear_read_open_failure();
+        harness.clipboard.set_text(b"later", Some(5));
+        harness.advance(Duration::from_secs(1));
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 5);
+        let captures = harness.outputs.captures();
+        assert_eq!(captures.len(), 1);
+        assert_eq!(captures[0].display_text(), "later");
+
+        let events = harness.outputs.events();
+        assert_eq!(events.len(), 5);
+        assert_eq!(
+            &events[..3],
+            &[
+                Event::Log(RestoreFailure::Open),
+                Event::QueueOutcome(RestoreOutcome::Rejected),
+                Event::Wake,
+            ]
+        );
+        assert_eq!(
+            &events[3..],
+            &[Event::QueueCapture("later".to_owned()), Event::Wake]
+        );
+        assert!(!events.contains(&Event::UnreadableCopy));
+    }
+
+    #[test]
+    fn a_restore_open_failure_does_not_schedule_a_read_retry() {
+        let mut harness = Harness::new();
+        harness.clipboard.write_open_fails();
+        harness
+            .mailbox
+            .write(CapturedContent::text("restore"))
+            .expect("the owner is alive");
+
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(
+            harness.outputs.events(),
+            vec![
+                Event::Log(RestoreFailure::Open),
+                Event::QueueOutcome(RestoreOutcome::Rejected),
+                Event::Wake,
+            ]
+        );
+        assert_eq!(harness.clipboard.read_opens(), 0);
+
+        harness.advance(Duration::from_secs(60));
+        assert_eq!(harness.step(), Step::Idle);
+        assert_eq!(harness.clipboard.read_opens(), 0);
+        assert_eq!(
+            harness.outputs.events(),
+            vec![
+                Event::Log(RestoreFailure::Open),
+                Event::QueueOutcome(RestoreOutcome::Rejected),
+                Event::Wake,
+            ]
+        );
+    }
+
+    #[test]
+    fn custom_read_retry_delays_are_used() {
+        let timings = Timings {
+            read_retry_delays: [
+                Duration::from_millis(10),
+                Duration::from_millis(20),
+                Duration::from_millis(30),
+            ],
+            ..Timings::default()
+        };
+        let mut harness = Harness::with_timings(timings);
+        harness.clipboard.set_text(b"custom", Some(1));
+        harness.clipboard.read_open_fails();
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+
+        harness.advance(Duration::from_millis(10) - Duration::from_nanos(1));
+        assert_eq!(harness.step(), Step::Idle);
+        harness.advance(Duration::from_nanos(1));
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 2);
+
+        harness.advance(Duration::from_millis(20) - Duration::from_nanos(1));
+        assert_eq!(harness.step(), Step::Idle);
+        harness.advance(Duration::from_nanos(1));
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 3);
+
+        harness.advance(Duration::from_millis(30) - Duration::from_nanos(1));
+        assert_eq!(harness.step(), Step::Idle);
+        harness.clipboard.clear_read_open_failure();
+        harness.advance(Duration::from_nanos(1));
+        assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.clipboard.read_opens(), 4);
+        assert_eq!(harness.outputs.captures().len(), 1);
+        assert_eq!(harness.outputs.captures()[0].display_text(), "custom");
     }
 
     #[test]

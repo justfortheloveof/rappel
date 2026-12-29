@@ -1,7 +1,7 @@
 //! Clipboard thread timings, replaceable in tests.
 //!
-//! Startup waiting and monitor recovery consume these values today; the read
-//! retry and shutdown paths consume the remaining values.
+//! Startup waiting, monitor recovery and read retries consume these values
+//! today; the shutdown path consumes the remaining limit.
 
 use std::time::Duration;
 

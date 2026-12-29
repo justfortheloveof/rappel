@@ -203,13 +203,22 @@ where
         D: TextDecoder + Send + 'static,
         W: ClipboardWrite + Send + 'static,
     {
+        let owner_timings = timings;
         Self::start_with_owner_body(timings, port, move |mailbox, captures, outcomes, ready| {
             let outputs = ChannelOutputs {
                 captures,
                 outcomes,
                 wake,
             };
-            run_owner(mailbox, outputs, budget, ready, initial_sequence, ports)
+            run_owner(
+                mailbox,
+                outputs,
+                budget,
+                ready,
+                initial_sequence,
+                owner_timings,
+                ports,
+            )
         })
     }
 
@@ -495,6 +504,7 @@ fn run_owner<O, D, W>(
     budget: SharedSizeBudget,
     ready: SyncSender<Result<(), String>>,
     initial_sequence: Sequence,
+    timings: Timings,
     ports: OwnerPorts<O, D, W>,
 ) where
     O: ClipboardObserver,
@@ -511,15 +521,8 @@ fn run_owner<O, D, W>(
         decoder,
         writer,
     } = ports;
-    let owner = Owner::new(
-        mailbox,
-        budget,
-        observer,
-        decoder,
-        writer,
-        outputs,
-        initial_sequence,
-    );
+    let owner = Owner::new(mailbox, budget, observer, decoder, writer, outputs, timings)
+        .with_initial_sequence(initial_sequence);
     owner.run();
 }
 
@@ -551,6 +554,10 @@ impl OwnerOutputs for ChannelOutputs {
                 tracing::error!("clipboard restore could not close the clipboard");
             }
         }
+    }
+
+    fn log_unreadable_copy(&mut self) {
+        tracing::error!("clipboard copy could not be read");
     }
 
     fn queue_capture(&mut self, content: CapturedContent) -> bool {
@@ -1073,6 +1080,13 @@ mod tests {
         Timings {
             monitor_initial_backoff: initial,
             monitor_max_backoff: max,
+            ..Timings::default()
+        }
+    }
+
+    fn timings_with_read_retry(delays: [Duration; 3]) -> Timings {
+        Timings {
+            read_retry_delays: delays,
             ..Timings::default()
         }
     }
@@ -2294,6 +2308,132 @@ mod tests {
         let data = lock(&clipboard);
         assert!(data.writer_threads.is_empty(), "the owner never starts");
         assert!(data.observer_open_threads.is_empty());
+    }
+
+    fn wait_for_recorded_events(
+        events: &Arc<Mutex<Vec<RecordedEvent>>>,
+        count: usize,
+        describe: &str,
+    ) {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        loop {
+            if lock(events).len() >= count {
+                return;
+            }
+            if Instant::now() >= deadline {
+                panic!("timed out waiting for {describe}");
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_new_monitor_change_is_served_promptly_while_a_read_retry_waits() {
+        let mut harness = start_fake_with(timings_with_read_retry([
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+        ]));
+        lock(&harness.clipboard).read_open_fails = true;
+        harness.monitor.script_change();
+        wait_on_clipboard(&harness.clipboard, "the first read to fail", |data| {
+            !data.observer_open_threads.is_empty()
+        });
+        thread::sleep(Duration::from_millis(20));
+
+        {
+            let mut data = lock(&harness.clipboard);
+            data.read_open_fails = false;
+            data.formats = vec![(CF_TEXT, Some(b"fresh".to_vec()))];
+            data.sequence = Some(2);
+        }
+        let triggered = Instant::now();
+        harness.monitor.script_change();
+        harness.await_wake();
+
+        assert!(triggered.elapsed() < WAIT_LIMIT);
+        let capture = harness.adapter.try_take_capture().expect("one capture");
+        assert_eq!(capture.display_text(), "fresh");
+        assert_eq!(harness.adapter.try_take_capture(), None);
+        let dropped = Instant::now();
+        drop(harness.adapter);
+        assert!(dropped.elapsed() < WAIT_LIMIT);
+    }
+
+    #[test]
+    fn dropping_the_adapter_during_a_read_retry_wait_ends_the_owner_promptly() {
+        let harness = start_fake_with(timings_with_read_retry([
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+        ]));
+        lock(&harness.clipboard).read_open_fails = true;
+        harness.monitor.script_change();
+        wait_on_clipboard(&harness.clipboard, "the read to fail", |data| {
+            !data.observer_open_threads.is_empty()
+        });
+        thread::sleep(Duration::from_millis(20));
+
+        let FakeHarness {
+            adapter, clipboard, ..
+        } = harness;
+        let (done_tx, done_rx) = mpsc::channel();
+        let dropper = thread::spawn(move || {
+            drop(adapter);
+            let _ = done_tx.send(());
+        });
+        done_rx
+            .recv_timeout(WAIT_LIMIT)
+            .expect("stop ends the owner during the retry wait");
+        dropper.join().expect("the dropping thread finishes");
+        assert!(lock(&clipboard).owner_exit_thread.is_some());
+    }
+
+    #[test]
+    fn an_exhausted_busy_clipboard_logs_one_content_free_error() {
+        let clipboard = Arc::new(Mutex::new(ClipboardData::default()));
+        {
+            let mut data = lock(&clipboard);
+            data.formats = vec![(CF_TEXT, Some(b"secret".to_vec()))];
+            data.sequence = Some(1);
+            data.read_open_fails = true;
+        }
+        let timings = timings_with_read_retry([
+            Duration::from_millis(2),
+            Duration::from_millis(3),
+            Duration::from_millis(4),
+        ]);
+        let (mut harness, recorded) = start_logged_with(clipboard, timings, None);
+        harness.monitor.script_change();
+
+        wait_for_recorded_events(&recorded, 1, "the unreadable copy log");
+        {
+            let events = lock(&recorded);
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].message, "clipboard copy could not be read");
+            assert!(events[0].fields.is_empty());
+        }
+        thread::sleep(Duration::from_millis(30));
+        {
+            let events = lock(&recorded);
+            assert_eq!(events.len(), 1, "no further log after giving up");
+            for event in events.iter() {
+                assert!(!event.message.contains("secret"));
+                assert!(event.fields.iter().all(|(name, value)| {
+                    !name.contains("secret") && !value.contains("secret")
+                }));
+            }
+        }
+        assert!(harness.adapter.try_take_capture().is_none());
+        assert!(harness.wakes.try_recv().is_err());
+        assert_eq!(
+            lock(&harness.clipboard).observer_open_threads.len(),
+            4,
+            "one initial read and three retries"
+        );
+        let dropped = Instant::now();
+        drop(harness.adapter);
+        assert!(dropped.elapsed() < WAIT_LIMIT);
     }
 
     #[test]
