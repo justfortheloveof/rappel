@@ -157,6 +157,104 @@ impl<S: MonitorStop> MonitorShutdown<S> {
     }
 }
 
+const MONITOR_THREAD_NAME: &str = "rappel-clipboard-monitor";
+const OWNER_THREAD_NAME: &str = "rappel-clipboard-owner";
+
+#[derive(Clone, Copy)]
+enum ClipboardThread {
+    Monitor,
+    Owner,
+}
+
+impl ClipboardThread {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Monitor => MONITOR_THREAD_NAME,
+            Self::Owner => OWNER_THREAD_NAME,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct CompletionState {
+    monitor: bool,
+    owner: bool,
+}
+
+impl CompletionState {
+    fn all_done(self) -> bool {
+        self.monitor && self.owner
+    }
+}
+
+/// Records which clipboard threads ended, including by unwinding.
+struct CompletionSignal {
+    state: Mutex<CompletionState>,
+    changed: Condvar,
+}
+
+impl CompletionSignal {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(CompletionState::default()),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, CompletionState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn record(&self, thread: ClipboardThread) {
+        let mut state = self.lock();
+        match thread {
+            ClipboardThread::Monitor => state.monitor = true,
+            ClipboardThread::Owner => state.owner = true,
+        }
+        self.changed.notify_all();
+    }
+
+    /// Returns which threads ended before the shared deadline.
+    fn wait_for_all(&self, limit: Duration) -> CompletionState {
+        let deadline = Instant::now() + limit;
+        let mut state = self.lock();
+        loop {
+            if state.all_done() {
+                return *state;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return *state;
+            }
+            let (guard, _) = self
+                .changed
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state = guard;
+        }
+    }
+}
+
+/// Marks one clipboard thread complete when it returns or unwinds.
+struct CompletionGuard {
+    signal: Arc<CompletionSignal>,
+    thread: ClipboardThread,
+}
+
+impl CompletionGuard {
+    fn new(signal: Arc<CompletionSignal>, thread: ClipboardThread) -> Self {
+        Self { signal, thread }
+    }
+}
+
+impl Drop for CompletionGuard {
+    fn drop(&mut self) {
+        self.signal.record(self.thread);
+    }
+}
+
 /// The clipboard threads and the Size budget they read, behind one handle.
 pub(crate) struct ClipboardAdapter<M>
 where
@@ -167,6 +265,8 @@ where
     outcomes: Receiver<RestoreOutcome>,
     shutdown:
         Arc<MonitorShutdown<<<M as ClipboardMonitorPort>::Monitor as ClipboardMonitor>::Stop>>,
+    completion: Arc<CompletionSignal>,
+    shutdown_limit: Duration,
     monitor: Option<JoinHandle<()>>,
     owner: Option<JoinHandle<()>>,
 }
@@ -178,11 +278,28 @@ where
     fn drop(&mut self) {
         self.shutdown.stop();
         self.mailbox.stop();
-        if let Some(owner) = self.owner.take() {
-            let _ = owner.join();
-        }
+        let completion = self.completion.wait_for_all(self.shutdown_limit);
         if let Some(monitor) = self.monitor.take() {
-            let _ = monitor.join();
+            if completion.monitor {
+                let _ = monitor.join();
+            } else {
+                tracing::error!(
+                    "clipboard thread {} did not stop before the shutdown limit",
+                    ClipboardThread::Monitor.name()
+                );
+                drop(monitor);
+            }
+        }
+        if let Some(owner) = self.owner.take() {
+            if completion.owner {
+                let _ = owner.join();
+            } else {
+                tracing::error!(
+                    "clipboard thread {} did not stop before the shutdown limit",
+                    ClipboardThread::Owner.name()
+                );
+                drop(owner);
+            }
         }
     }
 }
@@ -241,14 +358,19 @@ where
         let (outcome_tx, outcomes) = mpsc::channel();
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let shutdown = MonitorShutdown::new();
+        let completion = CompletionSignal::new();
+        let shutdown_limit = timings.shutdown_limit;
 
         let (monitor_ready_tx, monitor_ready_rx) = mpsc::sync_channel(1);
         let monitor_mailbox = mailbox.clone();
         let monitor_dispatch = dispatch.clone();
         let monitor_shutdown = Arc::clone(&shutdown);
+        let monitor_completion = Arc::clone(&completion);
         let monitor = thread::Builder::new()
-            .name("rappel-clipboard-monitor".to_owned())
+            .name(MONITOR_THREAD_NAME.to_owned())
             .spawn(move || {
+                let _completion =
+                    CompletionGuard::new(monitor_completion, ClipboardThread::Monitor);
                 tracing::dispatcher::with_default(&monitor_dispatch, || {
                     run_monitor(
                         port,
@@ -280,9 +402,11 @@ where
         let (owner_ready_tx, owner_ready_rx) = mpsc::sync_channel(1);
         let owner_mailbox = mailbox.clone();
         let owner_dispatch = dispatch;
+        let owner_completion = Arc::clone(&completion);
         let owner = thread::Builder::new()
-            .name("rappel-clipboard-owner".to_owned())
+            .name(OWNER_THREAD_NAME.to_owned())
             .spawn(move || {
+                let _completion = CompletionGuard::new(owner_completion, ClipboardThread::Owner);
                 tracing::dispatcher::with_default(&owner_dispatch, || {
                     owner_body(owner_mailbox, capture_tx, outcome_tx, owner_ready_tx)
                 })
@@ -315,6 +439,8 @@ where
             captures,
             outcomes,
             shutdown,
+            completion,
+            shutdown_limit,
             monitor: Some(monitor),
             owner: Some(owner),
         })
@@ -2396,6 +2522,165 @@ mod tests {
             .expect("stop ends the owner during the retry wait");
         dropper.join().expect("the dropping thread finishes");
         assert!(lock(&clipboard).owner_exit_thread.is_some());
+    }
+
+    #[test]
+    fn dropping_the_adapter_with_a_stuck_owner_returns_at_the_limit_stops_both_and_logs_once() {
+        let monitor = FakeMonitorShared::new();
+        let gate = Gate::closed();
+        let owner_gate = Arc::clone(&gate);
+        let (started_tx, started_rx) = mpsc::channel();
+        let (mailbox_tx, mailbox_rx) = mpsc::channel();
+        let (finished_tx, finished_rx) = mpsc::channel();
+        let shutdown_limit = Duration::from_millis(50);
+        let timings = Timings {
+            shutdown_limit,
+            ..Timings::default()
+        };
+        let (subscriber, recorded) = RecordingSubscriber::new();
+        let adapter = tracing::subscriber::with_default(subscriber, || {
+            FakeAdapter::start_with_owner_body(
+                timings,
+                FakeMonitorPort::new(Arc::clone(&monitor)),
+                move |mailbox, _captures, _outcomes, ready| {
+                    let _lease = mailbox.acquire_owner();
+                    let _ = mailbox_tx.send(mailbox.clone());
+                    let _ = ready.send(Ok(()));
+                    let _ = started_tx.send(());
+                    owner_gate.wait();
+                    let _ = finished_tx.send(());
+                },
+            )
+            .expect("the clipboard threads start")
+        });
+        let mailbox = mailbox_rx.recv_timeout(WAIT_LIMIT).expect("the mailbox");
+        started_rx
+            .recv_timeout(WAIT_LIMIT)
+            .expect("the owner started");
+        mailbox
+            .write(CapturedContent::text("secret"))
+            .expect("the owner is alive");
+        let monitor_thread = monitor.wait_until("the monitor to wait", |state| {
+            state.next_threads.first().copied()
+        });
+
+        let dropped = Instant::now();
+        tracing::subscriber::with_default(
+            RecordingSubscriber {
+                events: Arc::clone(&recorded),
+            },
+            move || drop(adapter),
+        );
+        let elapsed = dropped.elapsed();
+        assert!(
+            elapsed >= shutdown_limit && elapsed < shutdown_limit + Duration::from_millis(500),
+            "drop waited only up to the shutdown limit: {elapsed:?}"
+        );
+
+        let (stop_calls, stopped, monitor_exit_thread, port_drop_thread) = monitor.read(|state| {
+            (
+                state.stop_calls,
+                state.stopped,
+                state.monitor_exit_thread,
+                state.port_drop_thread,
+            )
+        });
+        assert_eq!(stop_calls, 1, "the monitor stop handle was consumed");
+        assert!(stopped, "the monitor was stopped before waiting");
+        assert_eq!(monitor_exit_thread, Some(monitor_thread));
+        assert_eq!(
+            port_drop_thread,
+            Some(monitor_thread),
+            "the finished monitor was joined"
+        );
+        assert_eq!(
+            mailbox.write(CapturedContent::text("late")),
+            Err(ShellError::Stopped),
+            "the owner mailbox was stopped"
+        );
+        let events = lock(&recorded);
+        assert_eq!(events.len(), 1, "the stuck owner is logged once");
+        let event = &events[0];
+        assert!(
+            event.message.contains("rappel-clipboard-owner"),
+            "the log names the owner thread: {}",
+            event.message
+        );
+        assert!(event.fields.is_empty());
+        assert!(!event.message.contains("secret"));
+        assert!(
+            event
+                .fields
+                .iter()
+                .all(|(name, value)| !name.contains("secret") && !value.contains("secret"))
+        );
+        drop(events);
+        assert!(
+            finished_rx.try_recv().is_err(),
+            "the stale owner handle was dropped without joining"
+        );
+        gate.open();
+        finished_rx
+            .recv_timeout(WAIT_LIMIT)
+            .expect("the released owner finishes");
+    }
+
+    #[test]
+    fn dropping_the_adapter_when_both_threads_finish_returns_promptly_and_logs_nothing() {
+        let clipboard = Arc::new(Mutex::new(ClipboardData::default()));
+        let shutdown_limit = Duration::from_secs(5);
+        let timings = Timings {
+            shutdown_limit,
+            ..Timings::default()
+        };
+        let (harness, recorded) = start_logged_with(clipboard, timings, None);
+        let monitor_thread = harness.monitor.wait_until("the monitor to wait", |state| {
+            state.next_threads.first().copied()
+        });
+        let FakeHarness {
+            adapter,
+            monitor,
+            clipboard,
+            ..
+        } = harness;
+
+        let dropped = Instant::now();
+        tracing::subscriber::with_default(
+            RecordingSubscriber {
+                events: Arc::clone(&recorded),
+            },
+            move || drop(adapter),
+        );
+        let elapsed = dropped.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "drop returned well before the generous shutdown limit: {elapsed:?}"
+        );
+        assert!(
+            elapsed < shutdown_limit,
+            "drop did not wait out the shutdown limit: {elapsed:?}"
+        );
+        assert!(lock(&recorded).is_empty(), "normal shutdown logs nothing");
+        let (stop_calls, stopped, monitor_exit_thread, port_drop_thread) = monitor.read(|state| {
+            (
+                state.stop_calls,
+                state.stopped,
+                state.monitor_exit_thread,
+                state.port_drop_thread,
+            )
+        });
+        assert_eq!(stop_calls, 1, "the monitor stop handle was consumed");
+        assert!(stopped, "the monitor was stopped");
+        assert_eq!(monitor_exit_thread, Some(monitor_thread));
+        assert_eq!(
+            port_drop_thread,
+            Some(monitor_thread),
+            "the finished monitor was joined"
+        );
+        assert!(
+            lock(&clipboard).owner_exit_thread.is_some(),
+            "the finished owner was joined"
+        );
     }
 
     #[test]
