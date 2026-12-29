@@ -84,7 +84,7 @@ impl Mailbox {
     }
 
     /// Blocks until the owner has work or must stop.
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", test))]
     pub(crate) fn next(&self) -> Work {
         let mut state = lock(&self.shared);
         loop {

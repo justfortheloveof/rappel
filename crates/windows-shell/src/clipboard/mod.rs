@@ -26,6 +26,12 @@ mod platform;
 #[cfg(any(target_os = "windows", test))]
 mod restore;
 
+#[cfg(any(target_os = "windows", test))]
+mod supervisor;
+
+#[cfg(any(target_os = "windows", test))]
+mod timings;
+
 #[cfg(target_os = "windows")]
 mod win32_decoder;
 
@@ -58,10 +64,7 @@ impl Clipboard {
         size_budget: SizeBudget,
     ) -> Result<(), ShellError> {
         self.budget.set(size_budget);
-        self.adapter = Some(platform::ClipboardAdapter::start(
-            wake,
-            self.budget.clone(),
-        )?);
+        self.adapter = Some(platform::start(wake, self.budget.clone())?);
         Ok(())
     }
 

@@ -75,7 +75,7 @@ where
         }
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", test))]
     pub(crate) fn run(mut self) {
         loop {
             let work = self.mailbox.next();
