@@ -1,6 +1,7 @@
 //! Linux OS handles: the clipboard threads — one Wayland data-control
 //! monitor and one owner-side writer — and the Hyprland environment gate.
 
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -51,14 +52,16 @@ impl ClipboardAdapter {
     /// The monitor is created here so a startup failure reaches the app's
     /// existing "clipboard monitor did not start" log.
     pub(crate) fn start(wake: WakeSignal) -> Result<Self, ShellError> {
-        Self::start_with(wake, new_monitor)
+        Self::start_with(wake, new_monitor, copy_text)
     }
 
-    /// Takes the monitor creation as a parameter so the failure mapping is
-    /// testable without a Wayland socket.
-    fn start_with<F>(wake: WakeSignal, create_monitor: F) -> Result<Self, ShellError>
+    /// Takes the monitor creation and copy operation as parameters so the
+    /// failure mapping and panic handling are testable without a Wayland
+    /// socket.
+    fn start_with<F, C>(wake: WakeSignal, create_monitor: F, copy: C) -> Result<Self, ShellError>
     where
         F: FnOnce() -> Result<Watcher, paste::Error>,
+        C: FnMut(&str) -> Result<(), copy::Error> + Send + 'static,
     {
         let monitor = create_monitor().map_err(|error| ShellError::Monitor(error.to_string()))?;
         let cancel = Arc::new(Mutex::new(Some(monitor.cancel_handle())));
@@ -73,7 +76,7 @@ impl ClipboardAdapter {
             .spawn({
                 let wake = Arc::clone(&wake);
                 let guard = Arc::clone(&guard);
-                move || run_owner(command_rx, guard, outcome_tx, wake)
+                move || run_owner(command_rx, guard, outcome_tx, wake, copy)
             })
             .map_err(|error| ShellError::Write(error.to_string()))?;
 
@@ -156,6 +159,13 @@ fn new_monitor() -> Result<Watcher, paste::Error> {
     Watcher::new(watch::ClipboardType::Regular, Seat::Unspecified)
 }
 
+fn copy_text(text: &str) -> Result<(), copy::Error> {
+    copy::Options::new().copy(
+        Source::Bytes(text.as_bytes().to_vec().into()),
+        MimeType::Text,
+    )
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -165,32 +175,35 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Only this thread calls into `copy`; its serve thread outlives the call.
 /// Each write reports its outcome asynchronously, sending before waking so a
 /// frame that wakes can drain the outcome immediately.
-fn run_owner(
+fn run_owner<C>(
     commands: Receiver<Command>,
     guard: Arc<Mutex<EchoGuard>>,
     outcomes: Sender<RestoreOutcome>,
     wake: WakeSignal,
-) {
+    mut copy: C,
+) where
+    C: FnMut(&str) -> Result<(), copy::Error>,
+{
     while let Ok(command) = commands.recv() {
         match command {
             Command::Write { text } => {
                 // Non-foreground copy serves requests on a background thread
                 // and returns. Written content dies with this process; no
                 // in-process owner can outlive it.
-                let outcome = match copy::Options::new().copy(
-                    Source::Bytes(text.clone().into_bytes().into()),
-                    MimeType::Text,
-                ) {
-                    Ok(()) => RestoreOutcome::Accepted,
-                    Err(error) => {
+                let outcome = match panic::catch_unwind(AssertUnwindSafe(|| copy(&text))) {
+                    Ok(Ok(())) => RestoreOutcome::Accepted,
+                    Ok(Err(error)) => {
                         tracing::error!("clipboard write failed: {error}");
-                        // A write that never reached the clipboard must not
-                        // leave an expectation that could swallow a later
-                        // capture.
-                        lock(&guard).write_failed(&text);
                         RestoreOutcome::Rejected
                     }
+                    // The process-wide panic hook already logged the panic.
+                    Err(_) => RestoreOutcome::Rejected,
                 };
+                if outcome == RestoreOutcome::Rejected {
+                    // A write that never reached the clipboard must not leave an
+                    // expectation that could swallow a later capture.
+                    lock(&guard).write_failed(&text);
+                }
                 if outcomes.send(outcome).is_ok() {
                     wake();
                 }
@@ -339,18 +352,154 @@ pub(crate) fn hyprland_availability() -> ipc::IpcAvailability {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::{self, Receiver, Sender};
+    use std::sync::{Arc, Mutex};
+    use std::thread::{self, JoinHandle};
+    use std::time::{Duration, Instant};
 
     use rappel_core::{
-        Bundle, CapturedContent, ContentFingerprint, FormatRole, Kind, Representation, ShellError,
+        Bundle, CapturedContent, ContentFingerprint, FormatRole, Kind, Representation,
+        RestoreOutcome, ShellError, WakeSignal,
     };
-    use wl_clipboard_rs::paste;
+    use wl_clipboard_rs::{copy, paste};
 
-    use super::{ClipboardAdapter, write_text};
+    use crate::echo::{EchoGuard, Observation};
+
+    use super::{ClipboardAdapter, Command, copy_text, lock, run_owner, write_text};
+
+    /// Drives the production owner loop with an injected copy operation and
+    /// checks that each wake observes its outcome, which was sent first.
+    struct OwnerHarness {
+        commands: Sender<Command>,
+        guard: Arc<Mutex<EchoGuard>>,
+        wakes: Arc<AtomicUsize>,
+        observed: Receiver<Option<RestoreOutcome>>,
+        outcomes: Arc<Mutex<Receiver<RestoreOutcome>>>,
+        owner: Option<JoinHandle<()>>,
+    }
+
+    impl OwnerHarness {
+        fn start<C>(copy: C) -> Self
+        where
+            C: FnMut(&str) -> Result<(), copy::Error> + Send + 'static,
+        {
+            let guard = Arc::new(Mutex::new(EchoGuard::new()));
+            let (commands, command_rx) = mpsc::channel();
+            let (outcome_tx, outcome_rx) = mpsc::channel();
+            let outcomes = Arc::new(Mutex::new(outcome_rx));
+            let (observed_tx, observed) = mpsc::channel();
+            let wakes = Arc::new(AtomicUsize::new(0));
+            let wake: WakeSignal = {
+                let outcomes = Arc::clone(&outcomes);
+                let wakes = Arc::clone(&wakes);
+                Arc::new(move || {
+                    wakes.fetch_add(1, Ordering::SeqCst);
+                    let outcome = lock(&outcomes).try_recv().ok();
+                    let _ = observed_tx.send(outcome);
+                })
+            };
+            let owner = thread::Builder::new()
+                .name("rappel-clipboard-owner-test".to_owned())
+                .spawn({
+                    let guard = Arc::clone(&guard);
+                    move || run_owner(command_rx, guard, outcome_tx, wake, copy)
+                })
+                .expect("spawn the owner thread");
+            Self {
+                commands,
+                guard,
+                wakes,
+                observed,
+                outcomes,
+                owner: Some(owner),
+            }
+        }
+
+        fn write(&self, text: &str) {
+            lock(&self.guard).write(text, Instant::now());
+            self.commands
+                .send(Command::Write {
+                    text: text.to_owned(),
+                })
+                .expect("queue a write");
+        }
+
+        fn next_wake(&self) -> Option<RestoreOutcome> {
+            self.observed
+                .recv_timeout(Duration::from_secs(2))
+                .expect("the owner never woke")
+        }
+
+        fn stop(mut self) -> (usize, Vec<Option<RestoreOutcome>>) {
+            self.commands.send(Command::Stop).expect("stop the owner");
+            self.owner
+                .take()
+                .expect("the owner thread")
+                .join()
+                .expect("the owner thread panicked");
+            let mut extra_wakes = Vec::new();
+            while let Ok(outcome) = self.observed.try_recv() {
+                extra_wakes.push(outcome);
+            }
+            assert!(
+                lock(&self.outcomes).try_recv().is_err(),
+                "the owner sent an outcome without a wake"
+            );
+            let wakes = self.wakes.load(Ordering::SeqCst);
+            (wakes, extra_wakes)
+        }
+    }
+
+    #[test]
+    fn a_panicking_copy_yields_one_rejected_and_one_wake_and_disarms_its_expectation() {
+        let owner = OwnerHarness::start(|text| {
+            if text == "boom" {
+                panic!("injected copy panic");
+            }
+            Ok(())
+        });
+
+        owner.write("boom");
+
+        assert_eq!(owner.next_wake(), Some(RestoreOutcome::Rejected));
+        assert_eq!(
+            lock(&owner.guard).observe(Some("boom".into()), Instant::now()),
+            Observation::Capture("boom".into())
+        );
+        let (wakes, extra_wakes) = owner.stop();
+        assert!(
+            extra_wakes.is_empty(),
+            "unexpected extra wakes: {extra_wakes:?}"
+        );
+        assert_eq!(wakes, 1, "a panicking copy must wake exactly once");
+    }
+
+    #[test]
+    fn the_owner_keeps_serving_writes_after_a_panicking_copy() {
+        let owner = OwnerHarness::start(|text| {
+            if text == "boom" {
+                panic!("injected copy panic");
+            }
+            Ok(())
+        });
+
+        owner.write("boom");
+        assert_eq!(owner.next_wake(), Some(RestoreOutcome::Rejected));
+        owner.write("after");
+        assert_eq!(owner.next_wake(), Some(RestoreOutcome::Accepted));
+        let (wakes, extra_wakes) = owner.stop();
+        assert!(
+            extra_wakes.is_empty(),
+            "unexpected extra wakes: {extra_wakes:?}"
+        );
+        assert_eq!(wakes, 2, "each write must wake exactly once");
+    }
 
     #[test]
     fn monitor_start_failure_maps_to_a_monitor_error() {
-        let result = ClipboardAdapter::start_with(Arc::new(|| {}), || Err(paste::Error::NoSeats));
+        let result =
+            ClipboardAdapter::start_with(Arc::new(|| {}), || Err(paste::Error::NoSeats), copy_text);
 
         assert!(matches!(
             result,
