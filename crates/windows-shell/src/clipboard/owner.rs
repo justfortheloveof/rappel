@@ -4,6 +4,8 @@
 //! queued write. It owns echo judgement and the read/write ports, so Win32
 //! wiring stays a thin edge around this loop.
 
+use std::panic::{self, AssertUnwindSafe};
+
 use rappel_core::{CapturedContent, RestoreOutcome};
 
 use super::budget::SharedSizeBudget;
@@ -128,7 +130,12 @@ where
             }
             Probe::Read => {}
         }
-        let captured = capture_from(&mut source, &self.decoder, self.budget.load());
+        // A panicking read yields no capture; the process-wide panic hook
+        // already logged the panic.
+        let captured = panic::catch_unwind(AssertUnwindSafe(|| {
+            capture_from(&mut source, &self.decoder, self.budget.load())
+        }))
+        .unwrap_or_default();
         drop(source);
 
         let verdict = self.guard.observe(sequence, captured.as_ref());
@@ -142,11 +149,19 @@ where
 
     /// Replaces the clipboard with one capture and reports its outcome.
     fn restore(&mut self, content: CapturedContent) {
-        let report = execute(&content, &mut self.guard, &mut self.writer);
-        for &failure in report.failures() {
-            self.outputs.log_restore_failure(failure);
-        }
-        if self.outputs.queue_outcome(report.outcome()) {
+        let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+            execute(&content, &mut self.guard, &mut self.writer)
+        })) {
+            Ok(report) => {
+                for &failure in report.failures() {
+                    self.outputs.log_restore_failure(failure);
+                }
+                report.outcome()
+            }
+            // The process-wide panic hook already logged the panic.
+            Err(_) => RestoreOutcome::Rejected,
+        };
+        if self.outputs.queue_outcome(outcome) {
             self.outputs.wake();
         }
     }
@@ -158,7 +173,10 @@ mod tests {
     use std::rc::Rc;
     use std::sync::Arc;
 
-    use rappel_core::{CapturedContent, RestoreOutcome, ShellError, SizeBudget};
+    use rappel_core::{
+        Bundle, CapturedContent, ContentFingerprint, FormatRole, Kind, Representation,
+        RestoreOutcome, ShellError, SizeBudget,
+    };
 
     use super::super::budget::SharedSizeBudget;
     use super::super::capture_policy::{
@@ -187,6 +205,8 @@ mod tests {
         write_open_fails: bool,
         empty_fails: bool,
         failing_sets: Vec<u32>,
+        panicking_sets: Vec<u32>,
+        panic_next_read: bool,
         close_fails: bool,
         read_opens: usize,
         descriptor_reads: usize,
@@ -251,6 +271,14 @@ mod tests {
 
         fn fail_set(&self, format_id: u32) {
             self.state.borrow_mut().failing_sets.push(format_id);
+        }
+
+        fn panic_set(&self, format_id: u32) {
+            self.state.borrow_mut().panicking_sets.push(format_id);
+        }
+
+        fn panic_next_read(&self) {
+            self.state.borrow_mut().panic_next_read = true;
         }
 
         fn inject_change_during_next_observation(&self, mailbox: Mailbox) {
@@ -331,6 +359,10 @@ mod tests {
         fn read(&mut self, descriptor: &Descriptor) -> Option<Arc<[u8]>> {
             let mut state = self.state.borrow_mut();
             state.block_reads += 1;
+            if state.panic_next_read {
+                state.panic_next_read = false;
+                panic!("injected clipboard read panic");
+            }
             state
                 .formats
                 .iter()
@@ -387,6 +419,10 @@ mod tests {
                 format_id,
                 bytes: bytes.to_vec(),
             });
+            if let Some(index) = state.panicking_sets.iter().position(|id| *id == format_id) {
+                state.panicking_sets.remove(index);
+                panic!("injected restore write panic");
+            }
             if state.failing_sets.contains(&format_id) {
                 return false;
             }
@@ -598,6 +634,34 @@ mod tests {
             .chain(std::iter::once(0))
             .flat_map(u16::to_le_bytes)
             .collect()
+    }
+
+    fn two_format_capture() -> CapturedContent {
+        let first: Arc<[u8]> = Arc::from(&b"first"[..]);
+        let second: Arc<[u8]> = Arc::from(utf16_nul("second"));
+        let representations = vec![
+            Representation::with_role(
+                CF_TEXT,
+                "CF_TEXT",
+                Some(first.len() as u64),
+                Some(first),
+                FormatRole::Content,
+            ),
+            Representation::with_role(
+                CF_UNICODETEXT,
+                "CF_UNICODETEXT",
+                Some(second.len() as u64),
+                Some(second),
+                FormatRole::Content,
+            ),
+        ];
+        CapturedContent::new(
+            "first",
+            Kind::Other,
+            Bundle::new(representations),
+            None,
+            ContentFingerprint::of_display_text("first"),
+        )
     }
 
     fn retained_text(capture: &CapturedContent) -> Option<Vec<u8>> {
@@ -1198,6 +1262,120 @@ mod tests {
                 Event::Wake,
             ]
         );
+    }
+
+    #[test]
+    fn a_panicking_capture_read_yields_no_capture_and_records_its_sequence() {
+        let mut harness = Harness::new();
+        harness.clipboard.set_text(b"boom", Some(4));
+        harness.clipboard.panic_next_read();
+        harness.mailbox.request_change();
+
+        assert_eq!(harness.step(), Step::Handled);
+
+        assert_eq!(harness.clipboard.read_opens(), 1);
+        assert_eq!(harness.clipboard.sequence_reads(), 1);
+        assert_eq!(harness.clipboard.descriptor_reads(), 1);
+        assert_eq!(harness.clipboard.block_reads(), 1);
+        assert!(harness.outputs.captures().is_empty());
+        assert!(harness.outputs.events().is_empty());
+
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+
+        assert_eq!(harness.clipboard.read_opens(), 2);
+        assert_eq!(harness.clipboard.sequence_reads(), 2);
+        assert_eq!(harness.clipboard.descriptor_reads(), 1);
+        assert_eq!(harness.clipboard.block_reads(), 1);
+        assert!(harness.outputs.captures().is_empty());
+        assert!(harness.outputs.events().is_empty());
+
+        harness.clipboard.set_text(b"later", Some(5));
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+
+        let captures = harness.outputs.captures();
+        assert_eq!(captures.len(), 1);
+        assert_eq!(captures[0].display_text(), "later");
+        assert_eq!(
+            harness.outputs.events(),
+            vec![Event::QueueCapture("later".to_owned()), Event::Wake]
+        );
+        assert_eq!(harness.step(), Step::Idle);
+    }
+
+    #[test]
+    fn a_panicking_restore_closes_the_clipboard_rejects_once_and_leaves_the_owner_working() {
+        let mut harness = Harness::new();
+        harness.clipboard.panic_set(CF_UNICODETEXT);
+        harness
+            .mailbox
+            .write(two_format_capture())
+            .expect("the owner is alive");
+
+        assert_eq!(harness.step(), Step::Handled);
+
+        assert_eq!(
+            harness.clipboard.write_calls(),
+            vec![
+                WriteCall::Open,
+                WriteCall::Empty,
+                WriteCall::Set {
+                    format_id: CF_TEXT,
+                    bytes: b"first".to_vec(),
+                },
+                WriteCall::Set {
+                    format_id: CF_UNICODETEXT,
+                    bytes: utf16_nul("second"),
+                },
+                WriteCall::Close,
+            ]
+        );
+        assert_eq!(
+            harness.outputs.events(),
+            vec![Event::QueueOutcome(RestoreOutcome::Rejected), Event::Wake]
+        );
+
+        harness
+            .mailbox
+            .write(CapturedContent::text("after"))
+            .expect("the owner is alive");
+        assert_eq!(harness.step(), Step::Handled);
+
+        assert_eq!(
+            harness.outputs.events(),
+            vec![
+                Event::QueueOutcome(RestoreOutcome::Rejected),
+                Event::Wake,
+                Event::QueueOutcome(RestoreOutcome::Accepted),
+                Event::Wake,
+            ]
+        );
+        assert_eq!(
+            harness.clipboard.write_calls(),
+            vec![
+                WriteCall::Open,
+                WriteCall::Empty,
+                WriteCall::Set {
+                    format_id: CF_TEXT,
+                    bytes: b"first".to_vec(),
+                },
+                WriteCall::Set {
+                    format_id: CF_UNICODETEXT,
+                    bytes: utf16_nul("second"),
+                },
+                WriteCall::Close,
+                WriteCall::Open,
+                WriteCall::Empty,
+                WriteCall::Set {
+                    format_id: CF_UNICODETEXT,
+                    bytes: utf16_nul("after"),
+                },
+                WriteCall::Sequence,
+                WriteCall::Close,
+            ]
+        );
+        assert_eq!(harness.step(), Step::Idle);
     }
 
     #[test]

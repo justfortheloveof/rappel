@@ -88,16 +88,17 @@ pub(crate) fn execute(
         return RestoreReport::new(RestoreOutcome::Rejected, vec![RestoreFailure::Open]);
     }
 
+    let mut session = OpenClipboard::new(clipboard);
     let mut failures = Vec::new();
-    if !clipboard.empty() {
+    if !session.empty() {
         failures.push(RestoreFailure::Empty);
-        close(clipboard, &mut failures);
+        session.close(&mut failures);
         return RestoreReport::new(RestoreOutcome::Rejected, failures);
     }
 
     let mut written: Vec<(u32, &[u8])> = Vec::new();
     for WriteOp::Set { format_id, bytes } in &plan {
-        if clipboard.set(*format_id, bytes.as_ref()) {
+        if session.set(*format_id, bytes.as_ref()) {
             written.push((*format_id, bytes.as_ref()));
         } else {
             failures.push(RestoreFailure::Set(*format_id));
@@ -105,22 +106,65 @@ pub(crate) fn execute(
     }
 
     if written.is_empty() {
-        close(clipboard, &mut failures);
+        session.close(&mut failures);
         guard.disarm();
         return RestoreReport::new(RestoreOutcome::Rejected, failures);
     }
 
     // The sequence is sampled while the clipboard is still open.
-    let sequence = clipboard.sequence();
-    close(clipboard, &mut failures);
+    let sequence = session.sequence();
+    session.close(&mut failures);
     guard.arm(sequence, &written);
     RestoreReport::new(RestoreOutcome::Accepted, failures)
 }
 
-/// Closes the clipboard, recording a failed release.
-fn close(clipboard: &mut impl ClipboardWrite, failures: &mut Vec<RestoreFailure>) {
-    if !clipboard.close() {
-        failures.push(RestoreFailure::Close);
+/// One open clipboard session for a restore.
+///
+/// Closing explicitly records a failed release. Dropping without an explicit
+/// close closes the clipboard too, so an unwinding write cannot leave it open.
+struct OpenClipboard<'a, C: ClipboardWrite> {
+    clipboard: &'a mut C,
+    open: bool,
+}
+
+impl<'a, C: ClipboardWrite> OpenClipboard<'a, C> {
+    fn new(clipboard: &'a mut C) -> Self {
+        Self {
+            clipboard,
+            open: true,
+        }
+    }
+
+    fn empty(&mut self) -> bool {
+        self.clipboard.empty()
+    }
+
+    fn set(&mut self, format_id: u32, bytes: &[u8]) -> bool {
+        self.clipboard.set(format_id, bytes)
+    }
+
+    fn sequence(&mut self) -> Sequence {
+        self.clipboard.sequence()
+    }
+
+    /// Closes the clipboard, recording a failed release.
+    fn close(&mut self, failures: &mut Vec<RestoreFailure>) {
+        if !self.open {
+            return;
+        }
+        self.open = false;
+        if !self.clipboard.close() {
+            failures.push(RestoreFailure::Close);
+        }
+    }
+}
+
+impl<C: ClipboardWrite> Drop for OpenClipboard<'_, C> {
+    fn drop(&mut self) {
+        if self.open {
+            self.open = false;
+            let _ = self.clipboard.close();
+        }
     }
 }
 
@@ -158,6 +202,7 @@ mod tests {
         open_fails: bool,
         empty_fails: bool,
         failing_sets: Vec<u32>,
+        panicking_sets: Vec<u32>,
         close_fails: bool,
         sequence: Sequence,
     }
@@ -169,6 +214,7 @@ mod tests {
                 open_fails: false,
                 empty_fails: false,
                 failing_sets: Vec::new(),
+                panicking_sets: Vec::new(),
                 close_fails: false,
                 sequence,
             }
@@ -219,6 +265,10 @@ mod tests {
                 format_id,
                 bytes: bytes.to_vec(),
             });
+            if let Some(index) = self.panicking_sets.iter().position(|id| *id == format_id) {
+                self.panicking_sets.remove(index);
+                panic!("injected restore write panic");
+            }
             !self.failing_sets.contains(&format_id)
         }
 
@@ -456,6 +506,30 @@ mod tests {
         assert_eq!(guard.observe(None, Some(&text_only)), Verdict::Echo);
         let old_only = content(&[(IMAGE, Some(b"old image"))]);
         assert_eq!(guard.observe(None, Some(&old_only)), Verdict::Accept);
+    }
+
+    #[test]
+    fn a_panicking_write_after_an_earlier_format_closes_the_clipboard() {
+        let capture = content(&[(TEXT, Some(b"alpha")), (IMAGE, Some(b"an image"))]);
+        let mut clipboard = FakeClipboard::new(Some(7));
+        clipboard.panicking_sets = vec![IMAGE];
+        let mut guard = EchoGuard::new();
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            execute(&capture, &mut guard, &mut clipboard)
+        }));
+
+        assert!(panicked.is_err());
+        assert_eq!(
+            clipboard.calls,
+            vec![
+                Call::Open,
+                Call::Empty,
+                set(TEXT, b"alpha"),
+                set(IMAGE, b"an image"),
+                Call::Close,
+            ]
+        );
     }
 
     #[test]
