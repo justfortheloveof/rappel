@@ -13,7 +13,7 @@ use super::owner::ClipboardObserver;
 use super::restore::ClipboardWrite;
 use super::supervisor::{
     ClipboardAdapter as SupervisedClipboardAdapter, ClipboardMonitor, ClipboardMonitorPort,
-    MonitorSignal, MonitorStop, OwnerPorts,
+    ClipboardStart, MonitorSignal, MonitorStop, OwnerPorts,
 };
 use super::timings::Timings;
 use super::win32_decoder::Win32TextDecoder;
@@ -70,10 +70,12 @@ pub(crate) fn start(
     budget: SharedSizeBudget,
 ) -> Result<ClipboardAdapter, ShellError> {
     ClipboardAdapter::start_with(
-        wake,
-        budget,
-        Timings::default(),
-        current_sequence(),
+        ClipboardStart {
+            wake,
+            budget,
+            timings: Timings::default(),
+            initial_sequence: current_sequence(),
+        },
         Win32MonitorPort,
         OwnerPorts::new(Win32Observer, Win32TextDecoder, RawClipboard),
     )

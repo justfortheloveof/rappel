@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use rappel_core::{CapturedContent, ShellError};
 
-use super::clock::Clock;
+use super::clock::{Clock, wait_until};
 
 /// Work one mailbox step hands to the clipboard owner.
 pub(crate) enum Work {
@@ -73,8 +73,9 @@ impl Mailbox {
         Ok(())
     }
 
-    /// Marks one accepted write's outcome as delivered.
-    pub(crate) fn complete_write(&self) {
+    /// Marks one accepted write as answered, removing it from the
+    /// outstanding count.
+    pub(crate) fn answer_write(&self) {
         let mut state = lock(&self.shared);
         debug_assert!(state.outstanding > 0);
         state.outstanding = state.outstanding.saturating_sub(1);
@@ -129,23 +130,14 @@ impl Mailbox {
         deadline: Instant,
         clock: &C,
     ) -> Option<Work> {
-        let mut state = lock(&self.shared);
-        loop {
-            if let Some(work) = take_ready(&mut state) {
-                return Some(work);
-            }
-            let now = clock.now();
-            if now >= deadline {
-                return None;
-            }
-            let remaining = deadline.saturating_duration_since(now);
-            let (guard, _) = self
-                .shared
-                .changed
-                .wait_timeout(state, remaining)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state = guard;
-        }
+        let mut state = wait_until(
+            &self.shared.changed,
+            lock(&self.shared),
+            deadline,
+            || clock.now(),
+            has_ready,
+        );
+        take_ready(&mut state)
     }
 
     /// Non-blocking sibling of the blocking loop for synchronous tests.
@@ -193,9 +185,17 @@ impl Drop for OwnerLease {
     }
 }
 
+/// Whether any work is ready, without consuming it.
+fn has_ready(state: &State) -> bool {
+    state.stopped || !state.owner_alive || state.pending_change || !state.writes.is_empty()
+}
+
 /// Takes the highest-priority ready work, clearing the pending flag as it
 /// hands a change to the owner.
 fn take_ready(state: &mut State) -> Option<Work> {
+    if !has_ready(state) {
+        return None;
+    }
     if state.stopped || !state.owner_alive {
         return Some(Work::Stop);
     }
@@ -351,7 +351,7 @@ mod tests {
             .expect("the owner is alive");
         assert!(matches!(mailbox.try_next(), Some(Work::Write(_))));
 
-        mailbox.complete_write();
+        mailbox.answer_write();
         drop(lease);
 
         assert_eq!(*reported.lock().unwrap(), vec![1]);

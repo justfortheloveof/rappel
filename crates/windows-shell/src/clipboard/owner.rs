@@ -201,11 +201,18 @@ where
     /// handled state can close the clipboard without reading descriptors or
     /// blocks. Returns whether the clipboard opened.
     fn attempt_observe(&mut self) -> bool {
-        let Some(mut source) = self.observer.open() else {
+        let Some(mut source) = catch_panic(|| self.observer.open()).flatten() else {
             return false;
         };
         self.retry = None;
-        let sequence = source.sequence();
+        let sequence = match catch_panic(|| source.sequence()) {
+            Some(sequence) => sequence,
+            None => {
+                self.guard.observe(None, None);
+                drop(source);
+                return true;
+            }
+        };
         match self.guard.probe(sequence) {
             Probe::Echo => {
                 self.guard.record_handled(sequence);
@@ -245,7 +252,7 @@ where
             None => RestoreOutcome::Rejected,
         };
         let queued = self.outputs.queue_outcome(outcome);
-        self.mailbox.complete_write();
+        self.mailbox.answer_write();
         if queued {
             self.outputs.wake();
         }
@@ -300,6 +307,8 @@ mod tests {
         empty_fails: bool,
         failing_sets: Vec<u32>,
         panicking_sets: Vec<u32>,
+        panic_next_open: bool,
+        panic_next_sequence: bool,
         panic_next_read: bool,
         close_fails: bool,
         read_opens: usize,
@@ -371,6 +380,14 @@ mod tests {
             self.state.borrow_mut().panicking_sets.push(format_id);
         }
 
+        fn panic_next_open(&self) {
+            self.state.borrow_mut().panic_next_open = true;
+        }
+
+        fn panic_next_sequence(&self) {
+            self.state.borrow_mut().panic_next_sequence = true;
+        }
+
         fn panic_next_read(&self) {
             self.state.borrow_mut().panic_next_read = true;
         }
@@ -414,6 +431,11 @@ mod tests {
         fn open(&mut self) -> Option<FakeSource> {
             let mut state = self.state.borrow_mut();
             state.read_opens += 1;
+            if state.panic_next_open {
+                state.panic_next_open = false;
+                drop(state);
+                panic!("injected clipboard open panic");
+            }
             if state.read_open_fails {
                 return None;
             }
@@ -468,6 +490,11 @@ mod tests {
         fn sequence(&mut self) -> Option<u32> {
             let mut state = self.state.borrow_mut();
             state.sequence_reads += 1;
+            if state.panic_next_sequence {
+                state.panic_next_sequence = false;
+                drop(state);
+                panic!("injected clipboard sequence panic");
+            }
             state.sequence
         }
     }
@@ -1859,6 +1886,63 @@ mod tests {
         assert_eq!(harness.clipboard.sequence_reads(), 2);
         assert_eq!(harness.clipboard.descriptor_reads(), 1);
         assert_eq!(harness.clipboard.block_reads(), 1);
+        assert!(harness.outputs.captures().is_empty());
+        assert!(harness.outputs.events().is_empty());
+
+        harness.clipboard.set_text(b"later", Some(5));
+        harness.mailbox.request_change();
+        assert_eq!(harness.step(), Step::Handled);
+
+        let captures = harness.outputs.captures();
+        assert_eq!(captures.len(), 1);
+        assert_eq!(captures[0].display_text(), "later");
+        assert_eq!(
+            harness.outputs.events(),
+            vec![Event::QueueCapture("later".to_owned()), Event::Wake]
+        );
+        assert_eq!(harness.step(), Step::Idle);
+    }
+
+    #[test]
+    fn a_panicking_observation_open_is_retried_and_the_owner_keeps_working() {
+        let mut harness = Harness::new();
+        harness.clipboard.set_text(b"after", Some(4));
+        harness.clipboard.panic_next_open();
+        harness.mailbox.request_change();
+
+        assert_eq!(harness.step(), Step::Handled);
+
+        assert_eq!(harness.clipboard.read_opens(), 1);
+        assert_eq!(harness.clipboard.sequence_reads(), 0);
+        assert!(harness.outputs.captures().is_empty());
+        assert!(harness.outputs.events().is_empty());
+
+        harness.advance(Duration::from_millis(250));
+        assert_eq!(harness.step(), Step::Handled);
+
+        assert_eq!(harness.clipboard.read_opens(), 2);
+        let captures = harness.outputs.captures();
+        assert_eq!(captures.len(), 1);
+        assert_eq!(captures[0].display_text(), "after");
+        assert_eq!(
+            harness.outputs.events(),
+            vec![Event::QueueCapture("after".to_owned()), Event::Wake]
+        );
+        assert_eq!(harness.step(), Step::Idle);
+    }
+
+    #[test]
+    fn a_panicking_sequence_read_is_an_unreadable_observation_and_keeps_the_owner_working() {
+        let mut harness = Harness::new();
+        harness.clipboard.set_text(b"boom", Some(4));
+        harness.clipboard.panic_next_sequence();
+        harness.mailbox.request_change();
+
+        assert_eq!(harness.step(), Step::Handled);
+
+        assert_eq!(harness.clipboard.read_opens(), 1);
+        assert_eq!(harness.clipboard.sequence_reads(), 1);
+        assert_eq!(harness.clipboard.descriptor_reads(), 0);
         assert!(harness.outputs.captures().is_empty());
         assert!(harness.outputs.events().is_empty());
 

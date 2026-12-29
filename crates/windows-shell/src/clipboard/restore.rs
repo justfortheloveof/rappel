@@ -90,7 +90,7 @@ pub(crate) fn execute(
 
     let mut session = OpenClipboard::new(clipboard);
     let mut failures = Vec::new();
-    if !session.empty() {
+    if !session.clipboard.empty() {
         failures.push(RestoreFailure::Empty);
         session.close(&mut failures);
         return RestoreReport::new(RestoreOutcome::Rejected, failures);
@@ -98,7 +98,7 @@ pub(crate) fn execute(
 
     let mut written: Vec<(u32, &[u8])> = Vec::new();
     for WriteOp::Set { format_id, bytes } in &plan {
-        if session.set(*format_id, bytes.as_ref()) {
+        if session.clipboard.set(*format_id, bytes.as_ref()) {
             written.push((*format_id, bytes.as_ref()));
         } else {
             failures.push(RestoreFailure::Set(*format_id));
@@ -112,7 +112,7 @@ pub(crate) fn execute(
     }
 
     // The sequence is sampled while the clipboard is still open.
-    let sequence = session.sequence();
+    let sequence = session.clipboard.sequence();
     session.close(&mut failures);
     guard.arm(sequence, &written);
     RestoreReport::new(RestoreOutcome::Accepted, failures)
@@ -133,18 +133,6 @@ impl<'a, C: ClipboardWrite> OpenClipboard<'a, C> {
             clipboard,
             open: true,
         }
-    }
-
-    fn empty(&mut self) -> bool {
-        self.clipboard.empty()
-    }
-
-    fn set(&mut self, format_id: u32, bytes: &[u8]) -> bool {
-        self.clipboard.set(format_id, bytes)
-    }
-
-    fn sequence(&mut self) -> Sequence {
-        self.clipboard.sequence()
     }
 
     /// Closes the clipboard, recording a failed release.

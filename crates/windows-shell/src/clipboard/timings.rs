@@ -7,7 +7,6 @@ use std::time::Duration;
 
 /// Delays and limits used by the clipboard threads.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(dead_code)]
 pub(crate) struct Timings {
     /// How long a thread may take to report its startup.
     pub(crate) start_timeout: Duration,
