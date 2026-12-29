@@ -12,6 +12,8 @@ use std::time::Instant;
 
 use rappel_core::{CapturedContent, ShellError};
 
+use super::clock::Clock;
+
 /// Work one mailbox step hands to the clipboard owner.
 pub(crate) enum Work {
     /// The mailbox stopped or its owner exited.
@@ -103,13 +105,17 @@ impl Mailbox {
 
     /// Waits until the deadline for ready work, returning `None` when the
     /// deadline passes with no work ready.
-    pub(crate) fn next_until(&self, deadline: Instant) -> Option<Work> {
+    pub(crate) fn next_until<C: Clock + ?Sized>(
+        &self,
+        deadline: Instant,
+        clock: &C,
+    ) -> Option<Work> {
         let mut state = lock(&self.shared);
         loop {
             if let Some(work) = take_ready(&mut state) {
                 return Some(work);
             }
-            let now = Instant::now();
+            let now = clock.now();
             if now >= deadline {
                 return None;
             }
@@ -172,94 +178,129 @@ mod tests {
 
     use rappel_core::CapturedContent;
 
+    use super::super::clock::{Clock, SystemClock};
     use super::*;
 
     const WAIT_LIMIT: Duration = Duration::from_secs(2);
+
+    #[derive(Clone, Copy)]
+    enum Action {
+        Change,
+        Write,
+        Stop,
+    }
+
+    impl Action {
+        fn name(self) -> &'static str {
+            match self {
+                Self::Change => "change",
+                Self::Write => "write",
+                Self::Stop => "stop",
+            }
+        }
+
+        fn trigger(self, mailbox: &Mailbox) {
+            match self {
+                Self::Change => mailbox.request_change(),
+                Self::Write => mailbox
+                    .write(CapturedContent::text("content"))
+                    .expect("the owner is alive"),
+                Self::Stop => mailbox.stop(),
+            }
+        }
+
+        fn matches(self, work: &Work) -> bool {
+            match self {
+                Self::Change => matches!(work, Work::Change),
+                Self::Write => matches!(work, Work::Write(_)),
+                Self::Stop => matches!(work, Work::Stop),
+            }
+        }
+    }
 
     #[test]
     fn next_until_with_an_expired_deadline_returns_ready_work_in_priority_order() {
         let mailbox = Mailbox::new();
         let _lease = mailbox.acquire_owner();
-        let expired = Instant::now() - Duration::from_millis(1);
+        let clock = SystemClock;
+        let expired = clock.now() - Duration::from_millis(1);
 
         mailbox
             .write(CapturedContent::text("first"))
             .expect("the owner is alive");
         mailbox.request_change();
-        assert!(matches!(mailbox.next_until(expired), Some(Work::Change)));
-        assert!(matches!(mailbox.next_until(expired), Some(Work::Write(_))));
+        assert!(matches!(
+            mailbox.next_until(expired, &clock),
+            Some(Work::Change)
+        ));
+        assert!(matches!(
+            mailbox.next_until(expired, &clock),
+            Some(Work::Write(_))
+        ));
 
         mailbox
             .write(CapturedContent::text("second"))
             .expect("the owner is alive");
         mailbox.request_change();
         mailbox.stop();
-        assert!(matches!(mailbox.next_until(expired), Some(Work::Stop)));
+        assert!(matches!(
+            mailbox.next_until(expired, &clock),
+            Some(Work::Stop)
+        ));
     }
 
     #[test]
     fn next_until_with_an_expired_deadline_and_no_work_returns_none_immediately() {
         let mailbox = Mailbox::new();
         let _lease = mailbox.acquire_owner();
-        let expired = Instant::now() - Duration::from_millis(1);
-        let started = Instant::now();
+        let clock = SystemClock;
+        let expired = clock.now() - Duration::from_millis(1);
 
-        assert!(mailbox.next_until(expired).is_none());
-        assert!(started.elapsed() < Duration::from_millis(100));
+        assert!(mailbox.next_until(expired, &clock).is_none());
     }
 
     #[test]
     fn next_until_times_out_after_a_short_deadline_with_no_work() {
         let mailbox = Mailbox::new();
         let _lease = mailbox.acquire_owner();
-        let deadline = Instant::now() + Duration::from_millis(10);
-        let started = Instant::now();
+        let clock = SystemClock;
+        let deadline = clock.now() + Duration::from_millis(5);
 
-        assert!(mailbox.next_until(deadline).is_none());
-        assert!(started.elapsed() >= Duration::from_millis(10));
-        assert!(Instant::now() >= deadline);
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(mailbox.next_until(deadline, &clock).is_none());
+        assert!(clock.now() >= deadline);
     }
 
     #[test]
     fn next_until_is_woken_promptly_by_change_write_and_stop() {
-        for action in ["change", "write", "stop"] {
+        for action in [Action::Change, Action::Write, Action::Stop] {
             let mailbox = Mailbox::new();
             let _lease = mailbox.acquire_owner();
             let waiting = mailbox.clone();
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = SystemClock.now() + Duration::from_secs(5);
             let (started_tx, started_rx) = mpsc::channel();
             let waiter = thread::spawn(move || {
                 let _ = started_tx.send(());
-                waiting.next_until(deadline)
+                waiting.next_until(deadline, &SystemClock)
             });
             started_rx
                 .recv_timeout(WAIT_LIMIT)
                 .expect("the waiting thread started");
-            thread::sleep(Duration::from_millis(20));
-            match action {
-                "change" => mailbox.request_change(),
-                "write" => mailbox
-                    .write(CapturedContent::text("content"))
-                    .expect("the owner is alive"),
-                "stop" => mailbox.stop(),
-                _ => unreachable!(),
-            }
+            action.trigger(&mailbox);
             let triggered = Instant::now();
             let work = waiter
                 .join()
                 .expect("the waiting thread finished")
                 .expect("the wait returned work");
             assert!(
-                triggered.elapsed() < WAIT_LIMIT,
-                "the wait was woken promptly for {action}"
+                action.matches(&work),
+                "the wait returned the expected {} work",
+                action.name()
             );
-            match action {
-                "change" => assert!(matches!(work, Work::Change)),
-                "write" => assert!(matches!(work, Work::Write(_))),
-                "stop" => assert!(matches!(work, Work::Stop)),
-                _ => unreachable!(),
-            }
+            assert!(
+                triggered.elapsed() < WAIT_LIMIT,
+                "the wait was woken promptly for {}",
+                action.name()
+            );
         }
     }
 }

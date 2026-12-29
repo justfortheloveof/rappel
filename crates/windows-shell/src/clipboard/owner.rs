@@ -11,6 +11,7 @@ use rappel_core::{CapturedContent, RestoreOutcome};
 
 use super::budget::SharedSizeBudget;
 use super::capture_policy::{ClipboardSource, TextDecoder, capture_from};
+use super::clock::Clock;
 use super::echo::{EchoGuard, Probe, Sequence, Verdict};
 use super::mailbox::{Mailbox, Work};
 use super::restore::{ClipboardWrite, RestoreFailure, execute};
@@ -49,8 +50,15 @@ struct ReadRetry {
     due: Instant,
 }
 
+/// Startup values the owner needs before it processes any work.
+pub(crate) struct OwnerStartup<C> {
+    pub(crate) initial_sequence: Sequence,
+    pub(crate) timings: Timings,
+    pub(crate) clock: C,
+}
+
 /// The clipboard owner's decision loop and echo state.
-pub(crate) struct Owner<O, D, W, Out> {
+pub(crate) struct Owner<O, D, W, Out, C> {
     mailbox: Mailbox,
     budget: SharedSizeBudget,
     guard: EchoGuard,
@@ -60,16 +68,16 @@ pub(crate) struct Owner<O, D, W, Out> {
     outputs: Out,
     read_retry_delays: [Duration; 3],
     retry: Option<ReadRetry>,
-    #[cfg(test)]
-    fixed_now: Option<Instant>,
+    clock: C,
 }
 
-impl<O, D, W, Out> Owner<O, D, W, Out>
+impl<O, D, W, Out, C> Owner<O, D, W, Out, C>
 where
     O: ClipboardObserver,
     D: TextDecoder,
     W: ClipboardWrite,
     Out: OwnerOutputs,
+    C: Clock,
 {
     pub(crate) fn new(
         mailbox: Mailbox,
@@ -78,49 +86,29 @@ where
         decoder: D,
         writer: W,
         outputs: Out,
-        timings: Timings,
+        startup: OwnerStartup<C>,
     ) -> Self {
+        let mut guard = EchoGuard::new();
+        guard.record_handled(startup.initial_sequence);
         Self {
             mailbox,
             budget,
-            guard: EchoGuard::new(),
+            guard,
             observer,
             decoder,
             writer,
             outputs,
-            read_retry_delays: timings.read_retry_delays,
+            read_retry_delays: startup.timings.read_retry_delays,
             retry: None,
-            #[cfg(test)]
-            fixed_now: None,
+            clock: startup.clock,
         }
-    }
-
-    /// Records an already-handled sequence before the first observation.
-    pub(crate) fn with_initial_sequence(mut self, sequence: Sequence) -> Self {
-        self.guard.record_handled(sequence);
-        self
-    }
-
-    fn now(&self) -> Instant {
-        #[cfg(test)]
-        {
-            if let Some(now) = self.fixed_now {
-                return now;
-            }
-        }
-        Instant::now()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_now(&mut self, now: Instant) {
-        self.fixed_now = Some(now);
     }
 
     #[cfg(any(target_os = "windows", test))]
     pub(crate) fn run(mut self) {
         loop {
             let work = match self.retry {
-                Some(retry) => match self.mailbox.next_until(retry.due) {
+                Some(retry) => match self.mailbox.next_until(retry.due, &self.clock) {
                     Some(work) => work,
                     None => {
                         self.retry_observe();
@@ -154,7 +142,8 @@ where
 
     #[cfg(test)]
     fn retry_due(&self) -> bool {
-        self.retry.is_some_and(|retry| self.now() >= retry.due)
+        self.retry
+            .is_some_and(|retry| self.clock.now() >= retry.due)
     }
 
     /// Handles one work item, returning whether the owner should keep going.
@@ -162,13 +151,13 @@ where
         match work {
             Work::Stop => return false,
             Work::Change => self.observe_change(),
-            Work::Write(content) => self.write(content),
+            Work::Write(content) => self.handle_write(content),
         }
         true
     }
 
     /// Tries one last read before a Restore that waits behind a read retry.
-    fn write(&mut self, content: CapturedContent) {
+    fn handle_write(&mut self, content: CapturedContent) {
         let pre_read_failed = self.retry.is_some() && !self.attempt_observe();
         let outcome = self.restore(content);
         if pre_read_failed && outcome == RestoreOutcome::Accepted {
@@ -179,14 +168,14 @@ where
 
     fn observe_change(&mut self) {
         if !self.attempt_observe() {
-            self.schedule_first_retry();
+            self.schedule_retry(0);
         }
     }
 
-    fn schedule_first_retry(&mut self) {
+    fn schedule_retry(&mut self, delay_index: usize) {
         self.retry = Some(ReadRetry {
-            delay_index: 0,
-            due: self.now() + self.read_retry_delays[0],
+            delay_index,
+            due: self.clock.now() + self.read_retry_delays[delay_index],
         });
     }
 
@@ -199,10 +188,7 @@ where
         }
         let next_index = retry.delay_index + 1;
         if next_index < self.read_retry_delays.len() {
-            self.retry = Some(ReadRetry {
-                delay_index: next_index,
-                due: self.now() + self.read_retry_delays[next_index],
-            });
+            self.schedule_retry(next_index);
         } else {
             self.retry = None;
             self.outputs.log_unreadable_copy();
@@ -287,6 +273,7 @@ mod tests {
     use super::super::capture_policy::{
         CF_TEXT, CF_UNICODETEXT, CodePage, Descriptor, SizeState, TextDecoder,
     };
+    use super::super::clock::Clock;
     use super::super::mailbox::Mailbox;
     use super::super::restore::RestoreFailure;
     use super::*;
@@ -628,14 +615,37 @@ mod tests {
         }
     }
 
+    #[derive(Clone)]
+    struct TestClock {
+        now: Rc<Cell<Instant>>,
+    }
+
+    impl TestClock {
+        fn new() -> Self {
+            Self {
+                now: Rc::new(Cell::new(Instant::now())),
+            }
+        }
+
+        fn advance(&self, duration: Duration) {
+            self.now.set(self.now.get() + duration);
+        }
+    }
+
+    impl Clock for TestClock {
+        fn now(&self) -> Instant {
+            self.now.get()
+        }
+    }
+
     struct Harness {
         mailbox: Mailbox,
         _lease: super::super::mailbox::OwnerLease,
         clipboard: FakeClipboard,
         budget: SharedSizeBudget,
         outputs: FakeOutputs,
-        owner: Owner<FakeObserver, FakeDecoder, FakeWriter, FakeOutputs>,
-        now: Instant,
+        owner: Owner<FakeObserver, FakeDecoder, FakeWriter, FakeOutputs, TestClock>,
+        clock: TestClock,
     }
 
     impl Harness {
@@ -663,18 +673,20 @@ mod tests {
             let writer = FakeWriter {
                 state: Rc::clone(&clipboard.state),
             };
-            let now = Instant::now();
-            let mut owner = Owner::new(
+            let clock = TestClock::new();
+            let owner = Owner::new(
                 mailbox.clone(),
                 budget.clone(),
                 observer,
                 FakeDecoder,
                 writer,
                 outputs.clone(),
-                timings,
-            )
-            .with_initial_sequence(initial_sequence);
-            owner.set_now(now);
+                OwnerStartup {
+                    initial_sequence,
+                    timings,
+                    clock: clock.clone(),
+                },
+            );
             Self {
                 mailbox,
                 _lease: lease,
@@ -682,16 +694,15 @@ mod tests {
                 budget,
                 outputs,
                 owner,
-                now,
+                clock,
             }
         }
 
         fn advance(&mut self, duration: Duration) {
-            self.now += duration;
+            self.clock.advance(duration);
         }
 
         fn step(&mut self) -> Step {
-            self.owner.set_now(self.now);
             self.owner.step()
         }
     }

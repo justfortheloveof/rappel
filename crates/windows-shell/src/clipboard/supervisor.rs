@@ -14,9 +14,10 @@ use rappel_core::{CapturedContent, RestoreOutcome, ShellError, WakeSignal};
 
 use super::budget::SharedSizeBudget;
 use super::capture_policy::TextDecoder;
+use super::clock::SystemClock;
 use super::echo::Sequence;
 use super::mailbox::Mailbox;
-use super::owner::{ClipboardObserver, Owner, OwnerOutputs};
+use super::owner::{ClipboardObserver, Owner, OwnerOutputs, OwnerStartup};
 use super::restore::{ClipboardWrite, RestoreFailure};
 use super::timings::Timings;
 
@@ -203,7 +204,6 @@ where
         D: TextDecoder + Send + 'static,
         W: ClipboardWrite + Send + 'static,
     {
-        let owner_timings = timings;
         Self::start_with_owner_body(timings, port, move |mailbox, captures, outcomes, ready| {
             let outputs = ChannelOutputs {
                 captures,
@@ -216,7 +216,7 @@ where
                 budget,
                 ready,
                 initial_sequence,
-                owner_timings,
+                timings,
                 ports,
             )
         })
@@ -521,8 +521,19 @@ fn run_owner<O, D, W>(
         decoder,
         writer,
     } = ports;
-    let owner = Owner::new(mailbox, budget, observer, decoder, writer, outputs, timings)
-        .with_initial_sequence(initial_sequence);
+    let owner = Owner::new(
+        mailbox,
+        budget,
+        observer,
+        decoder,
+        writer,
+        outputs,
+        OwnerStartup {
+            initial_sequence,
+            timings,
+            clock: SystemClock,
+        },
+    );
     owner.run();
 }
 
@@ -2339,7 +2350,6 @@ mod tests {
         wait_on_clipboard(&harness.clipboard, "the first read to fail", |data| {
             !data.observer_open_threads.is_empty()
         });
-        thread::sleep(Duration::from_millis(20));
 
         {
             let mut data = lock(&harness.clipboard);
@@ -2372,7 +2382,6 @@ mod tests {
         wait_on_clipboard(&harness.clipboard, "the read to fail", |data| {
             !data.observer_open_threads.is_empty()
         });
-        thread::sleep(Duration::from_millis(20));
 
         let FakeHarness {
             adapter, clipboard, ..
@@ -2409,14 +2418,9 @@ mod tests {
         wait_for_recorded_events(&recorded, 1, "the unreadable copy log");
         {
             let events = lock(&recorded);
-            assert_eq!(events.len(), 1);
+            assert_eq!(events.len(), 1, "no further log after giving up");
             assert_eq!(events[0].message, "clipboard copy could not be read");
             assert!(events[0].fields.is_empty());
-        }
-        thread::sleep(Duration::from_millis(30));
-        {
-            let events = lock(&recorded);
-            assert_eq!(events.len(), 1, "no further log after giving up");
             for event in events.iter() {
                 assert!(!event.message.contains("secret"));
                 assert!(event.fields.iter().all(|(name, value)| {

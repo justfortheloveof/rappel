@@ -12,6 +12,9 @@ mod budget;
 mod capture_policy;
 
 #[cfg(any(target_os = "windows", test))]
+mod clock;
+
+#[cfg(any(target_os = "windows", test))]
 mod echo;
 
 #[cfg(any(target_os = "windows", test))]
