@@ -130,12 +130,9 @@ where
             }
             Probe::Read => {}
         }
-        // A panicking read yields no capture; the process-wide panic hook
-        // already logged the panic.
-        let captured = panic::catch_unwind(AssertUnwindSafe(|| {
-            capture_from(&mut source, &self.decoder, self.budget.load())
-        }))
-        .unwrap_or_default();
+        // A panicking read yields no capture.
+        let captured = catch_panic(|| capture_from(&mut source, &self.decoder, self.budget.load()))
+            .unwrap_or_default();
         drop(source);
 
         let verdict = self.guard.observe(sequence, captured.as_ref());
@@ -149,22 +146,26 @@ where
 
     /// Replaces the clipboard with one capture and reports its outcome.
     fn restore(&mut self, content: CapturedContent) {
-        let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
-            execute(&content, &mut self.guard, &mut self.writer)
-        })) {
-            Ok(report) => {
+        let outcome = match catch_panic(|| execute(&content, &mut self.guard, &mut self.writer)) {
+            Some(report) => {
                 for &failure in report.failures() {
                     self.outputs.log_restore_failure(failure);
                 }
                 report.outcome()
             }
-            // The process-wide panic hook already logged the panic.
-            Err(_) => RestoreOutcome::Rejected,
+            None => RestoreOutcome::Rejected,
         };
         if self.outputs.queue_outcome(outcome) {
             self.outputs.wake();
         }
     }
+}
+
+/// Runs one clipboard call, turning a panic into `None`.
+///
+/// The process-wide panic hook already logged the panic.
+fn catch_panic<T>(call: impl FnOnce() -> T) -> Option<T> {
+    panic::catch_unwind(AssertUnwindSafe(call)).ok()
 }
 
 #[cfg(test)]
