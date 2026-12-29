@@ -652,7 +652,17 @@ fn run_owner<O, D, W>(
     D: TextDecoder,
     W: ClipboardWrite,
 {
-    let _lease = mailbox.acquire_owner();
+    let outcome_reporter = outputs.outcomes.clone();
+    let wake_reporter = Arc::clone(&outputs.wake);
+    let _lease = mailbox.acquire_owner_with(move |outstanding| {
+        tracing::error!("clipboard owner ended unexpectedly");
+        for _ in 0..outstanding {
+            if outcome_reporter.send(RestoreOutcome::Rejected).is_ok() {
+                let wake = Arc::clone(&wake_reporter);
+                let _ = panic::catch_unwind(AssertUnwindSafe(move || (wake)()));
+            }
+        }
+    });
     if ready.send(Ok(())).is_err() {
         return;
     }
@@ -1054,6 +1064,9 @@ mod tests {
         formats: Vec<(u32, Option<Vec<u8>>)>,
         sequence: Sequence,
         read_open_fails: bool,
+        panic_on_open: bool,
+        open_gate: Option<Arc<Gate>>,
+        write_open_gate: Option<Arc<Gate>>,
         write_open_fails: bool,
         empty_fails: bool,
         failing_sets: Vec<u32>,
@@ -1080,8 +1093,20 @@ mod tests {
         type Source = FakeSource;
 
         fn open(&mut self) -> Option<FakeSource> {
+            let gate = {
+                let mut data = lock(&self.shared);
+                data.observer_open_threads.push(thread::current().id());
+                data.open_gate.take()
+            };
+            if let Some(gate) = gate {
+                gate.wait();
+            }
             let mut data = lock(&self.shared);
-            data.observer_open_threads.push(thread::current().id());
+            if data.panic_on_open {
+                data.panic_on_open = false;
+                drop(data);
+                panic!("injected clipboard open panic");
+            }
             if data.read_open_fails {
                 return None;
             }
@@ -1153,9 +1178,15 @@ mod tests {
 
     impl ClipboardWrite for FakeWriter {
         fn open(&mut self) -> bool {
-            let mut data = lock(&self.shared);
-            data.writer_threads.push(thread::current().id());
-            !data.write_open_fails
+            let gate = {
+                let mut data = lock(&self.shared);
+                data.writer_threads.push(thread::current().id());
+                data.write_open_gate.take()
+            };
+            if let Some(gate) = gate {
+                gate.wait();
+            }
+            !lock(&self.shared).write_open_fails
         }
 
         fn empty(&mut self) -> bool {
@@ -2850,6 +2881,152 @@ mod tests {
         finished_rx
             .recv_timeout(WAIT_LIMIT)
             .expect("the released owner finishes");
+    }
+
+    #[test]
+    fn an_unexpected_owner_end_rejects_in_progress_and_queued_writes_once() {
+        let clipboard = Arc::new(Mutex::new(ClipboardData::default()));
+        {
+            let mut data = lock(&clipboard);
+            data.formats = vec![(CF_TEXT, Some(b"secret".to_vec()))];
+            data.sequence = Some(1);
+            data.read_open_fails = true;
+        }
+        let timings = timings_with_read_retry([
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+        ]);
+        let (mut harness, recorded) = start_logged_with(clipboard, timings, None);
+        harness.monitor.script_change();
+        wait_on_clipboard(&harness.clipboard, "the first read to fail", |data| {
+            !data.observer_open_threads.is_empty()
+        });
+        let opens_before = lock(&harness.clipboard).observer_open_threads.len();
+        let gate = Gate::closed();
+        {
+            let mut data = lock(&harness.clipboard);
+            data.open_gate = Some(Arc::clone(&gate));
+            data.panic_on_open = true;
+        }
+        harness
+            .adapter
+            .write(CapturedContent::text("secret first"))
+            .expect("the owner is alive");
+        wait_on_clipboard(
+            &harness.clipboard,
+            "the in-progress write to block",
+            |data| data.observer_open_threads.len() > opens_before,
+        );
+        harness
+            .adapter
+            .write(CapturedContent::text("secret second"))
+            .expect("the owner is alive");
+        gate.open();
+
+        harness.await_wake();
+        harness.await_wake();
+        assert_eq!(
+            harness.adapter.try_take_restore_outcome(),
+            Some(RestoreOutcome::Rejected)
+        );
+        assert_eq!(
+            harness.adapter.try_take_restore_outcome(),
+            Some(RestoreOutcome::Rejected)
+        );
+        assert_eq!(harness.adapter.try_take_restore_outcome(), None);
+        assert!(harness.wakes.try_recv().is_err());
+        assert_eq!(
+            harness.adapter.write(CapturedContent::text("late")),
+            Err(ShellError::Stopped)
+        );
+        wait_for_recorded_events(&recorded, 1, "the unexpected owner end log");
+        let events = lock(&recorded);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].message, "clipboard owner ended unexpectedly");
+        assert!(events[0].fields.is_empty());
+        for event in events.iter() {
+            assert!(!event.message.contains("secret"));
+            assert!(
+                event
+                    .fields
+                    .iter()
+                    .all(|(name, value)| { !name.contains("secret") && !value.contains("secret") })
+            );
+        }
+        drop(events);
+        drop(harness.adapter);
+    }
+
+    #[test]
+    fn an_unexpected_owner_end_after_a_completed_write_does_not_reject_it_again() {
+        let clipboard = Arc::new(Mutex::new(ClipboardData::default()));
+        let (mut harness, recorded) = start_logged_with(clipboard, Timings::default(), None);
+        harness
+            .adapter
+            .write(CapturedContent::text("secret done"))
+            .expect("the owner is alive");
+        harness.await_wake();
+        assert_eq!(
+            harness.adapter.try_take_restore_outcome(),
+            Some(RestoreOutcome::Accepted)
+        );
+
+        lock(&harness.clipboard).panic_on_open = true;
+        harness.monitor.script_change();
+        wait_for_recorded_events(&recorded, 1, "the unexpected owner end log");
+
+        assert_eq!(harness.adapter.try_take_restore_outcome(), None);
+        assert!(harness.wakes.try_recv().is_err());
+        let events = lock(&recorded);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].message, "clipboard owner ended unexpectedly");
+        assert!(events[0].fields.is_empty());
+        assert!(!events[0].message.contains("secret"));
+        drop(events);
+        drop(harness.adapter);
+    }
+
+    #[test]
+    fn a_normal_stop_lets_the_in_progress_write_finish_and_drops_queued_writes_without_outcome() {
+        let clipboard = Arc::new(Mutex::new(ClipboardData::default()));
+        let gate = Gate::closed();
+        lock(&clipboard).write_open_gate = Some(Arc::clone(&gate));
+        let (mut harness, recorded) = start_logged_with(clipboard, Timings::default(), None);
+        harness
+            .adapter
+            .write(CapturedContent::text("secret in progress"))
+            .expect("the owner is alive");
+        harness
+            .adapter
+            .write(CapturedContent::text("secret queued"))
+            .expect("the owner is alive");
+        wait_on_clipboard(
+            &harness.clipboard,
+            "the in-progress write to block",
+            |data| !data.writer_threads.is_empty(),
+        );
+
+        harness.adapter.mailbox.stop();
+        gate.open();
+        harness.await_wake();
+        assert_eq!(
+            harness.adapter.try_take_restore_outcome(),
+            Some(RestoreOutcome::Accepted)
+        );
+        assert_eq!(harness.adapter.try_take_restore_outcome(), None);
+        assert!(harness.wakes.try_recv().is_err());
+        wait_on_clipboard(&harness.clipboard, "the stopped owner to exit", |data| {
+            data.owner_exit_thread.is_some()
+        });
+        assert!(
+            lock(&recorded).is_empty(),
+            "normal stop logs no unexpected owner end"
+        );
+
+        let dropped = Instant::now();
+        drop(harness.adapter);
+        assert!(dropped.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

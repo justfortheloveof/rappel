@@ -244,7 +244,9 @@ where
             }
             None => RestoreOutcome::Rejected,
         };
-        if self.outputs.queue_outcome(outcome) {
+        let queued = self.outputs.queue_outcome(outcome);
+        self.mailbox.complete_write();
+        if queued {
             self.outputs.wake();
         }
         outcome
@@ -1872,6 +1874,58 @@ mod tests {
             vec![Event::QueueCapture("later".to_owned()), Event::Wake]
         );
         assert_eq!(harness.step(), Step::Idle);
+    }
+
+    #[test]
+    fn a_finished_restore_clears_outstanding_write_accounting() {
+        let mut harness = Harness::new();
+        harness
+            .mailbox
+            .write(CapturedContent::text("restore"))
+            .expect("the owner is alive");
+        assert_eq!(harness.mailbox.outstanding_writes(), 1);
+
+        assert_eq!(harness.step(), Step::Handled);
+
+        assert_eq!(harness.mailbox.outstanding_writes(), 0);
+    }
+
+    #[test]
+    fn a_panicking_restore_clears_outstanding_write_accounting() {
+        let mut harness = Harness::new();
+        harness.clipboard.panic_set(CF_UNICODETEXT);
+        harness
+            .mailbox
+            .write(CapturedContent::text("restore"))
+            .expect("the owner is alive");
+        assert_eq!(harness.mailbox.outstanding_writes(), 1);
+
+        assert_eq!(harness.step(), Step::Handled);
+
+        assert_eq!(harness.mailbox.outstanding_writes(), 0);
+        assert_eq!(
+            harness.outputs.events(),
+            vec![Event::QueueOutcome(RestoreOutcome::Rejected), Event::Wake]
+        );
+    }
+
+    #[test]
+    fn a_failed_outcome_queue_clears_outstanding_write_accounting() {
+        let mut harness = Harness::new();
+        harness.outputs.fail_outcome_queue();
+        harness
+            .mailbox
+            .write(CapturedContent::text("restore"))
+            .expect("the owner is alive");
+        assert_eq!(harness.mailbox.outstanding_writes(), 1);
+
+        assert_eq!(harness.step(), Step::Handled);
+
+        assert_eq!(harness.mailbox.outstanding_writes(), 0);
+        assert_eq!(
+            harness.outputs.events(),
+            vec![Event::QueueOutcome(RestoreOutcome::Accepted)]
+        );
     }
 
     #[test]
