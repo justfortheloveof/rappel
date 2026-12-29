@@ -452,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn a_panicking_copy_yields_one_rejected_and_one_wake_and_disarms_its_expectation() {
+    fn a_panicking_copy_rejects_once_and_the_owner_keeps_serving_writes() {
         let owner = OwnerHarness::start(|text| {
             if text == "boom" {
                 panic!("injected copy panic");
@@ -461,31 +461,12 @@ mod tests {
         });
 
         owner.write("boom");
-
         assert_eq!(owner.next_wake(), Some(RestoreOutcome::Rejected));
         assert_eq!(
             lock(&owner.guard).observe(Some("boom".into()), Instant::now()),
             Observation::Capture("boom".into())
         );
-        let (wakes, extra_wakes) = owner.stop();
-        assert!(
-            extra_wakes.is_empty(),
-            "unexpected extra wakes: {extra_wakes:?}"
-        );
-        assert_eq!(wakes, 1, "a panicking copy must wake exactly once");
-    }
 
-    #[test]
-    fn the_owner_keeps_serving_writes_after_a_panicking_copy() {
-        let owner = OwnerHarness::start(|text| {
-            if text == "boom" {
-                panic!("injected copy panic");
-            }
-            Ok(())
-        });
-
-        owner.write("boom");
-        assert_eq!(owner.next_wake(), Some(RestoreOutcome::Rejected));
         owner.write("after");
         assert_eq!(owner.next_wake(), Some(RestoreOutcome::Accepted));
         let (wakes, extra_wakes) = owner.stop();

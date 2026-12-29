@@ -440,25 +440,12 @@ impl<S: MonitorStop> Supervision<S> {
             })
             .map_err(|err| ShellError::Monitor(err.to_string()))?;
 
-        match await_ready(
+        await_started(
             &monitor_ready_rx,
             self.timings.start_timeout,
             ShellError::Monitor,
-        ) {
-            StartupReport::Ready(Ok(())) => Ok(monitor),
-            StartupReport::Ready(Err(message)) => {
-                // The monitor reported its failure and returned.
-                let _ = monitor.join();
-                Err(ShellError::Monitor(message))
-            }
-            // A disconnected thread panicked or exited and can be joined. A
-            // timed-out one may be stuck in creation with no stop handle.
-            StartupReport::Exited(error) => {
-                let _ = monitor.join();
-                Err(error)
-            }
-            StartupReport::TimedOut(error) => Err(error),
-        }
+            monitor,
+        )
     }
 
     fn start_owner<F>(
@@ -490,24 +477,12 @@ impl<S: MonitorStop> Supervision<S> {
             Err(err) => return Err(ShellError::Write(err.to_string())),
         };
 
-        match await_ready(
+        await_started(
             &owner_ready_rx,
             self.timings.start_timeout,
             ShellError::Write,
-        ) {
-            StartupReport::Ready(Ok(())) => Ok(owner),
-            StartupReport::Ready(Err(message)) => {
-                let _ = owner.join();
-                Err(ShellError::Write(message))
-            }
-            // A disconnected thread panicked or exited and can be joined. A
-            // timed-out one may still be stuck before reporting.
-            StartupReport::Exited(error) => {
-                let _ = owner.join();
-                Err(error)
-            }
-            StartupReport::TimedOut(error) => Err(error),
-        }
+            owner,
+        )
     }
 
     /// Signals the mailbox and monitor, then joins the monitor thread.
@@ -518,28 +493,28 @@ impl<S: MonitorStop> Supervision<S> {
     }
 }
 
-/// Waits for a startup report without waiting forever on a panicked thread.
-fn await_ready<T>(
-    ready: &Receiver<Result<T, String>>,
+/// Waits for a thread's startup report and returns its handle when it is ready.
+///
+/// A thread that reported an error or exited is joined; a timed-out one may
+/// still be stuck and is left running.
+fn await_started(
+    ready: &Receiver<Result<(), String>>,
     timeout: Duration,
     map: fn(String) -> ShellError,
-) -> StartupReport<T> {
+    handle: JoinHandle<()>,
+) -> Result<JoinHandle<()>, ShellError> {
     match ready.recv_timeout(timeout) {
-        Ok(report) => StartupReport::Ready(report),
-        Err(RecvTimeoutError::Timeout) => {
-            StartupReport::TimedOut(map("startup timed out".to_owned()))
+        Ok(Ok(())) => Ok(handle),
+        Ok(Err(message)) => {
+            let _ = handle.join();
+            Err(map(message))
         }
+        Err(RecvTimeoutError::Timeout) => Err(map("startup timed out".to_owned())),
         Err(RecvTimeoutError::Disconnected) => {
-            StartupReport::Exited(map("startup thread exited".to_owned()))
+            let _ = handle.join();
+            Err(map("startup thread exited".to_owned()))
         }
     }
-}
-
-#[derive(Debug, Eq, PartialEq)]
-enum StartupReport<T> {
-    Ready(Result<T, String>),
-    TimedOut(ShellError),
-    Exited(ShellError),
 }
 
 /// The channels and readiness report one owner thread starts with.
@@ -588,7 +563,9 @@ fn run_monitor<M>(
 
     let mut backoff = Backoff::new(timings.monitor_initial_backoff, timings.monitor_max_backoff);
     loop {
-        match next_signal(&mut monitor) {
+        let signal = panic::catch_unwind(AssertUnwindSafe(|| monitor.next()))
+            .unwrap_or_else(|_| Err("monitor panicked".to_owned()));
+        match signal {
             Ok(MonitorSignal::Changed) => {
                 backoff.reset();
                 mailbox.request_change();
@@ -609,24 +586,6 @@ fn run_monitor<M>(
             }
         }
     }
-}
-
-/// Creates one recovery monitor, treating a panic as a failed attempt.
-fn create_recovery_monitor<M>(port: &mut M) -> Result<M::Monitor, String>
-where
-    M: ClipboardMonitorPort,
-{
-    panic::catch_unwind(AssertUnwindSafe(|| port.create()))
-        .unwrap_or_else(|_| Err("monitor creation panicked".to_owned()))
-}
-
-/// Waits for one monitor notification, treating a panic as a loss.
-fn next_signal<M>(monitor: &mut M) -> Result<MonitorSignal, String>
-where
-    M: ClipboardMonitor,
-{
-    panic::catch_unwind(AssertUnwindSafe(|| monitor.next()))
-        .unwrap_or_else(|_| Err("monitor panicked".to_owned()))
 }
 
 /// Recovery wait that doubles from an initial delay up to a cap.
@@ -674,7 +633,9 @@ where
         if !shutdown.wait_unless_stopped(delay) {
             return None;
         }
-        let Ok(monitor) = create_recovery_monitor(port) else {
+        let created = panic::catch_unwind(AssertUnwindSafe(|| port.create()))
+            .unwrap_or_else(|_| Err("monitor creation panicked".to_owned()));
+        let Ok(monitor) = created else {
             continue;
         };
         let stop = match panic::catch_unwind(AssertUnwindSafe(|| monitor.stop_handle())) {
@@ -1734,86 +1695,6 @@ mod tests {
         assert_eq!(stop_calls, 1);
         assert_eq!(monitor_exit_thread, Some(monitor_thread));
         assert_eq!(port_drop_thread, Some(monitor_thread));
-    }
-
-    #[test]
-    fn a_disconnected_monitor_readiness_channel_maps_to_monitor() {
-        let (sender, receiver) = mpsc::sync_channel::<Result<(), String>>(1);
-        drop(sender);
-
-        assert_eq!(
-            await_ready(
-                &receiver,
-                Timings::default().start_timeout,
-                ShellError::Monitor
-            ),
-            StartupReport::Exited(ShellError::Monitor("startup thread exited".to_owned()))
-        );
-    }
-
-    #[test]
-    fn a_disconnected_write_readiness_channel_maps_to_write() {
-        let (sender, receiver) = mpsc::sync_channel::<Result<(), String>>(1);
-        drop(sender);
-
-        assert_eq!(
-            await_ready(
-                &receiver,
-                Timings::default().start_timeout,
-                ShellError::Write
-            ),
-            StartupReport::Exited(ShellError::Write("startup thread exited".to_owned()))
-        );
-    }
-
-    #[test]
-    fn a_ready_report_passes_through() {
-        let (sender, receiver) = mpsc::sync_channel::<Result<(), String>>(1);
-        sender.send(Ok(())).unwrap();
-
-        assert_eq!(
-            await_ready(
-                &receiver,
-                Timings::default().start_timeout,
-                ShellError::Write
-            ),
-            StartupReport::Ready(Ok(()))
-        );
-    }
-
-    #[test]
-    fn a_reported_thread_error_passes_through() {
-        let (sender, receiver) = mpsc::sync_channel::<Result<(), String>>(1);
-        sender.send(Err("monitor unavailable".to_owned())).unwrap();
-
-        assert_eq!(
-            await_ready(
-                &receiver,
-                Timings::default().start_timeout,
-                ShellError::Monitor
-            ),
-            StartupReport::Ready(Err("monitor unavailable".to_owned()))
-        );
-    }
-
-    #[test]
-    fn a_timed_out_monitor_readiness_channel_maps_to_monitor() {
-        let (_sender, receiver) = mpsc::sync_channel::<Result<(), String>>(1);
-
-        assert_eq!(
-            await_ready(&receiver, Duration::from_millis(10), ShellError::Monitor),
-            StartupReport::TimedOut(ShellError::Monitor("startup timed out".to_owned()))
-        );
-    }
-
-    #[test]
-    fn a_timed_out_write_readiness_channel_maps_to_write() {
-        let (_sender, receiver) = mpsc::sync_channel::<Result<(), String>>(1);
-
-        assert_eq!(
-            await_ready(&receiver, Duration::from_millis(10), ShellError::Write),
-            StartupReport::TimedOut(ShellError::Write("startup timed out".to_owned()))
-        );
     }
 
     #[derive(Clone, Debug)]

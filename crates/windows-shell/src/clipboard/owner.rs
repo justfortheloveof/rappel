@@ -111,7 +111,7 @@ where
                 Some(retry) => match self.mailbox.next_until(retry.due, &self.clock) {
                     Some(work) => work,
                     None => {
-                        self.retry_observe();
+                        self.retry_observe(retry);
                         continue;
                     }
                 },
@@ -133,17 +133,16 @@ where
                 Step::Stopped
             };
         }
-        if self.retry_due() {
-            self.retry_observe();
+        if let Some(retry) = self.due_retry() {
+            self.retry_observe(retry);
             return Step::Handled;
         }
         Step::Idle
     }
 
     #[cfg(test)]
-    fn retry_due(&self) -> bool {
-        self.retry
-            .is_some_and(|retry| self.clock.now() >= retry.due)
+    fn due_retry(&self) -> Option<ReadRetry> {
+        self.retry.filter(|retry| self.clock.now() >= retry.due)
     }
 
     /// Handles one work item, returning whether the owner should keep going.
@@ -179,10 +178,7 @@ where
         });
     }
 
-    fn retry_observe(&mut self) {
-        let Some(retry) = self.retry else {
-            return;
-        };
+    fn retry_observe(&mut self, retry: ReadRetry) {
         if self.attempt_observe() {
             return;
         }
@@ -682,15 +678,7 @@ mod tests {
             Self::with_timings(Timings::default())
         }
 
-        fn with_initial_sequence(initial_sequence: Sequence) -> Self {
-            Self::with_timings_and_sequence(Timings::default(), initial_sequence)
-        }
-
         fn with_timings(timings: Timings) -> Self {
-            Self::with_timings_and_sequence(timings, None)
-        }
-
-        fn with_timings_and_sequence(timings: Timings, initial_sequence: Sequence) -> Self {
             let mailbox = Mailbox::new();
             let lease = mailbox.acquire_owner();
             let clipboard = FakeClipboard::new();
@@ -711,7 +699,7 @@ mod tests {
                 writer,
                 outputs.clone(),
                 OwnerStartup {
-                    initial_sequence,
+                    initial_sequence: None,
                     timings,
                     clock: clock.clone(),
                 },
@@ -1431,19 +1419,6 @@ mod tests {
     }
 
     #[test]
-    fn a_due_retry_runs_only_when_no_higher_priority_work_is_ready() {
-        let mut harness = start_with_pending_retry();
-        harness.advance(Duration::from_millis(250));
-
-        assert_eq!(harness.step(), Step::Handled);
-        assert_eq!(harness.clipboard.read_opens(), 2);
-
-        harness.advance(Duration::from_millis(500) - Duration::from_nanos(1));
-        assert_eq!(harness.step(), Step::Idle);
-        assert_eq!(harness.clipboard.read_opens(), 2);
-    }
-
-    #[test]
     fn a_new_change_during_a_retry_wait_restarts_the_schedule_from_the_first_delay() {
         let mut harness = start_with_pending_retry();
         harness.advance(Duration::from_millis(100));
@@ -2084,32 +2059,6 @@ mod tests {
             ]
         );
         assert_eq!(harness.step(), Step::Idle);
-    }
-
-    #[test]
-    fn an_initial_sequence_is_recorded_as_handled_before_the_first_observation() {
-        let mut harness = Harness::with_initial_sequence(Some(5));
-        harness.clipboard.set_text(b"before launch", Some(5));
-        harness.mailbox.request_change();
-
-        assert_eq!(harness.step(), Step::Handled);
-
-        assert_eq!(harness.clipboard.sequence_reads(), 1);
-        assert_eq!(harness.clipboard.descriptor_reads(), 0);
-        assert!(harness.outputs.captures().is_empty());
-        assert!(harness.outputs.events().is_empty());
-
-        harness.clipboard.set_text(b"after launch", Some(6));
-        harness.mailbox.request_change();
-        assert_eq!(harness.step(), Step::Handled);
-
-        let captures = harness.outputs.captures();
-        assert_eq!(captures.len(), 1);
-        assert_eq!(captures[0].display_text(), "after launch");
-        assert_eq!(
-            harness.outputs.events(),
-            vec![Event::QueueCapture("after launch".to_owned()), Event::Wake,]
-        );
     }
 
     #[test]

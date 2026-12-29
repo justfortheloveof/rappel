@@ -77,8 +77,7 @@ impl Mailbox {
     /// outstanding count.
     pub(crate) fn answer_write(&self) {
         let mut state = lock(&self.shared);
-        debug_assert!(state.outstanding > 0);
-        state.outstanding = state.outstanding.saturating_sub(1);
+        state.outstanding -= 1;
     }
 
     /// Stops the owner; no queued work runs afterwards.
@@ -287,22 +286,14 @@ mod tests {
     }
 
     #[test]
-    fn next_until_with_an_expired_deadline_and_no_work_returns_none_immediately() {
+    fn next_until_returns_none_when_no_work_is_ready() {
         let mailbox = Mailbox::new();
         let _lease = mailbox.acquire_owner();
         let clock = SystemClock;
         let expired = clock.now() - Duration::from_millis(1);
-
         assert!(mailbox.next_until(expired, &clock).is_none());
-    }
 
-    #[test]
-    fn next_until_times_out_after_a_short_deadline_with_no_work() {
-        let mailbox = Mailbox::new();
-        let _lease = mailbox.acquire_owner();
-        let clock = SystemClock;
         let deadline = clock.now() + Duration::from_millis(5);
-
         assert!(mailbox.next_until(deadline, &clock).is_none());
         assert!(clock.now() >= deadline);
     }

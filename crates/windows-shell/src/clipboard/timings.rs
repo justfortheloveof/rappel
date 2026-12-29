@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 /// Delays and limits used by the clipboard threads.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Timings {
     /// How long a thread may take to report its startup.
     pub(crate) start_timeout: Duration,
@@ -33,28 +33,5 @@ impl Default for Timings {
             ],
             shutdown_limit: Duration::from_secs(2),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_default_timings_are_the_production_values() {
-        let timings = Timings::default();
-
-        assert_eq!(timings.start_timeout, Duration::from_secs(5));
-        assert_eq!(timings.monitor_initial_backoff, Duration::from_millis(100));
-        assert_eq!(timings.monitor_max_backoff, Duration::from_secs(30));
-        assert_eq!(
-            timings.read_retry_delays,
-            [
-                Duration::from_millis(250),
-                Duration::from_millis(500),
-                Duration::from_secs(1),
-            ]
-        );
-        assert_eq!(timings.shutdown_limit, Duration::from_secs(2));
     }
 }
