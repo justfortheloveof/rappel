@@ -13,7 +13,7 @@ use super::owner::ClipboardObserver;
 use super::restore::ClipboardWrite;
 use super::supervisor::{
     ClipboardAdapter as SupervisedClipboardAdapter, ClipboardMonitor, ClipboardMonitorPort,
-    MonitorStop,
+    MonitorSignal, MonitorStop, OwnerPorts,
 };
 use super::timings::Timings;
 use super::win32_decoder::Win32TextDecoder;
@@ -41,8 +41,17 @@ impl ClipboardMonitor for Win32Monitor {
         Win32MonitorStop(self.0.shutdown_channel())
     }
 
-    fn next(&mut self) -> Result<bool, String> {
-        self.0.recv().map_err(|err| err.to_string())
+    fn next(&mut self) -> Result<MonitorSignal, String> {
+        self.0
+            .recv()
+            .map(|changed| {
+                if changed {
+                    MonitorSignal::Changed
+                } else {
+                    MonitorSignal::Stopped
+                }
+            })
+            .map_err(|err| err.to_string())
     }
 }
 
@@ -54,8 +63,7 @@ impl MonitorStop for Win32MonitorStop {
     }
 }
 
-pub(crate) type ClipboardAdapter =
-    SupervisedClipboardAdapter<Win32MonitorPort, Win32Observer, Win32TextDecoder, RawClipboard>;
+pub(crate) type ClipboardAdapter = SupervisedClipboardAdapter<Win32MonitorPort>;
 
 pub(crate) fn start(
     wake: WakeSignal,
@@ -66,14 +74,12 @@ pub(crate) fn start(
         budget,
         Timings::default(),
         Win32MonitorPort,
-        Win32Observer,
-        Win32TextDecoder,
-        RawClipboard,
+        OwnerPorts::new(Win32Observer, Win32TextDecoder, RawClipboard),
     )
 }
 
 /// Opens read observations through the Win32 clipboard port.
-pub(crate) struct Win32Observer;
+struct Win32Observer;
 
 impl ClipboardObserver for Win32Observer {
     type Source = Win32Source;
@@ -87,7 +93,7 @@ impl ClipboardObserver for Win32Observer {
 ///
 /// Each call is one raw Win32 call: the block's memory belongs to the clipboard
 /// after a successful set, so nothing is freed here.
-pub(crate) struct RawClipboard;
+struct RawClipboard;
 
 impl ClipboardWrite for RawClipboard {
     /// Opens the clipboard, backing off while another process holds it.

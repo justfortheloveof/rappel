@@ -4,7 +4,6 @@
 //! startup, stop and wake behaviour runs unchanged on the host with scripted
 //! fakes.
 
-use std::marker::PhantomData;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -25,15 +24,23 @@ pub(crate) trait ClipboardMonitorPort {
     fn create(&mut self) -> Result<Self::Monitor, String>;
 }
 
+/// What one monitor wait delivered.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MonitorSignal {
+    /// The clipboard changed.
+    Changed,
+    /// The monitor was stopped by its stop handle.
+    Stopped,
+}
+
 /// One live monitor; never moved off its thread.
 pub(crate) trait ClipboardMonitor {
     type Stop: MonitorStop;
 
     fn stop_handle(&self) -> Self::Stop;
 
-    /// `Ok(true)` is a change notification, `Ok(false)` is a stop, and an
-    /// error means the monitor was lost.
-    fn next(&mut self) -> Result<bool, String>;
+    /// Waits for the next notification; an error means the monitor was lost.
+    fn next(&mut self) -> Result<MonitorSignal, String>;
 }
 
 /// Handle used from another thread to end the monitor wait.
@@ -41,13 +48,27 @@ pub(crate) trait MonitorStop: Send + 'static {
     fn stop(self);
 }
 
+/// The clipboard read, decode and write ports handed to the owner thread.
+pub(crate) struct OwnerPorts<O, D, W> {
+    observer: O,
+    decoder: D,
+    writer: W,
+}
+
+impl<O, D, W> OwnerPorts<O, D, W> {
+    pub(crate) fn new(observer: O, decoder: D, writer: W) -> Self {
+        Self {
+            observer,
+            decoder,
+            writer,
+        }
+    }
+}
+
 /// The clipboard threads and the Size budget they read, behind one handle.
-pub(crate) struct ClipboardAdapter<M, O, D, W>
+pub(crate) struct ClipboardAdapter<M>
 where
     M: ClipboardMonitorPort,
-    O: ClipboardObserver,
-    D: TextDecoder,
-    W: ClipboardWrite,
 {
     mailbox: Mailbox,
     captures: Receiver<CapturedContent>,
@@ -55,15 +76,11 @@ where
     shutdown: Option<<<M as ClipboardMonitorPort>::Monitor as ClipboardMonitor>::Stop>,
     monitor: Option<JoinHandle<()>>,
     owner: Option<JoinHandle<()>>,
-    _ports: PhantomData<(O, D, W)>,
 }
 
-impl<M, O, D, W> Drop for ClipboardAdapter<M, O, D, W>
+impl<M> Drop for ClipboardAdapter<M>
 where
     M: ClipboardMonitorPort,
-    O: ClipboardObserver,
-    D: TextDecoder,
-    W: ClipboardWrite,
 {
     fn drop(&mut self) {
         self.mailbox.stop();
@@ -79,22 +96,41 @@ where
     }
 }
 
-impl<M, O, D, W> ClipboardAdapter<M, O, D, W>
+impl<M> ClipboardAdapter<M>
 where
     M: ClipboardMonitorPort + Send + 'static,
-    O: ClipboardObserver + Send + 'static,
-    D: TextDecoder + Send + 'static,
-    W: ClipboardWrite + Send + 'static,
 {
-    pub(crate) fn start_with(
+    pub(crate) fn start_with<O, D, W>(
         wake: WakeSignal,
         budget: SharedSizeBudget,
         timings: Timings,
         port: M,
-        observer: O,
-        decoder: D,
-        writer: W,
-    ) -> Result<Self, ShellError> {
+        ports: OwnerPorts<O, D, W>,
+    ) -> Result<Self, ShellError>
+    where
+        O: ClipboardObserver + Send + 'static,
+        D: TextDecoder + Send + 'static,
+        W: ClipboardWrite + Send + 'static,
+    {
+        Self::start_with_owner_body(timings, port, move |mailbox, captures, outcomes, ready| {
+            run_owner(mailbox, captures, outcomes, budget, wake, ready, ports)
+        })
+    }
+
+    fn start_with_owner_body<F>(
+        timings: Timings,
+        port: M,
+        owner_body: F,
+    ) -> Result<Self, ShellError>
+    where
+        F: FnOnce(
+                Mailbox,
+                Sender<CapturedContent>,
+                Sender<RestoreOutcome>,
+                SyncSender<Result<(), String>>,
+            ) + Send
+            + 'static,
+    {
         let mailbox = Mailbox::new();
         let (capture_tx, captures) = mpsc::channel();
         let (outcome_tx, outcomes) = mpsc::channel();
@@ -116,12 +152,16 @@ where
             &monitor_ready_rx,
             timings.start_timeout,
             ShellError::Monitor,
-        )? {
-            Ok(stop) => stop,
-            Err(message) => {
+        ) {
+            Ok(Ok(stop)) => stop,
+            Ok(Err(message)) => {
+                // The monitor reported its failure and returned.
                 let _ = monitor.join();
                 return Err(ShellError::Monitor(message));
             }
+            // A timed-out monitor may be stuck in creation with no stop
+            // handle; a disconnected channel means its thread already exited.
+            Err(error) => return Err(error),
         };
 
         let (owner_ready_tx, owner_ready_rx) = mpsc::sync_channel(1);
@@ -131,24 +171,13 @@ where
             .name("rappel-clipboard-owner".to_owned())
             .spawn(move || {
                 tracing::dispatcher::with_default(&owner_dispatch, || {
-                    run_owner(
-                        owner_mailbox,
-                        capture_tx,
-                        outcome_tx,
-                        budget,
-                        wake,
-                        owner_ready_tx,
-                        observer,
-                        decoder,
-                        writer,
-                    )
+                    owner_body(owner_mailbox, capture_tx, outcome_tx, owner_ready_tx)
                 })
             });
         let owner = match owner {
             Ok(owner) => owner,
             Err(err) => {
-                stop.stop();
-                let _ = monitor.join();
+                stop_threads(&mailbox, stop, monitor);
                 return Err(ShellError::Write(err.to_string()));
             }
         };
@@ -156,16 +185,14 @@ where
         match await_ready(&owner_ready_rx, timings.start_timeout, ShellError::Write) {
             Ok(Ok(())) => {}
             Ok(Err(message)) => {
-                mailbox.stop();
-                stop.stop();
-                let _ = monitor.join();
+                stop_threads(&mailbox, stop, monitor);
                 let _ = owner.join();
                 return Err(ShellError::Write(message));
             }
             Err(error) => {
-                mailbox.stop();
-                stop.stop();
-                let _ = monitor.join();
+                // A timed-out owner may still be stuck before reporting and
+                // cannot be waited on; a disconnected one has already exited.
+                stop_threads(&mailbox, stop, monitor);
                 return Err(error);
             }
         }
@@ -177,7 +204,6 @@ where
             shutdown: Some(stop),
             monitor: Some(monitor),
             owner: Some(owner),
-            _ports: PhantomData,
         })
     }
 
@@ -192,6 +218,13 @@ where
     pub(crate) fn try_take_restore_outcome(&mut self) -> Option<RestoreOutcome> {
         self.outcomes.try_recv().ok()
     }
+}
+
+/// Signals the mailbox and monitor, then joins the monitor thread.
+fn stop_threads<S: MonitorStop>(mailbox: &Mailbox, stop: S, monitor: JoinHandle<()>) {
+    mailbox.stop();
+    stop.stop();
+    let _ = monitor.join();
 }
 
 /// Waits for a startup report without waiting forever on a panicked thread.
@@ -230,8 +263,8 @@ fn run_monitor<M>(
 
     loop {
         match monitor.next() {
-            Ok(true) => mailbox.request_change(),
-            Ok(false) => break,
+            Ok(MonitorSignal::Changed) => mailbox.request_change(),
+            Ok(MonitorSignal::Stopped) => break,
             Err(_) => break,
         }
     }
@@ -239,7 +272,6 @@ fn run_monitor<M>(
 
 /// Only this thread calls into the clipboard, reads or writes it and samples its
 /// sequence number; the monitor only raises the mailbox change flag.
-#[allow(clippy::too_many_arguments)]
 fn run_owner<O, D, W>(
     mailbox: Mailbox,
     captures: Sender<CapturedContent>,
@@ -247,9 +279,7 @@ fn run_owner<O, D, W>(
     budget: SharedSizeBudget,
     wake: WakeSignal,
     ready: SyncSender<Result<(), String>>,
-    observer: O,
-    decoder: D,
-    writer: W,
+    ports: OwnerPorts<O, D, W>,
 ) where
     O: ClipboardObserver,
     D: TextDecoder,
@@ -265,6 +295,11 @@ fn run_owner<O, D, W>(
         outcomes,
         wake,
     };
+    let OwnerPorts {
+        observer,
+        decoder,
+        writer,
+    } = ports;
     let owner = Owner::new(mailbox, budget, observer, decoder, writer, outputs);
     owner.run();
 }
@@ -369,7 +404,7 @@ mod tests {
     struct MonitorState {
         create_result: Option<Result<(), String>>,
         create_gate: Option<Arc<Gate>>,
-        events: VecDeque<Result<bool, String>>,
+        events: VecDeque<Result<MonitorSignal, String>>,
         stopped: bool,
         port_create_calls: usize,
         create_thread: Option<ThreadId>,
@@ -423,7 +458,7 @@ mod tests {
         }
 
         fn script_change(&self) {
-            self.update(|state| state.events.push_back(Ok(true)));
+            self.update(|state| state.events.push_back(Ok(MonitorSignal::Changed)));
         }
 
         fn fail_create(&self, message: &str) {
@@ -500,12 +535,12 @@ mod tests {
             }
         }
 
-        fn next(&mut self) -> Result<bool, String> {
+        fn next(&mut self) -> Result<MonitorSignal, String> {
             let mut state = lock(&self.shared.state);
             state.next_threads.push(thread::current().id());
             loop {
                 if state.stopped {
-                    return Ok(false);
+                    return Ok(MonitorSignal::Stopped);
                 }
                 if let Some(event) = state.events.pop_front() {
                     return event;
@@ -661,7 +696,23 @@ mod tests {
         }
     }
 
-    type FakeAdapter = ClipboardAdapter<FakeMonitorPort, FakeObserver, FakeDecoder, FakeWriter>;
+    type FakeAdapter = ClipboardAdapter<FakeMonitorPort>;
+
+    fn fake_ports(
+        clipboard: &Arc<Mutex<ClipboardData>>,
+    ) -> OwnerPorts<FakeObserver, FakeDecoder, FakeWriter> {
+        OwnerPorts::new(
+            FakeObserver {
+                shared: Arc::clone(clipboard),
+            },
+            FakeDecoder {
+                shared: Arc::clone(clipboard),
+            },
+            FakeWriter {
+                shared: Arc::clone(clipboard),
+            },
+        )
+    }
 
     struct FakeHarness {
         adapter: FakeAdapter,
@@ -699,15 +750,7 @@ mod tests {
             budget(),
             timings,
             FakeMonitorPort::new(Arc::clone(&monitor)),
-            FakeObserver {
-                shared: Arc::clone(&clipboard),
-            },
-            FakeDecoder {
-                shared: Arc::clone(&clipboard),
-            },
-            FakeWriter {
-                shared: Arc::clone(&clipboard),
-            },
+            fake_ports(&clipboard),
         )
         .expect("the clipboard threads start");
         FakeHarness {
@@ -733,15 +776,7 @@ mod tests {
             budget(),
             timings,
             FakeMonitorPort::new(Arc::clone(monitor)),
-            FakeObserver {
-                shared: Arc::clone(clipboard),
-            },
-            FakeDecoder {
-                shared: Arc::clone(clipboard),
-            },
-            FakeWriter {
-                shared: Arc::clone(clipboard),
-            },
+            fake_ports(clipboard),
         )
     }
 
@@ -949,6 +984,138 @@ mod tests {
     }
 
     #[test]
+    fn an_owner_reported_startup_error_stops_the_monitor_and_joins_the_owner() {
+        let monitor = FakeMonitorShared::new();
+        let (finished_tx, finished) = mpsc::channel();
+        let result = FakeAdapter::start_with_owner_body(
+            Timings::default(),
+            FakeMonitorPort::new(Arc::clone(&monitor)),
+            move |_mailbox, _captures, _outcomes, ready| {
+                let _ = ready.send(Err("owner unavailable".to_owned()));
+                let _ = finished_tx.send(());
+            },
+        );
+
+        assert_eq!(
+            result.err(),
+            Some(ShellError::Write("owner unavailable".to_owned()))
+        );
+        finished
+            .recv_timeout(WAIT_LIMIT)
+            .expect("the owner thread ended before start returned");
+        let monitor_thread = monitor
+            .read(|state| state.create_thread)
+            .expect("the monitor thread created a monitor");
+        let (stop_calls, monitor_exit_thread, port_drop_thread) = monitor.read(|state| {
+            (
+                state.stop_calls,
+                state.monitor_exit_thread,
+                state.port_drop_thread,
+            )
+        });
+        assert_eq!(stop_calls, 1);
+        assert_eq!(monitor_exit_thread, Some(monitor_thread));
+        assert_eq!(port_drop_thread, Some(monitor_thread));
+    }
+
+    #[test]
+    fn an_owner_startup_timeout_returns_startup_timed_out_without_waiting_for_the_blocked_owner() {
+        let monitor = FakeMonitorShared::new();
+        let runner_monitor = Arc::clone(&monitor);
+        let gate = Gate::closed();
+        let owner_gate = Arc::clone(&gate);
+        let (started_tx, started) = mpsc::channel();
+        let (finished_tx, finished) = mpsc::channel();
+        let (result_tx, result_rx) = mpsc::channel();
+        let timings = Timings {
+            start_timeout: Duration::from_millis(20),
+            ..Timings::default()
+        };
+
+        let runner = thread::spawn(move || {
+            let result = FakeAdapter::start_with_owner_body(
+                timings,
+                FakeMonitorPort::new(runner_monitor),
+                move |_mailbox, _captures, _outcomes, ready| {
+                    let _ = started_tx.send(());
+                    owner_gate.wait();
+                    let _ = ready.send(Ok(()));
+                    let _ = finished_tx.send(());
+                },
+            );
+            let _ = result_tx.send(result.map(|_| ()));
+        });
+
+        started
+            .recv_timeout(WAIT_LIMIT)
+            .expect("the owner thread started");
+        let result = result_rx
+            .recv_timeout(WAIT_LIMIT)
+            .expect("start returned without waiting for the blocked owner");
+        assert_eq!(
+            result,
+            Err(ShellError::Write("startup timed out".to_owned()))
+        );
+        assert!(
+            finished.try_recv().is_err(),
+            "the blocked owner is still running"
+        );
+        let monitor_thread = monitor
+            .read(|state| state.create_thread)
+            .expect("the monitor thread created a monitor");
+        let (stop_calls, monitor_exit_thread, port_drop_thread) = monitor.read(|state| {
+            (
+                state.stop_calls,
+                state.monitor_exit_thread,
+                state.port_drop_thread,
+            )
+        });
+        assert_eq!(stop_calls, 1);
+        assert_eq!(monitor_exit_thread, Some(monitor_thread));
+        assert_eq!(port_drop_thread, Some(monitor_thread));
+
+        gate.open();
+        finished
+            .recv_timeout(WAIT_LIMIT)
+            .expect("the released owner thread ended");
+        runner.join().expect("the start runner finishes");
+    }
+
+    #[test]
+    fn an_owner_that_exits_without_reporting_returns_startup_thread_exited() {
+        let monitor = FakeMonitorShared::new();
+        let (finished_tx, finished) = mpsc::channel();
+        let result = FakeAdapter::start_with_owner_body(
+            Timings::default(),
+            FakeMonitorPort::new(Arc::clone(&monitor)),
+            move |_mailbox, _captures, _outcomes, _ready| {
+                let _ = finished_tx.send(());
+            },
+        );
+
+        assert_eq!(
+            result.err(),
+            Some(ShellError::Write("startup thread exited".to_owned()))
+        );
+        finished
+            .recv_timeout(WAIT_LIMIT)
+            .expect("the owner thread ran");
+        let monitor_thread = monitor
+            .read(|state| state.create_thread)
+            .expect("the monitor thread created a monitor");
+        let (stop_calls, monitor_exit_thread, port_drop_thread) = monitor.read(|state| {
+            (
+                state.stop_calls,
+                state.monitor_exit_thread,
+                state.port_drop_thread,
+            )
+        });
+        assert_eq!(stop_calls, 1);
+        assert_eq!(monitor_exit_thread, Some(monitor_thread));
+        assert_eq!(port_drop_thread, Some(monitor_thread));
+    }
+
+    #[test]
     fn a_disconnected_monitor_readiness_channel_maps_to_monitor() {
         let (sender, receiver) = mpsc::sync_channel::<Result<(), String>>(1);
         drop(sender);
@@ -1129,15 +1296,7 @@ mod tests {
                 budget(),
                 Timings::default(),
                 FakeMonitorPort::new(Arc::clone(&monitor)),
-                FakeObserver {
-                    shared: Arc::clone(&clipboard),
-                },
-                FakeDecoder {
-                    shared: Arc::clone(&clipboard),
-                },
-                FakeWriter {
-                    shared: Arc::clone(&clipboard),
-                },
+                fake_ports(&clipboard),
             )
             .expect("the clipboard threads start")
         });
