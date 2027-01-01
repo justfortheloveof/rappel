@@ -434,10 +434,13 @@ impl<S: CaptureFeed> HarnessCore<S> {
     }
 }
 
-/// One started shell, its fixture, the queues already drained from it and the
-/// suite lock held until the harness drops.
+/// One started shell, its fixture, the queues already drained from it, the
+/// recorded events of its threads and the suite lock held until the harness
+/// drops.
 pub(super) struct ShellHarness {
     core: HarnessCore<WindowsShell>,
+    dispatch: tracing::Dispatch,
+    events: Arc<EventLog>,
     _suite: SuiteGuard,
 }
 
@@ -474,13 +477,19 @@ impl ShellHarness {
         fixture: Fixture,
         context: &str,
     ) -> Self {
+        let (subscriber, events) = RecordingSubscriber::new();
+        let dispatch = tracing::Dispatch::new(subscriber);
         let mut harness = Self {
             core: HarnessCore::new(WindowsShell::new(), WakeHandle::new(), fixture),
+            dispatch,
+            events,
             _suite: suite,
         };
         let wake_signal = harness.core.wake_signal();
-        if let Err(error) = NativeShell::start(harness.core.source_mut(), wake_signal, size_budget)
-        {
+        let dispatch = harness.dispatch.clone();
+        if let Err(error) = tracing::dispatcher::with_default(&dispatch, || {
+            NativeShell::start(harness.core.source_mut(), wake_signal, size_budget)
+        }) {
             let state = harness.core.state_summary();
             panic!("{context}: {error}; {state}");
         }
@@ -549,13 +558,19 @@ impl ShellHarness {
 
     /// Stops the clipboard threads; repeated calls are harmless.
     pub(super) fn shutdown(&mut self) {
-        NativeShell::shutdown(self.core.source_mut());
+        let dispatch = self.dispatch.clone();
+        tracing::dispatcher::with_default(&dispatch, || {
+            NativeShell::shutdown(self.core.source_mut());
+        });
     }
 
     /// Starts the shell again on the same wake handle after a shutdown.
     pub(super) fn restart(&mut self, row: &str, size_budget: SizeBudget) {
         let wake_signal = self.core.wake_signal();
-        if let Err(error) = NativeShell::start(self.core.source_mut(), wake_signal, size_budget) {
+        let dispatch = self.dispatch.clone();
+        if let Err(error) = tracing::dispatcher::with_default(&dispatch, || {
+            NativeShell::start(self.core.source_mut(), wake_signal, size_budget)
+        }) {
             let state = self.core.state_summary();
             panic!("{row}: failed to restart the Windows shell: {error}; {state}");
         }
@@ -565,7 +580,10 @@ impl ShellHarness {
     /// bound for the production default shutdown limit.
     pub(super) fn shutdown_within_deadline(&mut self, row: &str) {
         let started = Instant::now();
-        NativeShell::shutdown(self.core.source_mut());
+        let dispatch = self.dispatch.clone();
+        tracing::dispatcher::with_default(&dispatch, || {
+            NativeShell::shutdown(self.core.source_mut());
+        });
         let elapsed = started.elapsed();
         if elapsed > SHUTDOWN_DEADLINE {
             let state = self.core.state_summary();
@@ -575,6 +593,14 @@ impl ShellHarness {
                 SHUTDOWN_DEADLINE.as_secs_f64(),
             );
         }
+    }
+
+    pub(super) fn events(&self) -> Vec<RecordedEvent> {
+        self.events.snapshot()
+    }
+
+    pub(super) fn state_summary(&self) -> String {
+        self.core.state_summary()
     }
 
     fn shell(&self) -> &WindowsShell {
