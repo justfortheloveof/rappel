@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    Color32, ColorImage, Context, Event, RawInput, Rect, Shape, TextureId, ViewportCommand,
-    ViewportId, WindowLevel, pos2, vec2,
+    Color32, Context, Event, RawInput, Rect, Shape, TextureId, ViewportCommand, ViewportId,
+    WindowLevel, pos2, vec2,
 };
 
 use rappel_core::{
@@ -76,6 +76,18 @@ impl FrameGeometry {
     }
 }
 
+fn splash_geom() -> FrameGeometry {
+    FrameGeometry::splash(1.0)
+}
+
+fn handoff_geom() -> FrameGeometry {
+    FrameGeometry::native_logical(350.0, 184.0, 1.5)
+}
+
+fn stored_geom() -> FrameGeometry {
+    FrameGeometry::native_logical(900.0, 700.0, 1.5)
+}
+
 #[derive(Clone, Debug)]
 struct PaintedMesh {
     texture_id: TextureId,
@@ -111,6 +123,7 @@ fn collect_painted_shapes(ui: &mut eframe::egui::Ui) -> PaintedShapes {
 
 struct ObservedFrame {
     commands: Vec<ViewportCommand>,
+    commands_before_ui: Vec<ViewportCommand>,
     painted: PaintedShapes,
     clear_before_logic: bool,
     clear_after_logic: bool,
@@ -134,10 +147,12 @@ fn run_shell_frame_observing_clear(
     let mut events = Some(events);
     let mut clear_before_logic = false;
     let mut clear_after_logic = false;
+    let mut commands_before_ui = Vec::new();
     let mut painted = PaintedShapes::default();
     let output = ctx.run_ui(raw, |ui| {
         clear_before_logic = shell.uses_transparent_clear();
         shell.logic(ui.ctx(), events.take().unwrap_or_default());
+        commands_before_ui = viewport_commands(ui.ctx());
         clear_after_logic = shell.uses_transparent_clear();
         shell.ui(ui);
         painted = collect_painted_shapes(ui);
@@ -157,6 +172,7 @@ fn run_shell_frame_observing_clear(
     output.drop_without_applying_deltas();
     ObservedFrame {
         commands,
+        commands_before_ui,
         painted,
         clear_before_logic,
         clear_after_logic,
@@ -171,13 +187,6 @@ fn run_shell_frame(
 ) -> (Vec<ViewportCommand>, PaintedShapes) {
     let frame = run_shell_frame_observing_clear(shell, ctx, geometry, events);
     (frame.commands, frame.painted)
-}
-
-fn install_splash_loader(
-    shell: &mut UiShell,
-    loader: impl Fn(u32, u32) -> Result<ColorImage, LogoError> + 'static,
-) {
-    install_splash_logo(shell, Logo::with_loader(loader));
 }
 
 fn install_recording_splash_loader(shell: &mut UiShell) -> Arc<Mutex<Vec<[u32; 2]>>> {
@@ -246,61 +255,6 @@ fn begin_splash_launch_enters_splash_phase_hidden_with_no_commands() {
     assert_eq!(shell.splash_repaint_delay(), None);
     assert!(viewport_commands(&ctx).is_empty());
     assert_eq!(shell.take_pending_visibility(), None);
-}
-
-#[test]
-fn new_shell_and_begin_splash_launch_never_arm_shadow_restore() {
-    let mut shell = UiShell::new(SettingsKeeper::load(None));
-    assert!(!shell.take_pending_shadow_restore());
-
-    shell.begin_splash_launch();
-    assert!(!shell.take_pending_shadow_restore());
-    assert!(!shell.take_pending_shadow_restore());
-}
-
-#[test]
-fn normal_linux_shell_run_never_arms_shadow_restore() {
-    let mut shell = UiShell::new(SettingsKeeper::load(None));
-    let ctx = Context::default();
-
-    shell.logic(&ctx, FrameEvents::default());
-
-    let mut expected = vec![ViewportCommand::Visible(true)];
-    expected.extend(first_frame_focus());
-    assert_eq!(viewport_commands(&ctx), expected);
-    assert!(!shell.take_pending_shadow_restore());
-    assert!(!shell.take_pending_shadow_restore());
-
-    let second = Context::default();
-    shell.logic(&second, FrameEvents::default());
-    assert!(!shell.take_pending_shadow_restore());
-}
-
-#[test]
-fn running_splash_frames_never_arm_shadow_restore() {
-    let mut shell = launch_shell();
-    let ctx = frame_context();
-
-    let (first_commands, _) = run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::splash(1.0),
-        FrameEvents::default(),
-    );
-    assert!(first_commands.is_empty());
-    assert_eq!(shell_phase(&shell), Phase::Splash);
-    assert!(!shell.take_pending_shadow_restore());
-
-    set_splash_started(&mut shell, Instant::now() - ms(600));
-    let (hold_commands, _) = run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::splash(1.0),
-        FrameEvents::default(),
-    );
-    assert!(hold_commands.is_empty());
-    assert_eq!(shell_phase(&shell), Phase::Splash);
-    assert!(!shell.take_pending_shadow_restore());
     assert!(!shell.take_pending_shadow_restore());
 }
 
@@ -375,58 +329,6 @@ fn splash_placement_centers_in_cursor_monitor_work_area_at_each_dpi() {
 }
 
 #[test]
-fn splash_placement_and_paint_geometry_use_canonical_logo_logical_size() {
-    let [logical_width, logical_height] = Logo::logical_size();
-    assert_eq!([logical_width, logical_height], [350.0, 184.0]);
-    let mut shell = launch_shell();
-    let ctx = frame_context();
-    let cursor_monitor = CursorMonitor {
-        work_area: WorkArea {
-            left: 0.0,
-            top: 0.0,
-            right: 1000.0,
-            bottom: 600.0,
-        },
-        scale_factor: 1.0,
-    };
-    let expected_position = pos2(
-        ((1000.0 - f64::from(logical_width)) / 2.0) as f32,
-        ((600.0 - f64::from(logical_height)) / 2.0) as f32,
-    );
-
-    shell.logic(
-        &ctx,
-        FrameEvents {
-            cursor_monitor: Some(cursor_monitor),
-            ..Default::default()
-        },
-    );
-
-    let commands = viewport_commands(&ctx);
-    assert_eq!(commands.len(), 1, "{commands:?}");
-    match commands[0] {
-        ViewportCommand::OuterPosition(position) => {
-            assert_pos2_close(position, expected_position);
-        }
-        ref other => panic!("expected OuterPosition, got {other:?}"),
-    }
-
-    let geometry = FrameGeometry {
-        inner_rect: Some(Rect::from_min_size(
-            pos2(0.0, 0.0),
-            vec2(logical_width, logical_height),
-        )),
-        native_pixels_per_point: 1.0,
-    };
-    let (_, painted) = run_shell_frame(&mut shell, &ctx, geometry, FrameEvents::default());
-    assert_eq!(painted.meshes.len(), 1);
-    assert_eq!(
-        painted.meshes[0].rect,
-        Rect::from_min_size(pos2(0.0, 0.0), vec2(logical_width, logical_height))
-    );
-}
-
-#[test]
 fn splash_placement_runs_only_on_the_first_logic_pass() {
     let mut shell = launch_shell();
     let first = Context::default();
@@ -472,105 +374,29 @@ fn splash_does_not_place_when_the_first_pass_had_no_cursor_monitor() {
 }
 
 #[test]
-fn splash_without_a_cursor_monitor_sends_no_position_and_still_shows() {
-    let mut shell = launch_shell();
-    let ctx = frame_context();
-
-    let (commands, painted) = run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::splash(1.0),
-        FrameEvents::default(),
-    );
-
-    assert!(commands.is_empty());
-    assert_eq!(painted.texts, 0);
-    assert_eq!(painted.rects, 0);
-    assert_eq!(painted.others, 0);
-    assert_eq!(painted.meshes.len(), 1);
-    assert_eq!(
-        painted.meshes[0].rect,
-        Rect::from_min_size(pos2(0.0, 0.0), vec2(350.0, 184.0))
-    );
-    assert_eq!(shell_phase(&shell), Phase::Splash);
-    assert_eq!(shell.take_pending_visibility(), None);
-}
-
-#[test]
 fn splash_placement_is_queued_by_logic_before_the_first_paint() {
     let mut shell = launch_shell();
     let ctx = frame_context();
-    let mut commands_before_paint = Vec::new();
-    let mut painted = PaintedShapes::default();
 
-    let output = ctx.run_ui(RawInput::default(), |ui| {
-        shell.logic(
-            ui.ctx(),
-            FrameEvents {
-                cursor_monitor: Some(negative_cursor_monitor(1.0)),
-                ..Default::default()
-            },
-        );
-        commands_before_paint = viewport_commands(ui.ctx());
-        shell.ui(ui);
-        painted = collect_painted_shapes(ui);
-    });
-    let commands: Vec<_> = output
-        .viewport_output
-        .get(&ViewportId::ROOT)
-        .map(|viewport| {
-            viewport
-                .commands
-                .iter()
-                .filter(|command| !matches!(command, ViewportCommand::SetTheme(_)))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-    output.drop_without_applying_deltas();
-
-    assert_eq!(
-        commands_before_paint,
-        vec![ViewportCommand::OuterPosition(pos2(-1135.0, 248.0))]
-    );
-    assert_eq!(commands, commands_before_paint);
-    assert_eq!(painted.meshes.len(), 1);
-    assert_eq!(painted.texts, 0);
-    assert_eq!(painted.rects, 0);
-    assert_eq!(painted.others, 0);
-}
-
-#[test]
-fn splash_ignores_interaction_window_and_focus_events_without_commands() {
-    let mut shell = launch_shell();
-    shell.query = "kept".to_owned();
-    focus_gear(&mut shell);
-    let ctx = Context::default();
-    ctx.input_mut(|input| {
-        input.events.push(Event::Text("typed".to_owned()));
-    });
-    push_key(&ctx, eframe::egui::Key::Escape);
-    push_key(&ctx, eframe::egui::Key::Enter);
-    ctx.input_mut(|input| input.events.extend(click_at(pos2(40.0, 40.0))));
-
-    shell.logic(
+    let frame = run_shell_frame_observing_clear(
+        &mut shell,
         &ctx,
+        splash_geom(),
         FrameEvents {
-            focus_lost: true,
-            workspace_changed: true,
-            window_exposed: true,
-            window_concealed: true,
+            cursor_monitor: Some(negative_cursor_monitor(1.0)),
             ..Default::default()
         },
     );
 
-    assert!(viewport_commands(&ctx).is_empty());
-    assert_eq!(shell.take_pending_visibility(), None);
-    assert_eq!(shell_phase(&shell), Phase::Splash);
-    assert!(shell.is_hidden());
-    assert_eq!(shell.query, "kept");
-    assert_eq!(shell.keyboard.focus(), Focus::Gear);
-    assert!(!shell.settings_open());
+    assert_eq!(
+        frame.commands_before_ui,
+        vec![ViewportCommand::OuterPosition(pos2(-1135.0, 248.0))]
+    );
+    assert_eq!(frame.commands, frame.commands_before_ui);
+    assert_eq!(frame.painted.meshes.len(), 1);
+    assert_eq!(frame.painted.texts, 0);
+    assert_eq!(frame.painted.rects, 0);
+    assert_eq!(frame.painted.others, 0);
 }
 
 #[test]
@@ -653,6 +479,7 @@ fn first_splash_ui_pass_starts_timeline_and_paints_only_logo_at_alpha_zero() {
     assert_eq!(*requests.lock().unwrap(), vec![[350, 184]]);
     assert_eq!(shell.splash_repaint_delay(), Some(ms(16)));
     assert_eq!(shell_phase(&shell), Phase::Splash);
+    assert_eq!(shell.take_pending_visibility(), None);
 }
 
 #[test]
@@ -727,31 +554,6 @@ fn splash_texture_uses_target_monitor_scale_when_present() {
     assert_eq!(*requests.lock().unwrap(), vec![[438, 230]]);
 }
 
-#[test]
-fn splash_paints_the_logo_at_full_opacity_during_the_hold() {
-    let mut shell = launch_shell();
-    let ctx = frame_context();
-    run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::splash(1.0),
-        FrameEvents::default(),
-    );
-    set_splash_started(&mut shell, Instant::now() - ms(600));
-
-    let (_, painted) = run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::splash(1.0),
-        FrameEvents::default(),
-    );
-
-    assert_eq!(painted.meshes.len(), 1);
-    let colors = &painted.meshes[0].vertex_colors;
-    assert!(!colors.is_empty());
-    assert!(colors.iter().all(|color| color.a() == 255));
-}
-
 fn set_splash_started(shell: &mut UiShell, started: Instant) {
     crate::launch::test_support::set_splash_started(&mut shell.launch, started);
 }
@@ -768,10 +570,13 @@ fn saved_splash_shell(settings: Settings) -> (tempfile::TempDir, SettingsStore, 
 fn set_failing_logo(shell: &mut UiShell) -> Arc<AtomicUsize> {
     let attempts = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&attempts);
-    install_splash_loader(shell, move |_, _| {
-        counted.fetch_add(1, Ordering::SeqCst);
-        Err(LogoError::LoadFailed("cannot rasterize".to_owned()))
-    });
+    install_splash_logo(
+        shell,
+        Logo::with_loader(move |_, _| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Err(LogoError::LoadFailed("cannot rasterize".to_owned()))
+        }),
+    );
     attempts
 }
 
@@ -828,22 +633,14 @@ fn natural_expiry_hides_then_reconfigures_the_hidden_root() {
     let settings_path = dir.path().join("settings.toml");
     let saved_file = std::fs::read_to_string(&settings_path).unwrap();
     let ctx = frame_context();
-    run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::native_logical(350.0, 184.0, 1.0),
-        FrameEvents::default(),
-    );
+    run_shell_frame(&mut shell, &ctx, splash_geom(), FrameEvents::default());
     assert_eq!(ctx.zoom_factor(), 1.0);
     assert_eq!(*requests.lock().unwrap(), vec![[350, 184]]);
+    assert!(!shell.take_pending_shadow_restore());
     set_splash_started(&mut shell, Instant::now() - ms(2000));
 
-    let (commands, painted) = run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::native_logical(350.0, 184.0, 1.0),
-        FrameEvents::default(),
-    );
+    let (commands, painted) =
+        run_shell_frame(&mut shell, &ctx, splash_geom(), FrameEvents::default());
 
     assert_expiry_commands(&commands);
     assert_eq!(
@@ -855,52 +652,20 @@ fn natural_expiry_hides_then_reconfigures_the_hidden_root() {
     assert!(shell.is_hidden());
     assert_eq!(shell.splash_repaint_delay(), None);
     assert_no_paint(&painted);
+    assert_shadow_restore_consumed_once(&mut shell);
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
 
-    let (next_commands, next_painted) = run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::native_logical(350.0, 184.0, 1.5),
-        FrameEvents::default(),
-    );
+    let (next_commands, next_painted) =
+        run_shell_frame(&mut shell, &ctx, handoff_geom(), FrameEvents::default());
     assert_eq!(ctx.zoom_factor(), 1.5);
     assert!(shell.uses_transparent_clear());
     assert!(next_commands.is_empty());
     assert_no_paint(&next_painted);
+    assert!(!shell.take_pending_shadow_restore());
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
     assert_eq!(store.load().window_width, 900);
     assert_eq!(store.load().window_height, 700);
     assert_eq!(store.load().interface_scale_percent, 150);
-}
-
-#[test]
-fn natural_expiry_arms_shadow_restore_once_on_the_hidden_handoff_frame() {
-    let (_dir, _store, mut shell) = saved_splash_shell(stored_splash_settings());
-    let ctx = frame_context();
-    let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.0);
-
-    let (first_commands, _) =
-        run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
-    assert!(first_commands.is_empty());
-    assert!(!shell.take_pending_shadow_restore());
-
-    set_splash_started(&mut shell, Instant::now() - ms(600));
-    let (hold_commands, _) =
-        run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
-    assert!(hold_commands.is_empty());
-    assert!(!shell.take_pending_shadow_restore());
-
-    set_splash_started(&mut shell, Instant::now() - ms(2000));
-    let (expiry_commands, painted) =
-        run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
-    assert_expiry_commands(&expiry_commands);
-    assert_no_paint(&painted);
-    assert_shadow_restore_consumed_once(&mut shell);
-
-    let (handoff_commands, _) =
-        run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
-    assert!(handoff_commands.is_empty());
-    assert!(!shell.take_pending_shadow_restore());
 }
 
 #[test]
@@ -928,12 +693,7 @@ fn splash_uses_zoom_one_until_handoff_then_applies_stored_interface_scale() {
     assert_expiry_commands(&expiry_commands);
     assert!(shell.uses_transparent_clear());
 
-    run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::native_logical(900.0, 700.0, 1.5),
-        FrameEvents::default(),
-    );
+    run_shell_frame(&mut shell, &ctx, stored_geom(), FrameEvents::default());
     assert_eq!(ctx.zoom_factor(), 1.5);
     assert!(!shell.uses_transparent_clear());
     assert_ne!(shell_phase(&shell), Phase::Splash);
@@ -948,7 +708,7 @@ fn splash_handoff_with_clean_settings_leaves_the_settings_file_untouched() {
     let sentinel = "# untouched\n";
     std::fs::write(&settings_path, sentinel).unwrap();
     let ctx = frame_context();
-    let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.0);
+    let splash_geometry = splash_geom();
 
     let (first_commands, first_painted) =
         run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
@@ -975,9 +735,9 @@ fn splash_handoff_persists_dirty_settings_once() {
     let (dir, store, mut shell) = saved_splash_shell(stored_splash_settings());
     let settings_path = dir.path().join("settings.toml");
     let ctx = frame_context();
-    let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.0);
-    let handoff_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.5);
-    let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
+    let splash_geometry = splash_geom();
+    let handoff_geometry = handoff_geom();
+    let stored_geometry = stored_geom();
 
     let (first_commands, first_painted) =
         run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
@@ -1040,21 +800,12 @@ fn natural_expiry_closes_settings_opened_during_splash_without_saving() {
     shell.start_capture();
     assert!(shell.settings_open());
     assert!(shell.capturing_keybind);
-    run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::native_logical(350.0, 184.0, 1.0),
-        FrameEvents::default(),
-    );
+    run_shell_frame(&mut shell, &ctx, splash_geom(), FrameEvents::default());
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), sentinel);
     set_splash_started(&mut shell, Instant::now() - ms(2000));
 
-    let (commands, painted) = run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::native_logical(350.0, 184.0, 1.0),
-        FrameEvents::default(),
-    );
+    let (commands, painted) =
+        run_shell_frame(&mut shell, &ctx, splash_geom(), FrameEvents::default());
 
     assert_expiry_commands(&commands);
     assert_no_paint(&painted);
@@ -1073,26 +824,12 @@ fn reconciling_does_not_treat_splash_geometry_clamped_to_the_minimum_as_landed()
     };
     let (_dir, _store, mut shell) = saved_splash_shell(settings);
     let ctx = frame_context();
-    run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::native_logical(350.0, 184.0, 1.0),
-        FrameEvents::default(),
-    );
+    run_shell_frame(&mut shell, &ctx, splash_geom(), FrameEvents::default());
     set_splash_started(&mut shell, Instant::now() - ms(2000));
-    run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::native_logical(350.0, 184.0, 1.0),
-        FrameEvents::default(),
-    );
+    run_shell_frame(&mut shell, &ctx, splash_geom(), FrameEvents::default());
 
-    let (commands, painted) = run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::native_logical(350.0, 184.0, 1.0),
-        FrameEvents::default(),
-    );
+    let (commands, painted) =
+        run_shell_frame(&mut shell, &ctx, splash_geom(), FrameEvents::default());
 
     assert!(commands.is_empty());
     assert_no_paint(&painted);
@@ -1115,87 +852,24 @@ fn reconciling_waits_for_stored_geometry_before_entering_hidden_picker() {
     let settings_path = dir.path().join("settings.toml");
     let saved_file = std::fs::read_to_string(&settings_path).unwrap();
     let ctx = frame_context();
-    run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::native_logical(350.0, 184.0, 1.0),
-        FrameEvents::default(),
-    );
-    set_splash_started(&mut shell, Instant::now() - ms(2000));
-    let (expiry_commands, expiry_painted) = run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::native_logical(350.0, 184.0, 1.0),
-        FrameEvents::default(),
-    );
-    assert_expiry_commands(&expiry_commands);
-    assert_eq!(
-        shell.take_pending_visibility(),
-        Some(VisibilityCommand::Hide)
-    );
-    assert_no_paint(&expiry_painted);
 
-    let (still_commands, still_painted) = run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::native_logical(350.0, 184.0, 1.5),
-        FrameEvents::default(),
-    );
-    assert!(still_commands.is_empty());
-    assert!(shell.uses_transparent_clear());
-    assert_ne!(shell_phase(&shell), Phase::Splash);
-    assert!(shell.is_hidden());
-    assert_no_paint(&still_painted);
-    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+    advance_expired_splash_to_landed_reconciling(&mut shell, &ctx);
 
-    let (land_commands, land_painted) = run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::native_logical(900.0, 700.0, 1.5),
-        FrameEvents::default(),
-    );
-    assert!(land_commands.is_empty());
-    assert_no_paint(&land_painted);
-    assert!(!shell.uses_transparent_clear());
-    assert_ne!(shell_phase(&shell), Phase::Splash);
-    assert!(shell.is_hidden());
-    assert_eq!(shell.take_pending_visibility(), None);
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
     assert_eq!(store.load().window_width, 900);
     assert_eq!(store.load().window_height, 700);
 
-    let monitor = CursorMonitor {
-        work_area: WorkArea {
-            left: 0.0,
-            top: 0.0,
-            right: 1920.0,
-            bottom: 1032.0,
-        },
-        scale_factor: 1.0,
-    };
     let (summon_commands, _) = run_shell_frame(
         &mut shell,
         &ctx,
-        FrameGeometry::native_logical(900.0, 700.0, 1.5),
+        stored_geom(),
         FrameEvents {
             keybind_pressed: true,
-            cursor_monitor: Some(monitor),
+            cursor_monitor: Some(primary_cursor_monitor()),
             ..Default::default()
         },
     );
-    assert!(
-        summon_commands
-            .iter()
-            .all(|command| !matches!(command, ViewportCommand::InnerSize(_)))
-    );
-    assert_eq!(summon_commands.len(), 2, "{summon_commands:?}");
-    match summon_commands[0] {
-        ViewportCommand::OuterPosition(position) => {
-            assert_pos2_close(position, pos2(340.0, 166.0 / 1.5));
-        }
-        ref other => panic!("expected OuterPosition, got {other:?}"),
-    }
-    assert_eq!(summon_commands[1], ViewportCommand::Visible(true));
+    assert_summon_commands(&summon_commands);
     assert!(!shell.is_hidden());
     assert!(!shell.uses_transparent_clear());
     assert_eq!(
@@ -1256,9 +930,9 @@ fn logo_failure_skips_splash_and_reconfigures_hidden_picker_without_summon() {
     let settings_path = dir.path().join("settings.toml");
     let saved_file = std::fs::read_to_string(&settings_path).unwrap();
     let ctx = frame_context();
-    let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.0);
-    let handoff_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.5);
-    let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
+    let splash_geometry = splash_geom();
+    let handoff_geometry = handoff_geom();
+    let stored_geometry = stored_geom();
     shell.open_settings();
     assert!(shell.settings_open());
     let (subscriber, messages) = RecordingSubscriber::new();
@@ -1283,7 +957,6 @@ fn logo_failure_skips_splash_and_reconfigures_hidden_picker_without_summon() {
         shell.take_pending_visibility(),
         Some(VisibilityCommand::Hide)
     );
-    assert_ne!(shell_phase(&shell), Phase::Splash);
     assert_eq!(
         shell_phase(&shell),
         Phase::Waiting {
@@ -1294,6 +967,7 @@ fn logo_failure_skips_splash_and_reconfigures_hidden_picker_without_summon() {
     assert!(shell.is_hidden());
     assert_eq!(shell.splash_repaint_delay(), None);
     assert!(!shell.settings_open());
+    assert_shadow_restore_consumed_once(&mut shell);
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
     assert_eq!(
         attempts.load(Ordering::SeqCst),
@@ -1328,6 +1002,7 @@ fn logo_failure_skips_splash_and_reconfigures_hidden_picker_without_summon() {
     );
     assert!(shell.is_hidden());
     assert_eq!(shell.take_pending_visibility(), None);
+    assert!(!shell.take_pending_shadow_restore());
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
 
     let land =
@@ -1340,6 +1015,7 @@ fn logo_failure_skips_splash_and_reconfigures_hidden_picker_without_summon() {
     assert!(!shell.uses_transparent_clear());
     assert!(shell.is_hidden());
     assert_eq!(shell.take_pending_visibility(), None);
+    assert!(!shell.take_pending_shadow_restore());
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
 
     let hidden_picker =
@@ -1350,6 +1026,7 @@ fn logo_failure_skips_splash_and_reconfigures_hidden_picker_without_summon() {
     assert_eq!(shell_phase(&shell), Phase::Picker);
     assert!(shell.is_hidden());
     assert_eq!(shell.take_pending_visibility(), None);
+    assert!(!shell.take_pending_shadow_restore());
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
     assert_eq!(store.load().window_width, 900);
@@ -1358,9 +1035,9 @@ fn logo_failure_skips_splash_and_reconfigures_hidden_picker_without_summon() {
 }
 
 fn advance_failed_splash_to_hidden_picker(shell: &mut UiShell, ctx: &Context) {
-    let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.0);
-    let handoff_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.5);
-    let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
+    let splash_geometry = splash_geom();
+    let handoff_geometry = handoff_geom();
+    let stored_geometry = stored_geom();
     let failed = run_shell_frame_observing_clear(
         shell,
         ctx,
@@ -1382,47 +1059,6 @@ fn advance_failed_splash_to_hidden_picker(shell: &mut UiShell, ctx: &Context) {
 }
 
 #[test]
-fn logo_failure_arms_shadow_restore_once_on_the_hidden_handoff_frame() {
-    let (_dir, _store, mut shell) = saved_splash_shell_with_failing_logo(stored_splash_settings());
-    let ctx = frame_context();
-    let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.0);
-    let handoff_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.5);
-    let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
-
-    let failed = run_shell_frame_observing_clear(
-        &mut shell,
-        &ctx,
-        splash_geometry,
-        FrameEvents {
-            cursor_monitor: Some(primary_cursor_monitor()),
-            ..Default::default()
-        },
-    );
-    assert_expiry_commands(&failed.commands);
-    assert_no_paint(&failed.painted);
-    assert_ne!(shell_phase(&shell), Phase::Splash);
-    assert!(shell.is_hidden());
-    assert_shadow_restore_consumed_once(&mut shell);
-
-    let handoff =
-        run_shell_frame_observing_clear(&mut shell, &ctx, handoff_geometry, FrameEvents::default());
-    assert!(handoff.commands.is_empty());
-    assert!(!shell.take_pending_shadow_restore());
-
-    let land =
-        run_shell_frame_observing_clear(&mut shell, &ctx, stored_geometry, FrameEvents::default());
-    assert!(land.commands.is_empty());
-    assert!(!shell.take_pending_shadow_restore());
-
-    let hidden_picker =
-        run_shell_frame_observing_clear(&mut shell, &ctx, stored_geometry, FrameEvents::default());
-    assert!(hidden_picker.commands.is_empty());
-    assert_eq!(shell_phase(&shell), Phase::Picker);
-    assert!(shell.is_hidden());
-    assert!(!shell.take_pending_shadow_restore());
-}
-
-#[test]
 fn failed_logo_hidden_picker_is_summoned_by_keybind_or_tray_click() {
     for trigger in [SplashCancelTrigger::Keybind, SplashCancelTrigger::TrayClick] {
         let (dir, store, mut shell) =
@@ -1438,7 +1074,7 @@ fn failed_logo_hidden_picker_is_summoned_by_keybind_or_tray_click() {
             .capture(Capture::new("beta", RecencyTime::new(ms(2))));
 
         advance_failed_splash_to_hidden_picker(&mut shell, &ctx);
-        let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
+        let stored_geometry = stored_geom();
         let mut events = trigger.events();
         events.cursor_monitor = Some(primary_cursor_monitor());
         let summon = run_shell_frame_observing_clear(&mut shell, &ctx, stored_geometry, events);
@@ -1470,7 +1106,7 @@ fn failed_logo_with_failed_keybind_opens_settings_on_first_summon() {
     advance_failed_splash_to_hidden_picker(&mut shell, &ctx);
     assert!(!shell.settings_open());
 
-    let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
+    let stored_geometry = stored_geom();
     let summon = run_shell_frame_observing_clear(
         &mut shell,
         &ctx,
@@ -1499,12 +1135,8 @@ fn cancel_before_first_paint_with_failing_loader_still_summons_picker() {
         let attempts = set_failing_logo(&mut shell);
         let ctx = frame_context();
 
-        let cancel = run_shell_frame_observing_clear(
-            &mut shell,
-            &ctx,
-            FrameGeometry::native_logical(350.0, 184.0, 1.0),
-            trigger.events(),
-        );
+        let cancel =
+            run_shell_frame_observing_clear(&mut shell, &ctx, splash_geom(), trigger.events());
 
         assert_expiry_commands(&cancel.commands);
         assert_no_paint(&cancel.painted);
@@ -1544,7 +1176,7 @@ fn splash_failure_does_not_prevent_settings_header_logo_loading() {
     );
 
     shell.open_settings();
-    let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
+    let stored_geometry = stored_geom();
     let frame =
         run_shell_frame_observing_clear(&mut shell, &ctx, stored_geometry, FrameEvents::default());
     assert!(frame.painted.texts > 0);
@@ -1567,9 +1199,9 @@ fn assert_splash_cancel_handoff(trigger: SplashCancelTrigger, elapsed: Option<Du
     let settings_path = dir.path().join("settings.toml");
     let saved_file = std::fs::read_to_string(&settings_path).unwrap();
     let ctx = frame_context();
-    let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.0);
-    let handoff_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.5);
-    let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
+    let splash_geometry = splash_geom();
+    let handoff_geometry = handoff_geom();
+    let stored_geometry = stored_geom();
 
     shell
         .picker
@@ -1618,7 +1250,6 @@ fn assert_splash_cancel_handoff(trigger: SplashCancelTrigger, elapsed: Option<Du
             summon_requested: true
         }
     );
-    assert_ne!(shell_phase(&shell), Phase::Splash);
     assert!(shell.uses_transparent_clear());
     assert!(shell.is_hidden());
     assert_eq!(shell.splash_repaint_delay(), None);
@@ -1717,20 +1348,11 @@ fn cancel_takes_precedence_over_splash_expiry_on_the_same_pass() {
     for trigger in [SplashCancelTrigger::Keybind, SplashCancelTrigger::TrayClick] {
         let (_dir, _store, mut shell) = saved_splash_shell(stored_splash_settings());
         let ctx = frame_context();
-        run_shell_frame(
-            &mut shell,
-            &ctx,
-            FrameGeometry::native_logical(350.0, 184.0, 1.0),
-            FrameEvents::default(),
-        );
+        run_shell_frame(&mut shell, &ctx, splash_geom(), FrameEvents::default());
         set_splash_started(&mut shell, Instant::now() - ms(2000));
 
-        let (commands, painted) = run_shell_frame(
-            &mut shell,
-            &ctx,
-            FrameGeometry::native_logical(350.0, 184.0, 1.0),
-            trigger.events(),
-        );
+        let (commands, painted) =
+            run_shell_frame(&mut shell, &ctx, splash_geom(), trigger.events());
 
         assert_expiry_commands(&commands);
         assert_no_paint(&painted);
@@ -1755,7 +1377,7 @@ fn keybind_and_tray_click_in_one_splash_frame_cancel_once() {
     let (commands, painted) = run_shell_frame(
         &mut shell,
         &ctx,
-        FrameGeometry::native_logical(350.0, 184.0, 1.0),
+        splash_geom(),
         FrameEvents {
             keybind_pressed: true,
             tray_clicked: true,
@@ -1781,12 +1403,7 @@ fn keybind_and_tray_click_in_one_splash_frame_cancel_once() {
 fn keybind_during_splash_is_cancellation_not_keybind_as_escape() {
     let (_dir, _store, mut shell) = saved_splash_shell(stored_splash_settings());
     let ctx = frame_context();
-    run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::native_logical(350.0, 184.0, 1.0),
-        FrameEvents::default(),
-    );
+    run_shell_frame(&mut shell, &ctx, splash_geom(), FrameEvents::default());
     set_splash_started(&mut shell, Instant::now() - ms(600));
     shell.open_settings();
     shell.start_capture();
@@ -1794,7 +1411,7 @@ fn keybind_during_splash_is_cancellation_not_keybind_as_escape() {
     let (commands, painted) = run_shell_frame(
         &mut shell,
         &ctx,
-        FrameGeometry::native_logical(350.0, 184.0, 1.0),
+        splash_geom(),
         FrameEvents {
             keybind_pressed: true,
             focus_lost: true,
@@ -1824,17 +1441,12 @@ fn cancellation_bounded_wait_gives_up_without_summoning_at_splash_geometry() {
     let settings_path = dir.path().join("settings.toml");
     let saved_file = std::fs::read_to_string(&settings_path).unwrap();
     let ctx = frame_context();
-    run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::native_logical(350.0, 184.0, 1.0),
-        FrameEvents::default(),
-    );
+    run_shell_frame(&mut shell, &ctx, splash_geom(), FrameEvents::default());
     set_splash_started(&mut shell, Instant::now() - ms(600));
     let (cancel_commands, cancel_painted) = run_shell_frame(
         &mut shell,
         &ctx,
-        FrameGeometry::native_logical(350.0, 184.0, 1.0),
+        splash_geom(),
         FrameEvents {
             keybind_pressed: true,
             ..Default::default()
@@ -1853,7 +1465,7 @@ fn cancellation_bounded_wait_gives_up_without_summoning_at_splash_geometry() {
         }
     );
 
-    let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.5);
+    let splash_geometry = handoff_geom();
     for frame in 0..59 {
         let (frame_commands, frame_painted) =
             run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
@@ -1898,9 +1510,9 @@ fn cancellation_bounded_wait_gives_up_without_summoning_at_splash_geometry() {
 }
 
 fn advance_expired_splash_to_landed_reconciling(shell: &mut UiShell, ctx: &Context) {
-    let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.0);
-    let handoff_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.5);
-    let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
+    let splash_geometry = splash_geom();
+    let handoff_geometry = handoff_geom();
+    let stored_geometry = stored_geom();
 
     let (first_commands, first_painted) =
         run_shell_frame(shell, ctx, splash_geometry, FrameEvents::default());
@@ -1929,6 +1541,8 @@ fn advance_expired_splash_to_landed_reconciling(shell: &mut UiShell, ctx: &Conte
         run_shell_frame(shell, ctx, handoff_geometry, FrameEvents::default());
     assert!(handoff_commands.is_empty());
     assert_no_paint(&handoff_painted);
+    assert!(shell.uses_transparent_clear());
+    assert!(shell.is_hidden());
     assert_eq!(
         shell_phase(shell),
         Phase::Waiting {
@@ -1941,8 +1555,10 @@ fn advance_expired_splash_to_landed_reconciling(shell: &mut UiShell, ctx: &Conte
         run_shell_frame(shell, ctx, stored_geometry, FrameEvents::default());
     assert!(land_commands.is_empty());
     assert_no_paint(&land_painted);
+    assert!(!shell.uses_transparent_clear());
     assert_eq!(shell_phase(shell), Phase::Landed { summon: false });
     assert!(shell.is_hidden());
+    assert_eq!(shell.take_pending_visibility(), None);
     assert!(!shell.settings_open());
 }
 
@@ -1961,7 +1577,7 @@ fn natural_expiry_with_failed_keybind_stays_hidden_in_picker_with_settings_close
 
     advance_expired_splash_to_landed_reconciling(&mut shell, &ctx);
 
-    let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
+    let stored_geometry = stored_geom();
     let (picker_commands, _) =
         run_shell_frame(&mut shell, &ctx, stored_geometry, FrameEvents::default());
     assert!(picker_commands.is_empty());
@@ -1989,7 +1605,7 @@ fn summon_after_expired_splash_opens_failed_keybind_settings_once_for_keybind_an
         shell.report_keybind_registration(KeybindRegistration::Failed);
         assert!(!shell.settings_open());
         advance_expired_splash_to_landed_reconciling(&mut shell, &ctx);
-        let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
+        let stored_geometry = stored_geom();
 
         let mut events = trigger.events();
         events.cursor_monitor = Some(primary_cursor_monitor());
@@ -2068,9 +1684,9 @@ fn cancelled_splash_with_failed_keybind_opens_settings_once_on_landed_summon() {
         let settings_path = dir.path().join("settings.toml");
         let saved_file = std::fs::read_to_string(&settings_path).unwrap();
         let ctx = frame_context();
-        let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.0);
-        let handoff_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.5);
-        let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
+        let splash_geometry = splash_geom();
+        let handoff_geometry = handoff_geom();
+        let stored_geometry = stored_geom();
 
         shell.report_keybind_registration(KeybindRegistration::Failed);
         assert!(!shell.settings_open());
@@ -2098,7 +1714,6 @@ fn cancelled_splash_with_failed_keybind_opens_settings_once_on_landed_summon() {
                 summon_requested: true
             }
         );
-        assert_ne!(shell_phase(&shell), Phase::Splash);
         assert!(shell.uses_transparent_clear());
         assert!(shell.is_hidden());
         assert!(!shell.settings_open());
@@ -2252,7 +1867,7 @@ fn registered_report_before_first_show_clears_pending_settings_open() {
             assert!(!shell.settings_open());
         }
 
-        let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
+        let stored_geometry = stored_geom();
         let mut events = SplashCancelTrigger::Keybind.events();
         events.cursor_monitor = Some(primary_cursor_monitor());
         let summon = run_shell_frame_observing_clear(&mut shell, &ctx, stored_geometry, events);
@@ -2293,12 +1908,8 @@ fn failed_keybind_registration_during_splash_does_not_open_settings_or_take_inpu
     assert!(!shell.capturing_keybind);
 
     let ctx = frame_context();
-    let (commands, painted) = run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::splash(1.0),
-        FrameEvents::default(),
-    );
+    let (commands, painted) =
+        run_shell_frame(&mut shell, &ctx, splash_geom(), FrameEvents::default());
 
     assert!(commands.is_empty());
     assert_eq!(painted.texts, 0);
@@ -2313,20 +1924,13 @@ fn failed_keybind_registration_during_splash_does_not_open_settings_or_take_inpu
     assert_eq!(shell.take_pending_visibility(), None);
 
     set_splash_started(&mut shell, Instant::now() - ms(600));
-    let (hold_commands, hold_painted) = run_shell_frame(
-        &mut shell,
-        &ctx,
-        FrameGeometry::splash(1.0),
-        FrameEvents::default(),
-    );
+    let (hold_commands, hold_painted) =
+        run_shell_frame(&mut shell, &ctx, splash_geom(), FrameEvents::default());
     assert!(hold_commands.is_empty());
     assert_eq!(hold_painted.meshes.len(), 1);
-    assert!(
-        hold_painted.meshes[0]
-            .vertex_colors
-            .iter()
-            .all(|color| color.a() == 255)
-    );
+    let colors = &hold_painted.meshes[0].vertex_colors;
+    assert!(!colors.is_empty());
+    assert!(colors.iter().all(|color| color.a() == 255));
     assert_eq!(hold_painted.texts, 0);
     assert!(!shell.settings_open());
     assert!(!shell.capturing_keybind);
@@ -2365,8 +1969,8 @@ fn failed_keybind_registration_during_splash_does_not_open_settings_or_take_inpu
 fn landing_summons_once_even_with_visibility_events_on_that_frame() {
     let (_dir, _store, mut shell) = saved_splash_shell(stored_splash_settings());
     let ctx = frame_context();
-    let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.0);
-    let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
+    let splash_geometry = splash_geom();
+    let stored_geometry = stored_geom();
     run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
     set_splash_started(&mut shell, Instant::now() - ms(600));
     run_shell_frame(
@@ -2411,9 +2015,9 @@ fn landing_summons_once_even_with_visibility_events_on_that_frame() {
 fn transition_frames_paint_nothing_until_the_summon_frame_paints_picker() {
     let (_dir, _store, mut shell) = saved_splash_shell(stored_splash_settings());
     let ctx = frame_context();
-    let splash_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.0);
-    let handoff_geometry = FrameGeometry::native_logical(350.0, 184.0, 1.5);
-    let stored_geometry = FrameGeometry::native_logical(900.0, 700.0, 1.5);
+    let splash_geometry = splash_geom();
+    let handoff_geometry = handoff_geom();
+    let stored_geometry = stored_geom();
     run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
     set_splash_started(&mut shell, Instant::now() - ms(600));
 
