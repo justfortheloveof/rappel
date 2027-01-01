@@ -6,7 +6,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use rappel_core::READ_CEILING;
 use windows_sys::Win32::Foundation::{
-    GetLastError, GlobalFree, HANDLE, HGLOBAL, NO_ERROR, SetLastError,
+    BOOL, GetLastError, GlobalFree, HANDLE, HGLOBAL, NO_ERROR, SetLastError,
+};
+use windows_sys::Win32::Globalization::{
+    CP_ACP, CP_OEMCP, GetACP, GetOEMCP, MultiByteToWideChar, WideCharToMultiByte,
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
@@ -21,6 +24,10 @@ const GMEM_INVALID_HANDLE: u32 = 0x8000;
 const GMEM_LOCKCOUNT: u32 = 0x00FF;
 const FIRST_REGISTERED_FORMAT: u32 = 0xC000;
 const FORMAT_NAME_UNITS: usize = 1024;
+
+const DROPFILES_HEADER_LEN: usize = 20;
+const DROPFILES_PFILES_OFFSET: usize = 0;
+const DROPFILES_FWIDE_OFFSET: usize = 16;
 
 const CF_BITMAP: u32 = 2;
 const CF_METAFILEPICT: u32 = 3;
@@ -433,4 +440,258 @@ fn is_denied_handle(format_id: u32) -> bool {
             | CF_DSPMETAFILEPICT
             | CF_DSPENHMETAFILE
     ) || (CF_GDIOBJFIRST..=CF_GDIOBJLAST).contains(&format_id)
+}
+
+/// Selects which system code page encodes legacy text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LegacyCodePage {
+    Ansi,
+    Oem,
+}
+
+/// A non-ASCII text sample encoded under both system code pages.
+pub(super) struct LegacyText {
+    pub(super) text: String,
+    pub(super) ansi: Vec<u8>,
+    pub(super) oem: Vec<u8>,
+}
+
+/// Finds a non-ASCII text that encodes losslessly under both the system ANSI
+/// and the system OEM code page, along with both of its encodings.
+pub(super) fn legacy_text() -> LegacyText {
+    const CANDIDATES: [&str; 5] = ["café", "naïve", "über", "ñ", "ç"];
+    let mut failures = Vec::new();
+    for &candidate in &CANDIDATES {
+        let ansi = try_encode_legacy(candidate, LegacyCodePage::Ansi);
+        let oem = try_encode_legacy(candidate, LegacyCodePage::Oem);
+        match (ansi, oem) {
+            (Ok(ansi), Ok(oem)) => {
+                return LegacyText {
+                    text: candidate.to_owned(),
+                    ansi,
+                    oem,
+                };
+            }
+            (ansi, oem) => {
+                let describe = |result: &Result<Vec<u8>, String>| match result {
+                    Ok(_) => String::from("ok"),
+                    Err(error) => error.clone(),
+                };
+                failures.push(format!(
+                    "{candidate:?} (ANSI: {}; OEM: {})",
+                    describe(&ansi),
+                    describe(&oem)
+                ));
+            }
+        }
+    }
+    let ansi_code_page = unsafe { GetACP() };
+    let oem_code_page = unsafe { GetOEMCP() };
+    panic!(
+        "no candidate text encodes losslessly under both system code pages \
+         (GetACP()={ansi_code_page}, GetOEMCP()={oem_code_page}): {}",
+        failures.join(", ")
+    );
+}
+
+/// Encodes `text` with the actual system code page and asserts that the
+/// encoding is lossless.
+pub(super) fn encode_legacy(text: &str, code_page: LegacyCodePage) -> Vec<u8> {
+    match try_encode_legacy(text, code_page) {
+        Ok(bytes) => bytes,
+        Err(error) => panic!("could not encode legacy text: {error}"),
+    }
+}
+
+fn try_encode_legacy(text: &str, code_page: LegacyCodePage) -> Result<Vec<u8>, String> {
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+    let page = code_page_value(code_page);
+    let page_number = system_code_page(code_page);
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    let wide_len = i32::try_from(wide.len()).map_err(|_| {
+        format!(
+            "text {text:?} has {} UTF-16 units, too many to encode on code page \
+             {page_number} ({code_page:?})",
+            wide.len()
+        )
+    })?;
+
+    let needed = unsafe {
+        WideCharToMultiByte(
+            page,
+            0,
+            wide.as_ptr(),
+            wide_len,
+            ptr::null_mut(),
+            0,
+            ptr::null(),
+            ptr::null_mut(),
+        )
+    };
+    if needed <= 0 {
+        let error = unsafe { GetLastError() };
+        return Err(format!(
+            "WideCharToMultiByte size query failed for {text:?} on code page \
+             {page_number} ({code_page:?}, Win32 error {error})"
+        ));
+    }
+    let capacity = usize::try_from(needed).map_err(|_| {
+        format!(
+            "encoded length {needed} is invalid for {text:?} on code page \
+             {page_number} ({code_page:?})"
+        )
+    })?;
+    let mut encoded = vec![0u8; capacity];
+    let mut used_default: BOOL = 0;
+    let written = unsafe {
+        WideCharToMultiByte(
+            page,
+            0,
+            wide.as_ptr(),
+            wide_len,
+            encoded.as_mut_ptr(),
+            needed,
+            ptr::null(),
+            &mut used_default,
+        )
+    };
+    if written <= 0 {
+        let error = unsafe { GetLastError() };
+        return Err(format!(
+            "WideCharToMultiByte conversion failed for {text:?} on code page \
+             {page_number} ({code_page:?}, Win32 error {error})"
+        ));
+    }
+    if written != needed {
+        return Err(format!(
+            "WideCharToMultiByte wrote {written} bytes instead of {needed} for {text:?} \
+             on code page {page_number} ({code_page:?})"
+        ));
+    }
+    if used_default != 0 {
+        return Err(format!(
+            "text {text:?} is not lossless on code page {page_number} ({code_page:?}): \
+             a default character was substituted"
+        ));
+    }
+    let written_len = usize::try_from(written).map_err(|_| {
+        format!(
+            "written length {written} is invalid for {text:?} on code page \
+             {page_number} ({code_page:?})"
+        )
+    })?;
+    encoded.truncate(written_len);
+
+    let decoded_units =
+        unsafe { MultiByteToWideChar(page, 0, encoded.as_ptr(), written, ptr::null_mut(), 0) };
+    if decoded_units <= 0 {
+        let error = unsafe { GetLastError() };
+        return Err(format!(
+            "MultiByteToWideChar size query failed for {text:?} on code page \
+             {page_number} ({code_page:?}, Win32 error {error})"
+        ));
+    }
+    let decoded_capacity = usize::try_from(decoded_units).map_err(|_| {
+        format!(
+            "decoded length {decoded_units} is invalid for {text:?} on code page \
+             {page_number} ({code_page:?})"
+        )
+    })?;
+    let mut units = vec![0u16; decoded_capacity];
+    let decoded = unsafe {
+        MultiByteToWideChar(
+            page,
+            0,
+            encoded.as_ptr(),
+            written,
+            units.as_mut_ptr(),
+            decoded_units,
+        )
+    };
+    if decoded <= 0 {
+        let error = unsafe { GetLastError() };
+        return Err(format!(
+            "MultiByteToWideChar conversion failed for {text:?} on code page \
+             {page_number} ({code_page:?}, Win32 error {error})"
+        ));
+    }
+    if decoded != decoded_units {
+        return Err(format!(
+            "MultiByteToWideChar wrote {decoded} units instead of {decoded_units} for \
+             {text:?} on code page {page_number} ({code_page:?})"
+        ));
+    }
+    let decoded_len = usize::try_from(decoded).map_err(|_| {
+        format!(
+            "decoded length {decoded} is invalid for {text:?} on code page \
+             {page_number} ({code_page:?})"
+        )
+    })?;
+    units.truncate(decoded_len);
+    let round_trip = String::from_utf16(&units).map_err(|_| {
+        format!(
+            "decoded bytes for {text:?} are not valid UTF-16 on code page \
+             {page_number} ({code_page:?})"
+        )
+    })?;
+    if round_trip != text {
+        return Err(format!(
+            "text {text:?} does not round-trip through code page {page_number} \
+             ({code_page:?}): decoded as {round_trip:?}"
+        ));
+    }
+    Ok(encoded)
+}
+
+fn code_page_value(code_page: LegacyCodePage) -> u32 {
+    match code_page {
+        LegacyCodePage::Ansi => CP_ACP,
+        LegacyCodePage::Oem => CP_OEMCP,
+    }
+}
+
+fn system_code_page(code_page: LegacyCodePage) -> u32 {
+    match code_page {
+        LegacyCodePage::Ansi => unsafe { GetACP() },
+        LegacyCodePage::Oem => unsafe { GetOEMCP() },
+    }
+}
+
+/// Builds a wide `DROPFILES` block listing `paths` as NUL-terminated UTF-16LE
+/// strings followed by a final extra NUL terminator.
+pub(super) fn dropfiles_wide(paths: &[&str]) -> Vec<u8> {
+    let mut block = dropfiles_header(true);
+    for &path in paths {
+        for unit in path.encode_utf16() {
+            block.extend_from_slice(&unit.to_le_bytes());
+        }
+        block.extend_from_slice(&0u16.to_le_bytes());
+    }
+    block.extend_from_slice(&0u16.to_le_bytes());
+    block
+}
+
+/// Builds an ANSI `DROPFILES` block encoding `paths` under `code_page` as
+/// NUL-terminated bytes followed by a final extra NUL terminator.
+pub(super) fn dropfiles_ansi(paths: &[&str], code_page: LegacyCodePage) -> Vec<u8> {
+    let mut block = dropfiles_header(false);
+    for &path in paths {
+        block.extend_from_slice(&encode_legacy(path, code_page));
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+fn dropfiles_header(wide: bool) -> Vec<u8> {
+    let mut header = vec![0u8; DROPFILES_HEADER_LEN];
+    let files_offset = DROPFILES_HEADER_LEN as u32;
+    header[DROPFILES_PFILES_OFFSET..DROPFILES_PFILES_OFFSET + 4]
+        .copy_from_slice(&files_offset.to_le_bytes());
+    let f_wide: u32 = if wide { 1 } else { 0 };
+    header[DROPFILES_FWIDE_OFFSET..DROPFILES_FWIDE_OFFSET + 4]
+        .copy_from_slice(&f_wide.to_le_bytes());
+    header
 }
