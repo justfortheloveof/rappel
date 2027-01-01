@@ -43,7 +43,7 @@ fn round_trips_both_values<T: Copy + PartialEq + std::fmt::Debug>(
     knob: &str,
     cases: &[(&str, T)],
     read: impl Fn(&Settings) -> T,
-    with: impl Fn(T) -> Settings,
+    set_knob: impl Fn(T) -> Settings,
 ) {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());
@@ -52,7 +52,7 @@ fn round_trips_both_values<T: Copy + PartialEq + std::fmt::Debug>(
         fs::write(store.path(), format!("{knob} = {literal}\n")).expect("write setting by hand");
         assert_eq!(read(&store.load()), expected, "{knob} decode {literal}");
 
-        store.save(&with(expected)).expect("save setting");
+        store.save(&set_knob(expected)).expect("save setting");
         let saved = fs::read_to_string(store.path()).expect("read saved file");
         assert!(
             saved.contains(&format!("{knob} = {literal}")),
@@ -63,7 +63,7 @@ fn round_trips_both_values<T: Copy + PartialEq + std::fmt::Debug>(
 }
 
 fn unreadable_values_fall_back_to(
-    others: &str,
+    sibling_lines: &str,
     expected: Settings,
     bad_lines: &[&str],
     canonical_save: Option<&str>,
@@ -72,7 +72,7 @@ fn unreadable_values_fall_back_to(
     let store = store_in(dir.path());
 
     for line in bad_lines {
-        fs::write(store.path(), format!("{line}\n{others}")).expect("write bad setting");
+        fs::write(store.path(), format!("{line}\n{sibling_lines}")).expect("write bad setting");
         assert_eq!(store.load(), expected, "{line}");
 
         if let Some(canonical) = canonical_save {
@@ -82,7 +82,7 @@ fn unreadable_values_fall_back_to(
         }
     }
 
-    fs::write(store.path(), others).expect("write file without setting");
+    fs::write(store.path(), sibling_lines).expect("write file without setting");
     assert_eq!(store.load(), expected, "missing key");
 }
 

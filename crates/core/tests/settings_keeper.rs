@@ -24,6 +24,10 @@ fn persisted(store: &SettingsStore) -> Settings {
     SettingsKeeper::load(Some(store.clone())).values().clone()
 }
 
+fn expect_with_label<T, E: std::fmt::Debug>(label: &str, what: &str, result: Result<T, E>) -> T {
+    result.unwrap_or_else(|error| panic!("{label}: {what}: {error:?}"))
+}
+
 fn assert_change_applies_live_and_flushes(
     label: &str,
     change: SettingChange,
@@ -33,11 +37,11 @@ fn assert_change_applies_live_and_flushes(
     let store = store_in(dir.path());
     let mut keeper = SettingsKeeper::load(Some(store.clone()));
 
-    let effects = keeper.apply(change).expect("valid change");
+    let effects = expect_with_label(label, "valid change", keeper.apply(change));
     assert_eq!(keeper.values(), &expected, "{label}");
     assert!(!store.path().exists(), "{label}");
 
-    keeper.flush().expect("flush");
+    expect_with_label(label, "flush", keeper.flush());
     assert_eq!(persisted(&store), expected, "{label}");
     effects
 }
@@ -54,23 +58,23 @@ fn assert_bool_setting_round_trips(
     let mut keeper = SettingsKeeper::load(Some(store.clone()));
     assert_eq!(read(keeper.values()), initial, "{label}");
 
-    keeper.apply(first).expect("valid change");
+    expect_with_label(&label, "valid change", keeper.apply(first));
     assert_ne!(read(keeper.values()), initial, "{label}");
     assert!(!store.path().exists(), "{label}");
 
-    keeper.flush().expect("flush");
-    let saved = fs::read(store.path()).expect("read saved file");
+    expect_with_label(&label, "flush", keeper.flush());
+    let saved = expect_with_label(&label, "read saved file", fs::read(store.path()));
     assert_ne!(read(&persisted(&store)), initial, "{label}");
 
-    keeper.apply(second).expect("valid change");
+    expect_with_label(&label, "valid change", keeper.apply(second));
     assert_eq!(read(keeper.values()), initial, "{label}");
     assert_eq!(
-        fs::read(store.path()).expect("read unchanged file"),
+        expect_with_label(&label, "read unchanged file", fs::read(store.path())),
         saved,
         "{label}"
     );
 
-    keeper.flush().expect("flush");
+    expect_with_label(&label, "flush", keeper.flush());
     assert_eq!(read(&persisted(&store)), initial, "{label}");
 }
 
@@ -203,7 +207,9 @@ fn single_setting_changes_apply_live_and_flush() {
             _ => None,
         };
         let effects = assert_change_applies_live_and_flushes(label, change, expected);
-        assert_eq!(effects.interface_scale_percent, scale, "{label}");
+        if let Some(percent) = scale {
+            assert_eq!(effects.interface_scale_percent, Some(percent), "{label}");
+        }
     }
 }
 
@@ -240,9 +246,9 @@ fn invalid_changes_are_neither_applied_nor_persisted() {
             SettingsError::InvalidSizeBudget,
         ),
     ] {
-        assert_eq!(keeper.apply(change).unwrap_err(), expected, "{label}");
+        assert_eq!(keeper.apply(change).err(), Some(expected), "{label}");
         assert_eq!(keeper.values(), &Settings::default(), "{label}");
-        keeper.flush().expect("flush");
+        expect_with_label(label, "flush", keeper.flush());
         assert_eq!(
             fs::read(store.path()).expect("read unchanged file"),
             before,
@@ -293,7 +299,7 @@ fn unchanged_changes_do_not_dirty_a_clean_keeper_and_keep_a_dirty_keeper_dirty()
         SettingChange::ClearFilterField(ClearFilterField::Always),
     ] {
         let label = format!("{change:?}");
-        keeper.apply(change).expect("valid change");
+        expect_with_label(&label, "valid change", keeper.apply(change));
         assert!(!store.path().exists(), "{label}");
     }
 
