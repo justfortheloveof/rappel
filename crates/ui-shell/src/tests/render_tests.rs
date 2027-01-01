@@ -3540,8 +3540,8 @@ fn assert_no_history_selection_highlight(frame: &PaintedFrame, shell: &UiShell, 
 }
 
 /// Drags from `from` to `to` through the History pane frame by frame and
-/// asserts no painted History-pane text carries a selection highlight during
-/// the drag or after release. Returns the released frame.
+/// asserts no painted History-pane text carries a selection highlight on
+/// press, during the drag or after release. Returns the released frame.
 fn drag_history_without_selection(
     shell: &mut UiShell,
     ctx: &eframe::egui::Context,
@@ -3549,11 +3549,12 @@ fn drag_history_without_selection(
     to: Pos2,
     context: &str,
 ) -> PaintedFrame {
-    render_frame_shapes(shell, ctx, press_at(from));
+    let pressed = render_frame_shapes(shell, ctx, press_at(from));
+    assert_no_history_selection_highlight(&pressed, shell, &format!("{context} on press"));
     let dragged = render_frame_shapes(shell, ctx, vec![Event::PointerMoved(to)]);
-    assert_no_history_selection_highlight(&dragged, shell, context);
+    assert_no_history_selection_highlight(&dragged, shell, &format!("{context} while dragging"));
     let released = render_frame_shapes(shell, ctx, release_at(to));
-    assert_no_history_selection_highlight(&released, shell, context);
+    assert_no_history_selection_highlight(&released, shell, &format!("{context} after release"));
     released
 }
 
@@ -4574,7 +4575,7 @@ fn a_drag_over_a_marked_history_entry_selects_nothing_and_keeps_its_marks() {
         &ctx,
         press,
         drag_to,
-        "a drag over marked History whitespace",
+        "a drag over a marked History entry",
     );
 
     // The marks still paint over the row's whitespace after the drag.
@@ -7643,7 +7644,7 @@ impl EmptyStateBaseline {
 /// Asserts an inert empty-state action left the picker and shell state alone:
 /// highlight, query, result count, no staged selection, write or visibility
 /// change, and the window still shown.
-fn assert_empty_state_unchanged(shell: &mut UiShell, baseline: &EmptyStateBaseline, context: &str) {
+fn assert_empty_state_unchanged(shell: &UiShell, baseline: &EmptyStateBaseline, context: &str) {
     assert_eq!(
         shell.picker.highlight(),
         baseline.highlight,
@@ -7660,11 +7661,15 @@ fn assert_empty_state_unchanged(shell: &mut UiShell, baseline: &EmptyStateBaseli
         "{context} staged a selection",
     );
     assert!(
-        shell.take_pending_write().is_none(),
+        shell
+            .pending_selection
+            .as_ref()
+            .and_then(|pending| pending.write.as_ref())
+            .is_none(),
         "{context} staged a write",
     );
     assert!(
-        shell.take_pending_visibility().is_none(),
+        shell.pending_visibility.is_none(),
         "{context} staged a visibility change",
     );
     assert!(!shell.is_hidden(), "{context} hid the window");
@@ -7800,8 +7805,8 @@ fn neither_empty_state_answers_navigation_or_selection_keys() {
     for state in EmptyState::ALL {
         let mut shell = shell_in_empty_state(state, Settings::default());
         let ctx = frame_context();
-        render_frame_with_logic(&mut shell, &ctx, Vec::new());
         let baseline = EmptyStateBaseline::of(&shell);
+        render_frame_with_logic(&mut shell, &ctx, Vec::new());
 
         for key in keys {
             render_frame_with_logic(
@@ -7816,7 +7821,7 @@ fn neither_empty_state_answers_navigation_or_selection_keys() {
                 }],
             );
             let context = format!("{}: {key:?}", state.label());
-            assert_empty_state_unchanged(&mut shell, &baseline, &context);
+            assert_empty_state_unchanged(&shell, &baseline, &context);
         }
     }
 }
