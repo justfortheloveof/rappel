@@ -2070,8 +2070,6 @@ fn the_done_label_shares_the_gears_vertical_centre() {
 // Show and Hide have the same width, the pill formula's output for either:
 // pill_width("Show") = pill_width("Hide") = 4 × 6.5 + 14 = 40.
 const CHOICE_WIDTH: f32 = 40.0;
-// The container spans both choices with no gap between them: 40 + 40.
-const SEGMENTED_CONTAINER_WIDTH: f32 = CHOICE_WIDTH * 2.0;
 // The corner radius every control shares with the highlighted History row.
 const CONTROL_CORNER_RADIUS: CornerRadius = CornerRadius::same(3);
 // The accent fills' alphas, out of 255.
@@ -2087,16 +2085,17 @@ fn unlit_ink() -> Color32 {
     Visuals::dark().widgets.inactive.fg_stroke.color
 }
 
-/// Asserts `fill` spans `lit_cell` edge to edge with the shared corners.
-fn assert_fill_flush_with_lit_cell(fill: &PaintedRect, lit_cell: Rect) {
+/// Asserts `fill` spans `lit_cell` edge to edge with the shared corners,
+/// naming `context` in failures.
+fn assert_fill_flush_with_lit_cell(context: &str, fill: &PaintedRect, lit_cell: Rect) {
     assert_eq!(
         fill.rect, lit_cell,
-        "the accent fill {:?} is not flush with the lit cell {:?}",
+        "{context}: the accent fill {:?} is not flush with the lit cell {:?}",
         fill.rect, lit_cell,
     );
     assert_eq!(
         fill.corner_radius, CONTROL_CORNER_RADIUS,
-        "the accent fill does not take the shared corner radius",
+        "{context}: the accent fill does not take the shared corner radius",
     );
 }
 
@@ -2584,141 +2583,109 @@ fn choice_text<'a>(
 // pill_width("Substring") = 9 × 6.5 + 14 = 72.5.
 const FUZZY_CHOICE_WIDTH: f32 = 46.5;
 const SUBSTRING_CHOICE_WIDTH: f32 = 72.5;
-// The container spans both choices with no gap between them: 46.5 + 72.5.
-const FILTER_MODE_CONTAINER_WIDTH: f32 = 119.0;
 
 // The Clear Filter Field row's choice widths, the pill formula's own outputs
 // for the two choices: pill_width("Always") = 6 × 6.5 + 14 = 53 and
 // pill_width("On Selection") = 12 × 6.5 + 14 = 92.
 const ALWAYS_CHOICE_WIDTH: f32 = 53.0;
 const ON_SELECTION_CHOICE_WIDTH: f32 = 92.0;
-// The container spans both choices with no gap between them: 53 + 92.
-const CLEAR_FILTER_FIELD_CONTAINER_WIDTH: f32 = 145.0;
 
 /// One two-choice settings row: its painted row label, choice texts, exact
-/// choice widths and the exact container width spanning them.
+/// choice widths and the active choice under the shipped default settings.
 #[derive(Clone, Copy)]
 struct SegmentedRow {
     label: &'static str,
     choices: [&'static str; 2],
     choice_widths: [f32; 2],
-    container_width: f32,
+    default_active: &'static str,
 }
 
 impl SegmentedRow {
     /// The cell of `choice` inside `container`, sharing its height.
     fn choice_cell(self, container: &PaintedRect, choice: &str) -> Rect {
-        let index = self
-            .choices
-            .iter()
-            .position(|candidate| *candidate == choice)
-            .unwrap_or_else(|| panic!("the {:?} row has no {choice:?} choice", self.label));
-        let left = container.rect.left() + self.choice_widths[..index].iter().sum::<f32>();
+        let (left, width) = if choice == self.choices[0] {
+            (container.rect.left(), self.choice_widths[0])
+        } else {
+            (
+                container.rect.left() + self.choice_widths[0],
+                self.choice_widths[1],
+            )
+        };
         Rect::from_x_y_ranges(
-            left..=(left + self.choice_widths[index]),
+            left..=(left + width),
             container.rect.top()..=container.rect.bottom(),
         )
     }
 
     fn other_choice(self, choice: &str) -> &'static str {
-        self.choices
-            .into_iter()
-            .find(|candidate| *candidate != choice)
-            .unwrap_or_else(|| {
-                panic!(
-                    "the {:?} row has no other choice than {choice:?}",
-                    self.label
-                )
-            })
+        if choice == self.choices[0] {
+            self.choices[1]
+        } else {
+            self.choices[0]
+        }
     }
 }
 
 const SHOW_HIDE_CHOICES: [&str; 2] = ["Show", "Hide"];
 
-const WHITE_SPACE_HINTS_ROW: SegmentedRow = SegmentedRow {
-    label: "White-Space Hints",
-    choices: SHOW_HIDE_CHOICES,
-    choice_widths: [CHOICE_WIDTH, CHOICE_WIDTH],
-    container_width: SEGMENTED_CONTAINER_WIDTH,
-};
-
-const RIGHT_PANE_VISIBILITY_ROW: SegmentedRow = SegmentedRow {
-    label: "Right-Pane Visibility",
-    choices: SHOW_HIDE_CHOICES,
-    choice_widths: [CHOICE_WIDTH, CHOICE_WIDTH],
-    container_width: SEGMENTED_CONTAINER_WIDTH,
-};
-
-const RIGHT_PANE_LINE_NUMBERS_ROW: SegmentedRow = SegmentedRow {
-    label: "Right-Pane Line Numbers",
-    choices: SHOW_HIDE_CHOICES,
-    choice_widths: [CHOICE_WIDTH, CHOICE_WIDTH],
-    container_width: SEGMENTED_CONTAINER_WIDTH,
-};
-
 const LEFT_PANE_METADATA_ROW: SegmentedRow = SegmentedRow {
     label: "Left-Pane Metadata",
     choices: SHOW_HIDE_CHOICES,
     choice_widths: [CHOICE_WIDTH, CHOICE_WIDTH],
-    container_width: SEGMENTED_CONTAINER_WIDTH,
-};
-
-const FILTERING_ROW: SegmentedRow = SegmentedRow {
-    label: "Filtering",
-    choices: ["Fuzzy", "Substring"],
-    choice_widths: [FUZZY_CHOICE_WIDTH, SUBSTRING_CHOICE_WIDTH],
-    container_width: FILTER_MODE_CONTAINER_WIDTH,
-};
-
-const CLEAR_FILTER_FIELD_ROW: SegmentedRow = SegmentedRow {
-    label: "Clear Filter Field",
-    choices: ["Always", "On Selection"],
-    choice_widths: [ALWAYS_CHOICE_WIDTH, ON_SELECTION_CHOICE_WIDTH],
-    container_width: CLEAR_FILTER_FIELD_CONTAINER_WIDTH,
+    // The shipped metadata default is Hide.
+    default_active: "Hide",
 };
 
 const SEGMENTED_ROWS: [SegmentedRow; 6] = [
-    WHITE_SPACE_HINTS_ROW,
-    RIGHT_PANE_VISIBILITY_ROW,
-    RIGHT_PANE_LINE_NUMBERS_ROW,
+    SegmentedRow {
+        label: "White-Space Hints",
+        choices: SHOW_HIDE_CHOICES,
+        choice_widths: [CHOICE_WIDTH, CHOICE_WIDTH],
+        // The shipped white-space hints setting is true.
+        default_active: "Show",
+    },
+    SegmentedRow {
+        label: "Right-Pane Visibility",
+        choices: SHOW_HIDE_CHOICES,
+        choice_widths: [CHOICE_WIDTH, CHOICE_WIDTH],
+        // The right pane's visibility is derived, and the default derives Show.
+        default_active: "Show",
+    },
+    SegmentedRow {
+        label: "Right-Pane Line Numbers",
+        choices: SHOW_HIDE_CHOICES,
+        choice_widths: [CHOICE_WIDTH, CHOICE_WIDTH],
+        // The default setting shows line numbers, so Show is active.
+        default_active: "Show",
+    },
     LEFT_PANE_METADATA_ROW,
-    FILTERING_ROW,
-    CLEAR_FILTER_FIELD_ROW,
+    // The Filtering control is read from the "Filtering" label's row band,
+    // which pins it to the section's header row.
+    SegmentedRow {
+        label: "Filtering",
+        choices: ["Fuzzy", "Substring"],
+        choice_widths: [FUZZY_CHOICE_WIDTH, SUBSTRING_CHOICE_WIDTH],
+        // The default setting filters Fuzzy.
+        default_active: "Fuzzy",
+    },
+    SegmentedRow {
+        label: "Clear Filter Field",
+        choices: ["Always", "On Selection"],
+        choice_widths: [ALWAYS_CHOICE_WIDTH, ON_SELECTION_CHOICE_WIDTH],
+        // The default setting clears the field on every selection.
+        default_active: "Always",
+    },
 ];
 
-/// Every on/off row whose choices are Show and Hide, including the format
-/// inventory row that has no container test.
-const ON_OFF_ROW_LABELS: [&str; 5] = [
-    "Left-Pane Metadata",
-    "Right-Pane Visibility",
-    "Right-Pane Line Numbers",
-    "Right-Pane Format Inventory",
-    "White-Space Hints",
-];
-
-/// Each segmented row's active choice under the shipped default settings.
-const SEGMENTED_DEFAULT_CHOICES: [(SegmentedRow, &str); 6] = [
-    (WHITE_SPACE_HINTS_ROW, "Show"),
-    // The right pane's visibility is derived, and the default derives Show.
-    (RIGHT_PANE_VISIBILITY_ROW, "Show"),
-    // The default setting shows line numbers, so Show is active.
-    (RIGHT_PANE_LINE_NUMBERS_ROW, "Show"),
-    // The shipped metadata default is Hide.
-    (LEFT_PANE_METADATA_ROW, "Hide"),
-    // The default setting filters Fuzzy.
-    (FILTERING_ROW, "Fuzzy"),
-    // The default setting clears the field on every selection.
-    (CLEAR_FILTER_FIELD_ROW, "Always"),
-];
-
-/// Asserts `row` paints one rounded container across both choices: one
-/// glowing outline with the shared corner radius, exactly as wide as the two
-/// choices' widths added together, spanning both choice texts — no separate
-/// pills and no gap between the choices. The Filtering control is read from
-/// the "Filtering" label's row band, which pins it to the section's header row.
+/// Asserts `row` paints a rounded selector container across both choices: the
+/// row's widest edge glow with the shared corner radius, exactly as wide as
+/// the two choices' widths added together, spanning both choice texts — no
+/// separate pills and no gap between the choices. `settings_container` ensures
+/// every glow in the row lies inside it.
 fn assert_segmented_container(frame: &PaintedFrame, row: SegmentedRow) {
     let container = settings_container(frame, row.label);
     let label = find_text(&frame.texts, row.label);
+    let expected_width = row.choice_widths[0] + row.choice_widths[1];
 
     assert_eq!(
         container.corner_radius, CONTROL_CORNER_RADIUS,
@@ -2727,7 +2694,7 @@ fn assert_segmented_container(frame: &PaintedFrame, row: SegmentedRow) {
     );
     assert_eq!(
         container.rect.width(),
-        row.container_width,
+        expected_width,
         "{:?}: the container is not as wide as both choices together",
         row.label,
     );
@@ -2785,7 +2752,7 @@ fn assert_segmented_choice_fill(frame: &PaintedFrame, row: SegmentedRow, active:
         fills.len()
     );
     let fill = fills[0];
-    assert_fill_flush_with_lit_cell(fill, active_cell);
+    assert_fill_flush_with_lit_cell(row.label, fill, active_cell);
     assert!(
         active_cell.contains(fill.rect.center()),
         "{:?}: the accent fill at {:?} is not over the {active:?} cell",
@@ -2830,10 +2797,16 @@ fn assert_metadata_answer(frame: &PaintedFrame, shown: bool) {
 /// labels once. Each segmented row also paints one rounded container across
 /// both choices.
 #[test]
-fn segmented_rows_paint_show_and_hide_and_one_rounded_container() {
+fn on_off_rows_paint_show_and_hide_and_segmented_rows_paint_one_rounded_container() {
     let (_, _, frame) = settled_settings_frame();
 
-    for row_label in ON_OFF_ROW_LABELS {
+    // Every Show/Hide segmented row plus the format inventory row, which has
+    // no container test.
+    let show_hide_rows = SEGMENTED_ROWS
+        .iter()
+        .filter(|row| row.choices == SHOW_HIDE_CHOICES)
+        .map(|row| row.label);
+    for row_label in show_hide_rows.chain(["Right-Pane Format Inventory"]) {
         let row = find_text(&frame.texts, row_label);
         let row_texts = texts_in_band(&frame.texts, row_band(row));
         for choice in ["Show", "Hide"] {
@@ -2867,8 +2840,8 @@ fn segmented_rows_fill_the_active_choice_and_leave_the_other_plain() {
         "the shipped default is not Hide"
     );
 
-    for (row, active) in SEGMENTED_DEFAULT_CHOICES {
-        assert_segmented_choice_fill(&frame, row, active);
+    for row in SEGMENTED_ROWS {
+        assert_segmented_choice_fill(&frame, row, row.default_active);
     }
 }
 
@@ -2976,10 +2949,10 @@ fn hovering_a_white_space_choice_fills_its_segment_and_leaving_clears_the_fill()
         "hovering paints {} hover fills, not one",
         fills.len()
     );
-    assert_fill_flush_with_lit_cell(fills[0], hide_cell);
+    assert_fill_flush_with_lit_cell(ROW, fills[0], hide_cell);
     let lit = accent_fills(&hovered, ROW, LIT_SEGMENT_ALPHA);
     assert_eq!(lit.len(), 1, "hovering changed the lit fill: {lit:?}");
-    assert_fill_flush_with_lit_cell(lit[0], show_cell);
+    assert_fill_flush_with_lit_cell(ROW, lit[0], show_cell);
 
     let away = pos2(container.rect.center().x, container.rect.top() - 20.0);
     render_frame_shapes(&mut shell, &ctx, move_to(away));
@@ -3021,7 +2994,7 @@ fn a_focused_choice_paints_a_focus_ring_and_keeps_its_fill() {
         );
         let lit = accent_fills(&frame, ROW, LIT_SEGMENT_ALPHA);
         assert_eq!(lit.len(), 1, "focusing {choice:?} changed the lit fill");
-        assert_fill_flush_with_lit_cell(lit[0], show_cell);
+        assert_fill_flush_with_lit_cell(ROW, lit[0], show_cell);
         assert!(
             accent_fills(&frame, ROW, HOVERED_SEGMENT_ALPHA).is_empty(),
             "focusing {choice:?} painted a hover fill"
@@ -3051,7 +3024,7 @@ fn the_lit_fill_slides_to_the_clicked_choice() {
 
     let arrived = render_settled_shapes(&mut shell, &ctx);
     let fills = accent_fills(&arrived, ROW, LIT_SEGMENT_ALPHA);
-    assert_fill_flush_with_lit_cell(fills[0], hide_cell);
+    assert_fill_flush_with_lit_cell(ROW, fills[0], hide_cell);
 }
 
 /// Holding an unlit choice strengthens its hover fill gradually, not in one
