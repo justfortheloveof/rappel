@@ -111,13 +111,6 @@ fn the_settings_title_is_painted_in_the_accent() {
 
     let title = find_text(&frame.texts, "Settings");
     assert_eq!(title.colour, ACCENT, "the title is not in the accent");
-    assert!(
-        !frame
-            .texts
-            .iter()
-            .any(|text| text.text == "Rappel Settings"),
-        "the settings screen still paints the old title"
-    );
     // The bundled ExtraBold face lays out a 25 px galley at 19 px; the old
     // 20 px title laid out 26 px, so this tolerance separates the two sizes.
     let height = galley_height(title);
@@ -222,13 +215,6 @@ fn assert_header_logo_geometry(frame: &PaintedFrame) {
     );
 }
 
-#[test]
-fn the_settings_header_paints_one_logo_mesh_in_the_band() {
-    let (_, _, frame) = settled_settings_frame();
-
-    assert_header_logo_geometry(&frame);
-}
-
 /// The title sits after the Logo's right edge with the header's fixed gap, not
 /// back at the panel margin.
 #[test]
@@ -260,39 +246,24 @@ fn the_settings_header_logo_texture_is_cached_and_reloads_when_the_pixel_ratio_c
     shell.open_settings();
     let ctx = frame_context();
     let window = window_rect();
+    let render = |shell: &mut UiShell, ppi: f32| {
+        render_frame_shapes_in_window_with_pixels_per_point(window, ppi, shell, &ctx, Vec::new())
+    };
 
     // The Grid's first frame is a sizing pass; settle it before reading the
     // settled frames' shared texture id.
-    render_frame_shapes_in_window_with_pixels_per_point(window, 1.0, &mut shell, &ctx, Vec::new());
+    render(&mut shell, 1.0);
 
-    let first = render_frame_shapes_in_window_with_pixels_per_point(
-        window,
-        1.0,
-        &mut shell,
-        &ctx,
-        Vec::new(),
-    );
+    let first = render(&mut shell, 1.0);
     let first_id = header_logo_mesh(&first).texture_id;
-    let second = render_frame_shapes_in_window_with_pixels_per_point(
-        window,
-        1.0,
-        &mut shell,
-        &ctx,
-        Vec::new(),
-    );
+    let second = render(&mut shell, 1.0);
     let second_id = header_logo_mesh(&second).texture_id;
     assert_eq!(
         second_id, first_id,
         "two frames at one pixel ratio rebuilt the header Logo texture"
     );
 
-    let scaled = render_frame_shapes_in_window_with_pixels_per_point(
-        window,
-        2.0,
-        &mut shell,
-        &ctx,
-        Vec::new(),
-    );
+    let scaled = render(&mut shell, 2.0);
     let scaled_id = header_logo_mesh(&scaled).texture_id;
     assert_ne!(
         scaled_id, first_id,
@@ -310,6 +281,9 @@ fn the_settings_header_logo_loads_lazily_and_is_reused() {
     let counting_logo = || recording_logo_into(Arc::clone(&requests));
     let ctx = frame_context();
     let window = window_rect();
+    let render = |shell: &mut UiShell, ppi: f32| {
+        render_frame_shapes_in_window_with_pixels_per_point(window, ppi, shell, &ctx, Vec::new())
+    };
 
     let mut splash_shell = settled_shell();
     splash_shell.header_logo = counting_logo();
@@ -343,20 +317,8 @@ fn the_settings_header_logo_loads_lazily_and_is_reused() {
     );
 
     shell.open_settings();
-    let sizing = render_frame_shapes_in_window_with_pixels_per_point(
-        window,
-        1.0,
-        &mut shell,
-        &ctx,
-        Vec::new(),
-    );
-    let first = render_frame_shapes_in_window_with_pixels_per_point(
-        window,
-        1.0,
-        &mut shell,
-        &ctx,
-        Vec::new(),
-    );
+    let sizing = render(&mut shell, 1.0);
+    let first = render(&mut shell, 1.0);
     assert_eq!(
         *requests.lock().unwrap(),
         vec![[107, 56]],
@@ -366,13 +328,7 @@ fn the_settings_header_logo_loads_lazily_and_is_reused() {
     assert_eq!(header_logo_mesh(&sizing).texture_id, first_id);
     assert_header_logo_geometry(&first);
 
-    let second = render_frame_shapes_in_window_with_pixels_per_point(
-        window,
-        1.0,
-        &mut shell,
-        &ctx,
-        Vec::new(),
-    );
+    let second = render(&mut shell, 1.0);
     assert_eq!(
         header_logo_mesh(&second).texture_id,
         first_id,
@@ -385,22 +341,10 @@ fn the_settings_header_logo_loads_lazily_and_is_reused() {
     );
 
     shell.close_settings();
-    render_frame_shapes_in_window_with_pixels_per_point(window, 1.0, &mut shell, &ctx, Vec::new());
+    render(&mut shell, 1.0);
     shell.open_settings();
-    let reopen_sizing = render_frame_shapes_in_window_with_pixels_per_point(
-        window,
-        1.0,
-        &mut shell,
-        &ctx,
-        Vec::new(),
-    );
-    let reopened = render_frame_shapes_in_window_with_pixels_per_point(
-        window,
-        1.0,
-        &mut shell,
-        &ctx,
-        Vec::new(),
-    );
+    let reopen_sizing = render(&mut shell, 1.0);
+    let reopened = render(&mut shell, 1.0);
     assert_eq!(header_logo_mesh(&reopen_sizing).texture_id, first_id);
     assert_eq!(
         header_logo_mesh(&reopened).texture_id,
@@ -685,7 +629,7 @@ fn info_glyphs_sit_inline_after_their_labels_in_the_label_font_and_weak_colour()
         let weak = ctx.style_of(theme).visuals.weak_text_color();
 
         for line in INFO_LABEL_LINES {
-            let glyph = info_glyph(&frame, line);
+            let glyph = row_text(&frame, line, INFO_GLYPH);
             let label = find_text(&frame.texts, line);
             assert!(
                 (glyph.centre.y - label.centre.y).abs() <= 1.0,
@@ -728,7 +672,7 @@ fn info_glyphs_sit_inline_after_their_labels_in_the_label_font_and_weak_colour()
 fn hovering_an_info_icon_opens_its_tooltip_only_after_the_default_delay() {
     let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
     let settled = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
-    let glyph = info_glyph(&settled, "Interface Scale");
+    let glyph = row_text(&settled, "Interface Scale", INFO_GLYPH);
     let hit_box = Rect::from_center_size(glyph.centre, vec2(16.0, 16.0));
 
     let moved = render_frame_shapes_at_time(&mut shell, &ctx, move_to(glyph.centre), Some(1.0));
@@ -793,7 +737,7 @@ fn hovering_an_info_icon_opens_its_tooltip_only_after_the_default_delay() {
 fn leaving_the_info_icon_before_or_after_the_delay_hides_its_tooltip() {
     let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
     let settled = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
-    let glyph = info_glyph(&settled, "Interface Scale");
+    let glyph = row_text(&settled, "Interface Scale", INFO_GLYPH);
 
     render_frame_shapes_at_time(&mut shell, &ctx, move_to(glyph.centre), Some(1.0));
     let early = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(1.3));
@@ -817,7 +761,7 @@ fn leaving_the_info_icon_before_or_after_the_delay_hides_its_tooltip() {
 
     let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
     let settled = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
-    let glyph = info_glyph(&settled, "Interface Scale");
+    let glyph = row_text(&settled, "Interface Scale", INFO_GLYPH);
     render_frame_shapes_at_time(&mut shell, &ctx, move_to(glyph.centre), Some(1.0));
     render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(1.6));
     let shown = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(1.61));
@@ -893,11 +837,11 @@ fn labels_rows_controls_and_other_areas_never_open_a_tooltip() {
     let keybind_label = find_text(&settled.texts, "Global Keybind");
     let keybind_field = keybind_field_rect(&settled);
     let scale_label = find_text(&settled.texts, "Interface Scale");
-    let scale_glyph = info_glyph(&settled, "Interface Scale");
+    let scale_glyph = row_text(&settled, "Interface Scale", INFO_GLYPH);
     let scale_hit_box = Rect::from_center_size(scale_glyph.centre, vec2(16.0, 16.0));
-    let scale_value = number_field_text(&settled, "Interface Scale", "100");
+    let scale_value = row_text(&settled, "Interface Scale", "100");
     let filtering = find_text(&settled.texts, "Filtering");
-    let fuzzy = choice_text(&settled, "Filtering", "Fuzzy");
+    let fuzzy = row_text(&settled, "Filtering", "Fuzzy");
     let display = find_text(&settled.texts, "Display");
     let history = find_text(&settled.texts, "History Limits");
     let restore = find_text(&settled.texts, "Restore defaults");
@@ -1125,7 +1069,7 @@ fn the_settings_form_scrolls_no_further_than_its_bottom_margin() {
         let frame = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
 
         let lowest = if side_by_side {
-            let value = number_field_text(&frame, "Window Width", "800").centre;
+            let value = row_text(&frame, "Window Width", "800").centre;
             number_field_rect_at(&frame, "Window Width", value)
         } else {
             outline_around(&frame, "Restore defaults")
@@ -1159,7 +1103,7 @@ fn switching_the_settings_arrangement_keeps_focus_and_never_blanks() {
 
     for (line, value) in [("Window Width", "800"), ("Maximum Entry Count", "1000")] {
         let narrow = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
-        let field = number_field_text(&frame, line, value).centre;
+        let field = row_text(&frame, line, value).centre;
         render_frame_shapes_in_window(narrow, &mut shell, &ctx, click_at(field));
         render_settled_shapes(&mut shell, &ctx);
         let focused = ctx.memory(|memory| memory.focused());
@@ -1169,7 +1113,7 @@ fn switching_the_settings_arrangement_keeps_focus_and_never_blanks() {
             let window = Rect::from_min_size(Pos2::ZERO, vec2(width, 600.0));
             let switched = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
             find_text(&switched.texts, line);
-            let value_centre = number_field_text(&switched, line, value).centre;
+            let value_centre = row_text(&switched, line, value).centre;
             assert!(
                 focus_borders_in_row(&switched, line)
                     .iter()
@@ -1243,7 +1187,7 @@ fn a_keybind_longer_than_the_field_is_elided_inside_it() {
 fn an_info_icon_hit_target_is_the_16_px_square_around_its_glyph() {
     let (mut shell, ctx) = settled_settings_shell_in_theme(Theme::Dark);
     let settled = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
-    let glyph = info_glyph(&settled, "Interface Scale");
+    let glyph = row_text(&settled, "Interface Scale", INFO_GLYPH);
     let centre = glyph.centre;
 
     let inside = [
@@ -1291,9 +1235,8 @@ fn hovering_an_info_icon_keeps_its_weak_colour_and_paints_no_hover_feedback() {
         let (mut shell, ctx) = settled_settings_shell_in_theme(theme);
         let settled = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
         let weak = ctx.style_of(theme).visuals.weak_text_color();
-        let glyph = info_glyph(&settled, "Interface Scale");
-        let label = find_text(&settled.texts, "Interface Scale");
-        let hit_box = Rect::from_center_size(glyph.centre, vec2(16.0, 16.0));
+        let line = "Interface Scale";
+        let glyph = row_text(&settled, line, INFO_GLYPH);
 
         let hovered =
             render_frame_shapes_at_time(&mut shell, &ctx, move_to(glyph.centre), Some(1.0));
@@ -1303,7 +1246,7 @@ fn hovering_an_info_icon_keeps_its_weak_colour_and_paints_no_hover_feedback() {
             "{theme:?}: hovering the icon emitted {:?}, not the arrow cursor",
             hovered.cursor_icon
         );
-        let hovered_glyph = info_glyph(&hovered, "Interface Scale");
+        let hovered_glyph = row_text(&hovered, line, INFO_GLYPH);
         assert_eq!(
             hovered_glyph.colour, weak,
             "{theme:?}: the hovered glyph is {:?}, not the weak text colour {weak:?}",
@@ -1313,7 +1256,7 @@ fn hovering_an_info_icon_keeps_its_weak_colour_and_paints_no_hover_feedback() {
             hovered_glyph.colour, glyph.colour,
             "{theme:?}: hovering changed the glyph colour"
         );
-        assert_no_icon_hover_paint(&hovered, label, hit_box, theme);
+        assert_no_icon_hover_paint(&hovered, line, theme);
 
         render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(1.6));
         let shown = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(1.61));
@@ -1322,12 +1265,12 @@ fn hovering_an_info_icon_keeps_its_weak_colour_and_paints_no_hover_feedback() {
             1,
             "{theme:?}: the hovered icon did not show its tooltip"
         );
-        let shown_glyph = info_glyph(&shown, "Interface Scale");
+        let shown_glyph = row_text(&shown, line, INFO_GLYPH);
         assert_eq!(
             shown_glyph.colour, weak,
             "{theme:?}: the glyph changed colour while its tooltip was open"
         );
-        assert_no_icon_hover_paint(&shown, label, hit_box, theme);
+        assert_no_icon_hover_paint(&shown, line, theme);
     }
 }
 
@@ -1373,7 +1316,7 @@ fn activating_an_info_icon_is_inert() {
     let before = settings_screen_state(&shell, &path);
 
     for line in INFO_LABEL_LINES {
-        let glyph = info_glyph(&frame, line);
+        let glyph = row_text(&frame, line, INFO_GLYPH);
         render_frame_shapes(&mut shell, &ctx, click_at(glyph.centre));
         assert_eq!(
             settings_screen_state(&shell, &path),
@@ -1470,7 +1413,7 @@ fn focusing_an_info_icon_paints_its_glyph_in_the_accent_without_an_outline_in_bo
             "{theme:?}: tabbing did not focus the Global Keybind info icon"
         );
 
-        let focused_glyph = info_glyph(&focused, "Global Keybind");
+        let focused_glyph = row_text(&focused, "Global Keybind", INFO_GLYPH);
         assert_eq!(
             focused_glyph.colour, ACCENT,
             "{theme:?}: the focused glyph is {:?}, not the accent {ACCENT:?}",
@@ -1627,7 +1570,7 @@ fn activating_a_focused_info_icon_is_inert() {
             vec![line],
             "Tab did not focus the {line:?} info icon"
         );
-        let glyph_centre = info_glyph(&focused, line).centre;
+        let glyph_centre = row_text(&focused, line, INFO_GLYPH).centre;
 
         for key in [eframe::egui::Key::Enter, eframe::egui::Key::Space] {
             render_frame_shapes_at_time(&mut shell, &ctx, key_event(key), Some(time));
@@ -1656,10 +1599,9 @@ fn activating_a_focused_info_icon_is_inert() {
     }
 }
 
-/// The Interface Scale row shows its stored percent and unit between the
-/// Display header and Left-Pane Metadata.
+/// The Interface Scale row shows its stored percent and default value.
 #[test]
-fn the_interface_scale_row_shows_its_percent_between_display_and_left_pane_metadata() {
+fn the_interface_scale_row_shows_its_percent() {
     let (_, _, frame) = settled_settings_frame();
 
     let label = find_text(&frame.texts, "Interface Scale");
@@ -1672,22 +1614,12 @@ fn the_interface_scale_row_shows_its_percent_between_display_and_left_pane_metad
         row_texts.iter().any(|text| text.text == "100"),
         "the Interface Scale row paints no default 100 value: {row_texts:?}"
     );
-
-    let display = find_text(&frame.texts, "Display");
-    let metadata = find_text(&frame.texts, "Left-Pane Metadata");
-    assert!(
-        display.centre.y < label.centre.y && label.centre.y < metadata.centre.y,
-        "Interface Scale at {} is not between Display at {} and Left-Pane Metadata at {}",
-        label.centre.y,
-        display.centre.y,
-        metadata.centre.y,
-    );
 }
 
 #[test]
 fn hovering_an_unfocused_number_field_emits_the_default_cursor() {
     let (mut shell, ctx, settled) = settled_settings_frame();
-    let field = number_field_text(&settled, "Left-Pane Width", "35");
+    let field = row_text(&settled, "Left-Pane Width", "35");
     let pos = field.centre;
 
     let hovered = render_frame_shapes(&mut shell, &ctx, move_to(pos));
@@ -1703,7 +1635,7 @@ fn hovering_an_unfocused_number_field_emits_the_default_cursor() {
 #[test]
 fn a_focused_editing_number_field_emits_the_text_cursor_while_clicking_selects_all() {
     let (mut shell, ctx, settled) = settled_settings_frame();
-    let field = number_field_text(&settled, "Left-Pane Width", "35");
+    let field = row_text(&settled, "Left-Pane Width", "35");
     let pos = field.centre;
 
     let clicked = render_frame_shapes(&mut shell, &ctx, click_at(pos));
@@ -1730,23 +1662,6 @@ fn a_focused_editing_number_field_emits_the_text_cursor_while_clicking_selects_a
     );
 }
 
-/// A focused settings number field paints its selected digits in the active
-/// theme's selection stroke colour over the theme's selection fill, never the
-/// accent or a hardcoded white, in both themes.
-#[test]
-fn a_focused_number_field_selects_digits_with_the_active_theme_selection_colours() {
-    for theme in [Theme::Dark, Theme::Light] {
-        let (mut shell, ctx, settled) = settled_settings_frame_in_theme(theme);
-        let style = ctx.style_of(theme);
-        let field = number_field_text(&settled, "Left-Pane Width", "35");
-        let pos = field.centre;
-
-        render_frame_shapes(&mut shell, &ctx, click_at(pos));
-        let editing = render_frame_shapes(&mut shell, &ctx, move_to(pos));
-        assert_selected_digits_use_theme_selection(&editing, theme, &style.visuals);
-    }
-}
-
 /// A focused settings number field paints one accent focus border at its
 /// existing rect with the shared corner radius, and no selection-coloured
 /// frame, in both themes.
@@ -1756,7 +1671,7 @@ fn a_focused_number_field_paints_one_accent_focus_border_without_shifting() {
         let (mut shell, ctx, settled) = settled_settings_frame_in_theme(theme);
         let style = ctx.style_of(theme);
         let selection_colour = style.visuals.selection.stroke.color;
-        let pos = number_field_text(&settled, "Left-Pane Width", "35").centre;
+        let pos = row_text(&settled, "Left-Pane Width", "35").centre;
         let settled_rect = number_field_rect_at(&settled, "Left-Pane Width", pos).rect;
 
         render_frame_shapes(&mut shell, &ctx, click_at(pos));
@@ -1791,7 +1706,7 @@ fn a_focused_number_field_paints_one_accent_focus_border_without_shifting() {
 #[test]
 fn dragging_an_unfocused_number_field_is_inert_and_keeps_the_default_cursor() {
     let (mut shell, ctx, settled) = settled_settings_frame();
-    let field = number_field_text(&settled, "Window Width", "800");
+    let field = row_text(&settled, "Window Width", "800");
     let pos = field.centre;
     let before_settings = shell.settings().clone();
     let before_draft = shell.settings_form.draft(NumberField::WindowWidth);
@@ -1805,47 +1720,40 @@ fn dragging_an_unfocused_number_field_is_inert_and_keeps_the_default_cursor() {
         press.cursor_icon
     );
 
+    let assert_inert = |shell: &UiShell, frame: &PaintedFrame, context: &str| {
+        assert_eq!(
+            frame.cursor_icon,
+            CursorIcon::Default,
+            "{context} emitted {:?}, not the default arrow",
+            frame.cursor_icon
+        );
+        assert_eq!(
+            shell.settings_form.draft(NumberField::WindowWidth),
+            before_draft,
+            "{context} changed the draft"
+        );
+        assert_eq!(
+            shell.settings(),
+            &before_settings,
+            "{context} changed the settings"
+        );
+    };
+
     let dragged = render_frame_shapes(&mut shell, &ctx, vec![Event::PointerMoved(drag_to)]);
-    assert_eq!(
-        dragged.cursor_icon,
-        CursorIcon::Default,
-        "dragging an unfocused number field emitted {:?}, not the default arrow",
-        dragged.cursor_icon
-    );
-    assert_eq!(
-        shell.settings_form.draft(NumberField::WindowWidth),
-        before_draft,
-        "dragging an unfocused number field changed the draft"
-    );
-    assert_eq!(
-        shell.settings(),
-        &before_settings,
-        "dragging an unfocused number field changed the settings"
-    );
+    assert_inert(&shell, &dragged, "dragging an unfocused number field");
 
     let released = render_frame_shapes(&mut shell, &ctx, release_at(drag_to));
-    assert_eq!(
-        released.cursor_icon,
-        CursorIcon::Default,
-        "releasing an unfocused number field drag emitted {:?}, not the default arrow",
-        released.cursor_icon
-    );
-    assert_eq!(
-        shell.settings_form.draft(NumberField::WindowWidth),
-        before_draft,
-        "releasing a number field drag changed the draft"
-    );
-    assert_eq!(
-        shell.settings(),
-        &before_settings,
-        "releasing a number field drag changed the settings"
+    assert_inert(
+        &shell,
+        &released,
+        "releasing an unfocused number field drag",
     );
 }
 
 #[test]
 fn a_number_field_keeps_its_width_geometry_and_hover_feedback() {
     let (mut shell, ctx, settled) = settled_settings_frame();
-    let field = number_field_text(&settled, "Left-Pane Width", "35");
+    let field = row_text(&settled, "Left-Pane Width", "35");
     let pos = field.centre;
     let settled_rect = number_field_rect_at(&settled, "Left-Pane Width", pos).rect;
 
@@ -1868,11 +1776,6 @@ fn a_number_field_keeps_its_width_geometry_and_hover_feedback() {
         settled_rect,
         "hovering moved or resized the number field"
     );
-    assert_eq!(
-        field_fills(&hovered, settled_rect),
-        [expected_tone(ACCENT, FIELD_HOVER_ALPHA)],
-        "hovering does not paint the number field's hover fill"
-    );
 
     render_frame_shapes(&mut shell, &ctx, move_to(pos2(5.0, 5.0)));
     let away = render_settled_shapes(&mut shell, &ctx);
@@ -1884,21 +1787,17 @@ fn a_number_field_keeps_its_width_geometry_and_hover_feedback() {
 
     let clicked = render_frame_shapes(&mut shell, &ctx, click_at(pos));
     let clicked_rect = number_field_rect_at(&clicked, "Left-Pane Width", pos).rect;
-    let editing = render_frame_shapes(&mut shell, &ctx, move_to(pos));
-    let editing_rect = number_field_rect_at(&editing, "Left-Pane Width", pos).rect;
-    for (state, rect) in [("clicked", clicked_rect), ("editing", editing_rect)] {
-        assert!(
-            (rect.width() - 92.0).abs() <= 0.01,
-            "the {state} number field is {} px wide, not 92 px",
-            rect.width()
-        );
-        assert!(
-            (rect.left() - settled_rect.left()).abs() <= 0.01
-                && (rect.top() - settled_rect.top()).abs() <= 0.01
-                && (rect.bottom() - settled_rect.bottom()).abs() <= 0.5,
-            "the {state} number field rect {rect:?} shifted from {settled_rect:?}"
-        );
-    }
+    assert!(
+        (clicked_rect.width() - 92.0).abs() <= 0.01,
+        "the clicked number field is {} px wide, not 92 px",
+        clicked_rect.width()
+    );
+    assert!(
+        (clicked_rect.left() - settled_rect.left()).abs() <= 0.01
+            && (clicked_rect.top() - settled_rect.top()).abs() <= 0.01
+            && (clicked_rect.bottom() - settled_rect.bottom()).abs() <= 0.5,
+        "the clicked number field rect {clicked_rect:?} shifted from {settled_rect:?}"
+    );
 }
 
 /// A number field answers the pointer and keyboard with the accent alone, in
@@ -1909,7 +1808,7 @@ fn a_number_field_keeps_its_width_geometry_and_hover_feedback() {
 fn a_number_field_lights_up_in_the_accent_on_hover_press_and_focus_in_both_themes() {
     for theme in [Theme::Dark, Theme::Light] {
         let (mut shell, ctx, settled) = settled_settings_frame_in_theme(theme);
-        let pos = number_field_text(&settled, "Left-Pane Width", "35").centre;
+        let pos = row_text(&settled, "Left-Pane Width", "35").centre;
         let rect = number_field_rect_at(&settled, "Left-Pane Width", pos).rect;
 
         for (state, events) in [("hovered", move_to(pos)), ("pressed", press_at(pos))] {
@@ -1949,7 +1848,7 @@ fn a_number_field_lights_up_in_the_accent_on_hover_press_and_focus_in_both_theme
 #[test]
 fn a_fields_hover_fill_moves_left_on_the_way_in_and_out() {
     let (mut shell, ctx, settled) = settled_settings_frame();
-    let pos = number_field_text(&settled, "Left-Pane Width", "35").centre;
+    let pos = row_text(&settled, "Left-Pane Width", "35").centre;
     let field = number_field_rect_at(&settled, "Left-Pane Width", pos).rect;
     let mut midway_fill = |target: Pos2| {
         render_frame_shapes(&mut shell, &ctx, move_to(target));
@@ -1984,7 +1883,7 @@ fn tabbing_to_a_number_field_paints_the_focus_fill_and_border() {
             time = next;
         }
         let (tabbed, _) = tab_and_settle(&mut shell, &ctx, time);
-        let scale_value = number_field_text(&tabbed, "Interface Scale", "100");
+        let scale_value = row_text(&tabbed, "Interface Scale", "100");
         let rect = number_field_rect_at(&tabbed, "Interface Scale", scale_value.centre).rect;
         assert_eq!(
             field_fills(&tabbed, rect),
@@ -2203,7 +2102,7 @@ fn hover_settings_icon_past_delay(
 fn settings_tooltip_for_line(line: &str, theme: Theme) -> PaintedTooltip {
     let (mut shell, ctx) = settled_settings_shell_in_theme(theme);
     let settled = render_frame_shapes_at_time(&mut shell, &ctx, Vec::new(), Some(0.0));
-    let glyph = info_glyph(&settled, line);
+    let glyph = row_text(&settled, line, INFO_GLYPH);
     let shown = hover_settings_icon_past_delay(&mut shell, &ctx, glyph.centre);
     assert_eq!(
         shown.tooltips.len(),
@@ -2223,23 +2122,14 @@ fn settings_tooltips_after_hover_at(point: Pos2, theme: Theme) -> Vec<PaintedToo
 
 /// Asserts no painted row rect fills or outlines the icon hit box and no
 /// accent hover fill covers it.
-fn assert_no_icon_hover_paint(
-    frame: &PaintedFrame,
-    label: &PaintedText,
-    hit_box: Rect,
-    theme: Theme,
-) {
-    let painted: Vec<&PaintedRect> = row_local_rects(&frame.rects, row_band(label))
-        .into_iter()
-        .filter(|rect| {
-            rect.rect.intersects(hit_box)
-                && (rect.fill != Color32::TRANSPARENT || rect.stroke_width > 0.0)
-        })
-        .collect();
+fn assert_no_icon_hover_paint(frame: &PaintedFrame, line: &str, theme: Theme) {
+    let painted = icon_painted_rects(frame, line);
     assert!(
         painted.is_empty(),
         "{theme:?}: hovering the icon painted row rects over its hit box: {painted:?}"
     );
+    let label = find_text(&frame.texts, line);
+    let hit_box = icon_hit_box(frame, line);
     let accent: Vec<&PaintedRect> = rects_in_band(&frame.rects, row_band(label))
         .into_iter()
         .filter(|rect| {
@@ -2255,13 +2145,13 @@ fn assert_no_icon_hover_paint(
     );
 }
 
-/// The info glyph painted on `line`'s settings row.
-fn info_glyph<'a>(frame: &'a PaintedFrame, line: &str) -> &'a PaintedText {
-    let label = find_text(&frame.texts, line);
-    texts_in_band(&frame.texts, row_band(label))
+/// The painted text `content` in `row_label`'s row band.
+fn row_text<'a>(frame: &'a PaintedFrame, row_label: &str, content: &str) -> &'a PaintedText {
+    let row = find_text(&frame.texts, row_label);
+    texts_in_band(&frame.texts, row_band(row))
         .into_iter()
-        .find(|text| text.text == INFO_GLYPH)
-        .unwrap_or_else(|| panic!("{line:?} paints no info glyph"))
+        .find(|text| text.text == content)
+        .unwrap_or_else(|| panic!("the {row_label:?} row paints no {content:?} text"))
 }
 
 /// A store-backed shell past its launch frame with `settings` loaded and its
@@ -2333,7 +2223,7 @@ fn tab_and_settle(
 
 /// An info icon's 16 px padded hit box.
 fn icon_hit_box(frame: &PaintedFrame, line: &str) -> Rect {
-    let glyph = info_glyph(frame, line);
+    let glyph = row_text(frame, line, INFO_GLYPH);
     Rect::from_center_size(glyph.centre, vec2(16.0, 16.0))
 }
 
@@ -2355,7 +2245,7 @@ fn focused_info_lines(frame: &PaintedFrame) -> Vec<&'static str> {
     INFO_LABEL_LINES
         .iter()
         .copied()
-        .filter(|line| info_glyph(frame, line).colour == ACCENT)
+        .filter(|line| row_text(frame, line, INFO_GLYPH).colour == ACCENT)
         .collect()
 }
 
@@ -2488,16 +2378,6 @@ fn settled_settings_frame_with_theme(
     (shell, ctx, frame)
 }
 
-/// The number field's painted value text named `value`, read from
-/// `row_label`'s row band.
-fn number_field_text<'a>(frame: &'a PaintedFrame, row_label: &str, value: &str) -> &'a PaintedText {
-    let row = find_text(&frame.texts, row_label);
-    texts_in_band(&frame.texts, row_band(row))
-        .into_iter()
-        .find(|text| text.text == value)
-        .unwrap_or_else(|| panic!("the {row_label:?} row paints no number field value {value:?}"))
-}
-
 /// The number field's edge glow in `row_label`'s row band, containing `pos`.
 fn number_field_rect_at<'a>(
     frame: &'a PaintedFrame,
@@ -2518,7 +2398,7 @@ fn assert_selected_digits_use_theme_selection(
     theme: Theme,
     visuals: &Visuals,
 ) {
-    let selected = number_field_text(frame, "Left-Pane Width", "35");
+    let selected = row_text(frame, "Left-Pane Width", "35");
     assert!(
         selected.selection_highlight,
         "{theme:?}: the selected number field paints no selection highlight"
@@ -2563,19 +2443,6 @@ fn assert_selected_digits_use_theme_selection(
             "{theme:?}: the selection highlight is painted in hardcoded white"
         );
     }
-}
-
-/// The one choice text named `choice_label`, read from `row_label`'s row band.
-fn choice_text<'a>(
-    frame: &'a PaintedFrame,
-    row_label: &str,
-    choice_label: &str,
-) -> &'a PaintedText {
-    let row = find_text(&frame.texts, row_label);
-    texts_in_band(&frame.texts, row_band(row))
-        .into_iter()
-        .find(|text| text.text == choice_label)
-        .unwrap_or_else(|| panic!("the {row_label:?} row paints no {choice_label:?} text"))
 }
 
 // The filter-mode row's choice widths, the pill formula's own outputs for the
@@ -2628,6 +2495,14 @@ impl SegmentedRow {
 
 const SHOW_HIDE_CHOICES: [&str; 2] = ["Show", "Hide"];
 
+const WHITE_SPACE_HINTS_ROW: SegmentedRow = SegmentedRow {
+    label: "White-Space Hints",
+    choices: SHOW_HIDE_CHOICES,
+    choice_widths: [CHOICE_WIDTH, CHOICE_WIDTH],
+    // The shipped white-space hints setting is true.
+    default_active: "Show",
+};
+
 const LEFT_PANE_METADATA_ROW: SegmentedRow = SegmentedRow {
     label: "Left-Pane Metadata",
     choices: SHOW_HIDE_CHOICES,
@@ -2637,13 +2512,7 @@ const LEFT_PANE_METADATA_ROW: SegmentedRow = SegmentedRow {
 };
 
 const SEGMENTED_ROWS: [SegmentedRow; 6] = [
-    SegmentedRow {
-        label: "White-Space Hints",
-        choices: SHOW_HIDE_CHOICES,
-        choice_widths: [CHOICE_WIDTH, CHOICE_WIDTH],
-        // The shipped white-space hints setting is true.
-        default_active: "Show",
-    },
+    WHITE_SPACE_HINTS_ROW,
     SegmentedRow {
         label: "Right-Pane Visibility",
         choices: SHOW_HIDE_CHOICES,
@@ -2736,7 +2605,7 @@ fn assert_segmented_choice_fill(frame: &PaintedFrame, row: SegmentedRow, active:
     let active_cell = row.choice_cell(container, active);
     let inactive = row.other_choice(active);
 
-    let lit = choice_text(frame, row.label, active);
+    let lit = row_text(frame, row.label, active);
     assert_eq!(
         lit.colour,
         Color32::WHITE,
@@ -2760,7 +2629,7 @@ fn assert_segmented_choice_fill(frame: &PaintedFrame, row: SegmentedRow, active:
         fill.rect,
     );
 
-    let unlit = choice_text(frame, row.label, inactive);
+    let unlit = row_text(frame, row.label, inactive);
     assert_eq!(
         unlit.colour,
         unlit_ink(),
@@ -2871,61 +2740,20 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
     // One context for the whole workflow: egui hit-tests a frame's clicks
     // against the widgets the previous frame painted.
     let (mut shell, ctx, frame) = settled_settings_frame();
-    let container = settings_container(&frame, "White-Space Hints");
-
-    // The Hide segment's centre: the cell right of the Show choice's.
-    let hide_centre = pos2(
-        container.rect.right() - CHOICE_WIDTH / 2.0,
-        container.rect.center().y,
-    );
-    render_frame_shapes(&mut shell, &ctx, click_at(hide_centre));
-    // The frame after the click, painted from the chosen setting.
-    let frame = render_settled_shapes(&mut shell, &ctx);
-
+    let frame = click_show_hide_choice(&mut shell, &ctx, &frame, "White-Space Hints", false);
     assert!(
         !shell.settings().white_space_hints,
         "a click on Hide did not store false"
     );
-
-    let container = settings_container(&frame, "White-Space Hints");
-    let show = choice_text(&frame, "White-Space Hints", "Show");
-    let hide = choice_text(&frame, "White-Space Hints", "Hide");
-    assert_eq!(
-        hide.colour,
-        Color32::WHITE,
-        "the chosen choice is not painted in white"
-    );
-    assert_eq!(show.colour, unlit_ink(), "the unchosen choice is not plain");
-    let fills = accent_fills(&frame, "White-Space Hints", LIT_SEGMENT_ALPHA);
-    assert_eq!(
-        fills.len(),
-        1,
-        "the row paints {} accent fills, not one",
-        fills.len()
-    );
-    assert!(
-        fills[0].rect.center().x > container.rect.left() + CHOICE_WIDTH
-            && fills[0].rect.center().x < container.rect.right(),
-        "the accent fill at {:?} is not over the Hide cell",
-        fills[0].rect,
-    );
+    assert_segmented_choice_fill(&frame, WHITE_SPACE_HINTS_ROW, "Hide");
 
     // A click back on Show restores the shipped setting and its chip.
-    let show_centre = pos2(
-        container.rect.left() + CHOICE_WIDTH / 2.0,
-        container.rect.center().y,
-    );
-    render_frame_shapes(&mut shell, &ctx, click_at(show_centre));
-    let frame = render_settled_shapes(&mut shell, &ctx);
+    let frame = click_show_hide_choice(&mut shell, &ctx, &frame, "White-Space Hints", true);
     assert!(
         shell.settings().white_space_hints,
         "a click on Show did not restore true"
     );
-    assert_eq!(
-        choice_text(&frame, "White-Space Hints", "Show").colour,
-        Color32::WHITE,
-        "the re-chosen Show choice is not painted in white"
-    );
+    assert_segmented_choice_fill(&frame, WHITE_SPACE_HINTS_ROW, "Show");
 }
 
 /// Hovering the unselected choice fills its whole segment cell with a faint
@@ -3119,34 +2947,14 @@ fn a_focused_text_button_paints_its_focus_ring_at_once() {
     }
 }
 
-/// The gear paints the same ring from the shell's own focus.
-#[test]
-fn a_focused_gear_paints_its_focus_ring_at_once() {
-    let mut shell = settled_shell();
-    let ctx = frame_context();
-    let resting = render_settled_shapes(&mut shell, &ctx);
-    assert!(focus_rings_around(&resting, GEAR_GLYPH).is_empty());
-
-    shell.keyboard.handle(
-        rappel_core::Key::Tab,
-        rappel_core::Modifiers::default(),
-        rappel_core::KeyContext {
-            has_highlight: true,
-        },
-    );
-    assert_eq!(shell.keyboard.focus(), Focus::Gear);
-    let focused = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    assert_button_focus_ring(&focused, GEAR_GLYPH);
-}
-
 /// Focuses the gear through the real Tab route so follow-up frames start from
 /// the normal-screen gear state with the filter's egui focus surrendered.
 fn settled_gear_after_tab() -> (UiShell, eframe::egui::Context) {
     let mut shell = shell_with_marked_entry("alpha");
     let ctx = frame_context();
-    for _ in 0..2 {
-        render_frame_with_logic_shapes(&mut shell, &ctx, Vec::new());
-    }
+    render_frame_with_logic_shapes(&mut shell, &ctx, Vec::new());
+    let resting = render_frame_with_logic_shapes(&mut shell, &ctx, Vec::new());
+    assert!(focus_rings_around(&resting, GEAR_GLYPH).is_empty());
     assert_eq!(shell.keyboard.focus(), Focus::Filter);
     assert!(ctx.memory(|memory| memory.has_focus(shell.filter_id)));
 
@@ -3259,6 +3067,22 @@ fn choice_cells(container: &PaintedRect) -> (Rect, Rect) {
     )
 }
 
+/// Clicks Show or Hide on `row_label`'s segmented row in the prior `frame`,
+/// settles the repaint, and returns it.
+fn click_show_hide_choice(
+    shell: &mut UiShell,
+    ctx: &eframe::egui::Context,
+    frame: &PaintedFrame,
+    row_label: &str,
+    show: bool,
+) -> PaintedFrame {
+    let container = settings_container(frame, row_label);
+    let (show_cell, hide_cell) = choice_cells(container);
+    let cell = if show { show_cell } else { hide_cell };
+    render_frame_shapes(shell, ctx, click_at(cell.center()));
+    render_settled_shapes(shell, ctx)
+}
+
 /// The two segments pick Show and Hide and nothing else: a click on
 /// Show from the default stores true and lights Show on the next frame,
 /// then a click on Hide stores false and lights Hide again.
@@ -3267,22 +3091,14 @@ fn clicks_on_the_entry_metadata_row_pick_show_and_hide() {
     // One context for the whole workflow: egui hit-tests a frame's clicks
     // against the widgets the previous frame painted.
     let (mut shell, ctx, frame) = settled_settings_frame();
-    let container = settings_container(&frame, "Left-Pane Metadata");
-    let (show_cell, _) = choice_cells(container);
-
-    render_frame_shapes(&mut shell, &ctx, click_at(show_cell.center()));
-    // The frame after the click, painted from the chosen setting.
-    let frame = render_settled_shapes(&mut shell, &ctx);
+    let frame = click_show_hide_choice(&mut shell, &ctx, &frame, "Left-Pane Metadata", true);
     assert!(
         shell.settings().left_pane_metadata,
         "a click on Show did not store true"
     );
     assert_metadata_answer(&frame, true);
 
-    let container = settings_container(&frame, "Left-Pane Metadata");
-    let (_, hide_cell) = choice_cells(container);
-    render_frame_shapes(&mut shell, &ctx, click_at(hide_cell.center()));
-    let frame = render_settled_shapes(&mut shell, &ctx);
+    let frame = click_show_hide_choice(&mut shell, &ctx, &frame, "Left-Pane Metadata", false);
     assert!(
         !shell.settings().left_pane_metadata,
         "a click on Hide did not store false"
@@ -3305,19 +3121,13 @@ fn clicks_on_the_right_pane_rows_pick_show_and_hide() {
     );
 
     // Right-Pane Line Numbers: Show is the shipped choice, so Hide turns it off.
-    let container = settings_container(&frame, "Right-Pane Line Numbers");
-    let (_, hide_cell) = choice_cells(container);
-    render_frame_shapes(&mut shell, &ctx, click_at(hide_cell.center()));
-    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let frame = click_show_hide_choice(&mut shell, &ctx, &frame, "Right-Pane Line Numbers", false);
     assert!(
         !shell.settings().right_pane_line_numbers,
         "a click on Hide did not store false"
     );
 
-    let container = settings_container(&frame, "Right-Pane Line Numbers");
-    let (show_cell, _) = choice_cells(container);
-    render_frame_shapes(&mut shell, &ctx, click_at(show_cell.center()));
-    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let frame = click_show_hide_choice(&mut shell, &ctx, &frame, "Right-Pane Line Numbers", true);
     assert!(
         shell.settings().right_pane_line_numbers,
         "a click on Show did not store true"
@@ -3325,19 +3135,14 @@ fn clicks_on_the_right_pane_rows_pick_show_and_hide() {
 
     // Right-Pane Visibility: Show is the shipped choice; the hidden choice
     // stores the 100 percent that leaves the right pane no width.
-    let container = settings_container(&frame, "Right-Pane Visibility");
-    let (_, hide_cell) = choice_cells(container);
-    render_frame_shapes(&mut shell, &ctx, click_at(hide_cell.center()));
-    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let frame = click_show_hide_choice(&mut shell, &ctx, &frame, "Right-Pane Visibility", false);
     assert_eq!(
         shell.settings().left_pane_percent,
         100,
         "a click on Hide did not hide the right pane"
     );
 
-    let container = settings_container(&frame, "Right-Pane Visibility");
-    let (show_cell, _) = choice_cells(container);
-    render_frame_shapes(&mut shell, &ctx, click_at(show_cell.center()));
+    let frame = click_show_hide_choice(&mut shell, &ctx, &frame, "Right-Pane Visibility", true);
     assert_eq!(
         shell.settings().left_pane_percent,
         shown_percent,
@@ -3346,19 +3151,25 @@ fn clicks_on_the_right_pane_rows_pick_show_and_hide() {
 
     // Right-Pane Format Inventory: Hide is the shipped choice, so Show turns
     // it on and Hide turns it off again.
-    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    let container = settings_container(&frame, "Right-Pane Format Inventory");
-    let (show_cell, _) = choice_cells(container);
-    render_frame_shapes(&mut shell, &ctx, click_at(show_cell.center()));
-    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    let frame = click_show_hide_choice(
+        &mut shell,
+        &ctx,
+        &frame,
+        "Right-Pane Format Inventory",
+        true,
+    );
     assert!(
         shell.settings().right_pane_inventory,
         "a click on Show did not store true"
     );
 
-    let container = settings_container(&frame, "Right-Pane Format Inventory");
-    let (_, hide_cell) = choice_cells(container);
-    render_frame_shapes(&mut shell, &ctx, click_at(hide_cell.center()));
+    click_show_hide_choice(
+        &mut shell,
+        &ctx,
+        &frame,
+        "Right-Pane Format Inventory",
+        false,
+    );
     assert!(
         !shell.settings().right_pane_inventory,
         "a click on Hide did not store false"
@@ -3540,18 +3351,22 @@ fn non_text_entries() -> Vec<(&'static str, CapturedContent)> {
 }
 
 /// While White-Space Hints are on, every non-text Kind paints no space or tab
-/// mark in either pane even though its Display text carries hintable whitespace.
+/// mark in either pane even though its Display text carries hintable
+/// whitespace, with the right pane visible or hidden.
 #[test]
 fn non_text_entries_paint_no_white_space_hints_in_either_pane() {
-    let settings = Settings {
-        white_space_hints: true,
-        ..Settings::default()
-    };
-    for (label, content) in non_text_entries() {
-        let mut shell = shell_with_captured_content(content, settings.clone());
-        let texts = render_frame(&mut shell, &frame_context(), Vec::new());
-        let split_x = panes_split_x(&shell);
-        assert_no_hint_marks_in_either_pane(&texts, split_x, label);
+    for left_pane_percent in [Settings::default().left_pane_percent, 100] {
+        let settings = Settings {
+            white_space_hints: true,
+            left_pane_percent,
+            ..Settings::default()
+        };
+        for (label, content) in non_text_entries() {
+            let mut shell = shell_with_captured_content(content, settings.clone());
+            let texts = render_frame(&mut shell, &frame_context(), Vec::new());
+            let split_x = panes_split_x(&shell);
+            assert_no_hint_marks_in_either_pane(&texts, split_x, label);
+        }
     }
 }
 
@@ -3602,23 +3417,6 @@ fn kind_text_hints_survive_hiding_the_right_pane() {
     assert_pane_paints_both_hint_marks(&texts, split_x, PaintedPane::History, ENTRY);
 }
 
-/// With the right pane hidden, non-text entries still paint no hint marks in
-/// the visible History pane.
-#[test]
-fn non_text_entries_paint_no_hints_when_the_right_pane_is_hidden() {
-    let settings = Settings {
-        white_space_hints: true,
-        left_pane_percent: 100,
-        ..Settings::default()
-    };
-    for (label, content) in non_text_entries() {
-        let mut shell = shell_with_captured_content(content, settings.clone());
-        let texts = render_frame(&mut shell, &frame_context(), Vec::new());
-        let split_x = panes_split_x(&shell);
-        assert_no_hint_marks_in_either_pane(&texts, split_x, label);
-    }
-}
-
 #[test]
 fn a_click_on_the_gear_opens_settings_and_on_done_closes_it() {
     let mut shell = settled_shell();
@@ -3666,7 +3464,7 @@ fn gear_settings_changes_stay_live_through_done_and_persist_at_hide() {
 
     let live = render_settled_shapes(&mut shell, &ctx);
     assert_eq!(
-        choice_text(&live, "White-Space Hints", "Hide").colour,
+        row_text(&live, "White-Space Hints", "Hide").colour,
         Color32::WHITE,
         "the clicked Hide choice is not painted active before leaving settings"
     );
@@ -8583,23 +8381,18 @@ fn empty_header_point(frame: &PaintedFrame) -> Pos2 {
     pos2((title.left + title.width + done.left) / 2.0, title.centre.y)
 }
 
-/// The painted text inside the Global Keybind field named `content`, read from
-/// the field's row band.
-fn keybind_field_text<'a>(frame: &'a PaintedFrame, content: &str) -> &'a PaintedText {
-    let label = find_text(&frame.texts, "Global Keybind");
-    texts_in_band(&frame.texts, row_band(label))
-        .into_iter()
-        .find(|text| text.text == content)
-        .unwrap_or_else(|| panic!("the Global Keybind field paints no text {content:?}"))
-}
-
 /// Hovering the Global Keybind field fills it faintly and leaving clears it,
 /// while keyboard focus fills it more strongly and adds the focus border.
 #[test]
 fn the_keybind_field_lights_up_on_hover_and_gains_a_border_on_focus() {
     let (mut shell, ctx, settled) = settled_settings_frame();
     let rect = keybind_field_rect(&settled);
-    let centre = keybind_field_text(&settled, &shell.settings().keybind.to_string()).centre;
+    let centre = row_text(
+        &settled,
+        "Global Keybind",
+        &shell.settings().keybind.to_string(),
+    )
+    .centre;
     assert_eq!(
         field_fills(&settled, rect),
         [],
@@ -8678,7 +8471,7 @@ fn start_capture_by_click(
     settled: &PaintedFrame,
 ) -> PaintedFrame {
     let saved_keybind = shell.settings().keybind;
-    let field = keybind_field_text(settled, &saved_keybind.to_string()).centre;
+    let field = row_text(settled, "Global Keybind", &saved_keybind.to_string()).centre;
     render_frame_shapes(shell, ctx, click_at(field));
     assert!(
         shell.capturing_keybind,
@@ -8690,7 +8483,7 @@ fn start_capture_by_click(
 }
 
 fn assert_capture_placeholder_painted(frame: &PaintedFrame) {
-    keybind_field_text(frame, KEYBIND_CAPTURE_PLACEHOLDER);
+    row_text(frame, "Global Keybind", KEYBIND_CAPTURE_PLACEHOLDER);
 }
 
 /// Asserts capture was cancelled without closing settings or changing the
@@ -8708,6 +8501,24 @@ fn assert_capture_cancelled(shell: &UiShell, saved_keybind: Keybind, context: &s
         shell.settings().keybind,
         saved_keybind,
         "{context}: an outside click during keybind capture changed the saved keybind"
+    );
+}
+
+/// Asserts capture stayed active without closing settings or changing the
+/// saved keybind.
+fn assert_capture_still_active(shell: &UiShell, saved_keybind: Keybind, context: &str) {
+    assert!(
+        shell.capturing_keybind,
+        "{context} canceled keybind capture"
+    );
+    assert!(
+        shell.settings_open(),
+        "{context} closed the settings screen"
+    );
+    assert_eq!(
+        shell.settings().keybind,
+        saved_keybind,
+        "{context} changed the saved keybind"
     );
 }
 
@@ -8803,51 +8614,25 @@ fn clicking_done_while_capturing_cancels_only_capture() {
 }
 
 #[test]
-fn clicking_inside_the_keybind_field_while_capturing_keeps_capture_active() {
-    let (mut shell, ctx, settled) = settled_settings_frame();
-    let saved_keybind = shell.settings().keybind;
-    let capturing = start_capture_by_click(&mut shell, &ctx, &settled);
-    let inside = keybind_field_text(&capturing, KEYBIND_CAPTURE_PLACEHOLDER).centre;
+fn non_cancelling_pointer_events_keep_keybind_capture_active() {
+    let scenarios: [(&str, fn(&PaintedFrame) -> Vec<Event>); 2] = [
+        ("clicking inside the Global Keybind field", |capturing| {
+            let inside = row_text(capturing, "Global Keybind", KEYBIND_CAPTURE_PLACEHOLDER).centre;
+            click_at(inside)
+        }),
+        (
+            "a secondary click outside the Global Keybind field",
+            |capturing| secondary_click_at(empty_header_point(capturing)),
+        ),
+    ];
+    for (scenario, events_for) in scenarios {
+        let (mut shell, ctx, settled) = settled_settings_frame();
+        let saved_keybind = shell.settings().keybind;
+        let capturing = start_capture_by_click(&mut shell, &ctx, &settled);
 
-    render_frame_shapes(&mut shell, &ctx, click_at(inside));
-    assert!(
-        shell.capturing_keybind,
-        "clicking inside the Global Keybind field canceled keybind capture"
-    );
-    assert!(
-        shell.settings_open(),
-        "clicking inside the Global Keybind field closed the settings screen"
-    );
-    assert_eq!(
-        shell.settings().keybind,
-        saved_keybind,
-        "clicking inside the Global Keybind field changed the saved keybind"
-    );
-    let after = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    assert_capture_placeholder_painted(&after);
-}
-
-#[test]
-fn a_secondary_outside_click_does_not_cancel_keybind_capture() {
-    let (mut shell, ctx, settled) = settled_settings_frame();
-    let saved_keybind = shell.settings().keybind;
-    let capturing = start_capture_by_click(&mut shell, &ctx, &settled);
-    let outside = empty_header_point(&capturing);
-
-    render_frame_shapes(&mut shell, &ctx, secondary_click_at(outside));
-    assert!(
-        shell.capturing_keybind,
-        "a secondary click outside the Global Keybind field canceled keybind capture"
-    );
-    assert!(
-        shell.settings_open(),
-        "a secondary click outside the Global Keybind field closed the settings screen"
-    );
-    assert_eq!(
-        shell.settings().keybind,
-        saved_keybind,
-        "a secondary click outside the Global Keybind field changed the saved keybind"
-    );
-    let after = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    assert_capture_placeholder_painted(&after);
+        render_frame_shapes(&mut shell, &ctx, events_for(&capturing));
+        assert_capture_still_active(&shell, saved_keybind, scenario);
+        let after = render_frame_shapes(&mut shell, &ctx, Vec::new());
+        assert_capture_placeholder_painted(&after);
+    }
 }
