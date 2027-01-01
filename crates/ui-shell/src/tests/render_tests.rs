@@ -1666,7 +1666,7 @@ fn a_focused_editing_number_field_emits_the_text_cursor_while_clicking_selects_a
 /// existing rect with the shared corner radius, and no selection-coloured
 /// frame, in both themes.
 #[test]
-fn a_focused_number_field_paints_one_accent_focus_border_without_shifting() {
+fn a_focused_number_field_paints_one_accent_focus_border_and_theme_selection_without_shifting() {
     for theme in [Theme::Dark, Theme::Light] {
         let (mut shell, ctx, settled) = settled_settings_frame_in_theme(theme);
         let style = ctx.style_of(theme);
@@ -1751,7 +1751,7 @@ fn dragging_an_unfocused_number_field_is_inert_and_keeps_the_default_cursor() {
 }
 
 #[test]
-fn a_number_field_keeps_its_width_geometry_and_hover_feedback() {
+fn a_number_field_keeps_its_width_and_position_across_hover_and_click() {
     let (mut shell, ctx, settled) = settled_settings_frame();
     let field = row_text(&settled, "Left-Pane Width", "35");
     let pos = field.centre;
@@ -2503,6 +2503,30 @@ const WHITE_SPACE_HINTS_ROW: SegmentedRow = SegmentedRow {
     default_active: "Show",
 };
 
+const RIGHT_PANE_VISIBILITY_ROW: SegmentedRow = SegmentedRow {
+    label: "Right-Pane Visibility",
+    choices: SHOW_HIDE_CHOICES,
+    choice_widths: [CHOICE_WIDTH, CHOICE_WIDTH],
+    // The right pane's visibility is derived, and the default derives Show.
+    default_active: "Show",
+};
+
+const RIGHT_PANE_FORMAT_INVENTORY_ROW: SegmentedRow = SegmentedRow {
+    label: "Right-Pane Format Inventory",
+    choices: SHOW_HIDE_CHOICES,
+    choice_widths: [CHOICE_WIDTH, CHOICE_WIDTH],
+    // The shipped inventory default is Hide.
+    default_active: "Hide",
+};
+
+const RIGHT_PANE_LINE_NUMBERS_ROW: SegmentedRow = SegmentedRow {
+    label: "Right-Pane Line Numbers",
+    choices: SHOW_HIDE_CHOICES,
+    choice_widths: [CHOICE_WIDTH, CHOICE_WIDTH],
+    // The default setting shows line numbers, so Show is active.
+    default_active: "Show",
+};
+
 const LEFT_PANE_METADATA_ROW: SegmentedRow = SegmentedRow {
     label: "Left-Pane Metadata",
     choices: SHOW_HIDE_CHOICES,
@@ -2511,39 +2535,31 @@ const LEFT_PANE_METADATA_ROW: SegmentedRow = SegmentedRow {
     default_active: "Hide",
 };
 
+// The Filtering control is read from the "Filtering" label's row band,
+// which pins it to the section's header row.
+const FILTER_MODE_ROW: SegmentedRow = SegmentedRow {
+    label: "Filtering",
+    choices: ["Fuzzy", "Substring"],
+    choice_widths: [FUZZY_CHOICE_WIDTH, SUBSTRING_CHOICE_WIDTH],
+    // The default setting filters Fuzzy.
+    default_active: "Fuzzy",
+};
+
+const CLEAR_FILTER_FIELD_ROW: SegmentedRow = SegmentedRow {
+    label: "Clear Filter Field",
+    choices: ["Always", "On Selection"],
+    choice_widths: [ALWAYS_CHOICE_WIDTH, ON_SELECTION_CHOICE_WIDTH],
+    // The default setting clears the field on every selection.
+    default_active: "Always",
+};
+
 const SEGMENTED_ROWS: [SegmentedRow; 6] = [
     WHITE_SPACE_HINTS_ROW,
-    SegmentedRow {
-        label: "Right-Pane Visibility",
-        choices: SHOW_HIDE_CHOICES,
-        choice_widths: [CHOICE_WIDTH, CHOICE_WIDTH],
-        // The right pane's visibility is derived, and the default derives Show.
-        default_active: "Show",
-    },
-    SegmentedRow {
-        label: "Right-Pane Line Numbers",
-        choices: SHOW_HIDE_CHOICES,
-        choice_widths: [CHOICE_WIDTH, CHOICE_WIDTH],
-        // The default setting shows line numbers, so Show is active.
-        default_active: "Show",
-    },
+    RIGHT_PANE_VISIBILITY_ROW,
+    RIGHT_PANE_LINE_NUMBERS_ROW,
     LEFT_PANE_METADATA_ROW,
-    // The Filtering control is read from the "Filtering" label's row band,
-    // which pins it to the section's header row.
-    SegmentedRow {
-        label: "Filtering",
-        choices: ["Fuzzy", "Substring"],
-        choice_widths: [FUZZY_CHOICE_WIDTH, SUBSTRING_CHOICE_WIDTH],
-        // The default setting filters Fuzzy.
-        default_active: "Fuzzy",
-    },
-    SegmentedRow {
-        label: "Clear Filter Field",
-        choices: ["Always", "On Selection"],
-        choice_widths: [ALWAYS_CHOICE_WIDTH, ON_SELECTION_CHOICE_WIDTH],
-        // The default setting clears the field on every selection.
-        default_active: "Always",
-    },
+    FILTER_MODE_ROW,
+    CLEAR_FILTER_FIELD_ROW,
 ];
 
 /// Asserts `row` paints a rounded selector container across both choices: the
@@ -2740,7 +2756,7 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
     // One context for the whole workflow: egui hit-tests a frame's clicks
     // against the widgets the previous frame painted.
     let (mut shell, ctx, frame) = settled_settings_frame();
-    let frame = click_show_hide_choice(&mut shell, &ctx, &frame, "White-Space Hints", false);
+    let frame = click_segmented_choice(&mut shell, &ctx, &frame, WHITE_SPACE_HINTS_ROW, "Hide");
     assert!(
         !shell.settings().white_space_hints,
         "a click on Hide did not store false"
@@ -2748,7 +2764,7 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
     assert_segmented_choice_fill(&frame, WHITE_SPACE_HINTS_ROW, "Hide");
 
     // A click back on Show restores the shipped setting and its chip.
-    let frame = click_show_hide_choice(&mut shell, &ctx, &frame, "White-Space Hints", true);
+    let frame = click_segmented_choice(&mut shell, &ctx, &frame, WHITE_SPACE_HINTS_ROW, "Show");
     assert!(
         shell.settings().white_space_hints,
         "a click on Show did not restore true"
@@ -2947,8 +2963,9 @@ fn a_focused_text_button_paints_its_focus_ring_at_once() {
     }
 }
 
-/// Focuses the gear through the real Tab route so follow-up frames start from
-/// the normal-screen gear state with the filter's egui focus surrendered.
+/// Asserts the gear paints no focus ring at rest, then focuses it through the
+/// real Tab route so follow-up frames start from the normal-screen gear state
+/// with the filter's egui focus surrendered.
 fn settled_gear_after_tab() -> (UiShell, eframe::egui::Context) {
     let mut shell = shell_with_marked_entry("alpha");
     let ctx = frame_context();
@@ -3067,18 +3084,17 @@ fn choice_cells(container: &PaintedRect) -> (Rect, Rect) {
     )
 }
 
-/// Clicks Show or Hide on `row_label`'s segmented row in the prior `frame`,
-/// settles the repaint, and returns it.
-fn click_show_hide_choice(
+/// Clicks `choice` on `row` in the prior `frame`, settles the repaint, and
+/// returns it.
+fn click_segmented_choice(
     shell: &mut UiShell,
     ctx: &eframe::egui::Context,
     frame: &PaintedFrame,
-    row_label: &str,
-    show: bool,
+    row: SegmentedRow,
+    choice: &str,
 ) -> PaintedFrame {
-    let container = settings_container(frame, row_label);
-    let (show_cell, hide_cell) = choice_cells(container);
-    let cell = if show { show_cell } else { hide_cell };
+    let container = settings_container(frame, row.label);
+    let cell = row.choice_cell(container, choice);
     render_frame_shapes(shell, ctx, click_at(cell.center()));
     render_settled_shapes(shell, ctx)
 }
@@ -3091,14 +3107,14 @@ fn clicks_on_the_entry_metadata_row_pick_show_and_hide() {
     // One context for the whole workflow: egui hit-tests a frame's clicks
     // against the widgets the previous frame painted.
     let (mut shell, ctx, frame) = settled_settings_frame();
-    let frame = click_show_hide_choice(&mut shell, &ctx, &frame, "Left-Pane Metadata", true);
+    let frame = click_segmented_choice(&mut shell, &ctx, &frame, LEFT_PANE_METADATA_ROW, "Show");
     assert!(
         shell.settings().left_pane_metadata,
         "a click on Show did not store true"
     );
     assert_metadata_answer(&frame, true);
 
-    let frame = click_show_hide_choice(&mut shell, &ctx, &frame, "Left-Pane Metadata", false);
+    let frame = click_segmented_choice(&mut shell, &ctx, &frame, LEFT_PANE_METADATA_ROW, "Hide");
     assert!(
         !shell.settings().left_pane_metadata,
         "a click on Hide did not store false"
@@ -3121,13 +3137,25 @@ fn clicks_on_the_right_pane_rows_pick_show_and_hide() {
     );
 
     // Right-Pane Line Numbers: Show is the shipped choice, so Hide turns it off.
-    let frame = click_show_hide_choice(&mut shell, &ctx, &frame, "Right-Pane Line Numbers", false);
+    let frame = click_segmented_choice(
+        &mut shell,
+        &ctx,
+        &frame,
+        RIGHT_PANE_LINE_NUMBERS_ROW,
+        "Hide",
+    );
     assert!(
         !shell.settings().right_pane_line_numbers,
         "a click on Hide did not store false"
     );
 
-    let frame = click_show_hide_choice(&mut shell, &ctx, &frame, "Right-Pane Line Numbers", true);
+    let frame = click_segmented_choice(
+        &mut shell,
+        &ctx,
+        &frame,
+        RIGHT_PANE_LINE_NUMBERS_ROW,
+        "Show",
+    );
     assert!(
         shell.settings().right_pane_line_numbers,
         "a click on Show did not store true"
@@ -3135,14 +3163,14 @@ fn clicks_on_the_right_pane_rows_pick_show_and_hide() {
 
     // Right-Pane Visibility: Show is the shipped choice; the hidden choice
     // stores the 100 percent that leaves the right pane no width.
-    let frame = click_show_hide_choice(&mut shell, &ctx, &frame, "Right-Pane Visibility", false);
+    let frame = click_segmented_choice(&mut shell, &ctx, &frame, RIGHT_PANE_VISIBILITY_ROW, "Hide");
     assert_eq!(
         shell.settings().left_pane_percent,
         100,
         "a click on Hide did not hide the right pane"
     );
 
-    let frame = click_show_hide_choice(&mut shell, &ctx, &frame, "Right-Pane Visibility", true);
+    let frame = click_segmented_choice(&mut shell, &ctx, &frame, RIGHT_PANE_VISIBILITY_ROW, "Show");
     assert_eq!(
         shell.settings().left_pane_percent,
         shown_percent,
@@ -3151,24 +3179,24 @@ fn clicks_on_the_right_pane_rows_pick_show_and_hide() {
 
     // Right-Pane Format Inventory: Hide is the shipped choice, so Show turns
     // it on and Hide turns it off again.
-    let frame = click_show_hide_choice(
+    let frame = click_segmented_choice(
         &mut shell,
         &ctx,
         &frame,
-        "Right-Pane Format Inventory",
-        true,
+        RIGHT_PANE_FORMAT_INVENTORY_ROW,
+        "Show",
     );
     assert!(
         shell.settings().right_pane_inventory,
         "a click on Show did not store true"
     );
 
-    click_show_hide_choice(
+    click_segmented_choice(
         &mut shell,
         &ctx,
         &frame,
-        "Right-Pane Format Inventory",
-        false,
+        RIGHT_PANE_FORMAT_INVENTORY_ROW,
+        "Hide",
     );
     assert!(
         !shell.settings().right_pane_inventory,
@@ -8613,26 +8641,28 @@ fn clicking_done_while_capturing_cancels_only_capture() {
     assert_capture_cancelled(&shell, saved_keybind, "clicking Done");
 }
 
+fn assert_non_cancelling_pointer_event(
+    scenario: &str,
+    events_for: impl FnOnce(&PaintedFrame) -> Vec<Event>,
+) {
+    let (mut shell, ctx, settled) = settled_settings_frame();
+    let saved_keybind = shell.settings().keybind;
+    let capturing = start_capture_by_click(&mut shell, &ctx, &settled);
+
+    render_frame_shapes(&mut shell, &ctx, events_for(&capturing));
+    assert_capture_still_active(&shell, saved_keybind, scenario);
+    let after = render_frame_shapes(&mut shell, &ctx, Vec::new());
+    assert_capture_placeholder_painted(&after);
+}
+
 #[test]
 fn non_cancelling_pointer_events_keep_keybind_capture_active() {
-    let scenarios: [(&str, fn(&PaintedFrame) -> Vec<Event>); 2] = [
-        ("clicking inside the Global Keybind field", |capturing| {
-            let inside = row_text(capturing, "Global Keybind", KEYBIND_CAPTURE_PLACEHOLDER).centre;
-            click_at(inside)
-        }),
-        (
-            "a secondary click outside the Global Keybind field",
-            |capturing| secondary_click_at(empty_header_point(capturing)),
-        ),
-    ];
-    for (scenario, events_for) in scenarios {
-        let (mut shell, ctx, settled) = settled_settings_frame();
-        let saved_keybind = shell.settings().keybind;
-        let capturing = start_capture_by_click(&mut shell, &ctx, &settled);
-
-        render_frame_shapes(&mut shell, &ctx, events_for(&capturing));
-        assert_capture_still_active(&shell, saved_keybind, scenario);
-        let after = render_frame_shapes(&mut shell, &ctx, Vec::new());
-        assert_capture_placeholder_painted(&after);
-    }
+    assert_non_cancelling_pointer_event("clicking inside the Global Keybind field", |capturing| {
+        let inside = row_text(capturing, "Global Keybind", KEYBIND_CAPTURE_PLACEHOLDER).centre;
+        click_at(inside)
+    });
+    assert_non_cancelling_pointer_event(
+        "a secondary click outside the Global Keybind field",
+        |capturing| secondary_click_at(empty_header_point(capturing)),
+    );
 }
