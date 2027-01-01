@@ -1,6 +1,6 @@
 //! Startup, copy ordering, quiet periods and restart monitoring behavior.
 
-use rappel_core::{Kind, SizeBudget};
+use rappel_core::SizeBudget;
 
 use super::fixture;
 use super::harness::ShellHarness;
@@ -20,21 +20,8 @@ fn startup_skips_preexisting_content_and_captures_next_copy() {
     );
     harness.assert_quiet(CASE, 0);
 
-    harness
-        .fixture()
-        .set_block(CF_UNICODETEXT, &fixture::utf16_text_block(NEXT));
-    let captured = harness.await_capture_and_wake(CASE, 1);
-    let summary = harness.fixture().snapshot(CASE).summary();
-    assert_eq!(
-        captured.kind(),
-        Kind::Text,
-        "{CASE}: capture kind differs: {summary}"
-    );
-    assert_eq!(
-        captured.display_text(),
-        NEXT,
-        "{CASE}: display text differs: {summary}"
-    );
+    harness.set_blocks(CASE, &[(CF_UNICODETEXT, fixture::utf16_text_block(NEXT))]);
+    harness.await_text_capture(CASE, NEXT, 1);
     harness.assert_quiet(CASE, 1);
 }
 
@@ -46,38 +33,12 @@ fn copies_capture_once_in_order_without_duplicates() {
 
     let mut harness = ShellHarness::start(lock_suite(), SizeBudget::default());
 
-    harness
-        .fixture()
-        .set_block(CF_UNICODETEXT, &fixture::utf16_text_block(TEXT_A));
-    let first = harness.await_capture_and_wake(CASE, 1);
-    let first_summary = harness.fixture().snapshot(CASE).summary();
-    assert_eq!(
-        first.kind(),
-        Kind::Text,
-        "{CASE}: first capture kind differs: {first_summary}"
-    );
-    assert_eq!(
-        first.display_text(),
-        TEXT_A,
-        "{CASE}: first display text differs: {first_summary}"
-    );
+    harness.set_blocks(CASE, &[(CF_UNICODETEXT, fixture::utf16_text_block(TEXT_A))]);
+    harness.await_text_capture(CASE, TEXT_A, 1);
     harness.assert_quiet(CASE, 1);
 
-    harness
-        .fixture()
-        .set_block(CF_UNICODETEXT, &fixture::utf16_text_block(TEXT_B));
-    let second = harness.await_capture_and_wake(CASE, 2);
-    let second_summary = harness.fixture().snapshot(CASE).summary();
-    assert_eq!(
-        second.kind(),
-        Kind::Text,
-        "{CASE}: second capture kind differs: {second_summary}"
-    );
-    assert_eq!(
-        second.display_text(),
-        TEXT_B,
-        "{CASE}: second display text differs: {second_summary}"
-    );
+    harness.set_blocks(CASE, &[(CF_UNICODETEXT, fixture::utf16_text_block(TEXT_B))]);
+    harness.await_text_capture(CASE, TEXT_B, 2);
     harness.assert_quiet(CASE, 2);
 }
 
@@ -91,26 +52,14 @@ fn shutdown_is_prompt_and_idempotent_and_restart_skips_preexisting_content() {
     harness.shutdown_within_deadline(CASE);
     harness.shutdown_within_deadline(CASE);
 
-    harness
-        .fixture()
-        .set_block(CF_UNICODETEXT, &fixture::utf16_text_block(PREEXISTING));
+    harness.set_blocks(
+        CASE,
+        &[(CF_UNICODETEXT, fixture::utf16_text_block(PREEXISTING))],
+    );
     harness.restart(CASE, SizeBudget::default());
     harness.assert_quiet(CASE, 0);
 
-    harness
-        .fixture()
-        .set_block(CF_UNICODETEXT, &fixture::utf16_text_block(NEXT));
-    let captured = harness.await_capture_and_wake(CASE, 1);
-    let summary = harness.fixture().snapshot(CASE).summary();
-    assert_eq!(
-        captured.kind(),
-        Kind::Text,
-        "{CASE}: capture kind differs: {summary}"
-    );
-    assert_eq!(
-        captured.display_text(),
-        NEXT,
-        "{CASE}: display text differs: {summary}"
-    );
+    harness.set_blocks(CASE, &[(CF_UNICODETEXT, fixture::utf16_text_block(NEXT))]);
+    harness.await_text_capture(CASE, NEXT, 1);
     harness.assert_quiet(CASE, 1);
 }

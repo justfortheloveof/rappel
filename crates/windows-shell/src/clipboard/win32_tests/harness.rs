@@ -6,7 +6,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use rappel_core::{
-    CapturedContent, NativeShell, RestoreOutcome, ShellError, SizeBudget, WakeSignal,
+    CapturedContent, Kind, NativeShell, RestoreOutcome, ShellError, SizeBudget, WakeSignal,
 };
 
 use crate::WindowsShell;
@@ -122,20 +122,21 @@ impl ShellHarness {
         fixture: Fixture,
         context: &str,
     ) -> Self {
-        let mut shell = WindowsShell::new();
-        let wake = WakeHandle::new();
-        if let Err(error) = NativeShell::start(&mut shell, wake.wake_signal(), size_budget) {
-            let clipboard = fixture_clipboard_summary(&fixture);
-            panic!("{context}: {error}; clipboard: {clipboard}");
-        }
-        Self {
-            shell,
-            wake,
+        let mut harness = Self {
+            shell: WindowsShell::new(),
+            wake: WakeHandle::new(),
             fixture,
             pending_captures: VecDeque::new(),
             pending_outcomes: VecDeque::new(),
             _suite: suite,
+        };
+        if let Err(error) =
+            NativeShell::start(&mut harness.shell, harness.wake.wake_signal(), size_budget)
+        {
+            let state = harness.state_summary();
+            panic!("{context}: {error}; {state}");
         }
+        harness
     }
 
     pub(super) fn fixture(&self) -> &Fixture {
@@ -178,61 +179,39 @@ impl ShellHarness {
         })
     }
 
-    /// Drains one capture after the expected wake generation arrives, waiting
-    /// no longer than the event deadline.
-    pub(super) fn await_capture_and_wake(
+    /// Waits for the expected wake and one text capture, asserting its exact
+    /// display text.
+    pub(super) fn await_text_capture(
         &mut self,
         row: &str,
+        expected_text: &str,
         expected_wakes: u64,
-    ) -> CapturedContent {
+    ) {
         let started = Instant::now();
-        let end = started + EVENT_DEADLINE;
-        let condition = format!("a clipboard capture and wake generation {expected_wakes}");
-        loop {
-            self.drain_queues();
-            let wakes = self.wake.count();
-            if wakes >= expected_wakes && !self.pending_captures.is_empty() {
-                let capture = self
-                    .pending_captures
-                    .pop_front()
-                    .expect("pending capture was checked");
-                let observed = self.wake.count();
-                if observed != expected_wakes {
-                    let clipboard = self.clipboard_summary();
-                    panic!(
-                        "{row}: expected {condition} with exactly {expected_wakes} wakes, observed {observed} wakes after {:.3}s (deadline {:.3}s); clipboard: {clipboard}; pending captures: {}, pending outcomes: {}",
-                        started.elapsed().as_secs_f64(),
-                        EVENT_DEADLINE.as_secs_f64(),
-                        self.pending_captures.len(),
-                        self.pending_outcomes.len(),
-                    );
-                }
-                return capture;
+        let condition = format!("a text capture after {expected_wakes} wake(s)");
+        let capture = self.wait_bounded(row, &condition, |harness| {
+            harness.drain_queues();
+            if harness.wake.count() < expected_wakes {
+                return None;
             }
-            let now = Instant::now();
-            if now >= end {
-                let clipboard = self.clipboard_summary();
-                let report = TimeoutReport {
-                    row,
-                    condition: &condition,
-                    elapsed: started.elapsed(),
-                    deadline: EVENT_DEADLINE,
-                    clipboard: &clipboard,
-                    pending_captures: self.pending_captures.len(),
-                    pending_outcomes: self.pending_outcomes.len(),
-                    wakes: self.wake.count(),
-                };
-                panic!("{}", report.message());
-            }
-            self.wake
-                .wait_for_change(wakes, end.saturating_duration_since(now));
+            harness.pending_captures.pop_front()
+        });
+        let wakes = self.wake.count();
+        let kind = capture.kind();
+        let display_text = capture.display_text();
+        if wakes != expected_wakes || kind != Kind::Text || display_text != expected_text {
+            let state = self.state_summary();
+            panic!(
+                "{row}: expected {condition} with exactly {expected_wakes} wake(s), Kind::Text and display text {expected_text:?} after {:.3}s (deadline {:.3}s); observed wakes: {wakes}, kind: {kind:?}, display text: {display_text:?}; {state}",
+                started.elapsed().as_secs_f64(),
+                EVENT_DEADLINE.as_secs_f64(),
+            );
         }
     }
 
     /// Asserts no capture, restore outcome or wake arrives during the quiet
     /// period.
     pub(super) fn assert_quiet(&mut self, row: &str, expected_wakes: u64) {
-        const CONDITION: &str = "expected no capture, restore outcome or wake";
         let started = Instant::now();
         self.drain_queues();
         let generation = self.wake.count();
@@ -240,30 +219,26 @@ impl ShellHarness {
             || !self.pending_outcomes.is_empty()
             || generation != expected_wakes
         {
-            self.panic_not_quiet(row, CONDITION, started.elapsed(), expected_wakes);
+            self.panic_not_quiet(row, started.elapsed(), expected_wakes);
         }
-        let changed = self.wake.wait_for_change(generation, QUIET_PERIOD);
+        let _ = self.wake.wait_for_change(generation, QUIET_PERIOD);
         let elapsed = started.elapsed();
         self.drain_queues();
         let wakes = self.wake.count();
-        if changed
-            || wakes != generation
+        if wakes != generation
             || !self.pending_captures.is_empty()
             || !self.pending_outcomes.is_empty()
         {
-            self.panic_not_quiet(row, CONDITION, elapsed, expected_wakes);
+            self.panic_not_quiet(row, elapsed, expected_wakes);
         }
     }
 
-    fn panic_not_quiet(&self, row: &str, condition: &str, elapsed: Duration, expected_wakes: u64) {
-        let clipboard = self.clipboard_summary();
+    fn panic_not_quiet(&self, row: &str, elapsed: Duration, expected_wakes: u64) {
+        let state = self.state_summary();
         panic!(
-            "{row}: {condition} during the quiet period (elapsed {:.3}s, deadline {:.3}s, expected wakes {expected_wakes}); clipboard: {clipboard}; pending captures: {}, pending outcomes: {}, wakes: {}",
+            "{row}: expected no capture, restore outcome or wake during the quiet period (elapsed {:.3}s, deadline {:.3}s, expected wakes {expected_wakes}); {state}",
             elapsed.as_secs_f64(),
             QUIET_PERIOD.as_secs_f64(),
-            self.pending_captures.len(),
-            self.pending_outcomes.len(),
-            self.wake.count(),
         );
     }
 
@@ -288,8 +263,8 @@ impl ShellHarness {
         if let Err(error) =
             NativeShell::start(&mut self.shell, self.wake.wake_signal(), size_budget)
         {
-            let clipboard = self.clipboard_summary();
-            panic!("{row}: failed to restart the Windows shell: {error}; clipboard: {clipboard}");
+            let state = self.state_summary();
+            panic!("{row}: failed to restart the Windows shell: {error}; {state}");
         }
     }
 
@@ -300,14 +275,11 @@ impl ShellHarness {
         NativeShell::shutdown(&mut self.shell);
         let elapsed = started.elapsed();
         if elapsed > SHUTDOWN_DEADLINE {
-            let clipboard = self.clipboard_summary();
+            let state = self.state_summary();
             panic!(
-                "{row}: shutdown took {:.3}s, exceeding the {:.3}s deadline; clipboard: {clipboard}; pending captures: {}, pending outcomes: {}, wakes: {}",
+                "{row}: shutdown took {:.3}s, exceeding the {:.3}s deadline; {state}",
                 elapsed.as_secs_f64(),
                 SHUTDOWN_DEADLINE.as_secs_f64(),
-                self.pending_captures.len(),
-                self.pending_outcomes.len(),
-                self.wake.count(),
             );
         }
     }
@@ -358,6 +330,16 @@ impl ShellHarness {
     /// failed fixture snapshot.
     fn clipboard_summary(&self) -> String {
         fixture_clipboard_summary(&self.fixture)
+    }
+
+    fn state_summary(&self) -> String {
+        format!(
+            "clipboard: {}; pending captures: {}, pending outcomes: {}, wakes: {}",
+            self.clipboard_summary(),
+            self.pending_captures.len(),
+            self.pending_outcomes.len(),
+            self.wake.count(),
+        )
     }
 }
 
