@@ -10,13 +10,10 @@ use rappel_core::{
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct DrainCounts {
-    pub(crate) capture_calls: usize,
     pub(crate) captures_taken: usize,
-    pub(crate) restore_outcome_calls: usize,
     pub(crate) restore_outcomes_taken: usize,
     pub(crate) keybind_registration_calls: usize,
     pub(crate) keybind_registrations_taken: usize,
-    pub(crate) keybind_calls: usize,
     pub(crate) keybinds_taken: usize,
     pub(crate) workspace_change_calls: usize,
     pub(crate) workspace_changes_taken: usize,
@@ -275,20 +272,16 @@ impl NativeShell for FakeShell {
 
     fn try_take_capture(&mut self) -> Option<CapturedContent> {
         let state = self.state.get_mut();
-        record_drain(
-            &mut state.drain_counts.capture_calls,
-            &mut state.drain_counts.captures_taken,
-            || state.captures.pop_front(),
-        )
+        let capture = state.captures.pop_front();
+        state.drain_counts.captures_taken += usize::from(capture.is_some());
+        capture
     }
 
     fn try_take_restore_outcome(&mut self) -> Option<RestoreOutcome> {
         let state = self.state.get_mut();
-        record_drain(
-            &mut state.drain_counts.restore_outcome_calls,
-            &mut state.drain_counts.restore_outcomes_taken,
-            || state.restore_outcomes.pop_front(),
-        )
+        let outcome = state.restore_outcomes.pop_front();
+        state.drain_counts.restore_outcomes_taken += usize::from(outcome.is_some());
+        outcome
     }
 
     fn start_keybind(&mut self, saved: &Keybind) {
@@ -314,11 +307,9 @@ impl NativeShell for FakeShell {
 
     fn try_take_keybind(&self) -> bool {
         let state = &mut *self.state.borrow_mut();
-        record_drain(
-            &mut state.drain_counts.keybind_calls,
-            &mut state.drain_counts.keybinds_taken,
-            || std::mem::take(&mut state.keybind_pressed),
-        )
+        let pressed = std::mem::take(&mut state.keybind_pressed);
+        state.drain_counts.keybinds_taken += usize::from(pressed);
+        pressed
     }
 
     fn cursor_monitor(&self) -> Option<CursorMonitor> {

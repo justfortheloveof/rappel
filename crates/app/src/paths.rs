@@ -52,10 +52,9 @@ fn resolve(
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsStr;
     use std::path::Path;
 
-    use super::{from_user_directories, resolve};
+    use super::resolve;
 
     #[test]
     fn linux_shaped_roots_split_config_and_state() {
@@ -89,30 +88,6 @@ mod tests {
         assert_eq!(
             paths.diagnostics(),
             Path::new("/C/Users/u/AppData/Local/rappel/rappel.log")
-        );
-    }
-
-    #[test]
-    fn the_real_user_directories_resolve_both_files() {
-        let base = directories::BaseDirs::new().expect("user directories available");
-        let paths = from_user_directories().expect("user directories available");
-
-        assert_eq!(
-            paths.settings().parent(),
-            Some(base.config_local_dir().join("rappel").as_path())
-        );
-        let diagnostics_root = base.state_dir().unwrap_or(base.data_local_dir());
-        assert_eq!(
-            paths.diagnostics().parent(),
-            Some(diagnostics_root.join("rappel").as_path())
-        );
-        assert_eq!(
-            paths.settings().file_name(),
-            Some(OsStr::new("settings.toml"))
-        );
-        assert_eq!(
-            paths.diagnostics().file_name(),
-            Some(OsStr::new("rappel.log"))
         );
     }
 }

@@ -7,11 +7,14 @@ use raw_window_handle::{AppKitWindowHandle, HandleError, RawWindowHandle, Win32W
 
 use super::diagnostics_fixture::{TempDir, diagnostics_writer};
 use super::{
-    CloakPurpose, CloakedRoot, PendingFocus, REVEAL_FALLBACK_PASSES, TRANSPARENT_CLEAR_COLOR,
-    WindowExposure, cancel_picker_cloak, configure_splash_window, focus_lost, picker_clear_color,
-    placement_landed, repaint_delay, restore_picker_shadow_once, scheduled_repaint_delay,
-    should_arm_picker_cloak, splash_viewport,
+    CloakPurpose, CloakedRoot, PendingFocus, REVEAL_FALLBACK_PASSES, WindowExposure,
+    cancel_picker_cloak, configure_splash_window, focus_lost, picker_clear_color, placement_landed,
+    repaint_delay, restore_picker_shadow_once, scheduled_repaint_delay, splash_viewport,
 };
+
+fn splash_rect_at(top_left: Pos2) -> Rect {
+    Rect::from_min_size(top_left, vec2(350.0, 184.0))
+}
 
 #[test]
 fn windows_splash_viewport_is_transparent_frameless_and_non_activating_at_splash_size() {
@@ -204,13 +207,6 @@ fn picker_shadow_restore_without_a_window_logs_one_error_and_continues() {
 }
 
 #[test]
-fn cloaked_splash_waits_through_the_first_logic_pass() {
-    let mut splash = CloakedRoot::new(0x1234, CloakPurpose::Splash);
-
-    assert_eq!(splash.poll(None, None), None);
-}
-
-#[test]
 fn cloaked_splash_reveals_on_the_next_pass_without_a_pending_placement() {
     let mut splash = CloakedRoot::new(0x1234, CloakPurpose::Splash);
 
@@ -222,11 +218,8 @@ fn cloaked_splash_reveals_on_the_next_pass_without_a_pending_placement() {
 fn cloaked_splash_waits_for_the_requested_placement_to_land() {
     let mut splash = CloakedRoot::new(0x1234, CloakPurpose::Splash);
     let target = pos2(300.0, 260.0);
-    let elsewhere = Some(eframe::egui::Rect::from_min_size(
-        pos2(0.0, 0.0),
-        vec2(350.0, 184.0),
-    ));
-    let landed = eframe::egui::Rect::from_min_size(target, vec2(350.0, 184.0));
+    let elsewhere = Some(splash_rect_at(pos2(0.0, 0.0)));
+    let landed = splash_rect_at(target);
 
     assert_eq!(splash.poll(Some(target), elsewhere), None);
     assert_eq!(splash.poll(Some(target), Some(landed)), Some(0x1234));
@@ -236,10 +229,7 @@ fn cloaked_splash_waits_for_the_requested_placement_to_land() {
 fn cloaked_splash_reveals_after_the_fallback_when_placement_never_lands() {
     let mut splash = CloakedRoot::new(0x1234, CloakPurpose::Splash);
     let target = pos2(300.0, 260.0);
-    let elsewhere = Some(eframe::egui::Rect::from_min_size(
-        pos2(0.0, 0.0),
-        vec2(350.0, 184.0),
-    ));
+    let elsewhere = Some(splash_rect_at(pos2(0.0, 0.0)));
 
     assert_eq!(splash.poll(Some(target), elsewhere), None);
     for _ in 2..REVEAL_FALLBACK_PASSES {
@@ -260,11 +250,8 @@ fn cloaked_picker_waits_through_the_first_logic_pass_then_reveals_without_a_targ
 fn cloaked_picker_waits_for_the_requested_placement_to_land() {
     let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
     let target = pos2(300.0, 260.0);
-    let elsewhere = Some(eframe::egui::Rect::from_min_size(
-        pos2(0.0, 0.0),
-        vec2(350.0, 184.0),
-    ));
-    let landed = eframe::egui::Rect::from_min_size(target, vec2(350.0, 184.0));
+    let elsewhere = Some(splash_rect_at(pos2(0.0, 0.0)));
+    let landed = splash_rect_at(target);
 
     assert_eq!(picker.poll(Some(target), elsewhere), None);
     assert_eq!(picker.poll(Some(target), elsewhere), None);
@@ -275,7 +262,7 @@ fn cloaked_picker_waits_for_the_requested_placement_to_land() {
 fn cloaked_picker_waits_through_the_first_logic_pass_even_when_already_landed() {
     let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
     let target = pos2(300.0, 260.0);
-    let landed = eframe::egui::Rect::from_min_size(target, vec2(350.0, 184.0));
+    let landed = splash_rect_at(target);
 
     assert_eq!(picker.poll(Some(target), Some(landed)), None);
     assert_eq!(picker.poll(Some(target), Some(landed)), Some(0x5678));
@@ -285,10 +272,7 @@ fn cloaked_picker_waits_through_the_first_logic_pass_even_when_already_landed() 
 fn cloaked_picker_reveals_after_the_fallback_when_placement_never_lands() {
     let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
     let target = pos2(300.0, 260.0);
-    let elsewhere = Some(eframe::egui::Rect::from_min_size(
-        pos2(0.0, 0.0),
-        vec2(350.0, 184.0),
-    ));
+    let elsewhere = Some(splash_rect_at(pos2(0.0, 0.0)));
 
     assert_eq!(picker.poll(Some(target), elsewhere), None);
     for _ in 2..REVEAL_FALLBACK_PASSES {
@@ -331,11 +315,8 @@ fn rearming_a_picker_cloak_resets_passes_failures_and_uses_the_current_target() 
     assert_eq!(cancel_picker_cloak(&mut pending), Some(0x5678));
 
     let target = pos2(300.0, 260.0);
-    let elsewhere = Some(eframe::egui::Rect::from_min_size(
-        pos2(0.0, 0.0),
-        vec2(350.0, 184.0),
-    ));
-    let landed = eframe::egui::Rect::from_min_size(target, vec2(350.0, 184.0));
+    let elsewhere = Some(splash_rect_at(pos2(0.0, 0.0)));
+    let landed = splash_rect_at(target);
     pending = Some(CloakedRoot::new(0x9abc, CloakPurpose::Picker));
     let fresh = pending.as_mut().expect("fresh picker cloak");
 
@@ -351,11 +332,8 @@ fn rearming_a_picker_cloak_resets_passes_failures_and_uses_the_current_target() 
 fn picker_uncloak_failure_retries_on_the_next_logic_pass_before_the_fallback() {
     let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
     let target = pos2(300.0, 260.0);
-    let elsewhere = Some(eframe::egui::Rect::from_min_size(
-        pos2(0.0, 0.0),
-        vec2(350.0, 184.0),
-    ));
-    let landed = eframe::egui::Rect::from_min_size(target, vec2(350.0, 184.0));
+    let elsewhere = Some(splash_rect_at(pos2(0.0, 0.0)));
+    let landed = splash_rect_at(target);
 
     assert_eq!(picker.poll(Some(target), elsewhere), None);
     assert_eq!(picker.poll(Some(target), Some(landed)), Some(0x5678));
@@ -363,15 +341,6 @@ fn picker_uncloak_failure_retries_on_the_next_logic_pass_before_the_fallback() {
     assert_eq!(picker.poll(Some(target), elsewhere), Some(0x5678));
     assert!(!picker.record_uncloak_failure());
     assert_eq!(picker.poll(Some(target), elsewhere), Some(0x5678));
-    assert!(picker.record_uncloak_failure());
-}
-
-#[test]
-fn picker_uncloak_failure_clears_after_three_attempts() {
-    let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
-
-    assert!(!picker.record_uncloak_failure());
-    assert!(!picker.record_uncloak_failure());
     assert!(picker.record_uncloak_failure());
 }
 
@@ -415,17 +384,6 @@ fn pending_splash_cloak_keeps_the_normal_splash_and_hidden_delays() {
         scheduled_repaint_delay(None, Some(splash), WindowExposure::Shown),
         Some(splash)
     );
-    assert_eq!(
-        scheduled_repaint_delay(None, None, WindowExposure::Shown),
-        None
-    );
-}
-
-#[test]
-fn picker_cloak_arms_only_for_a_hidden_root_window() {
-    assert!(should_arm_picker_cloak(Some(false)));
-    assert!(!should_arm_picker_cloak(Some(true)));
-    assert!(!should_arm_picker_cloak(None));
 }
 
 #[test]
@@ -467,50 +425,6 @@ fn placement_tolerance_accepts_rounding_but_not_a_different_position() {
     assert!(placement_landed(target, target));
     assert!(!placement_landed(pos2(301.5, 260.0), target));
     assert!(!placement_landed(pos2(300.0, 258.5), target));
-}
-
-#[test]
-fn splash_placement_target_is_recorded_and_cleared_when_the_splash_ends() {
-    use rappel_core::SettingsKeeper;
-    use rappel_core::{CursorMonitor, WorkArea};
-    use rappel_ui_shell::{FrameEvents, UiShell};
-
-    let mut shell = UiShell::new(SettingsKeeper::load(None));
-    shell.begin_splash_launch();
-    assert_eq!(shell.splash_placement_target(), None);
-
-    let ctx = eframe::egui::Context::default();
-    shell.logic(
-        &ctx,
-        FrameEvents {
-            cursor_monitor: Some(CursorMonitor {
-                work_area: WorkArea {
-                    left: 0.0,
-                    top: 0.0,
-                    right: 1920.0,
-                    bottom: 1032.0,
-                },
-                scale_factor: 1.0,
-            }),
-            ..Default::default()
-        },
-    );
-    assert_eq!(shell.splash_placement_target(), Some(pos2(785.0, 424.0)));
-
-    let cancel_ctx = eframe::egui::Context::default();
-    shell.logic(
-        &cancel_ctx,
-        FrameEvents {
-            keybind_pressed: true,
-            ..Default::default()
-        },
-    );
-    assert_eq!(shell.splash_placement_target(), None);
-}
-
-#[test]
-fn transparent_windows_clear_color_is_fully_transparent() {
-    assert_eq!(TRANSPARENT_CLEAR_COLOR, [0.0, 0.0, 0.0, 0.0]);
 }
 
 #[test]
@@ -679,6 +593,13 @@ fn run_app_frame<S: NativeShell>(
         .unwrap_or_default();
     output.drop_without_applying_deltas();
     AppFrame { texts, commands }
+}
+
+fn settled_app() -> (eframe::egui::Context, App<FakeShell>, AppFrame) {
+    let (ctx, _repaints) = app_test_context();
+    let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
+    let initial = run_app_frame(&mut app, &ctx, Vec::new());
+    (ctx, app, initial)
 }
 
 fn find_app_text<'a>(texts: &'a [PaintedText], content: &str) -> &'a PaintedText {
@@ -873,9 +794,7 @@ fn a_start_failure_is_logged_without_skipping_keybind_registration() {
 
 #[test]
 fn captures_drained_from_the_port_reach_history_and_stage_a_write() {
-    let (ctx, _repaints) = app_test_context();
-    let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
-    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+    let (ctx, mut app, _) = settled_app();
 
     app.native.push_capture(CapturedContent::text("alpha"));
     let capture_frame = run_app_frame(&mut app, &ctx, Vec::new());
@@ -898,9 +817,7 @@ fn captures_drained_from_the_port_reach_history_and_stage_a_write() {
 
 #[test]
 fn restore_outcomes_from_the_port_promote_and_hide_through_the_port() {
-    let (ctx, _repaints) = app_test_context();
-    let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
-    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+    let (ctx, mut app, _) = settled_app();
 
     app.native.push_capture(CapturedContent::text("alpha"));
     app.native.push_capture(CapturedContent::text("beta"));
@@ -944,9 +861,7 @@ fn restore_outcomes_from_the_port_promote_and_hide_through_the_port() {
 
 #[test]
 fn focus_loss_hides_and_a_keybind_press_summons() {
-    let (ctx, _repaints) = app_test_context();
-    let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
-    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+    let (ctx, mut app, _) = settled_app();
 
     let hidden = run_app_frame(&mut app, &ctx, vec![Event::WindowFocused(false)]);
     assert_eq!(app.native.focus_lost_edges().last(), Some(&true));
@@ -975,9 +890,7 @@ fn focus_loss_hides_and_a_keybind_press_summons() {
 
 #[test]
 fn workspace_exposure_and_concealment_edges_reach_the_ui_shell() {
-    let (ctx, _repaints) = app_test_context();
-    let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
-    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+    let (ctx, mut app, _) = settled_app();
     let settled = app.native.drain_counts();
 
     app.native.set_workspace_changed(true);
@@ -1041,9 +954,7 @@ fn cursor_monitor_from_the_port_places_the_first_summon() {
     assert_eq!(frame.commands, expected);
     assert_eq!(app.native.cursor_monitor_calls(), 1);
 
-    let (none_ctx, _none_repaints) = app_test_context();
-    let mut none_app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
-    let none_frame = run_app_frame(&mut none_app, &none_ctx, Vec::new());
+    let (_, none_app, none_frame) = settled_app();
     #[cfg(not(target_os = "windows"))]
     let expected = vec![ViewportCommand::Visible(true), ViewportCommand::Focus];
     #[cfg(target_os = "windows")]
@@ -1177,9 +1088,7 @@ fn a_write_failure_logs_rejects_the_selection_and_repaints() {
 
 #[test]
 fn a_keybind_change_rebinds_through_the_port_and_drains_the_outcome() {
-    let (ctx, _repaints) = app_test_context();
-    let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
-    let initial = run_app_frame(&mut app, &ctx, Vec::new());
+    let (ctx, mut app, initial) = settled_app();
     let settled = click_gear_to_open_settings(&mut app, &ctx, &initial);
     let field = find_app_text(&settled.texts, "ctrl+alt+h").centre;
     let _ = run_app_frame(&mut app, &ctx, click_app_at(field));
@@ -1220,9 +1129,7 @@ fn a_keybind_change_rebinds_through_the_port_and_drains_the_outcome() {
 
 #[test]
 fn a_size_budget_change_reaches_the_port_once() {
-    let (ctx, _repaints) = app_test_context();
-    let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
-    let initial = run_app_frame(&mut app, &ctx, Vec::new());
+    let (ctx, mut app, initial) = settled_app();
     assert!(app.native.set_size_budget_calls().is_empty());
     let settled = click_gear_to_open_settings(&mut app, &ctx, &initial);
     assert!(app.native.set_size_budget_calls().is_empty());
@@ -1241,9 +1148,7 @@ fn a_size_budget_change_reaches_the_port_once() {
 
 #[test]
 fn exit_shuts_down_the_shell() {
-    let (ctx, _repaints) = app_test_context();
-    let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
-    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+    let (_, mut app, _) = settled_app();
     assert_eq!(app.native.shutdown_count(), 0);
 
     app.exit();

@@ -416,12 +416,11 @@ mod tests {
         outcome.unwrap_or_else(|payload| resume_unwind(payload))
     }
 
-    #[test]
-    fn installed_panic_hook_reports_once_and_chains() {
+    /// Installs a counting previous hook filtered to this thread, then chains
+    /// the production panic hook on top. Restores the original hook even when
+    /// `run` unwinds.
+    fn with_counting_previous_hook<T>(run: impl FnOnce() -> T) -> (T, usize) {
         let _guard = panic_hook_lock();
-        let dir = TempDir::new("panic");
-        let (file, subscriber) = diagnostics_writer(&dir);
-
         let original_hook = std::panic::take_hook();
         let previous_calls = Arc::new(AtomicUsize::new(0));
         let previous_calls_for_hook = Arc::clone(&previous_calls);
@@ -432,14 +431,25 @@ mod tests {
             }
         }));
         install_panic_hook();
+        let outcome = catch_unwind(AssertUnwindSafe(run));
+        std::panic::set_hook(original_hook);
+        let value = outcome.unwrap_or_else(|payload| resume_unwind(payload));
+        (value, previous_calls.load(Ordering::Relaxed))
+    }
 
-        tracing::subscriber::with_default(subscriber, || {
-            let outcome = std::panic::catch_unwind(|| panic!("synthetic panic payload"));
-            assert!(outcome.is_err());
+    #[test]
+    fn installed_panic_hook_reports_once_and_chains() {
+        let dir = TempDir::new("panic");
+        let (file, subscriber) = diagnostics_writer(&dir);
+
+        let (_, previous_calls) = with_counting_previous_hook(|| {
+            tracing::subscriber::with_default(subscriber, || {
+                let outcome = std::panic::catch_unwind(|| panic!("synthetic panic payload"));
+                assert!(outcome.is_err());
+            });
         });
 
-        std::panic::set_hook(original_hook);
-        assert_eq!(previous_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(previous_calls, 1);
 
         let text = fs::read_to_string(&file).unwrap();
         let errors: Vec<_> = text.lines().filter(|line| line.contains("ERROR")).collect();
@@ -473,23 +483,11 @@ mod tests {
 
     #[test]
     fn panic_hook_without_subscriber_still_chains() {
-        let _guard = panic_hook_lock();
-        let original_hook = std::panic::take_hook();
-        let previous_calls = Arc::new(AtomicUsize::new(0));
-        let previous_calls_for_hook = Arc::clone(&previous_calls);
-        let test_thread = std::thread::current().id();
-        std::panic::set_hook(Box::new(move |_| {
-            if std::thread::current().id() == test_thread {
-                previous_calls_for_hook.fetch_add(1, Ordering::Relaxed);
-            }
-        }));
-        install_panic_hook();
-
-        let outcome = std::panic::catch_unwind(|| panic!("no subscriber"));
-        std::panic::set_hook(original_hook);
+        let (outcome, previous_calls) =
+            with_counting_previous_hook(|| std::panic::catch_unwind(|| panic!("no subscriber")));
 
         assert!(outcome.is_err());
-        assert_eq!(previous_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(previous_calls, 1);
     }
 
     fn error_lines(text: &str) -> Vec<&str> {
