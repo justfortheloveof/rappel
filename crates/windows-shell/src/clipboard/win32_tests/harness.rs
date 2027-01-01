@@ -102,12 +102,6 @@ impl RecordingSubscriber {
             events,
         )
     }
-
-    fn lock_events(&self) -> MutexGuard<'_, Vec<RecordedEvent>> {
-        self.events
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
 }
 
 impl tracing::Subscriber for RecordingSubscriber {
@@ -163,11 +157,14 @@ impl tracing::Subscriber for RecordingSubscriber {
             fields: Vec::new(),
         };
         event.record(&mut visitor);
-        self.lock_events().push(RecordedEvent {
-            level,
-            message: visitor.message,
-            fields: visitor.fields,
-        });
+        self.events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(RecordedEvent {
+                level,
+                message: visitor.message,
+                fields: visitor.fields,
+            });
     }
 
     fn enter(&self, _span: &tracing::span::Id) {}
@@ -222,10 +219,6 @@ impl<S: CaptureFeed> HarnessCore<S> {
             pending_captures: VecDeque::new(),
             pending_outcomes: VecDeque::new(),
         }
-    }
-
-    fn fixture(&self) -> &Fixture {
-        &self.fixture
     }
 
     fn wake_signal(&self) -> WakeSignal {
@@ -448,7 +441,7 @@ impl ShellHarness {
     }
 
     pub(super) fn fixture(&self) -> &Fixture {
-        self.core.fixture()
+        &self.core.fixture
     }
 
     /// Replaces the size budget the next capture reads.
@@ -730,11 +723,6 @@ impl RecoveringMonitorShared {
     }
 }
 
-fn current_thread_info() -> (ThreadId, Option<String>) {
-    let thread = std::thread::current();
-    (thread.id(), thread.name().map(str::to_owned))
-}
-
 /// Counts and thread identities observed by a recovering monitor port.
 #[derive(Clone, Debug, Default)]
 pub(super) struct RecoveringMonitorSnapshot {
@@ -811,7 +799,8 @@ impl ClipboardMonitorPort for RecoveringMonitorPort {
     fn create(&mut self) -> Result<RecoveringMonitor, String> {
         let mut real_port = Win32MonitorPort;
         let inner = real_port.create()?;
-        let thread = current_thread_info();
+        let thread = std::thread::current();
+        let thread = (thread.id(), thread.name().map(str::to_owned));
         let inject_first = {
             let mut state = self.shared.lock();
             state.snapshot.create_count += 1;
