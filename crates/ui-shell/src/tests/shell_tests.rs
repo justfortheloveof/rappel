@@ -5,7 +5,7 @@ use super::*;
 
 use std::sync::Arc;
 
-use eframe::egui::{RawInput, Vec2, ViewportId, vec2};
+use eframe::egui::{Pos2, RawInput, Vec2, ViewportId, vec2};
 
 use rappel_core::{
     Bundle, CapturedContent, ContentFingerprint, EntryId, FormatRole, Kind, Representation,
@@ -20,6 +20,61 @@ const PRIMARY_WORK_AREA: WorkArea = WorkArea {
     right: 1920.0,
     bottom: 1032.0,
 };
+const SECONDARY_WORK_AREA: WorkArea = WorkArea {
+    left: 1920.0,
+    top: 0.0,
+    right: 3840.0,
+    bottom: 1008.0,
+};
+const CTRL_SHIFT: Modifiers = Modifiers::CTRL.plus(Modifiers::SHIFT);
+const CTRL_ALT: Modifiers = Modifiers::CTRL.plus(Modifiers::ALT);
+const CTRL_MAC_CMD: Modifiers = Modifiers::CTRL.plus(Modifiers::MAC_CMD);
+
+#[derive(Clone, Copy, Debug)]
+struct ScaleShortcut {
+    key: eframe::egui::Key,
+    modifiers: Modifiers,
+    companion: &'static str,
+    held_key: Option<eframe::egui::Key>,
+}
+
+impl ScaleShortcut {
+    const fn new(key: eframe::egui::Key, modifiers: Modifiers, companion: &'static str) -> Self {
+        Self {
+            key,
+            modifiers,
+            companion,
+            held_key: None,
+        }
+    }
+
+    const fn holding(mut self, key: eframe::egui::Key) -> Self {
+        self.held_key = Some(key);
+        self
+    }
+}
+
+const REJECTED_SCALE_SHORTCUTS: &[ScaleShortcut] = &[
+    ScaleShortcut::new(eframe::egui::Key::Equals, CTRL_SHIFT, "="),
+    ScaleShortcut::new(eframe::egui::Key::Plus, Modifiers::CTRL, "+"),
+    ScaleShortcut::new(eframe::egui::Key::Plus, CTRL_SHIFT, "+"),
+    ScaleShortcut::new(eframe::egui::Key::Minus, CTRL_SHIFT, "-"),
+    ScaleShortcut::new(eframe::egui::Key::Equals, CTRL_ALT, "="),
+    ScaleShortcut::new(eframe::egui::Key::Minus, CTRL_ALT, "-"),
+    ScaleShortcut::new(eframe::egui::Key::Num0, CTRL_SHIFT, "0"),
+    ScaleShortcut::new(eframe::egui::Key::Num0, CTRL_ALT, "0"),
+    ScaleShortcut::new(eframe::egui::Key::Equals, CTRL_MAC_CMD, "="),
+    ScaleShortcut::new(eframe::egui::Key::Minus, CTRL_MAC_CMD, "-"),
+    ScaleShortcut::new(eframe::egui::Key::Num0, CTRL_MAC_CMD, "0"),
+    ScaleShortcut::new(eframe::egui::Key::Equals, Modifiers::MAC_CMD, "="),
+    ScaleShortcut::new(eframe::egui::Key::Equals, Modifiers::CTRL, "=")
+        .holding(eframe::egui::Key::SuperLeft),
+];
+
+const SCALE_CLAMP_CASES: &[(u16, eframe::egui::Key, f32)] = &[
+    (20, eframe::egui::Key::Minus, 0.2),
+    (500, eframe::egui::Key::Equals, 5.0),
+];
 
 fn ctrl_k() -> Keybind {
     Keybind::new(
@@ -124,6 +179,51 @@ fn push_zoom_key(ctx: &eframe::egui::Context, key: eframe::egui::Key) {
         other => panic!("not a zoom key: {other:?}"),
     };
     push_key_event(ctx, key, None, Modifiers::CTRL, Some(companion));
+}
+
+fn run_rejected_scale_shortcuts(normal_focus: Option<Focus>) {
+    let (_dir, store, mut shell) = clamp_shell(150);
+    settle_launch(&mut shell);
+    let ctx = super::harness::frame_context();
+    shell.apply_interface_scale(&ctx);
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
+    assert_eq!(ctx.zoom_factor(), 1.5, "{normal_focus:?}");
+    match normal_focus {
+        None => shell.open_settings(),
+        Some(Focus::Gear) => focus_gear(&mut shell),
+        Some(Focus::Filter) => {}
+    }
+    mark_settings_file_untouched(&store);
+    for shortcut in REJECTED_SCALE_SHORTCUTS {
+        if let Some(held) = shortcut.held_key {
+            ctx.input_mut(|input| input.keys_down.insert(held));
+        }
+        push_key_event(
+            &ctx,
+            shortcut.key,
+            None,
+            shortcut.modifiers,
+            Some(shortcut.companion),
+        );
+        shell.logic(&ctx, FrameEvents::default());
+        ctx.input_mut(|input| input.keys_down.clear());
+        let context = format!("{normal_focus:?} {shortcut:?}");
+        assert_eq!(shell.settings().interface_scale_percent, 150, "{context}");
+        assert_settings_file_untouched(&store);
+        if normal_focus.is_none() {
+            assert_eq!(interface_scale_draft(&shell), 150.0, "{context}");
+        } else {
+            super::harness::render_frame(&mut shell, &ctx, Vec::new());
+            assert_eq!(ctx.zoom_factor(), 1.5, "{context}");
+        }
+    }
+    if normal_focus.is_none() {
+        super::harness::render_frame(&mut shell, &ctx, Vec::new());
+        assert_eq!(ctx.zoom_factor(), 1.5);
+    }
+    shell.apply_action(&ctx, AppAction::Close);
+    assert!(shell.is_hidden(), "{normal_focus:?}");
+    assert_settings_file_untouched(&store);
 }
 
 /// Feeds one Enter press into the next `logic` pass, as the window receives it.
@@ -1562,24 +1662,78 @@ fn summon_events(cursor_monitor: Option<CursorMonitor>) -> FrameEvents {
     }
 }
 
+struct SummonPlacementCase {
+    label: &'static str,
+    seed: SummonPlacementSeed,
+    monitor: CursorMonitor,
+    expected: PositionExpectation,
+}
+
+enum SummonPlacementSeed {
+    Viewport(f32),
+    InterfaceScale(f32),
+}
+
+enum PositionExpectation {
+    Exact(Pos2),
+    Approximate(Pos2),
+}
+
 #[test]
-fn a_keybind_summon_moves_the_hidden_window_before_showing_it() {
-    let mut shell = hidden_shell();
-    let ctx = eframe::egui::Context::default();
-    seed_viewport(&ctx, Some(window_rect()), 1.0);
+fn a_summon_places_the_hidden_window_before_showing_it() {
+    use SummonPlacementSeed::{InterfaceScale, Viewport};
+    use eframe::egui::ViewportCommand::{OuterPosition, Visible};
 
-    shell.logic(
-        &ctx,
-        summon_events(Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0))),
-    );
-
-    assert_eq!(
-        viewport_commands(&ctx),
-        vec![
-            ViewportCommand::OuterPosition(pos2(560.0, 216.0)),
-            ViewportCommand::Visible(true),
-        ]
-    );
+    let primary = cursor_monitor(PRIMARY_WORK_AREA, 1.0);
+    let secondary = cursor_monitor(SECONDARY_WORK_AREA, 1.5);
+    let exact = |x: f32, y: f32| PositionExpectation::Exact(pos2(x, y));
+    let case = |label, seed, monitor, expected| SummonPlacementCase {
+        label,
+        seed,
+        monitor,
+        expected,
+    };
+    let geometry = |scale| ViewportGeometry::native_logical(800.0, 600.0, scale);
+    let scaled = (560.0 / 1.5) as f32;
+    let approx_150 = PositionExpectation::Approximate(pos2(373.333_34, 144.0));
+    let cases = [
+        case("window 1.0", Viewport(1.0), primary, exact(560.0, 216.0)),
+        case("window 1.5", Viewport(1.5), primary, exact(scaled, 144.0)),
+        case("monitor 1.5", Viewport(1.0), secondary, exact(2280.0, 54.0)),
+        case("interface 150%", InterfaceScale(1.5), primary, approx_150),
+    ];
+    for case in cases {
+        let label = case.label;
+        let mut shell = hidden_shell();
+        let ctx = eframe::egui::Context::default();
+        match case.seed {
+            Viewport(pixels_per_point) => {
+                seed_viewport(&ctx, Some(window_rect()), pixels_per_point);
+            }
+            InterfaceScale(scale) => {
+                seed_viewport_at_interface_scale(&ctx, geometry(scale), scale);
+            }
+        }
+        shell.logic(&ctx, summon_events(Some(case.monitor)));
+        let commands = viewport_commands(&ctx);
+        let position = match case.expected {
+            PositionExpectation::Exact(position) => {
+                let expected = vec![OuterPosition(position), Visible(true)];
+                assert_eq!(commands, expected, "{label}");
+                position
+            }
+            PositionExpectation::Approximate(target) => {
+                assert_eq!(commands.len(), 2, "{label}");
+                let OuterPosition(position) = commands[0] else {
+                    panic!("{label}: expected OuterPosition, got {:?}", commands[0]);
+                };
+                assert_pos2_close(position, target);
+                assert_eq!(&commands[1..], &[Visible(true)], "{label}");
+                position
+            }
+        };
+        assert_eq!(shell.picker_placement_target(), Some(position), "{label}");
+    }
 }
 
 #[test]
@@ -1594,6 +1748,7 @@ fn a_summon_without_a_cursor_monitor_only_shows() {
         viewport_commands(&ctx),
         vec![ViewportCommand::Visible(true)]
     );
+    assert_eq!(shell.picker_placement_target(), None);
 }
 
 #[test]
@@ -1611,142 +1766,6 @@ fn a_summon_without_an_outer_rect_only_shows() {
         viewport_commands(&ctx),
         vec![ViewportCommand::Visible(true)]
     );
-}
-
-#[test]
-fn a_summon_divides_the_physical_placement_by_the_window_scale() {
-    let mut shell = hidden_shell();
-    let ctx = eframe::egui::Context::default();
-    seed_viewport(&ctx, Some(window_rect()), 1.5);
-
-    shell.logic(
-        &ctx,
-        summon_events(Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0))),
-    );
-
-    assert_eq!(
-        viewport_commands(&ctx),
-        vec![
-            ViewportCommand::OuterPosition(pos2((560.0 / 1.5) as f32, 144.0)),
-            ViewportCommand::Visible(true),
-        ]
-    );
-}
-
-#[test]
-fn a_summon_sizes_the_window_in_the_target_monitors_physical_pixels() {
-    let mut shell = hidden_shell();
-    let ctx = eframe::egui::Context::default();
-    seed_viewport(&ctx, Some(window_rect()), 1.0);
-
-    shell.logic(
-        &ctx,
-        summon_events(Some(cursor_monitor(
-            WorkArea {
-                left: 1920.0,
-                top: 0.0,
-                right: 3840.0,
-                bottom: 1008.0,
-            },
-            1.5,
-        ))),
-    );
-
-    assert_eq!(
-        viewport_commands(&ctx),
-        vec![
-            ViewportCommand::OuterPosition(pos2(2280.0, 54.0)),
-            ViewportCommand::Visible(true),
-        ]
-    );
-}
-
-#[test]
-fn a_summon_at_150_percent_interface_scale_places_native_logical_size_in_viewport_points() {
-    let mut shell = hidden_shell();
-    let ctx = eframe::egui::Context::default();
-    seed_viewport_at_interface_scale(
-        &ctx,
-        ViewportGeometry::native_logical(800.0, 600.0, 1.5),
-        1.5,
-    );
-
-    shell.logic(
-        &ctx,
-        summon_events(Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0))),
-    );
-
-    let commands = viewport_commands(&ctx);
-    assert_eq!(commands.len(), 2);
-    match commands[0] {
-        ViewportCommand::OuterPosition(position) => {
-            assert_pos2_close(position, pos2(373.333_34, 144.0));
-        }
-        ref other => panic!("expected an OuterPosition command, got {other:?}"),
-    }
-    assert_eq!(&commands[1..], &[ViewportCommand::Visible(true)]);
-}
-
-#[test]
-fn a_keybind_summon_records_the_queued_placement_target() {
-    let mut shell = hidden_shell();
-    let ctx = eframe::egui::Context::default();
-    seed_viewport(&ctx, Some(window_rect()), 1.0);
-
-    shell.logic(
-        &ctx,
-        summon_events(Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0))),
-    );
-
-    let position = match viewport_commands(&ctx).first() {
-        Some(ViewportCommand::OuterPosition(position)) => *position,
-        other => panic!("expected an OuterPosition command first, got {other:?}"),
-    };
-    assert_eq!(position, pos2(560.0, 216.0));
-    assert_eq!(shell.picker_placement_target(), Some(position));
-}
-
-#[test]
-fn a_keybind_summon_records_the_scaled_placement_target() {
-    let mut shell = hidden_shell();
-    let ctx = eframe::egui::Context::default();
-    seed_viewport(&ctx, Some(window_rect()), 1.5);
-
-    shell.logic(
-        &ctx,
-        summon_events(Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0))),
-    );
-
-    let position = match viewport_commands(&ctx).first() {
-        Some(ViewportCommand::OuterPosition(position)) => *position,
-        other => panic!("expected an OuterPosition command first, got {other:?}"),
-    };
-    assert_pos2_close(position, pos2((560.0 / 1.5) as f32, 144.0));
-    assert_eq!(shell.picker_placement_target(), Some(position));
-}
-
-#[test]
-fn a_summon_without_a_cursor_monitor_records_no_placement_target() {
-    let mut shell = hidden_shell();
-    let ctx = eframe::egui::Context::default();
-    seed_viewport(&ctx, Some(window_rect()), 1.0);
-
-    shell.logic(&ctx, summon_events(None));
-
-    assert_eq!(shell.picker_placement_target(), None);
-}
-
-#[test]
-fn a_summon_without_an_outer_rect_records_no_placement_target() {
-    let mut shell = hidden_shell();
-    let ctx = eframe::egui::Context::default();
-    seed_viewport(&ctx, None, 1.0);
-
-    shell.logic(
-        &ctx,
-        summon_events(Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0))),
-    );
-
     assert_eq!(shell.picker_placement_target(), None);
 }
 
@@ -1814,59 +1833,29 @@ fn unlaunched_shell() -> UiShell {
 
 #[test]
 fn the_first_frame_places_the_window_before_showing_and_focusing_it() {
-    let mut shell = unlaunched_shell();
-    let ctx = eframe::egui::Context::default();
-    seed_viewport(&ctx, Some(window_rect()), 1.0);
-
-    shell.logic(
-        &ctx,
-        FrameEvents {
-            cursor_monitor: Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0)),
-            ..Default::default()
-        },
-    );
-
-    let mut expected = vec![
-        ViewportCommand::OuterPosition(pos2(560.0, 216.0)),
-        ViewportCommand::Visible(true),
-    ];
-    expected.extend(first_frame_focus());
-    assert_eq!(viewport_commands(&ctx), expected);
-    assert!(!shell.is_hidden());
-}
-
-#[test]
-fn the_first_frame_without_a_cursor_monitor_only_shows_and_focuses() {
-    let mut shell = unlaunched_shell();
-    let ctx = eframe::egui::Context::default();
-    seed_viewport(&ctx, Some(window_rect()), 1.0);
-
-    shell.logic(&ctx, FrameEvents::default());
-
-    let mut expected = vec![ViewportCommand::Visible(true)];
-    expected.extend(first_frame_focus());
-    assert_eq!(viewport_commands(&ctx), expected);
-    assert!(!shell.is_hidden());
-}
-
-#[test]
-fn the_first_frame_with_no_outer_rect_only_shows_and_focuses() {
-    let mut shell = unlaunched_shell();
-    let ctx = eframe::egui::Context::default();
-    seed_viewport(&ctx, None, 1.0);
-
-    shell.logic(
-        &ctx,
-        FrameEvents {
-            cursor_monitor: Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0)),
-            ..Default::default()
-        },
-    );
-
-    let mut expected = vec![ViewportCommand::Visible(true)];
-    expected.extend(first_frame_focus());
-    assert_eq!(viewport_commands(&ctx), expected);
-    assert!(!shell.is_hidden());
+    let summon = || FrameEvents {
+        cursor_monitor: Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0)),
+        ..Default::default()
+    };
+    let rect = || Some(window_rect());
+    let placed = Some(pos2(560.0, 216.0));
+    for (label, outer_rect, events, position) in [
+        ("monitor placement", rect(), summon(), placed),
+        ("no cursor monitor", rect(), FrameEvents::default(), None),
+        ("no outer rect", None, summon(), None),
+    ] {
+        let mut shell = unlaunched_shell();
+        let ctx = eframe::egui::Context::default();
+        seed_viewport(&ctx, outer_rect, 1.0);
+        shell.logic(&ctx, events);
+        let mut expected = vec![ViewportCommand::Visible(true)];
+        expected.extend(first_frame_focus());
+        if let Some(position) = position {
+            expected.insert(0, ViewportCommand::OuterPosition(position));
+        }
+        assert_eq!(viewport_commands(&ctx), expected, "{label}");
+        assert!(!shell.is_hidden(), "{label}");
+    }
 }
 
 #[test]
@@ -2735,125 +2724,44 @@ fn multiple_settings_zoom_shortcuts_in_one_frame_apply_in_order() {
     );
 }
 
+fn clamp_shell(percent: u16) -> (tempfile::TempDir, SettingsStore, UiShell) {
+    saved_shell(Settings {
+        interface_scale_percent: percent,
+        ..Settings::default()
+    })
+}
+
+fn interface_scale_draft(shell: &UiShell) -> f64 {
+    let form = &shell.settings_form;
+    form.draft(NumberField::InterfaceScalePercent)
+}
+
 #[test]
 fn settings_zoom_shortcuts_clamp_and_do_not_rewrite_unchanged_scale() {
-    for (settings, key, expected, zoom) in [
-        (
-            Settings {
-                interface_scale_percent: 20,
-                ..Settings::default()
-            },
-            eframe::egui::Key::Minus,
-            20,
-            0.2,
-        ),
-        (
-            Settings {
-                interface_scale_percent: 500,
-                ..Settings::default()
-            },
-            eframe::egui::Key::Equals,
-            500,
-            5.0,
-        ),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.toml");
-        let store = SettingsStore::at(path.clone());
-        store.save(&settings).unwrap();
-        let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    for &(percent, key, scale) in SCALE_CLAMP_CASES {
+        let (_dir, store, mut shell) = clamp_shell(percent);
         let ctx = super::harness::frame_context();
         shell.logic(&ctx, FrameEvents::default());
         shell.open_settings();
-        std::fs::write(&path, "# untouched\n").unwrap();
+        mark_settings_file_untouched(&store);
 
         push_key_event(&ctx, key, None, Modifiers::CTRL, None);
         shell.logic(&ctx, FrameEvents::default());
 
-        assert_eq!(shell.settings().interface_scale_percent, expected);
-        assert_eq!(
-            shell
-                .settings_form
-                .draft(NumberField::InterfaceScalePercent),
-            f64::from(expected)
-        );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# untouched\n");
+        assert_eq!(shell.settings().interface_scale_percent, percent);
+        assert_eq!(interface_scale_draft(&shell), f64::from(percent));
+        assert_settings_file_untouched(&store);
         super::harness::render_frame(&mut shell, &ctx, Vec::new());
-        assert_eq!(ctx.zoom_factor(), zoom);
+        assert_eq!(ctx.zoom_factor(), scale);
         shell.apply_action(&ctx, AppAction::Close);
         assert!(shell.is_hidden());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# untouched\n");
+        assert_settings_file_untouched(&store);
     }
 }
 
 #[test]
 fn modified_settings_zoom_combos_leave_the_scale_untouched() {
-    let (_dir, store, mut shell) = saved_shell(Settings {
-        interface_scale_percent: 150,
-        ..Settings::default()
-    });
-    settle_launch(&mut shell);
-    let ctx = super::harness::frame_context();
-    shell.apply_interface_scale(&ctx);
-    super::harness::render_frame(&mut shell, &ctx, Vec::new());
-    assert_eq!(ctx.zoom_factor(), 1.5);
-    shell.open_settings();
-    mark_settings_file_untouched(&store);
-
-    let rejected = [
-        (
-            eframe::egui::Key::Equals,
-            Modifiers::CTRL | Modifiers::SHIFT,
-            "=",
-        ),
-        (eframe::egui::Key::Plus, Modifiers::CTRL, "+"),
-        (
-            eframe::egui::Key::Plus,
-            Modifiers::CTRL | Modifiers::SHIFT,
-            "+",
-        ),
-        (
-            eframe::egui::Key::Minus,
-            Modifiers::CTRL | Modifiers::SHIFT,
-            "-",
-        ),
-        (
-            eframe::egui::Key::Equals,
-            Modifiers::CTRL | Modifiers::ALT,
-            "=",
-        ),
-        (
-            eframe::egui::Key::Equals,
-            Modifiers {
-                mac_cmd: true,
-                ..Modifiers::CTRL
-            },
-            "=",
-        ),
-    ];
-    for (key, modifiers, companion) in rejected {
-        push_key_event(&ctx, key, None, modifiers, Some(companion));
-        shell.logic(&ctx, FrameEvents::default());
-
-        assert_eq!(
-            shell.settings().interface_scale_percent,
-            150,
-            "{key:?} with {modifiers:?}"
-        );
-        assert_settings_file_untouched(&store);
-        assert_eq!(
-            shell
-                .settings_form
-                .draft(NumberField::InterfaceScalePercent),
-            150.0,
-            "{key:?} with {modifiers:?}"
-        );
-    }
-    super::harness::render_frame(&mut shell, &ctx, Vec::new());
-    assert_eq!(ctx.zoom_factor(), 1.5);
-    shell.apply_action(&ctx, AppAction::Close);
-    assert!(shell.is_hidden());
-    assert_settings_file_untouched(&store);
+    run_rejected_scale_shortcuts(None);
 }
 
 #[test]
@@ -2930,229 +2838,33 @@ fn normal_screen_zoom_shortcuts_step_and_reset_from_both_focus_states() {
 }
 
 #[test]
-fn exact_zoom_shortcuts_while_the_gear_is_focused_leave_focus_on_the_gear() {
-    let mut shell = shell_with_two_entries();
-    let ctx = super::harness::frame_context();
-    shell.logic(&ctx, FrameEvents::default());
-    focus_gear(&mut shell);
-
-    for key in [
-        eframe::egui::Key::Equals,
-        eframe::egui::Key::Minus,
-        eframe::egui::Key::Num0,
-    ] {
-        push_zoom_key(&ctx, key);
-        shell.logic(&ctx, FrameEvents::default());
-
-        assert_eq!(shell.keyboard.focus(), Focus::Gear, "{key:?}");
-    }
-}
-
-#[test]
 fn normal_screen_zoom_shortcuts_clamp_and_do_not_rewrite_unchanged_scale() {
-    for (percent, key, zoom) in [
-        (20, eframe::egui::Key::Minus, 0.2),
-        (500, eframe::egui::Key::Equals, 5.0),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.toml");
-        let store = SettingsStore::at(path.clone());
-        store
-            .save(&Settings {
-                interface_scale_percent: percent,
-                ..Settings::default()
-            })
-            .unwrap();
-        let mut shell = UiShell::new(SettingsKeeper::load(Some(store)));
+    for &(percent, key, scale) in SCALE_CLAMP_CASES {
+        let (_dir, store, mut shell) = clamp_shell(percent);
         let ctx = super::harness::frame_context();
         shell.logic(&ctx, FrameEvents::default());
         super::harness::render_frame(&mut shell, &ctx, Vec::new());
-        assert_eq!(ctx.zoom_factor(), zoom, "{percent}");
-        std::fs::write(&path, "# untouched\n").unwrap();
+        assert_eq!(ctx.zoom_factor(), scale, "{percent}");
+        mark_settings_file_untouched(&store);
 
         push_zoom_key(&ctx, key);
         shell.logic(&ctx, FrameEvents::default());
 
         assert_eq!(shell.settings().interface_scale_percent, percent);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# untouched\n");
+        assert_settings_file_untouched(&store);
         super::harness::render_frame(&mut shell, &ctx, Vec::new());
-        assert_eq!(ctx.zoom_factor(), zoom, "{percent}");
+        assert_eq!(ctx.zoom_factor(), scale, "{percent}");
         shell.apply_action(&ctx, AppAction::Close);
         assert!(shell.is_hidden());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# untouched\n");
+        assert_settings_file_untouched(&store);
     }
 }
 
 #[test]
 fn modified_normal_screen_zoom_combos_leave_the_scale_untouched() {
-    let rejected = [
-        (
-            eframe::egui::Key::Equals,
-            Modifiers::CTRL | Modifiers::SHIFT,
-            "=",
-        ),
-        (eframe::egui::Key::Plus, Modifiers::CTRL, "+"),
-        (
-            eframe::egui::Key::Plus,
-            Modifiers::CTRL | Modifiers::SHIFT,
-            "+",
-        ),
-        (
-            eframe::egui::Key::Minus,
-            Modifiers::CTRL | Modifiers::SHIFT,
-            "-",
-        ),
-        (
-            eframe::egui::Key::Equals,
-            Modifiers::CTRL | Modifiers::ALT,
-            "=",
-        ),
-        (
-            eframe::egui::Key::Minus,
-            Modifiers::CTRL | Modifiers::ALT,
-            "-",
-        ),
-        (
-            eframe::egui::Key::Num0,
-            Modifiers::CTRL | Modifiers::SHIFT,
-            "0",
-        ),
-        (
-            eframe::egui::Key::Num0,
-            Modifiers::CTRL | Modifiers::ALT,
-            "0",
-        ),
-        (
-            eframe::egui::Key::Equals,
-            Modifiers {
-                mac_cmd: true,
-                ..Modifiers::CTRL
-            },
-            "=",
-        ),
-        (
-            eframe::egui::Key::Minus,
-            Modifiers {
-                mac_cmd: true,
-                ..Modifiers::CTRL
-            },
-            "-",
-        ),
-        (
-            eframe::egui::Key::Num0,
-            Modifiers {
-                mac_cmd: true,
-                ..Modifiers::CTRL
-            },
-            "0",
-        ),
-        (eframe::egui::Key::Equals, Modifiers::MAC_CMD, "="),
-    ];
     for focus in [Focus::Filter, Focus::Gear] {
-        let (_dir, store, mut shell) = saved_shell(Settings {
-            interface_scale_percent: 150,
-            ..Settings::default()
-        });
-        settle_launch(&mut shell);
-        let ctx = super::harness::frame_context();
-        shell.apply_interface_scale(&ctx);
-        super::harness::render_frame(&mut shell, &ctx, Vec::new());
-        assert_eq!(ctx.zoom_factor(), 1.5, "{focus:?}");
-        if focus == Focus::Gear {
-            focus_gear(&mut shell);
-        }
-        mark_settings_file_untouched(&store);
-
-        for (key, modifiers, companion) in rejected {
-            push_key_event(&ctx, key, None, modifiers, Some(companion));
-            shell.logic(&ctx, FrameEvents::default());
-
-            assert_eq!(
-                shell.settings().interface_scale_percent,
-                150,
-                "{focus:?}: {key:?} with {modifiers:?}"
-            );
-            assert_settings_file_untouched(&store);
-            super::harness::render_frame(&mut shell, &ctx, Vec::new());
-            assert_eq!(
-                ctx.zoom_factor(),
-                1.5,
-                "{focus:?}: {key:?} with {modifiers:?}"
-            );
-        }
-        shell.apply_action(&ctx, AppAction::Close);
-        assert!(shell.is_hidden(), "{focus:?}");
-        assert_settings_file_untouched(&store);
+        run_rejected_scale_shortcuts(Some(focus));
     }
-}
-
-#[test]
-fn held_super_prevents_normal_screen_zoom_in_both_focus_states() {
-    for focus in [Focus::Filter, Focus::Gear] {
-        let (_dir, store, mut shell) = saved_shell(Settings {
-            interface_scale_percent: 150,
-            ..Settings::default()
-        });
-        settle_launch(&mut shell);
-        let ctx = super::harness::frame_context();
-        shell.apply_interface_scale(&ctx);
-        super::harness::render_frame(&mut shell, &ctx, Vec::new());
-        assert_eq!(ctx.zoom_factor(), 1.5, "{focus:?}");
-        if focus == Focus::Gear {
-            focus_gear(&mut shell);
-        }
-        mark_settings_file_untouched(&store);
-
-        ctx.input_mut(|input| {
-            input.keys_down.insert(eframe::egui::Key::SuperLeft);
-        });
-        push_key_event(
-            &ctx,
-            eframe::egui::Key::Equals,
-            None,
-            Modifiers::CTRL,
-            Some("="),
-        );
-        shell.logic(&ctx, FrameEvents::default());
-        ctx.input_mut(|input| input.keys_down.clear());
-
-        assert_eq!(shell.settings().interface_scale_percent, 150, "{focus:?}");
-        assert_settings_file_untouched(&store);
-        super::harness::render_frame(&mut shell, &ctx, Vec::new());
-        assert_eq!(ctx.zoom_factor(), 1.5, "{focus:?}");
-        shell.apply_action(&ctx, AppAction::Close);
-        assert!(shell.is_hidden(), "{focus:?}");
-        assert_settings_file_untouched(&store);
-    }
-}
-
-#[test]
-fn a_single_normal_screen_zoom_key_press_zooms_once() {
-    let (_dir, store, mut shell) = saved_shell(Settings::default());
-    settle_launch(&mut shell);
-    let ctx = super::harness::frame_context();
-    shell.logic(&ctx, FrameEvents::default());
-    super::harness::render_frame(&mut shell, &ctx, Vec::new());
-    mark_settings_file_untouched(&store);
-
-    push_zoom_key(&ctx, eframe::egui::Key::Equals);
-    shell.logic(&ctx, FrameEvents::default());
-
-    assert_eq!(shell.settings().interface_scale_percent, 110);
-    assert_settings_file_untouched(&store);
-    super::harness::render_frame(&mut shell, &ctx, Vec::new());
-    assert_eq!(ctx.zoom_factor(), 1.1);
-    assert!(!ctx.options(|options| options.zoom_with_keyboard));
-
-    shell.apply_action(&ctx, AppAction::Close);
-    assert!(shell.is_hidden());
-    assert_settings_persisted(
-        &store,
-        &Settings {
-            interface_scale_percent: 110,
-            ..Settings::default()
-        },
-    );
 }
 
 #[test]
