@@ -17,17 +17,13 @@ use crate::launch::test_support::Phase;
 use crate::logo::{Logo, LogoError};
 
 use super::harness::{
-    RecordingSubscriber, click_at, find_text, frame_context, install_splash_logo, recording_logo,
-    render_frame,
+    RecordingSubscriber, assert_pos2_close, assert_vec2_close, click_at, find_text, focus_gear,
+    frame_context, install_splash_logo, recording_logo, render_frame, viewport_commands,
 };
 use super::*;
 
 fn ms(millis: u64) -> Duration {
     Duration::from_millis(millis)
-}
-
-fn viewport_commands(ctx: &Context) -> Vec<ViewportCommand> {
-    ctx.viewport(|viewport| viewport.commands.clone())
 }
 
 fn seed_viewport_pixels_per_point(ctx: &Context, pixels_per_point: f32) {
@@ -548,7 +544,7 @@ fn splash_placement_is_queued_by_logic_before_the_first_paint() {
 fn splash_ignores_interaction_window_and_focus_events_without_commands() {
     let mut shell = launch_shell();
     shell.query = "kept".to_owned();
-    focus_gear_for_test(&mut shell);
+    focus_gear(&mut shell);
     let ctx = Context::default();
     ctx.input_mut(|input| {
         input.events.push(Event::Text("typed".to_owned()));
@@ -575,17 +571,6 @@ fn splash_ignores_interaction_window_and_focus_events_without_commands() {
     assert_eq!(shell.query, "kept");
     assert_eq!(shell.keyboard.focus(), Focus::Gear);
     assert!(!shell.settings_open());
-}
-
-fn focus_gear_for_test(shell: &mut UiShell) {
-    shell.keyboard.handle(
-        rappel_core::Key::Tab,
-        rappel_core::Modifiers::default(),
-        rappel_core::KeyContext {
-            has_highlight: true,
-        },
-    );
-    assert_eq!(shell.keyboard.focus(), Focus::Gear);
 }
 
 #[test]
@@ -803,20 +788,6 @@ fn assert_no_paint(painted: &PaintedShapes) {
     assert_eq!(painted.texts, 0);
     assert_eq!(painted.rects, 0);
     assert_eq!(painted.others, 0);
-}
-
-fn assert_vec2_close(actual: eframe::egui::Vec2, expected: eframe::egui::Vec2) {
-    assert!(
-        (actual.x - expected.x).abs() < 1e-3 && (actual.y - expected.y).abs() < 1e-3,
-        "expected {expected:?}, got {actual:?}"
-    );
-}
-
-fn assert_pos2_close(actual: eframe::egui::Pos2, expected: eframe::egui::Pos2) {
-    assert!(
-        (actual.x - expected.x).abs() < 1e-3 && (actual.y - expected.y).abs() < 1e-3,
-        "expected {expected:?}, got {actual:?}"
-    );
 }
 
 fn assert_expiry_commands(commands: &[ViewportCommand]) {
@@ -2311,7 +2282,7 @@ fn registered_report_before_first_show_clears_pending_settings_open() {
 fn failed_keybind_registration_during_splash_does_not_open_settings_or_take_input() {
     let mut shell = launch_shell();
     shell.query = "kept".to_owned();
-    focus_gear_for_test(&mut shell);
+    focus_gear(&mut shell);
     shell.report_keybind_registration(KeybindRegistration::Failed);
 
     assert_eq!(

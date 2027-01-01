@@ -1,5 +1,6 @@
 //! The shell's behaviour tests.
 
+use super::harness::{assert_pos2_close, assert_vec2_close, focus_gear, viewport_commands};
 use super::*;
 
 use std::sync::Arc;
@@ -187,18 +188,6 @@ fn push_zoom_key(ctx: &eframe::egui::Context, key: eframe::egui::Key) {
         other => panic!("not a zoom key: {other:?}"),
     };
     push_key_event(ctx, key, None, Modifiers::CTRL, Some(companion));
-}
-
-/// Moves core focus to the gear through the same Tab press the window uses.
-fn focus_gear(shell: &mut UiShell) {
-    shell.keyboard.handle(
-        rappel_core::Key::Tab,
-        rappel_core::Modifiers::default(),
-        rappel_core::KeyContext {
-            has_highlight: true,
-        },
-    );
-    assert_eq!(shell.keyboard.focus(), Focus::Gear);
 }
 
 /// Feeds one Enter press into the next `logic` pass, as the window receives it.
@@ -1275,14 +1264,7 @@ fn escape_on_the_gear_keeps_the_field_under_both_choices() {
     for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
         let mut shell = shell_filtered_by_a_under(choice);
         shell.picker.highlight_rank(1);
-        shell.keyboard.handle(
-            rappel_core::Key::Tab,
-            rappel_core::Modifiers::default(),
-            rappel_core::KeyContext {
-                has_highlight: true,
-            },
-        );
-        assert_eq!(shell.keyboard.focus(), Focus::Gear);
+        focus_gear(&mut shell);
 
         press_key(&mut shell, eframe::egui::Key::Escape);
 
@@ -1683,10 +1665,6 @@ fn hidden_shell() -> UiShell {
     shell
 }
 
-fn viewport_commands(ctx: &eframe::egui::Context) -> Vec<ViewportCommand> {
-    ctx.viewport(|viewport| viewport.commands.clone())
-}
-
 /// Seeds the headless context's viewport info for the frame under test.
 fn seed_viewport(ctx: &eframe::egui::Context, outer_rect: Option<Rect>, pixels_per_point: f32) {
     ctx.input_mut(|input| {
@@ -1841,20 +1819,6 @@ fn inner_size_commands(commands: &[ViewportCommand]) -> Vec<Vec2> {
             _ => None,
         })
         .collect()
-}
-
-fn assert_vec2_close(actual: Vec2, expected: Vec2) {
-    assert!(
-        (actual.x - expected.x).abs() < 1e-3 && (actual.y - expected.y).abs() < 1e-3,
-        "expected {expected:?}, got {actual:?}"
-    );
-}
-
-fn assert_pos2_close(actual: eframe::egui::Pos2, expected: eframe::egui::Pos2) {
-    assert!(
-        (actual.x - expected.x).abs() < 1e-3 && (actual.y - expected.y).abs() < 1e-3,
-        "expected {expected:?}, got {actual:?}"
-    );
 }
 
 fn cursor_monitor(work_area: WorkArea, scale_factor: f64) -> CursorMonitor {
@@ -2795,14 +2759,7 @@ fn keybind_while_open_during_capture_cancels_only_the_capture() {
 #[test]
 fn keybind_while_open_hides_even_with_the_gear_focused() {
     let mut shell = shell_with_two_entries();
-    shell.keyboard.handle(
-        rappel_core::Key::Tab,
-        rappel_core::Modifiers::default(),
-        rappel_core::KeyContext {
-            has_highlight: true,
-        },
-    );
-    assert_eq!(shell.keyboard.focus(), Focus::Gear);
+    focus_gear(&mut shell);
 
     shell.logic(
         &eframe::egui::Context::default(),
@@ -2818,14 +2775,7 @@ fn keybind_while_open_hides_even_with_the_gear_focused() {
 #[test]
 fn a_pane_press_while_the_gear_is_focused_returns_focus_to_the_filter() {
     let mut shell = shell_with_two_entries();
-    shell.keyboard.handle(
-        rappel_core::Key::Tab,
-        rappel_core::Modifiers::default(),
-        rappel_core::KeyContext {
-            has_highlight: true,
-        },
-    );
-    assert_eq!(shell.keyboard.focus(), Focus::Gear);
+    focus_gear(&mut shell);
 
     shell.handle_pane_event(&eframe::egui::Context::default(), PaneEvent::PanePressed);
 

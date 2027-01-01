@@ -5,10 +5,14 @@ use std::time::Duration;
 
 use eframe::egui::{
     AreaState, Color32, CornerRadius, CursorIcon, Event, FontId, LayerId, Modifiers, Order,
-    OutputCommand, PointerButton, Pos2, RawInput, Rect, Shape, StrokeKind, TextureId, pos2,
+    OutputCommand, PointerButton, Pos2, RawInput, Rect, Shape, StrokeKind, TextureId, Vec2,
+    ViewportCommand, pos2,
 };
 
-use rappel_core::{Capture, CapturedContent, RecencyTime, Settings, SettingsKeeper};
+use rappel_core::{
+    Bundle, Capture, CapturedContent, ContentFingerprint, Focus, Kind, RecencyTime, Representation,
+    Settings, SettingsKeeper,
+};
 
 use crate::layout::{PANEL_MARGIN, pane_layout, panes_width};
 use crate::logo::Logo;
@@ -714,6 +718,54 @@ pub(super) fn painted_text(
     content: &str,
 ) -> PaintedText {
     find_text(&render_frame(shell, ctx, Vec::new()), content).clone()
+}
+
+/// The viewport commands queued on `ctx`.
+pub(super) fn viewport_commands(ctx: &eframe::egui::Context) -> Vec<ViewportCommand> {
+    ctx.viewport(|viewport| viewport.commands.clone())
+}
+
+/// Asserts two vectors agree within a thousandth on each axis.
+pub(super) fn assert_vec2_close(actual: Vec2, expected: Vec2) {
+    assert!(
+        (actual.x - expected.x).abs() < 1e-3 && (actual.y - expected.y).abs() < 1e-3,
+        "expected {expected:?}, got {actual:?}"
+    );
+}
+
+/// Asserts two positions agree within a thousandth on each axis.
+pub(super) fn assert_pos2_close(actual: Pos2, expected: Pos2) {
+    assert!(
+        (actual.x - expected.x).abs() < 1e-3 && (actual.y - expected.y).abs() < 1e-3,
+        "expected {expected:?}, got {actual:?}"
+    );
+}
+
+/// Moves core focus to the gear through the same Tab press the window uses.
+pub(super) fn focus_gear(shell: &mut UiShell) {
+    shell.keyboard.handle(
+        rappel_core::Key::Tab,
+        rappel_core::Modifiers::default(),
+        rappel_core::KeyContext {
+            has_highlight: true,
+        },
+    );
+    assert_eq!(shell.keyboard.focus(), Focus::Gear);
+}
+
+/// One Image CapturedContent for the Details pane fixtures, identified by its
+/// Display text.
+pub(super) fn image_content(
+    display: &str,
+    representations: Vec<Representation>,
+) -> CapturedContent {
+    CapturedContent::new(
+        display,
+        Kind::Image,
+        Bundle::new(representations),
+        None,
+        ContentFingerprint::of_display_text(display),
+    )
 }
 
 pub(super) fn click_at(pos: Pos2) -> Vec<Event> {

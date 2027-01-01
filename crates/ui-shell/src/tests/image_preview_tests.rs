@@ -53,10 +53,6 @@ fn captured(display: &str, kind: Kind, representations: Vec<Representation>) -> 
     )
 }
 
-fn image_content(display: &str, representations: Vec<Representation>) -> CapturedContent {
-    captured(display, Kind::Image, representations)
-}
-
 fn png_stub() -> Vec<u8> {
     let mut bytes = vec![0u8; 24];
     bytes[0..8].copy_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
@@ -441,14 +437,7 @@ fn pressing_the_image_still_emits_pane_pressed() {
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
     let image = the_painted_image(&frame).rect;
 
-    shell.keyboard.handle(
-        rappel_core::Key::Tab,
-        rappel_core::Modifiers::default(),
-        rappel_core::KeyContext {
-            has_highlight: true,
-        },
-    );
-    assert_eq!(shell.keyboard.focus(), Focus::Gear);
+    focus_gear(&mut shell);
 
     render_frame_shapes(&mut shell, &ctx, press_at(image.center()));
     assert_eq!(

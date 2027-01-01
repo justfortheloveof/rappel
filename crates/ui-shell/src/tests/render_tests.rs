@@ -6160,18 +6160,6 @@ fn view_only_bitmap_content() -> CapturedContent {
     )
 }
 
-/// One Image CapturedContent for the Details pane fixtures, identified by its
-/// Display text.
-fn image_content(display: &str, representations: Vec<Representation>) -> CapturedContent {
-    CapturedContent::new(
-        display,
-        Kind::Image,
-        Bundle::new(representations),
-        None,
-        ContentFingerprint::of_display_text(display),
-    )
-}
-
 /// One Files CapturedContent for the Details pane fixtures, its fingerprint
 /// folded from the retained CF_HDROP block rather than the Display text.
 fn files_content(display: &str) -> CapturedContent {

@@ -22,7 +22,7 @@ fn a_restorable_highlighted_row_takes_the_accent_band_bar_and_pure_ink() {
     for visuals in [Visuals::dark(), Visuals::light()] {
         let colors = highlight_colors(&visuals, true);
         let theme = theme_name(&visuals);
-        assert_eq!(colors.bar, ACCENT, "the {theme} bar is not the accent");
+        assert_eq!(colors.tone, ACCENT, "the {theme} bar is not the accent");
         assert_eq!(
             colors.band,
             expected_band(ACCENT),
@@ -47,7 +47,7 @@ fn a_view_only_highlighted_row_takes_the_theme_neutral_band_bar_and_normal_ink()
         let theme = theme_name(&visuals);
         let neutral = visuals.widgets.noninteractive.fg_stroke.color;
         assert_eq!(
-            colors.bar, neutral,
+            colors.tone, neutral,
             "the {theme} bar is not the theme's normal-text neutral"
         );
         assert_eq!(

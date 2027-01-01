@@ -52,17 +52,14 @@ pub(crate) const IMAGE_PREVIEW_UNAVAILABLE: &str = "Image preview unavailable";
 /// preview limits.
 pub(crate) const IMAGE_TOO_LARGE_TO_PREVIEW: &str = "Image too large to preview";
 
-/// The colours a highlighted row paints: the Highlight tone the aura, band
-/// and bar derive from, the band's translucent wash, the bar's solid fill,
-/// and the ink its text takes.
+/// The colours a highlighted row paints: the Highlight tone the aura and bar
+/// take, the band's translucent wash, and the ink its text takes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct HighlightColors {
     /// The row's highlight tone before alpha is applied.
     pub tone: Color32,
     /// The band's translucent wash beneath the row content.
     pub band: Color32,
-    /// The bar's solid fill at the row's left edge.
-    pub bar: Color32,
     /// The row content's ink.
     pub ink: Color32,
 }
@@ -99,7 +96,6 @@ pub(crate) fn highlight_colors(visuals: &egui::Visuals, restorable: bool) -> Hig
     HighlightColors {
         tone,
         band: wash(tone),
-        bar: tone,
         ink,
     }
 }
@@ -403,7 +399,7 @@ pub(crate) fn left_pane(
                                 Vec2::new(HIGHLIGHT_BAR_WIDTH, row_rect.height()),
                             ),
                             glow::CORNER_RADIUS,
-                            colors.bar,
+                            colors.tone,
                         );
                     }
                     if response.double_clicked() {
