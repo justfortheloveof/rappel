@@ -1239,15 +1239,13 @@ mod shell_contract {
     /// Polls until a focus-loss confirmation raises its one-shot verdict.
     fn await_confirmed_verdict(shell: &mut LinuxShell, context: &str) {
         let deadline = Instant::now() + Duration::from_secs(5);
-        let mut raised = false;
         while Instant::now() < deadline {
             if shell.take_focus_lost(false) {
-                raised = true;
-                break;
+                return;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(raised, "{context}");
+        panic!("{context}");
     }
 
     #[test]
