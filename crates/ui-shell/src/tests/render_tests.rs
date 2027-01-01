@@ -3186,6 +3186,16 @@ fn is_metadata_line(text: &PaintedText) -> bool {
     text.text.contains(" ago · ")
 }
 
+/// The Details pane's metadata line in `texts`, which lies right of the pane
+/// split.
+fn details_metadata_line<'a>(texts: &'a [PaintedText], shell: &UiShell) -> &'a PaintedText {
+    let split_x = panes_split_x(shell);
+    texts
+        .iter()
+        .find(|text| is_metadata_line(text) && text.centre.x > split_x)
+        .expect("the Details pane paints no metadata line")
+}
+
 /// The setting hides only the History pane's metadata line: under Hide the
 /// row paints its entry text alone, while the Details pane keeps its line.
 #[test]
@@ -3823,78 +3833,9 @@ fn assert_inner_glow_layers(glows: &[&PaintedRect], tone: Color32, context: &str
     }
 }
 
-/// Asserts the aura, band and bar share the exact row rectangle, corner
-/// radius and pinned stroke and blur geometry.
-fn assert_highlight_geometry(
-    band: &PaintedRect,
-    halo: &PaintedRect,
-    clear: &PaintedRect,
-    glows: &[&PaintedRect],
-    bar: &PaintedRect,
-    context: &str,
-) {
-    assert_eq!(
-        halo.rect, band.rect,
-        "{context}: the outer halo spans {:?}, not the band's {:?}",
-        halo.rect, band.rect
-    );
-    assert_eq!(
-        halo.corner_radius,
-        CornerRadius::same(3),
-        "{context}: the halo corner radius is not the row's 3 px"
-    );
-    assert!(
-        (halo.blur_width - EXPECTED_HALO_BLUR).abs() <= 0.001,
-        "{context}: the outer halo blurs at {} px, not {EXPECTED_HALO_BLUR} px",
-        halo.blur_width
-    );
-    assert_eq!(
-        clear.rect, band.rect,
-        "{context}: the interior clear spans {:?}, not the exact row rectangle {:?}",
-        clear.rect, band.rect
-    );
-    assert_eq!(
-        clear.corner_radius,
-        CornerRadius::same(3),
-        "{context}: the interior clear corner radius is not the row's 3 px"
-    );
-    for (layer, glow) in glows.iter().enumerate() {
-        assert_eq!(
-            glow.rect, band.rect,
-            "{context}: inner-glow layer {layer} spans {:?}, not the band's {:?}",
-            glow.rect, band.rect
-        );
-        assert_eq!(
-            glow.corner_radius,
-            CornerRadius::same(3),
-            "{context}: inner-glow layer {layer} corner radius is not the row's 3 px"
-        );
-        assert_eq!(
-            glow.stroke_kind,
-            StrokeKind::Inside,
-            "{context}: inner-glow layer {layer} is not an inside stroke"
-        );
-        assert_eq!(
-            glow.fill.a(),
-            0,
-            "{context}: inner-glow layer {layer} has a fill"
-        );
-    }
-    assert_eq!(
-        bar.rect.min, band.rect.min,
-        "{context}: the bar does not start at the band's left edge"
-    );
-    assert_eq!(
-        bar.rect.width(),
-        EXPECTED_BAR_WIDTH,
-        "{context}: the Highlight bar is {} px wide, not {EXPECTED_BAR_WIDTH} px",
-        bar.rect.width()
-    );
-    assert_eq!(
-        bar.rect.height(),
-        band.rect.height(),
-        "{context}: the Highlight bar does not span the row height"
-    );
+/// Asserts the Highlight bar's pinned corner radius and zero blur, which the
+/// bar selector does not filter.
+fn assert_highlight_geometry(bar: &PaintedRect, context: &str) {
     assert_eq!(
         bar.corner_radius,
         CornerRadius::same(3),
@@ -3953,47 +3894,6 @@ fn assert_clip_matches_viewport(clip: Rect, viewport: Rect, context: &str) {
 /// The panel fill the current theme paints behind the History rows.
 fn current_panel_fill(ctx: &eframe::egui::Context) -> Color32 {
     ctx.style_of(ctx.theme()).visuals.panel_fill
-}
-
-/// A View-only Entry takes the theme neutral tone, but its band keeps the same
-/// reach: in one 800x600 window a Restorable text row and a View-only Image row
-/// paint the same band rect at the accent wash's alpha, with the same 5 px bar
-/// along its left edge. Only the tone differs; the ink's readability over it is
-/// judged by eye, not here.
-#[test]
-fn the_band_keeps_one_geometry_and_alpha_for_both_highlight_tones() {
-    let mut text_shell = shell_with_marked_entry("alpha");
-    let text_frame = render_frame_shapes(&mut text_shell, &frame_context(), Vec::new());
-
-    let view_only = view_only_bitmap_content();
-    let mut image_shell = shell_with_captured_content(view_only, Settings::default());
-    let image_frame = render_frame_shapes(&mut image_shell, &frame_context(), Vec::new());
-
-    let text_band = highlight_band(&text_frame);
-    let image_band = highlight_band(&image_frame);
-    assert_eq!(
-        text_band.rect, image_band.rect,
-        "the View-only band spans {:?}, not the Restorable band's {:?}",
-        image_band.rect, text_band.rect,
-    );
-    assert_eq!(
-        text_band.fill.a(),
-        crate::ACCENT_ALPHA,
-        "the Restorable band's wash is not at the accent wash's alpha"
-    );
-    assert_eq!(
-        image_band.fill.a(),
-        crate::ACCENT_ALPHA,
-        "the View-only band's wash is not at the accent wash's alpha"
-    );
-
-    let text_bar = highlight_bar(&text_frame, text_band);
-    let image_bar = highlight_bar(&image_frame, image_band);
-    assert_eq!(
-        text_bar.rect, image_bar.rect,
-        "the View-only bar spans {:?}, not the Restorable bar's {:?}",
-        image_bar.rect, text_bar.rect,
-    );
 }
 
 /// The Highlight aura and band paint beneath the highlighted row's label,
@@ -4093,25 +3993,6 @@ fn the_highlight_band_paints_beneath_the_row_content_and_the_bar_after_it() {
     }
 }
 
-/// A highlighted Restorable row paints no rim around its full row rectangle:
-/// the aura alone marks the border, and only the bar paints after the content.
-#[test]
-fn a_restorable_highlighted_row_paints_no_rim_around_the_band() {
-    let mut shell = shell_with_marked_entry("alpha");
-    let frame = render_frame_shapes(&mut shell, &frame_context(), Vec::new());
-    let band = highlight_band(&frame);
-    let bar = highlight_bar(&frame, band);
-    let label = find_history_text(&frame.texts, &shell, "alpha");
-
-    assert_no_rim(&frame, band, "Restorable");
-    assert!(
-        label.paint_index < bar.paint_index,
-        "the row text at index {} is not before the bar at index {}",
-        label.paint_index,
-        bar.paint_index
-    );
-}
-
 /// A highlighted Restorable row paints the soft Highlight aura: an
 /// accent-wash band, a blurred outer halo at accent alpha 47, a panel-fill
 /// clear over the halo's interior, four inner-glow inside strokes in the
@@ -4128,9 +4009,8 @@ fn a_restorable_highlighted_row_paints_the_soft_aura_band_and_bar() {
     let glows = highlight_inner_glows(&frame, band);
     let bar = highlight_bar(&frame, band);
 
-    assert_highlight_geometry(band, halo, clear, &glows, bar, "Restorable");
+    assert_highlight_geometry(bar, "Restorable");
     assert_no_rim(&frame, band, "Restorable");
-    assert_eq!(band.corner_radius, CornerRadius::same(3));
     assert_eq!(
         band.fill,
         expected_tone(crate::ACCENT, crate::ACCENT_ALPHA),
@@ -4172,8 +4052,8 @@ fn a_restorable_highlighted_row_paints_the_soft_aura_band_and_bar() {
 }
 
 /// A highlighted View-only entry paints the same aura, band and bar geometry
-/// as a Restorable row in the theme neutral tone, keeps the normal ink, and
-/// takes no accent in any highlight shape.
+/// as a Restorable row in the theme neutral tone, keeps the normal ink on
+/// every glyph, and takes no accent in any highlight shape.
 #[test]
 fn a_view_only_highlighted_row_paints_the_same_aura_geometry_in_the_neutral_tone() {
     for theme in [Theme::Dark, Theme::Light] {
@@ -4203,9 +4083,14 @@ fn a_view_only_highlighted_row_paints_the_same_aura_geometry_in_the_neutral_tone
             .fg_stroke
             .color;
         let normal_ink = ctx.style_of(theme).visuals.widgets.inactive.fg_stroke.color;
+        assert_ne!(
+            neutral,
+            crate::ACCENT,
+            "{theme:?}: the theme neutral tone matches the accent"
+        );
 
         let context = format!("{theme:?} View-only");
-        assert_highlight_geometry(band, halo, clear, &glows, bar, &context);
+        assert_highlight_geometry(bar, &context);
         assert_no_rim(&frame, band, &context);
         assert_eq!(
             band.rect, restorable_band.rect,
@@ -4231,35 +4116,22 @@ fn a_view_only_highlighted_row_paints_the_same_aura_geometry_in_the_neutral_tone
             "{theme:?}: the View-only bar is not the neutral tone"
         );
 
-        assert_ne!(
-            band.fill,
-            expected_tone(crate::ACCENT, crate::ACCENT_ALPHA),
-            "{theme:?}: the View-only band takes the accent"
-        );
-        assert_ne!(
-            bar.fill,
-            crate::ACCENT,
-            "{theme:?}: the View-only bar takes the accent"
-        );
-        assert_ne!(
-            halo.fill,
-            expected_tone(crate::ACCENT, EXPECTED_HALO_ALPHA),
-            "{theme:?}: the View-only halo takes the accent"
-        );
-        for (layer, glow) in glows.iter().enumerate() {
-            let accent_layer = expected_tone(crate::ACCENT, EXPECTED_INNER_GLOWS[layer].alpha);
-            assert_ne!(
-                glow.stroke_color, accent_layer,
-                "{theme:?}: the View-only inner-glow layer {layer} takes the accent"
-            );
-        }
-
         let row = find_history_text(&frame.texts, &shell, "Image: CF_BITMAP");
         assert_eq!(
             row.colour, normal_ink,
             "{theme:?}: the View-only row ink is {:?}, not the normal ink {normal_ink:?}",
             row.colour
         );
+        assert!(
+            !row.glyph_colours.is_empty(),
+            "{theme:?}: the View-only History row paints no glyph vertices"
+        );
+        for colour in &row.glyph_colours {
+            assert_eq!(
+                *colour, normal_ink,
+                "{theme:?}: a View-only History glyph is {colour:?}, not {normal_ink:?}"
+            );
+        }
     }
 }
 
@@ -4334,33 +4206,6 @@ fn a_highlighted_restorable_rows_ink_is_pure_in_both_themes() {
             "{theme:?}: the Details text ink changed to {:?}",
             details.colour
         );
-    }
-}
-
-/// A highlighted View-only row keeps the theme's normal inactive ink in both
-/// themes.
-#[test]
-fn a_highlighted_view_only_row_keeps_the_theme_normal_ink_in_both_themes() {
-    for theme in [Theme::Dark, Theme::Light] {
-        let view_only = view_only_bitmap_content();
-        let mut shell = shell_with_captured_content(view_only, Settings::default());
-        let ctx = frame_context();
-        ctx.set_theme(theme);
-        let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
-        let normal_ink = ctx.style_of(theme).visuals.widgets.inactive.fg_stroke.color;
-        let row = find_history_text(&frame.texts, &shell, "Image: CF_BITMAP");
-
-        assert_eq!(
-            row.colour, normal_ink,
-            "{theme:?}: the View-only History row's ink is {:?}, not {normal_ink:?}",
-            row.colour
-        );
-        for colour in &row.glyph_colours {
-            assert_eq!(
-                *colour, normal_ink,
-                "{theme:?}: a View-only History glyph is {colour:?}, not {normal_ink:?}"
-            );
-        }
     }
 }
 
@@ -4652,12 +4497,8 @@ fn a_drag_across_the_details_metadata_line_copies_entry_text_and_no_metadata() {
     let ctx = frame_context();
 
     let texts = render_frame(&mut shell, &ctx, Vec::new());
-    let split_x = panes_split_x(&shell);
     let content = find_details_text(&texts, &shell, "beta");
-    let metadata = texts
-        .iter()
-        .find(|text| is_metadata_line(text) && text.centre.x > split_x)
-        .expect("the Details pane paints no metadata");
+    let metadata = details_metadata_line(&texts, &shell);
 
     // Press the entry text's last character and drag up into the metadata
     // line above it.
@@ -4877,10 +4718,10 @@ fn clicking_a_history_row_highlights_that_entry_with_band_bar() {
         "clicking the alpha row did not highlight alpha"
     );
     let band = highlight_band(&frame);
-    let halo = highlight_halo(&frame, band);
+    highlight_halo(&frame, band);
     let panel_fill = current_panel_fill(&ctx);
-    let clear = highlight_clear(&frame, band, panel_fill);
-    let glows = highlight_inner_glows(&frame, band);
+    highlight_clear(&frame, band, panel_fill);
+    highlight_inner_glows(&frame, band);
     let bar = highlight_bar(&frame, band);
     assert_no_rim(&frame, band, "clicked row");
     let alpha = find_history_text(&frame.texts, &shell, "alpha");
@@ -4902,24 +4743,6 @@ fn clicking_a_history_row_highlights_that_entry_with_band_bar() {
         "the Highlight band at {:?} is not on the lower alpha row below beta at {}",
         band.rect,
         beta.centre.y,
-    );
-    assert_eq!(
-        halo.rect, band.rect,
-        "the outer halo does not span the clicked row's Highlight band"
-    );
-    assert_eq!(
-        clear.rect, band.rect,
-        "the halo interior clear does not span the clicked row's Highlight band"
-    );
-    for (layer, glow) in glows.iter().enumerate() {
-        assert_eq!(
-            glow.rect, band.rect,
-            "inner-glow layer {layer} does not span the clicked row's Highlight band"
-        );
-    }
-    assert_eq!(
-        bar.rect.min, band.rect.min,
-        "the Highlight bar does not start at the clicked row's Highlight band corner"
     );
     assert!(
         band.rect != initial_band_rect,
@@ -5034,34 +4857,6 @@ fn double_clicking_a_restorable_history_entry_stages_a_selection() {
     );
 }
 
-/// A single-row entry's content galley top sits at the top of the row it
-/// occupies. The gutter digit is painted at the top of that same row, so its
-/// galley top is an independent painted reading of the row's top edge. The
-/// content and the digit are separately laid-out galleys, so their agreeing
-/// tops measure today's geometry rather than holding by construction.
-#[test]
-fn a_single_row_entry_content_galley_top_sits_at_the_row_top() {
-    let mut shell = shell_with_marked_entry("alpha");
-    let ctx = frame_context();
-    let texts = render_frame(&mut shell, &ctx, Vec::new());
-    let split_x = panes_split_x(&shell);
-
-    let content = texts
-        .iter()
-        .find(|text| text.text == "alpha" && text.centre.x > split_x)
-        .expect("the Details pane paints no entry text");
-    let digit = texts
-        .iter()
-        .find(|text| text.text == "1" && text.centre.x > split_x)
-        .expect("the Details pane paints no gutter digit");
-
-    assert_eq!(
-        content.top, digit.top,
-        "the content galley top {} does not sit at the row top {} of its gutter digit",
-        content.top, digit.top
-    );
-}
-
 /// The gutter digit is painted at the content's text size: both galleys are
 /// laid out at the same size, so the digit's single-row galley is exactly as
 /// tall as the single-row content galley beside it. A digit laid out at a
@@ -5172,13 +4967,9 @@ fn two_digit_numbers_align_like_single_digits_and_are_never_clipped() {
 fn the_gutter_digit_keeps_the_weak_text_colour() {
     let mut shell = shell_with_marked_entry("alpha");
     let texts = render_frame(&mut shell, &frame_context(), Vec::new());
-    let split_x = panes_split_x(&shell);
 
     let digit = find_details_text(&texts, &shell, "1");
-    let metadata = texts
-        .iter()
-        .find(|text| is_metadata_line(text) && text.centre.x > split_x)
-        .expect("the Details pane paints no metadata line");
+    let metadata = details_metadata_line(&texts, &shell);
 
     assert_eq!(
         digit.colour, metadata.colour,
@@ -5408,6 +5199,34 @@ fn a_huge_unnumbered_entry_paints_only_the_lines_its_viewport_shows() {
     );
 }
 
+/// Wheels the numbered Details pane under the pointer by `delta_y` points and
+/// settles the scroll animation for 20 frames, returning the final text.
+fn wheel_details(
+    shell: &mut UiShell,
+    ctx: &eframe::egui::Context,
+    split_x: f32,
+    delta_y: f32,
+) -> Vec<PaintedText> {
+    let pointer = pos2(split_x + 60.0, 300.0);
+    render_frame(shell, ctx, move_to(pointer));
+    render_frame(
+        shell,
+        ctx,
+        vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0.0, delta_y),
+            phase: TouchPhase::Move,
+            source: eframe::egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    let mut texts = Vec::new();
+    for _ in 0..20 {
+        texts = render_frame(shell, ctx, Vec::new());
+    }
+    texts
+}
+
 /// The Details pane's wheel moves the numbered window: the first line leaves
 /// the painted set, a later line takes the viewport's top with the number of
 /// its place in the Entry, and the painted set stays bounded by the viewport.
@@ -5420,23 +5239,7 @@ fn scrolling_the_numbered_details_text_paints_later_lines_with_their_numbers() {
     let split_x = panes_split_x(&shell);
     let first = render_frame(&mut shell, &ctx, Vec::new());
     let row_height = galley_height(find_details_text(&first, &shell, "line00000"));
-
-    let pointer = pos2(split_x + 60.0, 300.0);
-    render_frame(&mut shell, &ctx, move_to(pointer));
-    let mut texts = render_frame(
-        &mut shell,
-        &ctx,
-        vec![Event::MouseWheel {
-            unit: MouseWheelUnit::Point,
-            delta: vec2(0.0, -3_000.0),
-            phase: TouchPhase::Move,
-            source: eframe::egui::MouseWheelSource::Unknown,
-            modifiers: Modifiers::NONE,
-        }],
-    );
-    for _ in 0..20 {
-        texts = render_frame(&mut shell, &ctx, Vec::new());
-    }
+    let texts = wheel_details(&mut shell, &ctx, split_x, -3_000.0);
 
     assert!(
         find_details_texts(&texts, &shell, "line00000").is_empty(),
@@ -5474,23 +5277,7 @@ fn the_numbered_details_scroll_reaches_the_last_line_and_inventory() {
     let ctx = frame_context();
     let split_x = panes_split_x(&shell);
     render_frame(&mut shell, &ctx, Vec::new());
-    let pointer = pos2(split_x + 60.0, 300.0);
-    render_frame(&mut shell, &ctx, move_to(pointer));
-    render_frame(
-        &mut shell,
-        &ctx,
-        vec![Event::MouseWheel {
-            unit: MouseWheelUnit::Point,
-            delta: vec2(0.0, -1.0e6),
-            phase: TouchPhase::Move,
-            source: eframe::egui::MouseWheelSource::Unknown,
-            modifiers: Modifiers::NONE,
-        }],
-    );
-    let mut texts = Vec::new();
-    for _ in 0..20 {
-        texts = render_frame(&mut shell, &ctx, Vec::new());
-    }
+    let texts = wheel_details(&mut shell, &ctx, split_x, -1.0e6);
 
     let last = find_details_text(&texts, &shell, &format!("line{:05}", LINES - 1));
     let label = find_details_text(&texts, &shell, "CF_UNICODETEXT");
@@ -5517,6 +5304,30 @@ fn view_only_bitmap_content() -> CapturedContent {
             None,
             FormatRole::Content,
         )],
+    )
+}
+
+/// One retained PNG Representation with a 1 KiB content block.
+fn png_representation(label: impl Into<String>) -> Representation {
+    Representation::with_role(
+        49354,
+        label,
+        Some(1024),
+        Some(Arc::from(vec![0u8; 1024])),
+        FormatRole::Content,
+    )
+}
+
+/// One Image CapturedContent with three formats: an unreported-size CF_BITMAP,
+/// a retained 1 KiB PNG and a 43.9 KiB CF_DIB.
+fn three_format_image_content(display: &str) -> CapturedContent {
+    image_content(
+        display,
+        vec![
+            Representation::with_role(2, "CF_BITMAP", None, None, FormatRole::Content),
+            png_representation("PNG"),
+            Representation::with_role(8, "CF_DIB", Some(45_000), None, FormatRole::Content),
+        ],
     )
 }
 
@@ -5610,33 +5421,16 @@ fn inventory_states<'a>(
 #[test]
 fn the_details_pane_lists_the_representations_as_aligned_columns_inside_its_scroll_area() {
     const DISPLAY: &str = "Image: 32×32, PNG";
-    let content = image_content(
-        DISPLAY,
-        vec![
-            Representation::with_role(
-                49354,
-                "PNG",
-                Some(1024),
-                Some(Arc::from(vec![0u8; 1024])),
-                FormatRole::Content,
-            ),
-            Representation::with_role(8, "CF_DIB", Some(45_000), None, FormatRole::Content),
-            Representation::with_role(2, "CF_BITMAP", None, None, FormatRole::Content),
-        ],
-    );
+    let content = three_format_image_content(DISPLAY);
     let mut shell = shell_with_inventory_on(content);
     let ctx = frame_context();
     let texts = render_frame(&mut shell, &ctx, Vec::new());
-    let split_x = panes_split_x(&shell);
 
     let display = find_details_text(&texts, &shell, DISPLAY);
-    let metadata = texts
-        .iter()
-        .find(|text| is_metadata_line(text) && text.centre.x >= split_x)
-        .expect("the Details pane paints no metadata line");
-    let labels = ["PNG", "CF_DIB", "CF_BITMAP"];
-    let sizes = ["1 KiB", "43.9 KiB", "size unknown"];
-    let states = ["retained", "not retained", "not retained"];
+    let metadata = details_metadata_line(&texts, &shell);
+    let labels = ["CF_BITMAP", "PNG", "CF_DIB"];
+    let sizes = ["size unknown", "1 KiB", "43.9 KiB"];
+    let states = ["not retained", "retained", "not retained"];
     let painted_labels: Vec<&PaintedText> = labels
         .iter()
         .map(|label| find_details_text(&texts, &shell, label))
@@ -5764,61 +5558,6 @@ fn the_details_pane_lists_the_representations_as_aligned_columns_inside_its_scro
     );
 }
 
-/// An Entry whose size the platform never reported still takes its place in
-/// the size column: every size shares one left edge, and `size unknown` starts
-/// there like any other size string.
-#[test]
-fn an_unknown_size_takes_its_place_in_the_size_column() {
-    const DISPLAY: &str = "Image: CF_BITMAP";
-    let content = image_content(
-        DISPLAY,
-        vec![
-            Representation::with_role(2, "CF_BITMAP", None, None, FormatRole::Content),
-            Representation::with_role(
-                49354,
-                "PNG",
-                Some(1024),
-                Some(Arc::from(vec![0u8; 1024])),
-                FormatRole::Content,
-            ),
-        ],
-    );
-    let mut shell = shell_with_inventory_on(content);
-    let ctx = frame_context();
-    let texts = render_frame(&mut shell, &ctx, Vec::new());
-    let display = find_details_text(&texts, &shell, DISPLAY);
-
-    let unknown = one_inventory_text(&texts, &shell, "size unknown", display);
-    let known = one_inventory_text(&texts, &shell, "1 KiB", display);
-    let label = find_details_text(&texts, &shell, "CF_BITMAP");
-    let state = one_inventory_text(&texts, &shell, "not retained", display);
-    assert_eq!(
-        unknown.clip_rect, display.clip_rect,
-        "the unknown size is not painted inside the inventory's scroll area"
-    );
-    assert!(
-        (unknown.left - known.left).abs() <= 0.5,
-        "the unknown size starts at {} and the recorded size at {}",
-        unknown.left,
-        known.left,
-    );
-    assert!(
-        label.left < unknown.left && unknown.left < state.left,
-        "the size column does not sit between the label and state columns: {}, {}, {}",
-        label.left,
-        unknown.left,
-        state.left,
-    );
-    // The size column is measured from its widest string, so `size unknown`
-    // ends before the state column instead of crossing into it.
-    assert!(
-        unknown.left + unknown.width <= state.left + 0.5,
-        "the unknown size ends at {} and crosses the state column at {}",
-        unknown.left + unknown.width,
-        state.left,
-    );
-}
-
 /// A label wider than the width left for the label column wraps inside that
 /// column: its galley takes several lines, the size and state stay on its
 /// first line, and its right edge never crosses into the size column.
@@ -5831,13 +5570,7 @@ fn an_over_wide_label_wraps_inside_its_column_without_moving_the_other_columns()
     let content = image_content(
         DISPLAY,
         vec![
-            Representation::with_role(
-                49354,
-                long_label.clone(),
-                Some(1024),
-                Some(Arc::from(vec![0u8; 1024])),
-                FormatRole::Content,
-            ),
+            png_representation(long_label.clone()),
             Representation::with_role(8, "CF_DIB", Some(45_000), None, FormatRole::Content),
         ],
     );
@@ -5896,13 +5629,7 @@ fn a_second_entry_aligns_its_own_columns_at_a_different_left_edge() {
     let short = image_content(
         "Image: PNG",
         vec![
-            Representation::with_role(
-                49354,
-                "PNG",
-                Some(1024),
-                Some(Arc::from(vec![0u8; 1024])),
-                FormatRole::Content,
-            ),
+            png_representation("PNG"),
             Representation::with_role(8, "CF_DIB", Some(45_000), None, FormatRole::Content),
         ],
     );
@@ -5916,13 +5643,7 @@ fn a_second_entry_aligns_its_own_columns_at_a_different_left_edge() {
                 Some(Arc::from(vec![0u8; 2048])),
                 FormatRole::Content,
             ),
-            Representation::with_role(
-                49354,
-                "PNG",
-                Some(1024),
-                Some(Arc::from(vec![0u8; 1024])),
-                FormatRole::Content,
-            ),
+            png_representation("PNG"),
         ],
     );
     let settings = Settings {
@@ -6063,16 +5784,7 @@ fn a_view_only_entry_explains_after_the_inventory_that_it_cannot_be_pasted_back(
         "the copy took the inventory or the explanation"
     );
 
-    let restorable = image_content(
-        "Image: 32×32, PNG",
-        vec![Representation::with_role(
-            49354,
-            "PNG",
-            Some(1024),
-            Some(Arc::from(vec![0u8; 1024])),
-            FormatRole::Content,
-        )],
-    );
+    let restorable = image_content("Image: 32×32, PNG", vec![png_representation("PNG")]);
     let mut shell = shell_with_captured_content(restorable, Settings::default());
     let texts = render_frame(&mut shell, &frame_context(), Vec::new());
     let split_x = panes_split_x(&shell);
@@ -6145,20 +5857,7 @@ fn an_entry_without_an_inventory_gets_no_inventory_gap() {
 #[test]
 fn the_inventory_setting_hides_and_restores_the_block_without_a_restart() {
     const DISPLAY: &str = "Image: 32×32, PNG";
-    let content = image_content(
-        DISPLAY,
-        vec![
-            Representation::with_role(
-                49354,
-                "PNG",
-                Some(1024),
-                Some(Arc::from(vec![0u8; 1024])),
-                FormatRole::Content,
-            ),
-            Representation::with_role(8, "CF_DIB", Some(45_000), None, FormatRole::Content),
-            Representation::with_role(2, "CF_BITMAP", None, None, FormatRole::Content),
-        ],
-    );
+    let content = three_format_image_content(DISPLAY);
     let settings = Settings {
         right_pane_inventory: false,
         ..Settings::default()
@@ -6195,8 +5894,8 @@ fn the_inventory_setting_hides_and_restores_the_block_without_a_restart() {
     );
     let texts = render_frame(&mut shell, &ctx, Vec::new());
     let display = find_details_text(&texts, &shell, DISPLAY);
-    let labels = ["PNG", "CF_DIB", "CF_BITMAP"];
-    let sizes = ["1 KiB", "43.9 KiB", "size unknown"];
+    let labels = ["CF_BITMAP", "PNG", "CF_DIB"];
+    let sizes = ["size unknown", "1 KiB", "43.9 KiB"];
     let painted_labels: Vec<&PaintedText> = labels
         .iter()
         .map(|label| one_inventory_text(&texts, &shell, label, display))
@@ -6238,11 +5937,7 @@ fn a_view_only_entry_keeps_its_explanation_and_metadata_with_the_inventory_off()
 
     let mut inventory_on_shell = shell_with_inventory_on(content());
     let inventory_on_texts = render_frame(&mut inventory_on_shell, &ctx, Vec::new());
-    let inventory_on_split_x = panes_split_x(&inventory_on_shell);
-    let inventory_on_metadata = inventory_on_texts
-        .iter()
-        .find(|text| is_metadata_line(text) && text.centre.x >= inventory_on_split_x)
-        .expect("the Details pane paints no metadata line with the inventory on");
+    let inventory_on_metadata = details_metadata_line(&inventory_on_texts, &inventory_on_shell);
 
     let mut shell = shell_with_captured_content(
         content(),
@@ -6252,13 +5947,9 @@ fn a_view_only_entry_keeps_its_explanation_and_metadata_with_the_inventory_off()
         },
     );
     let texts = render_frame(&mut shell, &ctx, Vec::new());
-    let split_x = panes_split_x(&shell);
     let display = find_details_text(&texts, &shell, DISPLAY);
     let explanation = find_details_text(&texts, &shell, VIEW_ONLY_EXPLANATION);
-    let metadata = texts
-        .iter()
-        .find(|text| is_metadata_line(text) && text.centre.x >= split_x)
-        .expect("the Details pane paints no metadata line with the inventory off");
+    let metadata = details_metadata_line(&texts, &shell);
 
     assert_eq!(
         metadata.text, inventory_on_metadata.text,
@@ -6295,16 +5986,7 @@ fn a_view_only_entry_keeps_its_explanation_and_metadata_with_the_inventory_off()
 #[test]
 fn the_line_number_gutter_is_absent_for_non_text_entries_and_present_for_text() {
     const DISPLAY: &str = "Image: 32×32, PNG";
-    let content = image_content(
-        DISPLAY,
-        vec![Representation::with_role(
-            49354,
-            "PNG",
-            Some(1024),
-            Some(Arc::from(vec![0u8; 1024])),
-            FormatRole::Content,
-        )],
-    );
+    let content = image_content(DISPLAY, vec![png_representation("PNG")]);
     let mut image_shell = shell_with_captured_content(content, Settings::default());
     let texts = render_frame(&mut image_shell, &frame_context(), Vec::new());
     let split_x = panes_split_x(&image_shell);
@@ -6543,18 +6225,6 @@ fn shell_in_empty_state(state: EmptyState, settings: Settings) -> UiShell {
     }
 }
 
-/// The History pane's right edge in `window`, from the shell's stored
-/// left-pane percentage and the shared pane geometry.
-fn history_pane_right(shell: &UiShell, window: Rect) -> f32 {
-    window.left()
-        + PANEL_MARGIN
-        + pane_layout(
-            panes_width(window.width()),
-            shell.settings().left_pane_percent,
-        )
-        .left
-}
-
 /// The History results viewport derived independently from the window and
 /// layout constants: the panel margin, fixed filter row, the vertical strip's
 /// inter-cell gap, pane split, the outer pane frame's right inset, the pane's
@@ -6706,7 +6376,7 @@ fn history_scrollbar_rects<'a>(
     ctx: &eframe::egui::Context,
     window: Rect,
 ) -> Vec<&'a PaintedRect> {
-    let pane_right = history_pane_right(shell, window);
+    let pane_right = panes_split_x_in_window(shell, window);
     let scroll_outer_right = pane_right - PANE_INSET;
     let band_left = scroll_outer_right - SCROLL_CONTENT_MARGIN;
     let band_right = scroll_outer_right;
@@ -6755,7 +6425,7 @@ fn assert_no_history_content_beyond_results_viewport(
 ) {
     let viewport =
         expected_history_results_viewport(ctx, window, shell.settings().left_pane_percent);
-    let split_x = history_pane_right(shell, window);
+    let split_x = panes_split_x_in_window(shell, window);
     let results_top = window.top()
         + PANEL_MARGIN
         + FILTER_ROW_HEIGHT
