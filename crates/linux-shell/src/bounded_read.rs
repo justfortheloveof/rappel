@@ -15,7 +15,7 @@ use rappel_core::READ_CEILING;
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(2);
 const READ_CEILING_BYTES: usize = READ_CEILING as usize;
 const READ_CHUNK_BYTES: usize = 64 * 1024;
-const STOP_POLL_SLICE: Duration = Duration::from_millis(25);
+pub(crate) const STOP_POLL_SLICE: Duration = Duration::from_millis(25);
 
 /// Result of waiting one short slice for readable bytes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -143,11 +143,6 @@ impl Payload {
             .min(self.filled.saturating_add(READ_CHUNK_BYTES))
             .min(self.ceiling);
         let count = reader.read(&mut self.bytes[self.filled..end])?;
-        if count > end - self.filled {
-            return Err(io::Error::other(
-                "source reported more bytes than the read buffer holds",
-            ));
-        }
         self.filled += count;
         Ok(count)
     }
@@ -197,7 +192,7 @@ fn poll_descriptor(fd: RawFd, timeout: Duration) -> io::Result<Readiness> {
     Err(error)
 }
 
-fn poll_timeout_ms(timeout: Duration) -> libc::c_int {
+pub(crate) fn poll_timeout_ms(timeout: Duration) -> libc::c_int {
     let millis = timeout.as_micros().div_ceil(1000).max(1);
     millis.min(libc::c_int::MAX as u128) as libc::c_int
 }

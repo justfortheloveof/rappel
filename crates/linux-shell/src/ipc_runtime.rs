@@ -19,46 +19,28 @@ use std::time::{Duration, Instant};
 
 use rappel_core::ShellError;
 
+use crate::bounded_read::{STOP_POLL_SLICE, poll_timeout_ms};
 use crate::ipc;
 
 const PRODUCTION_DEADLINE: Duration = Duration::from_secs(1);
 const PRODUCTION_MAX_REPLY_BYTES: usize = 16 * 1024 * 1024;
 const READ_CHUNK_BYTES: usize = 8 * 1024;
 const CONNECT_RETRY_SLICE: Duration = Duration::from_millis(5);
-const STOP_POLL_SLICE: Duration = Duration::from_millis(25);
 
 /// The shutdown signal a runtime operation checks at every blocking point.
 /// Direct queries never stop; visibility steps carry the worker's stop flag
 /// and are interrupted within one short poll slice.
-#[derive(Clone, Copy)]
-enum StopSignal<'a> {
-    None,
-    Flag(&'a AtomicBool),
+type StopSignal<'a> = Option<&'a AtomicBool>;
+
+fn is_stopped(stop: Option<&AtomicBool>) -> bool {
+    stop.is_some_and(|flag| flag.load(Ordering::Acquire))
 }
 
-impl StopSignal<'_> {
-    fn is_stopped(self) -> bool {
-        matches!(self, Self::Flag(flag) if flag.load(Ordering::Acquire))
+fn check_stop(stop: Option<&AtomicBool>) -> Result<(), ShellError> {
+    if is_stopped(stop) {
+        return Err(ShellError::Ipc("operation cancelled".to_owned()));
     }
-
-    fn check(self) -> Result<(), ShellError> {
-        if self.is_stopped() {
-            return Err(ShellError::Ipc("operation cancelled".to_owned()));
-        }
-        Ok(())
-    }
-
-    fn is_interruptible(self) -> bool {
-        matches!(self, Self::Flag(_))
-    }
-
-    fn wait_slice(self, remaining: Duration) -> Duration {
-        if self.is_interruptible() {
-            remaining.min(STOP_POLL_SLICE)
-        } else {
-            remaining
-        }
-    }
+    Ok(())
 }
 
 /// The fixed bounds an IPC operation runs under. Production values are fixed;
@@ -105,7 +87,7 @@ impl IpcLimits {
 // direct runtime seam tests.
 #[allow(dead_code)]
 pub(crate) fn hide(socket_path: &Path, pid: u32, limits: IpcLimits) -> Result<(), ShellError> {
-    hide_operation(socket_path, pid, limits, StopSignal::None)
+    hide_operation(socket_path, pid, limits, None)
 }
 
 fn hide_operation(
@@ -115,12 +97,12 @@ fn hide_operation(
     stop: StopSignal<'_>,
 ) -> Result<(), ShellError> {
     let operation = Operation::start(limits, stop);
-    let monitors = operation.request(socket_path, &ipc::monitors_query());
-    stop.check()?;
+    let monitors = operation.request(socket_path, ipc::MONITORS_QUERY);
+    check_stop(stop)?;
     let special_open = monitors.is_ok_and(|reply| ipc::is_special_workspace_open(&reply));
     if special_open {
-        let clients = operation.request(socket_path, &ipc::clients_query());
-        stop.check()?;
+        let clients = operation.request(socket_path, ipc::CLIENTS_QUERY);
+        check_stop(stop)?;
         let on_special = clients
             .ok()
             .and_then(|reply| ipc::app_window_workspace_is_special(&reply, pid));
@@ -147,7 +129,7 @@ fn hide_operation(
 /// not sent; add them only if live use shows animation artifacts on restore.
 #[allow(dead_code)]
 pub(crate) fn summon(socket_path: &Path, pid: u32, limits: IpcLimits) -> Result<(), ShellError> {
-    summon_operation(socket_path, pid, limits, StopSignal::None)
+    summon_operation(socket_path, pid, limits, None)
 }
 
 fn summon_operation(
@@ -157,7 +139,7 @@ fn summon_operation(
     stop: StopSignal<'_>,
 ) -> Result<(), ShellError> {
     let operation = Operation::start(limits, stop);
-    let reply = operation.request(socket_path, &ipc::active_workspace_query())?;
+    let reply = operation.request(socket_path, ipc::ACTIVE_WORKSPACE_QUERY)?;
     let workspace_id = ipc::parse_active_workspace_id(&reply)?;
     let reply = operation.request(socket_path, &ipc::summon_move_command(workspace_id, pid))?;
     ipc::judge_move_reply(&reply)
@@ -173,8 +155,8 @@ pub(crate) fn active_window_is_app(
     pid: u32,
     limits: IpcLimits,
 ) -> Result<bool, ShellError> {
-    let operation = Operation::start(limits, StopSignal::None);
-    let reply = operation.request(socket_path, &ipc::active_window_query())?;
+    let operation = Operation::start(limits, None);
+    let reply = operation.request(socket_path, ipc::ACTIVE_WINDOW_QUERY)?;
     let active_pid = ipc::parse_active_window_pid(&reply)?;
     Ok(active_pid == pid)
 }
@@ -188,18 +170,15 @@ pub(crate) enum VisibilityStep {
 
 impl VisibilityStep {
     fn execute(self, socket_path: &Path, pid: u32, limits: IpcLimits, stop: StopSignal<'_>) {
-        let result = match self {
-            Self::Hide => hide_operation(socket_path, pid, limits, stop),
-            Self::Summon => summon_operation(socket_path, pid, limits, stop),
+        let (action, result) = match self {
+            Self::Hide => ("hide", hide_operation(socket_path, pid, limits, stop)),
+            Self::Summon => ("summon", summon_operation(socket_path, pid, limits, stop)),
         };
-        if stop.is_stopped() {
+        if is_stopped(stop) {
             return;
         }
         if let Err(error) = result {
-            match self {
-                Self::Hide => tracing::error!("window hide failed: {error}"),
-                Self::Summon => tracing::error!("window summon failed: {error}"),
-            }
+            tracing::error!("window {action} failed: {error}");
         }
     }
 }
@@ -236,13 +215,9 @@ impl VisibilityWorker {
     }
 
     pub(crate) fn submit(&self, step: VisibilityStep) {
-        // Reject a stopped worker before taking the queue lock, then again
-        // under the lock so a racing shutdown's clear always wins.
-        if self.is_stopping() {
-            return;
-        }
+        // Check under the lock so a racing shutdown's clear always wins.
         let mut pending = lock_pending(&self.state);
-        if self.is_stopping() {
+        if self.state.stopping.load(Ordering::Acquire) {
             return;
         }
         *pending = Some(step);
@@ -256,10 +231,6 @@ impl VisibilityWorker {
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
-    }
-
-    fn is_stopping(&self) -> bool {
-        self.state.stopping.load(Ordering::Acquire)
     }
 }
 
@@ -277,12 +248,12 @@ fn lock_pending(state: &WorkerState) -> MutexGuard<'_, Option<VisibilityStep>> {
 }
 
 fn run_visibility_worker(state: &WorkerState, socket_path: &Path, pid: u32, limits: IpcLimits) {
-    let stop = StopSignal::Flag(&state.stopping);
+    let stop = Some(&state.stopping);
     loop {
         let step = {
             let mut pending = lock_pending(state);
             loop {
-                if stop.is_stopped() {
+                if is_stopped(stop) {
                     *pending = None;
                     return;
                 }
@@ -295,9 +266,6 @@ fn run_visibility_worker(state: &WorkerState, socket_path: &Path, pid: u32, limi
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
             }
         };
-        if stop.is_stopped() {
-            return;
-        }
         step.execute(socket_path, pid, limits, stop);
     }
 }
@@ -318,7 +286,7 @@ impl<'a> Operation<'a> {
     }
 
     fn request(&self, socket_path: &Path, command: &str) -> Result<String, ShellError> {
-        self.stop.check()?;
+        check_stop(self.stop)?;
         send_request(
             socket_path,
             command,
@@ -346,7 +314,7 @@ fn connect_bounded(
     deadline: Instant,
     stop: StopSignal<'_>,
 ) -> Result<UnixStream, ShellError> {
-    stop.check()?;
+    check_stop(stop)?;
     let (address, address_len) = unix_socket_address(socket_path)?;
     remaining_until(deadline, "connect")?;
 
@@ -365,7 +333,7 @@ fn connect_bounded(
     let stream = unsafe { UnixStream::from_raw_fd(fd) };
 
     loop {
-        stop.check()?;
+        check_stop(stop)?;
         let result = unsafe {
             libc::connect(
                 stream.as_raw_fd(),
@@ -374,18 +342,18 @@ fn connect_bounded(
             )
         };
         if result == 0 {
-            stop.check()?;
+            check_stop(stop)?;
             return Ok(stream);
         }
         let error = io::Error::last_os_error();
         match error.raw_os_error() {
             Some(code) if code == libc::EISCONN => {
-                stop.check()?;
+                check_stop(stop)?;
                 return Ok(stream);
             }
             Some(code) if code == libc::EINPROGRESS || code == libc::EALREADY => {
                 wait_until_ready(stream.as_raw_fd(), libc::POLLOUT, deadline, "connect", stop)?;
-                stop.check()?;
+                check_stop(stop)?;
                 check_socket_error(&stream)?;
                 return Ok(stream);
             }
@@ -394,7 +362,7 @@ fn connect_bounded(
                 // backlog as EAGAIN without entering the connecting state, so
                 // wait briefly and retry until the operation deadline instead
                 // of polling a socket that is still unconnected.
-                stop.check()?;
+                check_stop(stop)?;
                 let remaining = remaining_until(deadline, "connect")?;
                 std::thread::sleep(remaining.min(CONNECT_RETRY_SLICE));
             }
@@ -463,7 +431,7 @@ fn write_all_bounded(
 ) -> Result<(), ShellError> {
     let mut written = 0;
     while written < command.len() {
-        stop.check()?;
+        check_stop(stop)?;
         remaining_until(deadline, "write")?;
         match stream.write(&command[written..]) {
             Ok(0) => {
@@ -493,7 +461,7 @@ fn read_reply_bounded(
     let mut reply = Vec::new();
     let mut chunk = [0u8; READ_CHUNK_BYTES];
     loop {
-        stop.check()?;
+        check_stop(stop)?;
         remaining_until(deadline, "read")?;
         match stream.read(&mut chunk) {
             Ok(0) => break,
@@ -542,9 +510,9 @@ fn wait_until_ready(
     stop: StopSignal<'_>,
 ) -> Result<(), ShellError> {
     loop {
-        stop.check()?;
+        check_stop(stop)?;
         let remaining = remaining_until(deadline, leg)?;
-        let slice = stop.wait_slice(remaining);
+        let slice = remaining.min(STOP_POLL_SLICE);
         let mut descriptor = libc::pollfd {
             fd,
             events,
@@ -552,11 +520,11 @@ fn wait_until_ready(
         };
         let ready = unsafe { libc::poll(&mut descriptor, 1, poll_timeout_ms(slice)) };
         if ready > 0 {
-            stop.check()?;
+            check_stop(stop)?;
             return Ok(());
         }
         if ready == 0 {
-            if !stop.is_interruptible() || Instant::now() >= deadline {
+            if Instant::now() >= deadline {
                 return Err(timeout_error(leg));
             }
             continue;
@@ -567,11 +535,6 @@ fn wait_until_ready(
         }
         return Err(ShellError::Ipc(format!("{leg} failed: {error}")));
     }
-}
-
-fn poll_timeout_ms(remaining: Duration) -> libc::c_int {
-    let millis = remaining.as_micros().div_ceil(1000).max(1);
-    millis.min(libc::c_int::MAX as u128) as libc::c_int
 }
 
 fn remaining_until(deadline: Instant, leg: &str) -> Result<Duration, ShellError> {

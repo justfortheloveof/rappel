@@ -71,13 +71,5 @@ fn insert_header(source: &str) -> String {
      from vicinae-hotkey-v1.xml: the bitfield modifiers enum is reduced to its wire meaning (the \
      bind argument stays a plain uint; the bit values are shift 1, ctrl 2, alt 4, super 8). The \
      vendored XML is the single source of truth. -->";
-    match source.find('\n') {
-        Some(newline) => format!(
-            "{}\n{}\n{}",
-            &source[..newline],
-            HEADER,
-            &source[newline + 1..]
-        ),
-        None => source.to_owned(),
-    }
+    source.replacen('\n', &format!("\n{HEADER}\n"), 1)
 }

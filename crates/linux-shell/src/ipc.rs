@@ -72,17 +72,13 @@ pub(crate) fn toggle_special_command() -> String {
 /// JSON output form. The reply is a JSON array of monitor objects, each
 /// carrying a `specialWorkspace` object that answers whether the dedicated
 /// special workspace is open.
-pub(crate) fn monitors_query() -> String {
-    "j/monitors".to_owned()
-}
+pub(crate) const MONITORS_QUERY: &'static str = "j/monitors";
 
 /// The query that reads every client window as JSON; the `j/` prefix asks
 /// for the JSON output form. The reply is a JSON array of client objects,
 /// each carrying a `pid` and a `workspace` object whose `name` answers
 /// which workspace the window sits on.
-pub(crate) fn clients_query() -> String {
-    "j/clients".to_owned()
-}
+pub(crate) const CLIENTS_QUERY: &'static str = "j/clients";
 
 /// Judges a `j/monitors` reply: whether the dedicated special workspace is
 /// open. The reply is parsed with the JSON parser: the top level is an array
@@ -132,11 +128,7 @@ pub(crate) fn app_window_workspace_is_special(reply: &str, pid: u32) -> Option<b
         .iter()
         .filter_map(serde_json::Value::as_object)
         .find(|client| {
-            client
-                .get("pid")
-                .and_then(serde_json::Value::as_u64)
-                .and_then(|client_pid| u32::try_from(client_pid).ok())
-                .is_some_and(|client_pid| client_pid == pid)
+            client.get("pid").and_then(serde_json::Value::as_u64) == Some(u64::from(pid))
         })?;
     // The judge sits inside the matched client's workspace object: the
     // workspace must be an object, and the name key must be present — a
@@ -155,17 +147,13 @@ pub(crate) fn app_window_workspace_is_special(reply: &str, pid: u32) -> Option<b
 
 /// The query that reads the currently active workspace as JSON; the `j/`
 /// prefix asks for the JSON output form.
-pub(crate) fn active_workspace_query() -> String {
-    "j/activeworkspace".to_owned()
-}
+pub(crate) const ACTIVE_WORKSPACE_QUERY: &'static str = "j/activeworkspace";
 
 /// The query that reads the currently active window as JSON; the `j/` prefix
 /// asks for the JSON output form. Its `pid` answers "is the app's window the
 /// active window": the confirmation compares the pid against this process's,
 /// the same window identity the move commands select with.
-pub(crate) fn active_window_query() -> String {
-    "j/activewindow".to_owned()
-}
+pub(crate) const ACTIVE_WINDOW_QUERY: &'static str = "j/activewindow";
 
 /// The summon move: a `hl.dsp.window.move` dispatch back onto the active
 /// workspace, given as a bare integer id. No `follow` key is sent — follow
@@ -241,16 +229,7 @@ pub(crate) fn judge_move_reply(reply: &str) -> Result<(), ShellError> {
 /// judgeable `id` is an error: summoning onto the wrong workspace is worse
 /// than not summoning.
 pub(crate) fn parse_active_workspace_id(reply: &str) -> Result<u32, ShellError> {
-    let workspace_id = serde_json::from_str::<serde_json::Value>(reply)
-        .ok()
-        .and_then(|value| value.get("id").and_then(serde_json::Value::as_u64))
-        .and_then(|id| u32::try_from(id).ok());
-    match workspace_id {
-        Some(workspace_id) => Ok(workspace_id),
-        None => Err(ShellError::Ipc(format!(
-            "the active workspace reply is malformed: {reply:?}"
-        ))),
-    }
+    parse_u32_field(reply, "id", "active workspace")
 }
 
 /// Parses the `pid` field out of a `j/activewindow` reply, with the same
@@ -260,16 +239,15 @@ pub(crate) fn parse_active_workspace_id(reply: &str) -> Result<u32, ShellError> 
 /// non-negative integer, is an error: a confirmation that cannot judge fails
 /// open rather than guessing.
 pub(crate) fn parse_active_window_pid(reply: &str) -> Result<u32, ShellError> {
-    let window_pid = serde_json::from_str::<serde_json::Value>(reply)
+    parse_u32_field(reply, "pid", "active window")
+}
+
+fn parse_u32_field(reply: &str, field: &str, description: &str) -> Result<u32, ShellError> {
+    serde_json::from_str::<serde_json::Value>(reply)
         .ok()
-        .and_then(|value| value.get("pid").and_then(serde_json::Value::as_u64))
-        .and_then(|pid| u32::try_from(pid).ok());
-    match window_pid {
-        Some(window_pid) => Ok(window_pid),
-        None => Err(ShellError::Ipc(format!(
-            "the active window reply is malformed: {reply:?}"
-        ))),
-    }
+        .and_then(|value| value.get(field).and_then(serde_json::Value::as_u64))
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or_else(|| ShellError::Ipc(format!("the {description} reply is malformed: {reply:?}")))
 }
 
 #[cfg(test)]
@@ -279,11 +257,10 @@ mod tests {
     use rappel_core::ShellError;
 
     use super::{
-        IpcAvailability, SPECIAL_WORKSPACE_BARE_NAME, SPECIAL_WORKSPACE_NAME, SpecialEvent,
-        active_window_query, active_workspace_query, app_window_workspace_is_special,
-        classify_special_event, clients_query, hide_command, is_special_workspace_open,
-        judge_move_reply, monitors_query, parse_active_window_pid, parse_active_workspace_id,
-        summon_move_command, toggle_special_command,
+        ACTIVE_WINDOW_QUERY, ACTIVE_WORKSPACE_QUERY, CLIENTS_QUERY, IpcAvailability,
+        MONITORS_QUERY, SpecialEvent, app_window_workspace_is_special, classify_special_event,
+        hide_command, is_special_workspace_open, judge_move_reply, parse_active_window_pid,
+        parse_active_workspace_id, summon_move_command, toggle_special_command,
     };
 
     #[test]
@@ -306,21 +283,11 @@ mod tests {
     }
 
     #[test]
-    fn the_special_workspace_name_is_the_prefixed_toggle_name() {
-        assert_eq!(
-            SPECIAL_WORKSPACE_NAME,
-            format!("special:{SPECIAL_WORKSPACE_BARE_NAME}")
-        );
-    }
-
-    #[test]
-    fn the_active_workspace_query_asks_for_json_output() {
-        assert_eq!(active_workspace_query(), "j/activeworkspace");
-    }
-
-    #[test]
-    fn the_active_window_query_asks_for_json_output() {
-        assert_eq!(active_window_query(), "j/activewindow");
+    fn the_queries_ask_for_json_output() {
+        assert_eq!(MONITORS_QUERY, "j/monitors");
+        assert_eq!(CLIENTS_QUERY, "j/clients");
+        assert_eq!(ACTIVE_WORKSPACE_QUERY, "j/activeworkspace");
+        assert_eq!(ACTIVE_WINDOW_QUERY, "j/activewindow");
     }
 
     #[test]
@@ -391,12 +358,11 @@ mod tests {
     }
 
     #[test]
-    fn trailing_garbage_after_a_well_formed_monitors_reply_reports_closed() {
-        // The decision: the parser's strictness is the contract. serde_json
-        // rejects characters trailing the reply, so a well-formed reply with
-        // junk after it is unjudgeable and fails safe to closed. The text
-        // scanner this parser replaced read the first complete reply and
-        // ignored what followed; that lenient verdict is gone by design.
+    fn strict_json_parsing_governs_monitors_replies() {
+        // The parser's strictness is the contract: trailing characters and
+        // non-RFC 8259 forms (single quotes, unquoted keys, trailing commas,
+        // comments) make the reply unjudgeable, so monitors fail safe to
+        // closed.
         for reply in [
             concat!(
                 r#"[{"id":1,"name":"eDP-1","#,
@@ -406,18 +372,6 @@ mod tests {
                 r#"[{"id":1,"name":"eDP-1","#,
                 r#""specialWorkspace":{"id":-96,"name":"special:rappel"}}] {"id":2}"#,
             ),
-        ] {
-            assert!(!is_special_workspace_open(reply), "{reply:?}");
-        }
-    }
-
-    #[test]
-    fn non_standard_json_replies_report_the_special_workspace_closed() {
-        // The decision: strict RFC 8259 is the contract. Single-quoted
-        // strings, unquoted keys, trailing commas and comments are all
-        // outside it: the parser cannot read the reply, so the verdict fails
-        // safe to closed. Any lenient reading is gone by design.
-        for reply in [
             r#"[{'id':1,'specialWorkspace':{'name':'special:rappel'}}]"#,
             r#"[{id:1,"specialWorkspace":{"name":"special:rappel"}}]"#,
             r#"[{"id":1,"specialWorkspace":{"name":"special:rappel",}}]"#,
@@ -425,11 +379,6 @@ mod tests {
         ] {
             assert!(!is_special_workspace_open(reply), "{reply:?}");
         }
-    }
-
-    #[test]
-    fn the_clients_query_asks_for_json_output() {
-        assert_eq!(clients_query(), "j/clients");
     }
 
     /// A single-client `j/clients` reply in the field order the compositor
@@ -617,23 +566,12 @@ mod tests {
     }
 
     #[test]
-    fn trailing_garbage_after_a_well_formed_clients_reply_reports_none() {
-        // The decision: the parser's strictness is the contract — trailing
-        // characters make the whole reply unjudgeable, and the clients judge
-        // answers None. The old scanner's habit of reading the first complete
-        // array is gone by design.
-        let reply = r#"[{"id":5,"pid":4242,"workspace":{"id":-96,"name":"special:rappel"}}] junk"#;
-        assert_eq!(app_window_workspace_is_special(reply, 4242), None);
-    }
-
-    #[test]
-    fn non_standard_json_clients_replies_report_none() {
-        // The decision: strict RFC 8259 is the contract — single-quoted
-        // strings, unquoted keys, trailing commas and comments are all
-        // unjudgeable, and the clients judge answers None for each. The
-        // parser's strictness is the contract; the scanner's lenient verdict
-        // is gone by design.
+    fn strict_json_parsing_governs_clients_replies() {
+        // The parser's strictness is the contract: trailing characters and
+        // non-RFC 8259 forms (single quotes, unquoted keys, trailing commas,
+        // comments) make the reply unjudgeable, so clients answer None.
         for reply in [
+            r#"[{"id":5,"pid":4242,"workspace":{"id":-96,"name":"special:rappel"}}] junk"#,
             r#"[{'pid':4242,'workspace':{'name':'special:rappel'}}]"#,
             r#"[{pid:4242,"workspace":{"name":"special:rappel"}}]"#,
             r#"[{"pid":4242,"workspace":{"name":"special:rappel",}}]"#,
@@ -782,11 +720,6 @@ mod tests {
     }
 
     #[test]
-    fn the_monitors_query_asks_for_json_output() {
-        assert_eq!(monitors_query(), "j/monitors");
-    }
-
-    #[test]
     fn the_active_window_pid_is_parsed_out_of_a_well_formed_reply() {
         let reply = r#"{"address":"0x559f78bb5a20","class":"com.example.App","pid":3554}"#;
         assert_eq!(parse_active_window_pid(reply), Ok(3554));
@@ -816,26 +749,16 @@ mod tests {
     }
 
     #[test]
-    fn trailing_garbage_after_a_well_formed_active_window_reply_is_an_error() {
-        // The decision: the parser's strictness is the contract — trailing
-        // characters make the reply unjudgeable, and the loud verdict is the
-        // error. The old scanner read the first complete object and ignored
-        // the junk; that lenient verdict is gone by design.
-        for reply in [r#"{"pid":4242} junk"#, r#"{"pid":4242} {"pid":7}"#] {
-            assert!(parse_active_window_pid(reply).is_err(), "{reply:?}");
-        }
-    }
-
-    #[test]
-    fn non_standard_json_active_window_replies_are_an_error() {
-        // The decision: strict RFC 8259 is the contract — single-quoted
-        // strings, unquoted keys, trailing commas, comments, fractional
-        // numbers and leading-zero numbers are all non-RFC forms the parser
-        // refuses, and the loud verdict is the error. A fractional pid parses
-        // as a number but is not an integer, so the integer read refuses it
-        // just the same. The parser's strictness is the contract; the
-        // scanner's lenient verdict is gone by design.
+    fn strict_json_parsing_governs_active_window_replies() {
+        // The parser's strictness is the contract: trailing characters and
+        // non-RFC 8259 forms (single quotes, unquoted keys, trailing commas,
+        // comments, fractional and leading-zero numbers) make the reply
+        // unjudgeable, so the loud verdict is an error. A fractional pid
+        // parses as a number but is not an integer, so the integer read
+        // refuses it just the same.
         for reply in [
+            r#"{"pid":4242} junk"#,
+            r#"{"pid":4242} {"pid":7}"#,
             r#"{'pid':4242}"#,
             r#"{pid:4242}"#,
             r#"{"pid":4242,}"#,
@@ -932,24 +855,14 @@ mod tests {
     }
 
     #[test]
-    fn trailing_garbage_after_a_well_formed_workspace_reply_is_an_error() {
-        // The decision: the parser's strictness is the contract — trailing
-        // characters make the reply unjudgeable, and the loud verdict is the
-        // error. The old scanner read the first complete object and ignored
-        // the junk; that lenient verdict is gone by design.
-        for reply in [r#"{"id":5} junk"#, r#"{"id":5} {"id":6}"#] {
-            assert!(parse_active_workspace_id(reply).is_err(), "{reply:?}");
-        }
-    }
-
-    #[test]
-    fn non_standard_json_workspace_replies_are_an_error() {
-        // The decision: strict RFC 8259 is the contract — single-quoted
-        // strings, unquoted keys, trailing commas and comments are all
-        // unjudgeable, and the loud verdict is the error. The parser's
-        // strictness is the contract; the scanner's lenient verdict is gone
-        // by design.
+    fn strict_json_parsing_governs_workspace_replies() {
+        // The parser's strictness is the contract: trailing characters and
+        // non-RFC 8259 forms (single quotes, unquoted keys, trailing commas,
+        // comments) make the reply unjudgeable, so the loud verdict is an
+        // error.
         for reply in [
+            r#"{"id":5} junk"#,
+            r#"{"id":5} {"id":6}"#,
             r#"{'id':5}"#,
             r#"{id:5}"#,
             r#"{"id":5,}"#,

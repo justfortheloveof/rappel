@@ -88,15 +88,6 @@ pub(crate) fn is_workspace_change(line: &str) -> bool {
     matches!(event, "workspace" | "workspacev2")
 }
 
-/// Consumes the stored workspace-change flag, if any: the watcher thread
-/// stores the flag on a classified event line and this reports whether a
-/// change was waiting, clearing it so each change reaches the app exactly
-/// once. The flag survives until a pass takes it, so a raise whose wakes are
-/// all swallowed still lands on the next pass the switch arms.
-pub(crate) fn take_change(changed: &AtomicBool) -> bool {
-    changed.swap(false, Ordering::AcqRel)
-}
-
 /// Stores the pending signal for a classified line, reporting whether this
 /// raise transitioned the signal from absent to present. Only a transition
 /// raises: the live switch broadcasts the `workspace` and `workspacev2` twin
@@ -259,7 +250,7 @@ impl WorkspaceWatcher {
     /// Takes one workspace-change signal raised by the watcher thread, if
     /// any.
     pub(crate) fn try_take_change(&self) -> bool {
-        take_change(&self.changed)
+        self.changed.swap(false, Ordering::AcqRel)
     }
 
     /// Takes one window-exposure signal raised by the watcher thread, if any:
@@ -357,22 +348,14 @@ fn run(
                     if let Some(processed) = &processed {
                         processed.fetch_add(1, Ordering::Relaxed);
                     }
-                    // Only an absent→present transition raises: the reader never
-                    // blocks on the wake schedule, and a twin line arriving while
-                    // the signal is pending coalesces into the raise already
-                    // scheduled.
-                    if is_workspace_change(&line) && raise_pending(&changed) {
-                        spawn_wake_schedule(wake.clone(), Arc::clone(&stopping));
-                    }
-                    // Every line also runs through the special-workspace
-                    // classification: the latest event wins the slot, and only an
-                    // absent→present store starts a wake schedule, so the twin
-                    // `activespecialv2` line coalesces into the raise the first
-                    // line already scheduled — the same rule the change signal
-                    // follows.
-                    if let Some(event) = classify_special_event(&line)
-                        && record_special_event(&special, event)
-                    {
+                    // Only an absent→present transition raises: a twin line
+                    // arriving while the signal or special-event slot is pending
+                    // coalesces into the raise already scheduled, so the reader
+                    // never blocks on the wake schedule.
+                    let change_raised = is_workspace_change(&line) && raise_pending(&changed);
+                    let special_raised = classify_special_event(&line)
+                        .is_some_and(|event| record_special_event(&special, event));
+                    if change_raised || special_raised {
                         spawn_wake_schedule(wake.clone(), Arc::clone(&stopping));
                     }
                 }
@@ -428,7 +411,7 @@ mod tests {
 
     use super::{
         WakeSignal, WorkspaceWatcher, event_socket_path, is_workspace_change, raise_pending,
-        record_special_event, take_change, take_concealed, take_exposed,
+        record_special_event, take_concealed, take_exposed,
     };
 
     /// A per-test temp event-socket path, never the live Hyprland socket.
@@ -495,6 +478,21 @@ mod tests {
         }
     }
 
+    /// Removes a test's temp event socket and its per-test directory, ignoring
+    /// cleanup errors.
+    fn remove_temp_socket(event_socket: &Path) {
+        let _ = std::fs::remove_file(event_socket);
+        if let Some(dir) = event_socket.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// Stops the watcher and removes its temp event socket and directory.
+    fn stop_and_cleanup(watcher: &mut WorkspaceWatcher, event_socket: &Path) {
+        watcher.shutdown();
+        remove_temp_socket(event_socket);
+    }
+
     #[test]
     fn a_workspace_change_event_qualifies_for_the_change_signal() {
         // The switch contract broadcasts both forms together; either one
@@ -538,19 +536,6 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_change_is_taken_exactly_once() {
-        let changed = AtomicBool::new(true);
-        assert!(take_change(&changed));
-        assert!(!take_change(&changed));
-    }
-
-    #[test]
-    fn no_stored_change_reports_no_change() {
-        let changed = AtomicBool::new(false);
-        assert!(!take_change(&changed));
-    }
-
-    #[test]
     fn a_twin_line_does_not_raise_again_while_the_change_is_still_pending() {
         // The twin broadcast lines announce one switch: the first transitions
         // the signal from absent to present, and the twin arriving while the
@@ -563,7 +548,7 @@ mod tests {
             !raise_pending(&changed),
             "a pending signal must not re-raise"
         );
-        assert!(take_change(&changed));
+        assert!(changed.swap(false, Ordering::AcqRel));
         assert!(raise_pending(&changed), "a taken signal must raise again");
     }
 
@@ -637,40 +622,12 @@ mod tests {
         // raise; a reader that performs them itself blocks that long and
         // consumes the twin line late — the late re-raise that hid a fresh
         // summon. The reader must consume both lines promptly instead.
-        let dir =
-            std::env::temp_dir().join(format!("rappel-watch-nodelay-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        let event_socket = dir.join(".socket2.sock");
-        let _ = std::fs::remove_file(&event_socket);
-        let listener = UnixListener::bind(&event_socket).expect("bind event socket");
-        listener
-            .set_nonblocking(true)
-            .expect("nonblocking listener");
-
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&wakes);
-        let wake: WakeSignal = Arc::new(move || {
-            counted.fetch_add(1, Ordering::SeqCst);
-        });
+        let (event_socket, listener) = stand_in_event_socket("nodelay");
+        let (wake, wakes) = counted_wake();
         let (mut watcher, processed) =
             WorkspaceWatcher::start_with_line_probe(wake, event_socket.clone())
                 .expect("start watcher");
-
-        // Accept the watcher's connection within a deadline.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut stream = loop {
-            match listener.accept() {
-                Ok((stream, _)) => break stream,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    assert!(
-                        Instant::now() < deadline,
-                        "the watcher never connected to the event socket"
-                    );
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(error) => panic!("accept failed: {error}"),
-            }
-        };
+        let mut stream = accept_watcher(&listener);
 
         // Line 1 of the twin broadcast: raises the signal and starts the
         // ~1.5 s wake schedule.
@@ -710,9 +667,7 @@ mod tests {
         // The signal is raised and still pending for the frame loop to take.
         assert!(watcher.try_take_change());
 
-        watcher.shutdown();
-        let _ = std::fs::remove_file(&event_socket);
-        let _ = std::fs::remove_dir_all(&dir);
+        stop_and_cleanup(&mut watcher, &event_socket);
     }
 
     #[test]
@@ -753,9 +708,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
 
-        watcher.shutdown();
-        let _ = std::fs::remove_file(&event_socket);
-        let _ = std::fs::remove_dir_all(event_socket.parent().expect("temp dir"));
+        stop_and_cleanup(&mut watcher, &event_socket);
     }
 
     #[test]
@@ -782,9 +735,7 @@ mod tests {
         assert!(!watcher.try_take_concealed());
         assert!(!watcher.try_take_exposed());
 
-        watcher.shutdown();
-        let _ = std::fs::remove_file(&event_socket);
-        let _ = std::fs::remove_dir_all(event_socket.parent().expect("temp dir"));
+        stop_and_cleanup(&mut watcher, &event_socket);
     }
 
     #[test]
@@ -824,9 +775,7 @@ mod tests {
         assert!(!watcher.try_take_exposed());
         assert!(!watcher.try_take_concealed());
 
-        watcher.shutdown();
-        let _ = std::fs::remove_file(&event_socket);
-        let _ = std::fs::remove_dir_all(event_socket.parent().expect("temp dir"));
+        stop_and_cleanup(&mut watcher, &event_socket);
     }
 
     #[test]
@@ -879,9 +828,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
 
-        watcher.shutdown();
-        let _ = std::fs::remove_file(&event_socket);
-        let _ = std::fs::remove_dir_all(event_socket.parent().expect("temp dir"));
+        stop_and_cleanup(&mut watcher, &event_socket);
     }
 
     #[test]
@@ -913,9 +860,7 @@ mod tests {
         assert!(watcher.try_take_change());
         assert!(!watcher.try_take_change());
 
-        watcher.shutdown();
-        let _ = std::fs::remove_file(&event_socket);
-        let _ = std::fs::remove_dir_all(event_socket.parent().expect("temp dir"));
+        stop_and_cleanup(&mut watcher, &event_socket);
     }
 
     #[test]
@@ -943,8 +888,7 @@ mod tests {
         assert!(!watcher.try_take_change());
         assert!(!watcher.try_take_exposed());
         assert!(!watcher.try_take_concealed());
-        let _ = std::fs::remove_file(&event_socket);
-        let _ = std::fs::remove_dir_all(event_socket.parent().expect("temp dir"));
+        remove_temp_socket(&event_socket);
     }
 
     #[test]
@@ -978,8 +922,6 @@ mod tests {
         // line raised its own signal, untouched by the special-event addition.
         assert!(watcher.try_take_change());
 
-        watcher.shutdown();
-        let _ = std::fs::remove_file(&event_socket);
-        let _ = std::fs::remove_dir_all(event_socket.parent().expect("temp dir"));
+        stop_and_cleanup(&mut watcher, &event_socket);
     }
 }

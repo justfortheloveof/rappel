@@ -76,25 +76,6 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn common_text_ish_mimes_are_selected() {
-        for mime in [
-            "TEXT",
-            "STRING",
-            "UTF8_STRING",
-            "text/csv",
-            "application/json",
-            "application/xml",
-            "application/javascript",
-            "application/x-yaml",
-            "application/x-ini",
-        ] {
-            let mimes = [mime.to_owned()];
-            assert_eq!(select_text_mime(&mimes), Some(mime), "{mime}");
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
     fn non_text_mimes_and_an_empty_offer_select_nothing() {
         let mimes = [
             "image/png".to_owned(),
@@ -200,6 +181,7 @@ mod tests {
             "text/csv",
             "application/x-ini",
             "application/javascript",
+            "application/x-yaml",
             "application/x-shellscript",
         ] {
             assert_eq!(selected_text_mime(&[mime]), Some(mime.to_owned()), "{mime}");
