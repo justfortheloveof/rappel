@@ -209,43 +209,42 @@ fn assert_selection_cleared_the_query(shell: &mut UiShell, chosen: &str) {
 #[test]
 fn a_view_only_refusal_keeps_the_window_the_query_and_the_highlight() {
     for choice in [ClearFilterField::Always, ClearFilterField::OnSelection] {
-        for trigger in ["enter", "double_click"] {
-            let mut shell = shell_filtered_by_a_with_a_view_only_entry_under(choice);
+        for by_double_click in [false, true] {
+            let mut shell = shell_with_a_view_only_entry();
+            shell.query = "a".to_owned();
+            shell.picker.set_query("a");
+            shell = with_clear_filter_choice(shell, choice);
             assert_eq!(
                 shell.picker.clears_query_on_close(),
                 choice == ClearFilterField::Always,
-                "{choice:?} {trigger} did not reach the Picker"
+                "{choice:?} {by_double_click} did not reach the Picker"
             );
             let rank = view_only_rank(&shell);
-            let view_only = match trigger {
-                "enter" => {
-                    shell.picker.highlight_rank(rank);
-                    let view_only = shell.picker.highlighted().unwrap().id();
-                    press_enter(&mut shell);
-                    view_only
-                }
-                "double_click" => {
-                    let view_only = shell.picker.result_at(rank).unwrap().id();
-                    let ctx = eframe::egui::Context::default();
-                    shell.handle_pane_event(&ctx, PaneEvent::EntryDoubleClicked(rank));
-                    assert_eq!(
-                        hidden_commands(&ctx),
-                        0,
-                        "{choice:?} {trigger}: double click hid the window"
-                    );
-                    view_only
-                }
-                _ => unreachable!(),
-            };
+            let view_only = shell.picker.result_at(rank).unwrap().id();
+            if by_double_click {
+                let ctx = eframe::egui::Context::default();
+                shell.handle_pane_event(&ctx, PaneEvent::EntryDoubleClicked(rank));
+                assert_eq!(
+                    hidden_commands(&ctx),
+                    0,
+                    "{choice:?} {by_double_click}: double click hid the window"
+                );
+            } else {
+                shell.picker.highlight_rank(rank);
+                press_enter(&mut shell);
+            }
 
-            assert_eq!(shell.query, "a", "{choice:?} {trigger} cleared the field");
+            assert_eq!(
+                shell.query, "a",
+                "{choice:?} {by_double_click} cleared the field"
+            );
             assert_selection_refused(&mut shell, rank, view_only, "a");
 
             let ctx = deliver_restore_outcome(&mut shell, RestoreOutcome::Accepted);
             assert_eq!(
                 hidden_commands(&ctx),
                 0,
-                "{choice:?} {trigger}: accepted outcome hid the window"
+                "{choice:?} {by_double_click}: accepted outcome hid the window"
             );
             assert_selection_refused(&mut shell, rank, view_only, "a");
         }
@@ -835,9 +834,8 @@ fn a_focus_loss_empties_the_field_under_always_whether_or_not_settings_is_open()
 
 #[test]
 fn escape_in_the_normal_view_hides_and_clears_only_under_always() {
-    assert_hide_route_handles_field_by_choice("escape", |shell, ctx| {
-        press_key_in(ctx, eframe::egui::Key::Escape);
-        shell.logic(ctx, FrameEvents::default());
+    assert_hide_route_handles_field_by_choice("escape", |shell, _| {
+        press_key(shell, eframe::egui::Key::Escape);
     });
 }
 
@@ -2291,16 +2289,6 @@ fn shell_with_a_view_only_entry() -> UiShell {
     ));
     shell.picker.highlight_rank(0);
     shell
-}
-
-/// `shell_with_a_view_only_entry` filtered by "a", which both entries match,
-/// with the Clear Filter Field choice saved as `choice` on the settings
-/// screen, which is then left.
-fn shell_filtered_by_a_with_a_view_only_entry_under(choice: ClearFilterField) -> UiShell {
-    let mut shell = shell_with_a_view_only_entry();
-    shell.query = "a".to_owned();
-    shell.picker.set_query("a");
-    with_clear_filter_choice(shell, choice)
 }
 
 /// Rank of the one View-only result.
