@@ -13,6 +13,7 @@ use rappel_core::{
 use crate::WindowsShell;
 
 use super::super::budget::SharedSizeBudget;
+use super::super::clock::wait_until;
 use super::super::echo::Sequence;
 use super::super::platform::{
     RawClipboard, Win32Monitor, Win32MonitorPort, Win32MonitorStop, Win32Observer,
@@ -68,26 +69,14 @@ impl WakeHandle {
     /// elapses.
     pub(super) fn wait_for_change(&self, last_generation: u64, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
-        let mut generation = self.lock();
-        loop {
-            if *generation != last_generation {
-                return true;
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                return false;
-            }
-            let remaining = deadline.saturating_duration_since(now);
-            let (next, wait_result) = self
-                .state
-                .1
-                .wait_timeout(generation, remaining)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            generation = next;
-            if wait_result.timed_out() && *generation == last_generation {
-                return false;
-            }
-        }
+        let generation = wait_until(
+            &self.state.1,
+            self.lock(),
+            deadline,
+            Instant::now,
+            |generation| *generation != last_generation,
+        );
+        *generation != last_generation
     }
 }
 
@@ -186,14 +175,229 @@ impl tracing::Subscriber for RecordingSubscriber {
     fn exit(&self, _span: &tracing::span::Id) {}
 }
 
-/// One started shell, its fixture, the queues already drained from it and the
-/// suite lock held until the harness drops.
-pub(super) struct ShellHarness {
-    shell: WindowsShell,
+/// The source a harness drains captures and restore outcomes from.
+trait CaptureFeed {
+    fn take_capture(&mut self) -> Option<CapturedContent>;
+    fn take_outcome(&mut self) -> Option<RestoreOutcome>;
+}
+
+impl CaptureFeed for WindowsShell {
+    fn take_capture(&mut self) -> Option<CapturedContent> {
+        NativeShell::try_take_capture(self)
+    }
+
+    fn take_outcome(&mut self) -> Option<RestoreOutcome> {
+        NativeShell::try_take_restore_outcome(self)
+    }
+}
+
+impl<M> CaptureFeed for ClipboardAdapter<M>
+where
+    M: ClipboardMonitorPort + Send + 'static,
+{
+    fn take_capture(&mut self) -> Option<CapturedContent> {
+        self.try_take_capture()
+    }
+
+    fn take_outcome(&mut self) -> Option<RestoreOutcome> {
+        self.try_take_restore_outcome()
+    }
+}
+
+/// Shared fixture, wake handle and drained event queues for a started harness.
+struct HarnessCore<S> {
+    source: Option<S>,
     wake: WakeHandle,
     fixture: Fixture,
     pending_captures: VecDeque<CapturedContent>,
     pending_outcomes: VecDeque<RestoreOutcome>,
+}
+
+impl<S: CaptureFeed> HarnessCore<S> {
+    fn new(source: S, wake: WakeHandle, fixture: Fixture) -> Self {
+        Self {
+            source: Some(source),
+            wake,
+            fixture,
+            pending_captures: VecDeque::new(),
+            pending_outcomes: VecDeque::new(),
+        }
+    }
+
+    fn fixture(&self) -> &Fixture {
+        &self.fixture
+    }
+
+    fn wake_signal(&self) -> WakeSignal {
+        self.wake.wake_signal()
+    }
+
+    fn source(&self) -> Option<&S> {
+        self.source.as_ref()
+    }
+
+    fn source_mut(&mut self) -> &mut S {
+        self.source.as_mut().expect("harness source is absent")
+    }
+
+    fn take_source(&mut self) -> Option<S> {
+        self.source.take()
+    }
+
+    fn set_blocks(&self, case: &str, blocks: &[(u32, Vec<u8>)]) {
+        set_fixture_blocks(&self.fixture, case, blocks);
+    }
+
+    fn set_items(&self, case: &str, items: &[FixtureItem]) {
+        if let Err(error) = self.fixture.try_set_items(items) {
+            let clipboard = self.clipboard_summary();
+            panic!("{case}: could not set clipboard items: {error}; clipboard: {clipboard}");
+        }
+    }
+
+    fn await_capture(&mut self, row: &str) -> CapturedContent {
+        if let Some(capture) = self.pending_captures.pop_front() {
+            return capture;
+        }
+        self.wait_bounded(row, "a clipboard capture", |harness| {
+            harness.drain_queues();
+            harness.pending_captures.pop_front()
+        })
+    }
+
+    fn await_text_capture(
+        &mut self,
+        row: &str,
+        expected_text: &str,
+        expected_wakes: u64,
+    ) -> CapturedContent {
+        let started = Instant::now();
+        let condition = format!("a text capture after {expected_wakes} wake(s)");
+        let capture = self.wait_bounded(row, &condition, |harness| {
+            harness.drain_queues();
+            if harness.wake.count() < expected_wakes {
+                return None;
+            }
+            harness.pending_captures.pop_front()
+        });
+        let wakes = self.wake.count();
+        let kind = capture.kind();
+        let display_text = capture.display_text();
+        if wakes != expected_wakes || kind != Kind::Text || display_text != expected_text {
+            let state = self.state_summary();
+            panic!(
+                "{row}: expected {condition} with exactly {expected_wakes} wake(s), Kind::Text and display text {expected_text:?} after {:.3}s (deadline {:.3}s); observed wakes: {wakes}, kind: {kind:?}, display text: {display_text:?}; {state}",
+                started.elapsed().as_secs_f64(),
+                EVENT_DEADLINE.as_secs_f64(),
+            );
+        }
+        capture
+    }
+
+    fn assert_quiet(&mut self, row: &str, expected_wakes: u64) {
+        let started = Instant::now();
+        self.drain_queues();
+        let generation = self.wake.count();
+        if !self.pending_captures.is_empty()
+            || !self.pending_outcomes.is_empty()
+            || generation != expected_wakes
+        {
+            self.panic_not_quiet(row, started.elapsed(), expected_wakes);
+        }
+        let _ = self.wake.wait_for_change(generation, QUIET_PERIOD);
+        let elapsed = started.elapsed();
+        self.drain_queues();
+        let wakes = self.wake.count();
+        if wakes != generation
+            || !self.pending_captures.is_empty()
+            || !self.pending_outcomes.is_empty()
+        {
+            self.panic_not_quiet(row, elapsed, expected_wakes);
+        }
+    }
+
+    fn panic_not_quiet(&self, row: &str, elapsed: Duration, expected_wakes: u64) {
+        let state = self.state_summary();
+        panic!(
+            "{row}: expected no capture, restore outcome or wake during the quiet period (elapsed {:.3}s, deadline {:.3}s, expected wakes {expected_wakes}); {state}",
+            elapsed.as_secs_f64(),
+            QUIET_PERIOD.as_secs_f64(),
+        );
+    }
+
+    fn await_restore_outcome(&mut self, row: &str) -> RestoreOutcome {
+        if let Some(outcome) = self.pending_outcomes.pop_front() {
+            return outcome;
+        }
+        self.wait_bounded(row, "a restore outcome", |harness| {
+            harness.drain_queues();
+            harness.pending_outcomes.pop_front()
+        })
+    }
+
+    fn drain_queues(&mut self) {
+        let Some(source) = self.source.as_mut() else {
+            return;
+        };
+        while let Some(capture) = source.take_capture() {
+            self.pending_captures.push_back(capture);
+        }
+        while let Some(outcome) = source.take_outcome() {
+            self.pending_outcomes.push_back(outcome);
+        }
+    }
+
+    fn wait_bounded<T>(
+        &mut self,
+        row: &str,
+        condition: &str,
+        mut poll: impl FnMut(&mut HarnessCore<S>) -> Option<T>,
+    ) -> T {
+        let started = Instant::now();
+        let end = started + EVENT_DEADLINE;
+        loop {
+            let last_generation = self.wake.count();
+            if let Some(value) = poll(self) {
+                return value;
+            }
+            let now = Instant::now();
+            if now >= end {
+                let clipboard = self.clipboard_summary();
+                let report = TimeoutReport {
+                    row,
+                    condition,
+                    elapsed: started.elapsed(),
+                    deadline: EVENT_DEADLINE,
+                    clipboard: &clipboard,
+                    pending_captures: self.pending_captures.len(),
+                    pending_outcomes: self.pending_outcomes.len(),
+                    wakes: self.wake.count(),
+                };
+                panic!("{}", report.message());
+            }
+            self.wake
+                .wait_for_change(last_generation, end.saturating_duration_since(now));
+        }
+    }
+
+    fn clipboard_summary(&self) -> String {
+        fixture_clipboard_summary(&self.fixture)
+    }
+
+    fn state_summary(&self) -> String {
+        harness_state_summary(
+            &self.fixture,
+            self.pending_captures.len(),
+            self.pending_outcomes.len(),
+            &self.wake,
+        )
+    }
+}
+
+/// One started shell, its fixture, the queues already drained from it and the
+/// suite lock held until the harness drops.
+pub(super) struct ShellHarness {
+    core: HarnessCore<WindowsShell>,
     _suite: SuiteGuard,
 }
 
@@ -231,60 +435,47 @@ impl ShellHarness {
         context: &str,
     ) -> Self {
         let mut harness = Self {
-            shell: WindowsShell::new(),
-            wake: WakeHandle::new(),
-            fixture,
-            pending_captures: VecDeque::new(),
-            pending_outcomes: VecDeque::new(),
+            core: HarnessCore::new(WindowsShell::new(), WakeHandle::new(), fixture),
             _suite: suite,
         };
-        if let Err(error) =
-            NativeShell::start(&mut harness.shell, harness.wake.wake_signal(), size_budget)
+        let wake_signal = harness.core.wake_signal();
+        if let Err(error) = NativeShell::start(harness.core.source_mut(), wake_signal, size_budget)
         {
-            let state = harness.state_summary();
+            let state = harness.core.state_summary();
             panic!("{context}: {error}; {state}");
         }
         harness
     }
 
     pub(super) fn fixture(&self) -> &Fixture {
-        &self.fixture
+        self.core.fixture()
     }
 
     /// Replaces the size budget the next capture reads.
     pub(super) fn set_size_budget(&self, size_budget: SizeBudget) {
-        NativeShell::set_size_budget(&self.shell, size_budget);
+        NativeShell::set_size_budget(self.shell(), size_budget);
     }
 
     /// Replaces the clipboard content with a case's raw blocks and reports the
     /// case and clipboard state on failure.
     pub(super) fn set_blocks(&self, case: &str, blocks: &[(u32, Vec<u8>)]) {
-        set_fixture_blocks(&self.fixture, case, blocks);
+        self.core.set_blocks(case, blocks);
     }
 
     /// Replaces the clipboard content with a case's items and reports the case
     /// and clipboard state on failure.
     pub(super) fn set_items(&self, case: &str, items: &[FixtureItem]) {
-        if let Err(error) = self.fixture.try_set_items(items) {
-            let clipboard = self.clipboard_summary();
-            panic!("{case}: could not set clipboard items: {error}; clipboard: {clipboard}");
-        }
+        self.core.set_items(case, items);
     }
 
     /// Queues a write through the public shell interface.
     pub(super) fn write(&self, content: CapturedContent) -> Result<(), ShellError> {
-        NativeShell::write(&self.shell, content)
+        NativeShell::write(self.shell(), content)
     }
 
     /// Drains one capture, waiting no longer than the event deadline.
     pub(super) fn await_capture(&mut self, row: &str) -> CapturedContent {
-        if let Some(capture) = self.pending_captures.pop_front() {
-            return capture;
-        }
-        self.wait_bounded(row, "a clipboard capture", |harness| {
-            harness.drain_queues();
-            harness.pending_captures.pop_front()
-        })
+        self.core.await_capture(row)
     }
 
     /// Waits for the expected wake and one text capture, asserting its exact
@@ -295,83 +486,32 @@ impl ShellHarness {
         expected_text: &str,
         expected_wakes: u64,
     ) {
-        let started = Instant::now();
-        let condition = format!("a text capture after {expected_wakes} wake(s)");
-        let capture = self.wait_bounded(row, &condition, |harness| {
-            harness.drain_queues();
-            if harness.wake.count() < expected_wakes {
-                return None;
-            }
-            harness.pending_captures.pop_front()
-        });
-        let wakes = self.wake.count();
-        let kind = capture.kind();
-        let display_text = capture.display_text();
-        if wakes != expected_wakes || kind != Kind::Text || display_text != expected_text {
-            let state = self.state_summary();
-            panic!(
-                "{row}: expected {condition} with exactly {expected_wakes} wake(s), Kind::Text and display text {expected_text:?} after {:.3}s (deadline {:.3}s); observed wakes: {wakes}, kind: {kind:?}, display text: {display_text:?}; {state}",
-                started.elapsed().as_secs_f64(),
-                EVENT_DEADLINE.as_secs_f64(),
-            );
-        }
+        let _ = self
+            .core
+            .await_text_capture(row, expected_text, expected_wakes);
     }
 
     /// Asserts no capture, restore outcome or wake arrives during the quiet
     /// period.
     pub(super) fn assert_quiet(&mut self, row: &str, expected_wakes: u64) {
-        let started = Instant::now();
-        self.drain_queues();
-        let generation = self.wake.count();
-        if !self.pending_captures.is_empty()
-            || !self.pending_outcomes.is_empty()
-            || generation != expected_wakes
-        {
-            self.panic_not_quiet(row, started.elapsed(), expected_wakes);
-        }
-        let _ = self.wake.wait_for_change(generation, QUIET_PERIOD);
-        let elapsed = started.elapsed();
-        self.drain_queues();
-        let wakes = self.wake.count();
-        if wakes != generation
-            || !self.pending_captures.is_empty()
-            || !self.pending_outcomes.is_empty()
-        {
-            self.panic_not_quiet(row, elapsed, expected_wakes);
-        }
-    }
-
-    fn panic_not_quiet(&self, row: &str, elapsed: Duration, expected_wakes: u64) {
-        let state = self.state_summary();
-        panic!(
-            "{row}: expected no capture, restore outcome or wake during the quiet period (elapsed {:.3}s, deadline {:.3}s, expected wakes {expected_wakes}); {state}",
-            elapsed.as_secs_f64(),
-            QUIET_PERIOD.as_secs_f64(),
-        );
+        self.core.assert_quiet(row, expected_wakes);
     }
 
     /// Drains one restore outcome, waiting no longer than the event deadline.
     pub(super) fn await_restore_outcome(&mut self, row: &str) -> RestoreOutcome {
-        if let Some(outcome) = self.pending_outcomes.pop_front() {
-            return outcome;
-        }
-        self.wait_bounded(row, "a restore outcome", |harness| {
-            harness.drain_queues();
-            harness.pending_outcomes.pop_front()
-        })
+        self.core.await_restore_outcome(row)
     }
 
     /// Stops the clipboard threads; repeated calls are harmless.
     pub(super) fn shutdown(&mut self) {
-        NativeShell::shutdown(&mut self.shell);
+        NativeShell::shutdown(self.core.source_mut());
     }
 
     /// Starts the shell again on the same wake handle after a shutdown.
     pub(super) fn restart(&mut self, row: &str, size_budget: SizeBudget) {
-        if let Err(error) =
-            NativeShell::start(&mut self.shell, self.wake.wake_signal(), size_budget)
-        {
-            let state = self.state_summary();
+        let wake_signal = self.core.wake_signal();
+        if let Err(error) = NativeShell::start(self.core.source_mut(), wake_signal, size_budget) {
+            let state = self.core.state_summary();
             panic!("{row}: failed to restart the Windows shell: {error}; {state}");
         }
     }
@@ -380,10 +520,10 @@ impl ShellHarness {
     /// bound for the production default shutdown limit.
     pub(super) fn shutdown_within_deadline(&mut self, row: &str) {
         let started = Instant::now();
-        NativeShell::shutdown(&mut self.shell);
+        NativeShell::shutdown(self.core.source_mut());
         let elapsed = started.elapsed();
         if elapsed > SHUTDOWN_DEADLINE {
-            let state = self.state_summary();
+            let state = self.core.state_summary();
             panic!(
                 "{row}: shutdown took {:.3}s, exceeding the {:.3}s deadline; {state}",
                 elapsed.as_secs_f64(),
@@ -392,62 +532,8 @@ impl ShellHarness {
         }
     }
 
-    fn drain_queues(&mut self) {
-        while let Some(capture) = NativeShell::try_take_capture(&mut self.shell) {
-            self.pending_captures.push_back(capture);
-        }
-        while let Some(outcome) = NativeShell::try_take_restore_outcome(&mut self.shell) {
-            self.pending_outcomes.push_back(outcome);
-        }
-    }
-
-    fn wait_bounded<T>(
-        &mut self,
-        row: &str,
-        condition: &str,
-        mut poll: impl FnMut(&mut ShellHarness) -> Option<T>,
-    ) -> T {
-        let started = Instant::now();
-        let end = started + EVENT_DEADLINE;
-        loop {
-            let last_generation = self.wake.count();
-            if let Some(value) = poll(self) {
-                return value;
-            }
-            let now = Instant::now();
-            if now >= end {
-                let clipboard = self.clipboard_summary();
-                let report = TimeoutReport {
-                    row,
-                    condition,
-                    elapsed: started.elapsed(),
-                    deadline: EVENT_DEADLINE,
-                    clipboard: &clipboard,
-                    pending_captures: self.pending_captures.len(),
-                    pending_outcomes: self.pending_outcomes.len(),
-                    wakes: self.wake.count(),
-                };
-                panic!("{}", report.message());
-            }
-            self.wake
-                .wait_for_change(last_generation, end.saturating_duration_since(now));
-        }
-    }
-
-    /// Reads a clipboard summary for diagnostics without panicking on a busy or
-    /// failed fixture snapshot.
-    fn clipboard_summary(&self) -> String {
-        fixture_clipboard_summary(&self.fixture)
-    }
-
-    fn state_summary(&self) -> String {
-        format!(
-            "clipboard: {}; pending captures: {}, pending outcomes: {}, wakes: {}",
-            self.clipboard_summary(),
-            self.pending_captures.len(),
-            self.pending_outcomes.len(),
-            self.wake.count(),
-        )
+    fn shell(&self) -> &WindowsShell {
+        self.core.source().expect("Windows shell is absent")
     }
 }
 
@@ -457,11 +543,7 @@ pub(super) struct AdapterHarness<'a, M>
 where
     M: ClipboardMonitorPort + Send + 'static,
 {
-    adapter: Option<ClipboardAdapter<M>>,
-    wake: WakeHandle,
-    fixture: Fixture,
-    pending_captures: VecDeque<CapturedContent>,
-    pending_outcomes: VecDeque<RestoreOutcome>,
+    core: HarnessCore<ClipboardAdapter<M>>,
     dispatch: tracing::Dispatch,
     events: Arc<Mutex<Vec<RecordedEvent>>>,
     _suite: &'a SuiteGuard,
@@ -471,11 +553,12 @@ impl<'a, M> AdapterHarness<'a, M>
 where
     M: ClipboardMonitorPort + Send + 'static,
 {
-    pub(super) fn start(suite: &'a SuiteGuard, timings: Timings, port: M) -> Self {
-        Self::start_with_ports(suite, timings, port, RawClipboard)
+    pub(super) fn start(case: &str, suite: &'a SuiteGuard, timings: Timings, port: M) -> Self {
+        Self::start_with_ports(case, suite, timings, port, RawClipboard)
     }
 
     pub(super) fn start_with_writer<W>(
+        case: &str,
         suite: &'a SuiteGuard,
         timings: Timings,
         port: M,
@@ -484,10 +567,16 @@ where
     where
         W: ClipboardWrite + Send + 'static,
     {
-        Self::start_with_ports(suite, timings, port, writer)
+        Self::start_with_ports(case, suite, timings, port, writer)
     }
 
-    fn start_with_ports<W>(suite: &'a SuiteGuard, timings: Timings, port: M, writer: W) -> Self
+    fn start_with_ports<W>(
+        case: &str,
+        suite: &'a SuiteGuard,
+        timings: Timings,
+        port: M,
+        writer: W,
+    ) -> Self
     where
         W: ClipboardWrite + Send + 'static,
     {
@@ -498,17 +587,7 @@ where
         let budget = SharedSizeBudget::default();
         let (subscriber, events) = RecordingSubscriber::new();
         let dispatch = tracing::Dispatch::new(subscriber);
-        let mut harness = Self {
-            adapter: None,
-            wake,
-            fixture,
-            pending_captures: VecDeque::new(),
-            pending_outcomes: VecDeque::new(),
-            dispatch,
-            events,
-            _suite: suite,
-        };
-        let started = tracing::dispatcher::with_default(&harness.dispatch, || {
+        let started = tracing::dispatcher::with_default(&dispatch, || {
             ClipboardAdapter::start_with(
                 ClipboardStart {
                     wake: wake_signal,
@@ -520,22 +599,27 @@ where
                 OwnerPorts::new(Win32Observer, Win32TextDecoder, writer),
             )
         });
-        match started {
-            Ok(adapter) => harness.adapter = Some(adapter),
+        let adapter = match started {
+            Ok(adapter) => adapter,
             Err(error) => {
-                let state = harness.state_summary();
-                panic!("failed to start clipboard adapter: {error}; {state}");
+                let state = harness_state_summary(&fixture, 0, 0, &wake);
+                panic!("{case}: failed to start clipboard adapter: {error}; {state}");
             }
+        };
+        Self {
+            core: HarnessCore::new(adapter, wake, fixture),
+            dispatch,
+            events,
+            _suite: suite,
         }
-        harness
     }
 
     pub(super) fn set_blocks(&self, case: &str, blocks: &[(u32, Vec<u8>)]) {
-        set_fixture_blocks(&self.fixture, case, blocks);
+        self.core.set_blocks(case, blocks);
     }
 
     pub(super) fn write(&self, content: CapturedContent) -> Result<(), ShellError> {
-        match &self.adapter {
+        match self.core.source() {
             Some(adapter) => adapter.write(content),
             None => Err(ShellError::Stopped),
         }
@@ -547,31 +631,16 @@ where
         expected_text: &str,
         expected_wakes: u64,
     ) -> CapturedContent {
-        let started = Instant::now();
-        let condition = format!("a text capture after {expected_wakes} wake(s)");
-        let capture = self.wait_bounded(row, &condition, |harness| {
-            harness.drain_queues();
-            if harness.wake.count() < expected_wakes {
-                return None;
-            }
-            harness.pending_captures.pop_front()
-        });
-        let wakes = self.wake.count();
-        let kind = capture.kind();
-        let display_text = capture.display_text();
-        if wakes != expected_wakes || kind != Kind::Text || display_text != expected_text {
-            let state = self.state_summary();
-            panic!(
-                "{row}: expected {condition} with exactly {expected_wakes} wake(s), Kind::Text and display text {expected_text:?} after {:.3}s (deadline {:.3}s); observed wakes: {wakes}, kind: {kind:?}, display text: {display_text:?}; {state}",
-                started.elapsed().as_secs_f64(),
-                EVENT_DEADLINE.as_secs_f64(),
-            );
-        }
-        capture
+        self.core
+            .await_text_capture(row, expected_text, expected_wakes)
+    }
+
+    pub(super) fn assert_quiet(&mut self, row: &str, expected_wakes: u64) {
+        self.core.assert_quiet(row, expected_wakes);
     }
 
     pub(super) fn drop_adapter(&mut self) -> Duration {
-        let Some(adapter) = self.adapter.take() else {
+        let Some(adapter) = self.core.take_source() else {
             return Duration::ZERO;
         };
         let started = Instant::now();
@@ -587,57 +656,7 @@ where
     }
 
     pub(super) fn state_summary(&self) -> String {
-        format!(
-            "clipboard: {}; pending captures: {}, pending outcomes: {}, wakes: {}",
-            fixture_clipboard_summary(&self.fixture),
-            self.pending_captures.len(),
-            self.pending_outcomes.len(),
-            self.wake.count(),
-        )
-    }
-
-    fn drain_queues(&mut self) {
-        if let Some(adapter) = self.adapter.as_mut() {
-            while let Some(capture) = adapter.try_take_capture() {
-                self.pending_captures.push_back(capture);
-            }
-            while let Some(outcome) = adapter.try_take_restore_outcome() {
-                self.pending_outcomes.push_back(outcome);
-            }
-        }
-    }
-
-    fn wait_bounded<T>(
-        &mut self,
-        row: &str,
-        condition: &str,
-        mut poll: impl FnMut(&mut Self) -> Option<T>,
-    ) -> T {
-        let started = Instant::now();
-        let end = started + EVENT_DEADLINE;
-        loop {
-            let last_generation = self.wake.count();
-            if let Some(value) = poll(self) {
-                return value;
-            }
-            let now = Instant::now();
-            if now >= end {
-                let clipboard = fixture_clipboard_summary(&self.fixture);
-                let report = TimeoutReport {
-                    row,
-                    condition,
-                    elapsed: started.elapsed(),
-                    deadline: EVENT_DEADLINE,
-                    clipboard: &clipboard,
-                    pending_captures: self.pending_captures.len(),
-                    pending_outcomes: self.pending_outcomes.len(),
-                    wakes: self.wake.count(),
-                };
-                panic!("{}", report.message());
-            }
-            self.wake
-                .wait_for_change(last_generation, end.saturating_duration_since(now));
-        }
+        self.core.state_summary()
     }
 }
 
@@ -668,6 +687,19 @@ fn fixture_clipboard_summary(fixture: &Fixture) -> String {
     }
 }
 
+fn harness_state_summary(
+    fixture: &Fixture,
+    pending_captures: usize,
+    pending_outcomes: usize,
+    wake: &WakeHandle,
+) -> String {
+    format!(
+        "clipboard: {}; pending captures: {pending_captures}, pending outcomes: {pending_outcomes}, wakes: {}",
+        fixture_clipboard_summary(fixture),
+        wake.count(),
+    )
+}
+
 struct RecoveringMonitorShared {
     state: Mutex<RecoveringMonitorState>,
     changed: Condvar,
@@ -675,12 +707,7 @@ struct RecoveringMonitorShared {
 
 #[derive(Default)]
 struct RecoveringMonitorState {
-    create_count: usize,
-    create_threads: Vec<(ThreadId, Option<String>)>,
-    injected_errors: usize,
-    normal_next_calls: usize,
-    next_threads: Vec<(ThreadId, Option<String>)>,
-    stop_calls: usize,
+    snapshot: RecoveringMonitorSnapshot,
     first_monitor_claimed: bool,
 }
 
@@ -709,14 +736,17 @@ fn current_thread_info() -> (ThreadId, Option<String>) {
 }
 
 /// Counts and thread identities observed by a recovering monitor port.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct RecoveringMonitorSnapshot {
     pub(super) create_count: usize,
     pub(super) create_threads: Vec<(ThreadId, Option<String>)>,
     pub(super) injected_errors: usize,
     pub(super) normal_next_calls: usize,
-    pub(super) next_threads: Vec<(ThreadId, Option<String>)>,
     pub(super) stop_calls: usize,
+}
+
+fn recovered(snapshot: &RecoveringMonitorSnapshot) -> bool {
+    snapshot.injected_errors == 1 && snapshot.create_count >= 2 && snapshot.normal_next_calls >= 1
 }
 
 /// Shared observation handle for a recovering monitor port.
@@ -728,47 +758,28 @@ pub(super) struct RecoveringMonitorHandle {
 impl RecoveringMonitorHandle {
     pub(super) fn wait_until_recovered(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
-        let mut state = self.shared.lock();
-        loop {
-            if state.injected_errors == 1 && state.create_count >= 2 && state.normal_next_calls >= 1
-            {
-                return true;
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                return false;
-            }
-            let remaining = deadline.saturating_duration_since(now);
-            let (next, _) = self
-                .shared
-                .changed
-                .wait_timeout(state, remaining)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state = next;
-        }
+        let state = wait_until(
+            &self.shared.changed,
+            self.shared.lock(),
+            deadline,
+            Instant::now,
+            |state| recovered(&state.snapshot),
+        );
+        recovered(&state.snapshot)
     }
 
     pub(super) fn snapshot(&self) -> RecoveringMonitorSnapshot {
-        let state = self.shared.lock();
-        RecoveringMonitorSnapshot {
-            create_count: state.create_count,
-            create_threads: state.create_threads.clone(),
-            injected_errors: state.injected_errors,
-            normal_next_calls: state.normal_next_calls,
-            next_threads: state.next_threads.clone(),
-            stop_calls: state.stop_calls,
-        }
+        self.shared.lock().snapshot.clone()
     }
 
     pub(super) fn summary(&self) -> String {
         let snapshot = self.snapshot();
         format!(
-            "monitor creates: {} {:?}, injected errors: {}, normal next calls: {}, next threads: {:?}, stop calls: {}",
+            "monitor creates: {} {:?}, injected errors: {}, normal next calls: {}, stop calls: {}",
             snapshot.create_count,
             snapshot.create_threads,
             snapshot.injected_errors,
             snapshot.normal_next_calls,
-            snapshot.next_threads,
             snapshot.stop_calls,
         )
     }
@@ -798,17 +809,13 @@ impl ClipboardMonitorPort for RecoveringMonitorPort {
     type Monitor = RecoveringMonitor;
 
     fn create(&mut self) -> Result<RecoveringMonitor, String> {
-        let thread = current_thread_info();
-        {
-            let mut state = self.shared.lock();
-            state.create_count += 1;
-            state.create_threads.push(thread);
-            self.shared.notify_all();
-        }
         let mut real_port = Win32MonitorPort;
         let inner = real_port.create()?;
+        let thread = current_thread_info();
         let inject_first = {
             let mut state = self.shared.lock();
+            state.snapshot.create_count += 1;
+            state.snapshot.create_threads.push(thread);
             let inject = !state.first_monitor_claimed;
             state.first_monitor_claimed = true;
             self.shared.notify_all();
@@ -841,21 +848,18 @@ impl ClipboardMonitor for RecoveringMonitor {
     }
 
     fn next(&mut self) -> Result<MonitorSignal, String> {
-        let thread = current_thread_info();
         if self.inject_first && !self.injected {
             self.injected = true;
             {
                 let mut state = self.shared.lock();
-                state.injected_errors += 1;
-                state.next_threads.push(thread);
+                state.snapshot.injected_errors += 1;
                 self.shared.notify_all();
             }
             return Err("injected monitor loss".to_owned());
         }
         {
             let mut state = self.shared.lock();
-            state.normal_next_calls += 1;
-            state.next_threads.push(thread);
+            state.snapshot.normal_next_calls += 1;
             self.shared.notify_all();
         }
         ClipboardMonitor::next(&mut self.inner)
@@ -871,7 +875,7 @@ impl MonitorStop for RecoveringMonitorStop {
     fn stop(self) {
         {
             let mut state = self.shared.lock();
-            state.stop_calls += 1;
+            state.snapshot.stop_calls += 1;
             self.shared.notify_all();
         }
         MonitorStop::stop(self.inner);
@@ -906,22 +910,14 @@ impl BlockingWriterShared {
 
     fn wait_until(&self, timeout: Duration, ready: impl Fn(&BlockingWriterState) -> bool) -> bool {
         let deadline = Instant::now() + timeout;
-        let mut state = self.lock();
-        loop {
-            if ready(&state) {
-                return true;
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                return false;
-            }
-            let remaining = deadline.saturating_duration_since(now);
-            let (next, _) = self
-                .changed
-                .wait_timeout(state, remaining)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state = next;
-        }
+        let state = wait_until(
+            &self.changed,
+            self.lock(),
+            deadline,
+            Instant::now,
+            |state| ready(state),
+        );
+        ready(&state)
     }
 }
 
