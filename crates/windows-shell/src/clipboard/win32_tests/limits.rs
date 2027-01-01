@@ -1,8 +1,8 @@
 //! Size budget, format cap and Read ceiling limits.
 
-use rappel_core::{FormatRole, Kind, Representation, RestoreOutcome, SizeBudget};
+use rappel_core::{CapturedContent, FormatRole, Kind, Representation, RestoreOutcome, SizeBudget};
 
-use super::fixture::{self, FixtureItem};
+use super::fixture::{self, FixtureItem, Snapshot};
 use super::harness::ShellHarness;
 use super::{
     BlockCheck, assert_bytes_match, assert_representation_block, assert_retained_restored_in,
@@ -47,12 +47,44 @@ fn assert_oversized_representation(
     );
 }
 
+/// Writes a View-only capture and asserts the clipboard is untouched.
+fn write_rejected_without_clipboard_change(
+    case: &str,
+    harness: &mut ShellHarness,
+    captured: CapturedContent,
+    before: &Snapshot,
+) {
+    let before_summary = before.summary();
+    let write_result = harness.write(captured);
+    assert!(
+        write_result.is_ok(),
+        "{case}: write call failed: {write_result:?}; {before_summary}"
+    );
+    let outcome = harness.await_restore_outcome(case);
+    assert_eq!(
+        outcome,
+        RestoreOutcome::Rejected,
+        "{case}: restore outcome differs: {before_summary}"
+    );
+
+    let after = harness.fixture().snapshot(case);
+    let after_summary = after.summary();
+    assert_eq!(
+        after.sequence, before.sequence,
+        "{case}: rejected write changed clipboard sequence (before: {before_summary}; after: {after_summary})"
+    );
+    assert_eq!(
+        after.formats, before.formats,
+        "{case}: rejected write changed clipboard formats (before: {before_summary}; after: {after_summary})"
+    );
+}
+
 #[test]
 fn size_budget_bounds_retention_and_restore() {
     const BUDGET: u64 = fixture::MIN_SIZE_BUDGET_BYTES;
 
     {
-        const CASE: &str = "R-FI4 oversized block alone with minimum budget";
+        const CASE: &str = "oversized block alone with minimum budget";
         let mut harness = ShellHarness::start(lock_suite(), SizeBudget::new(BUDGET));
         let large = harness.fixture().register_format("BudgetOversizeAlone");
         harness.set_items(
@@ -91,32 +123,11 @@ fn size_budget_bounds_retention_and_restore() {
             "{CASE}: capture kind differs: {summary}"
         );
 
-        let write_result = harness.write(captured);
-        assert!(
-            write_result.is_ok(),
-            "{CASE}: write call failed: {write_result:?}; {summary}"
-        );
-        let outcome = harness.await_restore_outcome(CASE);
-        assert_eq!(
-            outcome,
-            RestoreOutcome::Rejected,
-            "{CASE}: restore outcome differs: {summary}"
-        );
-
-        let after = harness.fixture().snapshot(CASE);
-        let after_summary = after.summary();
-        assert_eq!(
-            after.sequence, before.sequence,
-            "{CASE}: rejected write changed clipboard sequence (before: {summary}; after: {after_summary})"
-        );
-        assert_eq!(
-            after.formats, before.formats,
-            "{CASE}: rejected write changed clipboard formats (before: {summary}; after: {after_summary})"
-        );
+        write_rejected_without_clipboard_change(CASE, &mut harness, captured, &before);
     }
 
     {
-        const CASE: &str = "R-FI4 oversized block beside small formats under minimum budget";
+        const CASE: &str = "oversized block beside small formats under minimum budget";
         const SMALL_LEN: usize = (BUDGET as usize) / 2;
         let mut harness = ShellHarness::start(lock_suite(), SizeBudget::new(BUDGET));
         let large = harness.fixture().register_format("BudgetOversizeMixed");
@@ -190,7 +201,7 @@ fn size_budget_bounds_retention_and_restore() {
     }
 
     {
-        const CASE: &str = "R-FI4 set_size_budget applies to the next capture";
+        const CASE: &str = "changed size budget applies to the next capture";
         let mut harness = ShellHarness::start(lock_suite(), SizeBudget::new(BUDGET));
         let large = harness.fixture().register_format("BudgetChanged");
         let items = [FixtureItem::Pattern {
@@ -266,7 +277,7 @@ fn size_budget_bounds_retention_and_restore() {
 
 #[test]
 fn format_cap_records_first_256_formats() {
-    const CASE: &str = "R-FI5 300 distinct registered formats";
+    const CASE: &str = "300 distinct registered formats";
     const FORMAT_COUNT: usize = 300;
     const FORMAT_CAP: usize = 256;
 
@@ -364,9 +375,8 @@ fn format_cap_records_first_256_formats() {
 
 #[test]
 fn read_ceiling_oversized_capture_and_write_rejection() {
-    const CASE: &str = "R-FI6 READ_CEILING + 1 block";
+    const CASE: &str = "block over the Read ceiling";
     let oversize_len = fixture::OVER_READ_CEILING_LEN;
-    assert_eq!(oversize_len, 134_217_729);
 
     let mut harness = ShellHarness::start(lock_suite(), SizeBudget::default());
     let oversize = harness.fixture().register_format("ReadCeilingOversize");
@@ -415,26 +425,5 @@ fn read_ceiling_oversized_capture_and_write_rejection() {
         "{CASE}: capture kind differs: {summary}"
     );
 
-    let write_result = harness.write(captured);
-    assert!(
-        write_result.is_ok(),
-        "{CASE}: write call failed: {write_result:?}; {summary}"
-    );
-    let outcome = harness.await_restore_outcome(CASE);
-    assert_eq!(
-        outcome,
-        RestoreOutcome::Rejected,
-        "{CASE}: restore outcome differs: {summary}"
-    );
-
-    let after = harness.fixture().snapshot(CASE);
-    let after_summary = after.summary();
-    assert_eq!(
-        after.sequence, before.sequence,
-        "{CASE}: rejected write changed clipboard sequence (before: {summary}; after: {after_summary})"
-    );
-    assert_eq!(
-        after.formats, before.formats,
-        "{CASE}: rejected write changed clipboard formats (before: {summary}; after: {after_summary})"
-    );
+    write_rejected_without_clipboard_change(CASE, &mut harness, captured, &before);
 }

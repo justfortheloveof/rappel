@@ -164,34 +164,31 @@ impl ClipboardBlock {
     }
 
     fn fill(&self, bytes: &[u8]) -> Result<(), String> {
-        let pointer = unsafe { GlobalLock(self.0) };
-        if pointer.is_null() {
-            if bytes.is_empty() {
-                return Ok(());
+        self.with_locked(bytes.len(), |pointer| {
+            if !bytes.is_empty() {
+                unsafe {
+                    ptr::copy_nonoverlapping(bytes.as_ptr(), pointer, bytes.len());
+                }
             }
-            let error = unsafe { GetLastError() };
-            return Err(format!(
-                "GlobalLock failed for {} bytes (Win32 error {error})",
-                bytes.len()
-            ));
-        }
-        if !bytes.is_empty() {
-            unsafe {
-                ptr::copy_nonoverlapping(bytes.as_ptr(), pointer.cast::<u8>(), bytes.len());
-            }
-        }
-        unlock_global(self.0).map_err(|error| format!("GlobalUnlock failed (Win32 error {error})"))
+        })
     }
 
     fn fill_pattern(&self, length: usize) -> Result<(), String> {
+        self.with_locked(length, |pointer| write_pattern(pointer, length))
+    }
+
+    fn with_locked(&self, length: usize, fill: impl FnOnce(*mut u8)) -> Result<(), String> {
         let pointer = unsafe { GlobalLock(self.0) };
         if pointer.is_null() {
+            if length == 0 {
+                return Ok(());
+            }
             let error = unsafe { GetLastError() };
             return Err(format!(
                 "GlobalLock failed for {length} bytes (Win32 error {error})"
             ));
         }
-        write_pattern(pointer.cast::<u8>(), length);
+        fill(pointer.cast::<u8>());
         unlock_global(self.0).map_err(|error| format!("GlobalUnlock failed (Win32 error {error})"))
     }
 }
@@ -517,12 +514,7 @@ impl Snapshot {
     /// Formats the sequence and format metadata without payload bytes.
     pub(super) fn summary(&self) -> String {
         let mut summary = format!("sequence={:?} formats=[", self.sequence);
-        for (index, format) in self.formats.iter().enumerate() {
-            if index > 0 {
-                summary.push_str(", ");
-            }
-            push_format_summary(&mut summary, format);
-        }
+        push_formats(&mut summary, &self.formats);
         summary.push(']');
         summary
     }
@@ -530,58 +522,40 @@ impl Snapshot {
     /// Formats the sequence, format count and edge formats without listing
     /// every format of a large snapshot.
     pub(super) fn brief_summary(&self) -> String {
-        let mut summary = format!(
-            "sequence={:?} format_count={} formats=[",
-            self.sequence,
-            self.formats.len()
-        );
         let total = self.formats.len();
+        let mut summary = format!(
+            "sequence={:?} format_count={total} formats=[",
+            self.sequence
+        );
         if total <= BRIEF_SUMMARY_EDGE_FORMATS * 2 {
-            for (index, format) in self.formats.iter().enumerate() {
-                if index > 0 {
-                    summary.push_str(", ");
-                }
-                push_format_summary(&mut summary, format);
-            }
+            push_formats(&mut summary, &self.formats);
         } else {
-            for (index, format) in self
-                .formats
-                .iter()
-                .take(BRIEF_SUMMARY_EDGE_FORMATS)
-                .enumerate()
-            {
-                if index > 0 {
-                    summary.push_str(", ");
-                }
-                push_format_summary(&mut summary, format);
-            }
+            push_formats(&mut summary, &self.formats[..BRIEF_SUMMARY_EDGE_FORMATS]);
             let omitted = total - BRIEF_SUMMARY_EDGE_FORMATS * 2;
             let _ = write!(summary, ", ... {omitted} formats omitted ... , ");
-            for (index, format) in self
-                .formats
-                .iter()
-                .skip(total - BRIEF_SUMMARY_EDGE_FORMATS)
-                .enumerate()
-            {
-                if index > 0 {
-                    summary.push_str(", ");
-                }
-                push_format_summary(&mut summary, format);
-            }
+            push_formats(
+                &mut summary,
+                &self.formats[total - BRIEF_SUMMARY_EDGE_FORMATS..],
+            );
         }
         summary.push(']');
         summary
     }
 }
 
-/// Appends one format's metadata without payload bytes to a snapshot summary.
-fn push_format_summary(summary: &mut String, format: &FormatSnapshot) {
-    let bytes_len = format.bytes.as_ref().map(Vec::len);
-    let _ = write!(
-        summary,
-        "{{id=0x{:04X} name={:?} size={:?} lock_count={:?} bytes_len={:?} denied={}}}",
-        format.id, format.name, format.size, format.lock_count, bytes_len, format.denied
-    );
+/// Appends formats' metadata separated by commas.
+fn push_formats(summary: &mut String, formats: &[FormatSnapshot]) {
+    for (index, format) in formats.iter().enumerate() {
+        if index > 0 {
+            summary.push_str(", ");
+        }
+        let bytes_len = format.bytes.as_ref().map(Vec::len);
+        let _ = write!(
+            summary,
+            "{{id=0x{:04X} name={:?} size={:?} lock_count={:?} bytes_len={:?} denied={}}}",
+            format.id, format.name, format.size, format.lock_count, bytes_len, format.denied
+        );
+    }
 }
 
 impl fmt::Debug for Snapshot {
@@ -597,9 +571,7 @@ impl fmt::Debug for Snapshot {
 fn set_clipboard_block(format_id: u32, bytes: &[u8]) -> Result<(), String> {
     let block = ClipboardBlock::allocate(bytes)?;
     block.fill(bytes)?;
-    store_clipboard_data(format_id, block.handle() as HANDLE)?;
-    std::mem::forget(block);
-    Ok(())
+    store_clipboard_block(format_id, block)
 }
 
 fn set_clipboard_pattern_block(format_id: u32, length: usize) -> Result<(), String> {
@@ -610,6 +582,10 @@ fn set_clipboard_pattern_block(format_id: u32, length: usize) -> Result<(), Stri
     }
     let block = ClipboardBlock::allocate_len(length)?;
     block.fill_pattern(length)?;
+    store_clipboard_block(format_id, block)
+}
+
+fn store_clipboard_block(format_id: u32, block: ClipboardBlock) -> Result<(), String> {
     store_clipboard_data(format_id, block.handle() as HANDLE)?;
     std::mem::forget(block);
     Ok(())
