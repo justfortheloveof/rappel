@@ -1354,15 +1354,20 @@ fn expired_or_cancelled_splash_with_failed_keybind_opens_settings_once_on_summon
 }
 
 fn assert_failed_keybind_settings_on_summon(ending: SplashEnding, trigger: SplashCancelTrigger) {
+    let context = format!("{ending:?} {trigger:?}");
     let (dir, store, mut shell) = saved_splash_shell(stored_splash_settings());
     let settings_path = dir.path().join("settings.toml");
     let saved_file = std::fs::read_to_string(&settings_path).unwrap();
     let ctx = frame_context();
     let stored_geometry = stored_geom();
+    let mut summon_events = match ending {
+        SplashEnding::Expired => trigger.events(),
+        SplashEnding::Cancelled => FrameEvents::default(),
+    };
 
     shell.report_keybind_registration(KeybindRegistration::Failed);
-    assert!(!shell.settings_open());
-    assert!(!shell.capturing_keybind);
+    assert!(!shell.settings_open(), "{context}");
+    assert!(!shell.capturing_keybind, "{context}");
 
     match ending {
         SplashEnding::Expired => {
@@ -1372,9 +1377,9 @@ fn assert_failed_keybind_settings_on_summon(ending: SplashEnding, trigger: Splas
             let splash_geometry = splash_geom();
             let (first_commands, first_painted) =
                 run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
-            assert!(first_commands.is_empty());
-            assert_eq!(first_painted.meshes.len(), 1);
-            assert!(!shell.settings_open());
+            assert!(first_commands.is_empty(), "{context}");
+            assert_eq!(first_painted.meshes.len(), 1, "{context}");
+            assert!(!shell.settings_open(), "{context}");
 
             set_splash_started(&mut shell, Instant::now() - ms(600));
             let cancel = run_shell_frame_observing_clear(
@@ -1383,89 +1388,112 @@ fn assert_failed_keybind_settings_on_summon(ending: SplashEnding, trigger: Splas
                 splash_geometry,
                 trigger.events(),
             );
-            assert_expiry_commands(&cancel.commands);
-            assert!(cancel.clear_before_logic);
-            assert!(cancel.clear_after_logic);
             assert_no_paint(&cancel.painted);
+            assert!(cancel.clear_before_logic, "{context}");
+            assert!(cancel.clear_after_logic, "{context}");
+            assert_expiry_commands(&cancel.commands);
             assert_eq!(
                 shell.take_pending_visibility(),
-                Some(VisibilityCommand::Hide)
+                Some(VisibilityCommand::Hide),
+                "{context}"
             );
             assert_eq!(
                 shell_phase(&shell),
                 Phase::Waiting {
                     summon_requested: true
-                }
+                },
+                "{context}"
             );
-            assert!(shell.uses_transparent_clear());
-            assert!(shell.is_hidden());
-            assert!(!shell.settings_open());
-            assert!(!shell.capturing_keybind);
+            assert!(shell.uses_transparent_clear(), "{context}");
+            assert!(shell.is_hidden(), "{context}");
+            assert!(!shell.settings_open(), "{context}");
+            assert!(!shell.capturing_keybind, "{context}");
             assert_eq!(
                 shell.keeper.keybind_registration(),
-                KeybindRegistration::Failed
+                KeybindRegistration::Failed,
+                "{context}"
             );
-            assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+            assert_eq!(
+                std::fs::read_to_string(&settings_path).unwrap(),
+                saved_file,
+                "{context}"
+            );
 
             run_hidden_handoff_frame(&mut shell, &ctx);
-            assert_eq!(ctx.zoom_factor(), 1.5);
+            assert_eq!(ctx.zoom_factor(), 1.5, "{context}");
             assert_eq!(
                 shell_phase(&shell),
                 Phase::Waiting {
                     summon_requested: true
-                }
+                },
+                "{context}"
             );
-            assert!(shell.is_hidden());
-            assert_eq!(shell.take_pending_visibility(), None);
-            assert!(!shell.settings_open());
-            assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+            assert!(shell.is_hidden(), "{context}");
+            assert_eq!(shell.take_pending_visibility(), None, "{context}");
+            assert!(!shell.settings_open(), "{context}");
+            assert_eq!(
+                std::fs::read_to_string(&settings_path).unwrap(),
+                saved_file,
+                "{context}"
+            );
 
             run_hidden_land_frame(&mut shell, &ctx);
-            assert_eq!(shell_phase(&shell), Phase::Landed { summon: true });
-            assert!(!shell.uses_transparent_clear());
-            assert!(shell.is_hidden());
-            assert_eq!(shell.take_pending_visibility(), None);
-            assert!(!shell.settings_open());
-            assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+            assert_eq!(
+                shell_phase(&shell),
+                Phase::Landed { summon: true },
+                "{context}"
+            );
+            assert!(!shell.uses_transparent_clear(), "{context}");
+            assert!(shell.is_hidden(), "{context}");
+            assert_eq!(shell.take_pending_visibility(), None, "{context}");
+            assert!(!shell.settings_open(), "{context}");
+            assert_eq!(
+                std::fs::read_to_string(&settings_path).unwrap(),
+                saved_file,
+                "{context}"
+            );
         }
     }
 
-    let mut events = match ending {
-        SplashEnding::Expired => trigger.events(),
-        SplashEnding::Cancelled => FrameEvents::default(),
-    };
-    events.cursor_monitor = Some(primary_cursor_monitor());
-    let summon = run_shell_frame_observing_clear(&mut shell, &ctx, stored_geometry, events);
-    assert!(!summon.clear_before_logic);
-    assert!(!summon.clear_after_logic);
+    summon_events.cursor_monitor = Some(primary_cursor_monitor());
+    let summon = run_shell_frame_observing_clear(&mut shell, &ctx, stored_geometry, summon_events);
+    assert!(!summon.clear_before_logic, "{context}");
+    assert!(!summon.clear_after_logic, "{context}");
     assert_summon_commands(&summon.commands);
-    assert!(summon.painted.texts > 0);
-    assert_eq!(shell_phase(&shell), Phase::Picker);
+    assert!(summon.painted.texts > 0, "{context}");
+    assert_eq!(shell_phase(&shell), Phase::Picker, "{context}");
     assert_eq!(
         shell.take_pending_visibility(),
-        Some(VisibilityCommand::Summon)
+        Some(VisibilityCommand::Summon),
+        "{context}"
     );
-    assert!(!shell.is_hidden());
-    assert!(!shell.uses_transparent_clear());
-    assert!(shell.settings_open());
-    assert!(!shell.capturing_keybind);
+    assert!(!shell.is_hidden(), "{context}");
+    assert!(!shell.uses_transparent_clear(), "{context}");
+    assert!(shell.settings_open(), "{context}");
+    assert!(!shell.capturing_keybind, "{context}");
     assert_eq!(
         shell.keeper.keybind_registration(),
-        KeybindRegistration::Failed
+        KeybindRegistration::Failed,
+        "{context}"
     );
-    assert_eq!(shell.settings().keybind, Keybind::default());
+    assert_eq!(shell.settings().keybind, Keybind::default(), "{context}");
     let texts = render_frame(&mut shell, &ctx, Vec::new());
     find_text(&texts, "Required");
     find_text(&texts, "Press a key combination…");
-    assert!(shell.settings_open());
+    assert!(shell.settings_open(), "{context}");
     assert_eq!(
         shell.keeper.keybind_registration(),
-        KeybindRegistration::Failed
+        KeybindRegistration::Failed,
+        "{context}"
     );
-    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
+    assert_eq!(
+        std::fs::read_to_string(&settings_path).unwrap(),
+        saved_file,
+        "{context}"
+    );
 
     shell.close_settings();
-    assert!(!shell.settings_open());
+    assert!(!shell.settings_open(), "{context}");
     let hide = run_shell_frame_observing_clear(
         &mut shell,
         &ctx,
@@ -1475,32 +1503,39 @@ fn assert_failed_keybind_settings_on_summon(ending: SplashEnding, trigger: Splas
             ..Default::default()
         },
     );
-    assert_eq!(hide.commands, vec![ViewportCommand::Visible(false)]);
+    assert_eq!(
+        hide.commands,
+        vec![ViewportCommand::Visible(false)],
+        "{context}"
+    );
     assert_eq!(
         shell.take_pending_visibility(),
-        Some(VisibilityCommand::Hide)
+        Some(VisibilityCommand::Hide),
+        "{context}"
     );
-    assert!(shell.is_hidden());
-    assert!(!shell.settings_open());
+    assert!(shell.is_hidden(), "{context}");
+    assert!(!shell.settings_open(), "{context}");
 
     let mut events = trigger.events();
     events.cursor_monitor = Some(primary_cursor_monitor());
     let second = run_shell_frame_observing_clear(&mut shell, &ctx, stored_geometry, events);
     assert_summon_commands(&second.commands);
-    assert!(second.painted.texts > 0);
-    assert!(!shell.is_hidden());
-    assert!(!shell.settings_open());
+    assert!(second.painted.texts > 0, "{context}");
+    assert!(!shell.is_hidden(), "{context}");
+    assert!(!shell.settings_open(), "{context}");
     assert_eq!(
         shell.take_pending_visibility(),
-        Some(VisibilityCommand::Summon)
+        Some(VisibilityCommand::Summon),
+        "{context}"
     );
     assert_eq!(
         shell.keeper.keybind_registration(),
-        KeybindRegistration::Failed
+        KeybindRegistration::Failed,
+        "{context}"
     );
-    assert_eq!(store.load().window_width, 900);
-    assert_eq!(store.load().window_height, 700);
-    assert_eq!(store.load().interface_scale_percent, 150);
+    assert_eq!(store.load().window_width, 900, "{context}");
+    assert_eq!(store.load().window_height, 700, "{context}");
+    assert_eq!(store.load().interface_scale_percent, 150, "{context}");
 }
 
 #[test]
