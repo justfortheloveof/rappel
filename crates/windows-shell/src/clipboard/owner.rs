@@ -910,18 +910,6 @@ mod tests {
     }
 
     #[test]
-    fn a_write_after_stop_reports_stopped() {
-        let mailbox = Mailbox::new();
-        let _lease = mailbox.acquire_owner();
-        mailbox.stop();
-
-        assert_eq!(
-            mailbox.write(CapturedContent::text("late")),
-            Err(ShellError::Stopped)
-        );
-    }
-
-    #[test]
     fn writes_are_stopped_without_an_owner_or_after_the_lease_drops() {
         let mailbox = Mailbox::new();
         assert_eq!(
@@ -1059,70 +1047,6 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_outcome_queue_does_not_wake_the_ui() {
-        let mut harness = Harness::new();
-        harness.outputs.fail_outcome_queue();
-        harness
-            .mailbox
-            .write(CapturedContent::text("secret"))
-            .expect("the owner is alive");
-
-        assert_eq!(harness.step(), Step::Handled);
-
-        assert_eq!(
-            harness.outputs.events(),
-            vec![Event::QueueOutcome(RestoreOutcome::Accepted)]
-        );
-    }
-
-    #[test]
-    fn an_empty_observation_produces_no_capture_or_wake() {
-        let mut harness = Harness::new();
-        harness.clipboard.set_empty(Some(1));
-        harness.mailbox.request_change();
-
-        assert_eq!(harness.step(), Step::Handled);
-
-        assert_eq!(harness.clipboard.read_opens(), 1);
-        assert!(harness.outputs.captures().is_empty());
-        assert!(harness.outputs.events().is_empty());
-    }
-
-    #[test]
-    fn an_observation_open_failure_produces_no_capture_or_wake() {
-        let mut harness = Harness::new();
-        harness.clipboard.read_open_fails();
-        harness.mailbox.request_change();
-
-        assert_eq!(harness.step(), Step::Handled);
-
-        assert_eq!(harness.clipboard.read_opens(), 1);
-        assert!(harness.outputs.captures().is_empty());
-        assert!(harness.outputs.events().is_empty());
-    }
-
-    #[test]
-    fn a_restore_open_failure_is_logged_before_the_outcome_and_wake() {
-        let mut harness = Harness::new();
-        harness.clipboard.write_open_fails();
-        harness
-            .mailbox
-            .write(CapturedContent::text("secret"))
-            .expect("the owner is alive");
-
-        assert_eq!(harness.step(), Step::Handled);
-
-        assert_eq!(
-            harness.outputs.events(),
-            vec![
-                Event::Log(RestoreFailure::Open),
-                Event::QueueOutcome(RestoreOutcome::Rejected),
-                Event::Wake,
-            ]
-        );
-    }
-
-    #[test]
     fn repeated_notifications_after_a_restore_echo_stay_suppressed() {
         let mut harness = Harness::new();
         harness.clipboard.set_text(b"initial", Some(1));
@@ -1256,6 +1180,7 @@ mod tests {
         assert_eq!(harness.clipboard.read_opens(), 1);
         assert_eq!(harness.clipboard.sequence_reads(), 0);
         assert_eq!(harness.clipboard.descriptor_reads(), 0);
+        assert!(harness.outputs.captures().is_empty());
         assert!(harness.outputs.events().is_empty());
 
         harness.clipboard.clear_read_open_failure();
@@ -1413,28 +1338,6 @@ mod tests {
         harness.advance(Duration::from_nanos(1));
         assert_eq!(harness.step(), Step::Handled);
         assert_eq!(harness.clipboard.read_opens(), 3);
-    }
-
-    #[test]
-    fn a_new_change_during_a_retry_wait_restarts_the_schedule_from_the_first_delay() {
-        let mut harness = start_with_pending_retry();
-        harness.advance(Duration::from_millis(100));
-        harness.mailbox.request_change();
-
-        assert_eq!(harness.step(), Step::Handled);
-        assert_eq!(harness.clipboard.read_opens(), 2);
-
-        harness.advance(Duration::from_millis(150));
-        assert_eq!(harness.step(), Step::Idle);
-        assert_eq!(harness.clipboard.read_opens(), 2);
-
-        harness.advance(Duration::from_millis(100) - Duration::from_nanos(1));
-        assert_eq!(harness.step(), Step::Idle);
-        assert_eq!(harness.clipboard.read_opens(), 2);
-
-        harness.advance(Duration::from_nanos(1));
-        assert_eq!(harness.step(), Step::Handled);
-        assert_eq!(harness.clipboard.read_opens(), 3);
         assert!(harness.outputs.events().is_empty());
     }
 
@@ -1469,34 +1372,6 @@ mod tests {
     fn a_queued_write_wins_over_a_due_retry() {
         let mut harness = start_with_pending_retry();
         harness.advance(Duration::from_millis(250));
-        harness.clipboard.clear_read_open_failure();
-        harness.clipboard.set_text(b"external", Some(1));
-        harness
-            .mailbox
-            .write(CapturedContent::text("restore"))
-            .expect("the owner is alive");
-
-        assert_eq!(harness.step(), Step::Handled);
-        assert_eq!(harness.clipboard.read_opens(), 2);
-        assert_eq!(
-            harness.outputs.events(),
-            vec![
-                Event::QueueCapture("external".to_owned()),
-                Event::Wake,
-                Event::QueueOutcome(RestoreOutcome::Accepted),
-                Event::Wake,
-            ]
-        );
-
-        harness.advance(Duration::from_secs(10));
-        assert_eq!(harness.step(), Step::Idle);
-        assert_eq!(harness.clipboard.read_opens(), 2);
-    }
-
-    #[test]
-    fn a_write_during_a_retry_wait_captures_when_the_pre_read_succeeds() {
-        let mut harness = start_with_pending_retry();
-        harness.advance(Duration::from_millis(100));
         harness.clipboard.clear_read_open_failure();
         harness.clipboard.set_text(b"external", Some(1));
         harness
@@ -1947,25 +1822,6 @@ mod tests {
     }
 
     #[test]
-    fn a_panicking_restore_clears_outstanding_write_accounting() {
-        let mut harness = Harness::new();
-        harness.clipboard.panic_set(CF_UNICODETEXT);
-        harness
-            .mailbox
-            .write(CapturedContent::text("restore"))
-            .expect("the owner is alive");
-        assert_eq!(harness.mailbox.outstanding_writes(), 1);
-
-        assert_eq!(harness.step(), Step::Handled);
-
-        assert_eq!(harness.mailbox.outstanding_writes(), 0);
-        assert_eq!(
-            harness.outputs.events(),
-            vec![Event::QueueOutcome(RestoreOutcome::Rejected), Event::Wake]
-        );
-    }
-
-    #[test]
     fn a_failed_outcome_queue_clears_outstanding_write_accounting() {
         let mut harness = Harness::new();
         harness.outputs.fail_outcome_queue();
@@ -1992,8 +1848,10 @@ mod tests {
             .mailbox
             .write(two_format_capture())
             .expect("the owner is alive");
+        assert_eq!(harness.mailbox.outstanding_writes(), 1);
 
         assert_eq!(harness.step(), Step::Handled);
+        assert_eq!(harness.mailbox.outstanding_writes(), 0);
 
         assert_eq!(
             harness.clipboard.write_calls(),

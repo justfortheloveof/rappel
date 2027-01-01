@@ -217,17 +217,6 @@ mod tests {
     }
 
     #[test]
-    fn start_keybind_queues_one_outcome_that_drains_empty() {
-        let mut shell = WindowsShell::new();
-
-        shell.start_keybind(&Keybind::default());
-
-        assert!(shell.try_take_keybind_registration().is_some());
-        assert_eq!(shell.try_take_keybind_registration(), None);
-        shell.shutdown();
-    }
-
-    #[test]
     fn repeated_start_keybind_queues_one_outcome_per_attempt() {
         let mut shell = WindowsShell::new();
 
@@ -252,28 +241,17 @@ mod tests {
     }
 
     #[test]
-    fn unstarted_shell_has_no_drains() {
+    fn unstarted_shell_has_empty_drains_stopped_write_and_neutral_edges() {
         let mut shell = WindowsShell::new();
 
         assert_eq!(shell.try_take_capture(), None);
         assert_eq!(shell.try_take_restore_outcome(), None);
         assert_eq!(shell.try_take_keybind_registration(), None);
         assert!(!shell.try_take_keybind());
-    }
-
-    #[test]
-    fn unstarted_write_is_stopped() {
-        let shell = WindowsShell::new();
-
         assert_eq!(
             shell.write(CapturedContent::text("text")),
             Err(ShellError::Stopped)
         );
-    }
-
-    #[test]
-    fn absent_os_edges_are_neutral() {
-        let mut shell = WindowsShell::new();
 
         shell.set_size_budget(SizeBudget::default());
         shell.summon();
