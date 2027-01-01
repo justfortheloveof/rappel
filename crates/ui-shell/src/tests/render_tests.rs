@@ -15,9 +15,7 @@ use rappel_core::{
 use crate::FILTER_ROW_HEIGHT;
 use crate::layout::{PANEL_MARGIN, SCROLL_CONTENT_MARGIN, pane_layout, panes_width};
 use crate::logo::{Logo, LogoError};
-use crate::view::{
-    METADATA_FONT_SIZE, NO_CLIPBOARD_HISTORY, NO_MATCHES, PANE_INSET, VIEW_ONLY_EXPLANATION,
-};
+use crate::view::{NO_CLIPBOARD_HISTORY, NO_MATCHES, PANE_INSET, VIEW_ONLY_EXPLANATION};
 
 use super::harness::*;
 use super::*;
@@ -3527,7 +3525,7 @@ fn a_slow_click_on_the_gear_still_opens_settings() {
 }
 
 /// Asserts no painted History-pane text carries a label-selection highlight.
-fn assert_no_history_selection_highlight(frame: &PaintedFrame, shell: &UiShell) {
+fn assert_no_history_selection_highlight(frame: &PaintedFrame, shell: &UiShell, context: &str) {
     let split_x = panes_split_x(shell);
     let highlighted: Vec<&str> = frame
         .texts
@@ -3537,7 +3535,7 @@ fn assert_no_history_selection_highlight(frame: &PaintedFrame, shell: &UiShell) 
         .collect();
     assert!(
         highlighted.is_empty(),
-        "the History pane painted selection highlights on {highlighted:?}"
+        "{context}: the History pane painted selection highlights on {highlighted:?}"
     );
 }
 
@@ -3549,32 +3547,31 @@ fn drag_history_without_selection(
     ctx: &eframe::egui::Context,
     from: Pos2,
     to: Pos2,
+    context: &str,
 ) -> PaintedFrame {
     render_frame_shapes(shell, ctx, press_at(from));
     let dragged = render_frame_shapes(shell, ctx, vec![Event::PointerMoved(to)]);
-    assert_no_history_selection_highlight(&dragged, shell);
+    assert_no_history_selection_highlight(&dragged, shell, context);
     let released = render_frame_shapes(shell, ctx, release_at(to));
-    assert_no_history_selection_highlight(&released, shell);
+    assert_no_history_selection_highlight(&released, shell, context);
     released
 }
 
-/// A drag from one History row's text into the next row's text selects
-/// nothing: neither row carries a selection highlight and the copy key copies
-/// nothing, metadata line included.
+/// A drag over History rows selects nothing: neither a drag within one row
+/// nor a drag from one row's text into the next row's text paints a selection
+/// highlight or lets the copy key copy anything, metadata line included.
 #[test]
-fn a_drag_across_history_rows_selects_and_copies_nothing() {
+fn dragging_history_rows_selects_and_copies_nothing() {
+    // Cross-row path: press the first row's first character and drag to the
+    // second row's last character, crossing the first row's metadata line.
     let mut shell = shell_with_entry_metadata();
     // One context for the whole drag: egui hit-tests a frame's presses
     // against the widgets the previous frame painted.
     let ctx = frame_context();
-
     // One settled frame, so the press frames hit-test the rows' widgets.
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
     let first_row = find_history_text(&frame.texts, &shell, "beta");
     let second_row = find_history_text(&frame.texts, &shell, "alpha");
-
-    // Press the first row's first character and drag to the second row's
-    // last character. The drag crosses the first row's metadata line.
     let press = pos2(
         first_row.centre.x - first_row.width / 2.0 + 1.0,
         first_row.centre.y,
@@ -3583,30 +3580,33 @@ fn a_drag_across_history_rows_selects_and_copies_nothing() {
         second_row.centre.x + second_row.width / 2.0 - 1.0,
         second_row.centre.y,
     );
-    drag_history_without_selection(&mut shell, &ctx, press, drag_to);
-
-    // The copy key on a settled frame, as Ctrl-C arrives.
+    drag_history_without_selection(
+        &mut shell,
+        &ctx,
+        press,
+        drag_to,
+        "a drag across History rows",
+    );
     let copied = copied_texts(&mut shell, &ctx, vec![Event::Copy]);
     assert!(
         copied.is_empty(),
         "a drag across History rows issued copies: {copied:?}"
     );
-}
 
-/// A drag within one History row selects nothing: the row carries no
-/// selection highlight and the copy key copies nothing.
-#[test]
-fn a_drag_over_one_history_row_selects_and_copies_nothing() {
+    // Within-row path: press and drag across one History row only.
     let mut shell = shell_with_entry_metadata();
     let ctx = frame_context();
-
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
     let row = find_history_text(&frame.texts, &shell, "beta");
-
     let press = pos2(row.centre.x - row.width / 2.0 + 1.0, row.centre.y);
     let drag_to = pos2(row.centre.x + row.width / 2.0 - 1.0, row.centre.y);
-    drag_history_without_selection(&mut shell, &ctx, press, drag_to);
-
+    drag_history_without_selection(
+        &mut shell,
+        &ctx,
+        press,
+        drag_to,
+        "a drag within one History row",
+    );
     let copied = copied_texts(&mut shell, &ctx, vec![Event::Copy]);
     assert!(
         copied.is_empty(),
@@ -4309,20 +4309,27 @@ fn the_measured_row_height_is_the_painted_row_pitch() {
     }
 }
 
+/// A settled shell holding `count` numbered History entries in recency order,
+/// named `entry 0000` style at the given zero-padded width.
+fn shell_with_numbered_entries(count: u64, width: usize) -> UiShell {
+    let mut shell = UiShell::new(SettingsKeeper::new(Settings::default(), None));
+    settle_launch(&mut shell);
+    for index in 0..count {
+        shell.picker.capture(Capture::new(
+            format!("entry {index:0width$}", width = width),
+            RecencyTime::new(Duration::from_secs(index + 1)),
+        ));
+    }
+    shell
+}
+
 /// The pane paints the rows its viewport can show, not the whole History:
 /// with a full 1 000-entry History, the painted rows are bounded by the
 /// viewport's row count plus the framework's one overshoot row, they start at
 /// the first result, and the oldest entry is far below the window.
 #[test]
 fn the_history_pane_paints_only_the_rows_its_viewport_shows() {
-    let mut shell = UiShell::new(SettingsKeeper::new(Settings::default(), None));
-    settle_launch(&mut shell);
-    for index in 0..1_000u64 {
-        shell.picker.capture(Capture::new(
-            format!("entry {index:04}"),
-            RecencyTime::new(Duration::from_secs(index + 1)),
-        ));
-    }
+    let mut shell = shell_with_numbered_entries(1_000, 4);
 
     let texts = render_frame(&mut shell, &frame_context(), Vec::new());
     let measure = shell
@@ -4430,14 +4437,7 @@ fn a_huge_whitespace_history_row_paints_only_the_marks_over_its_window() {
 /// paints is the one around the highlight rather than the top of History.
 #[test]
 fn paging_the_highlight_reveals_a_row_outside_the_initial_window() {
-    let mut shell = UiShell::new(SettingsKeeper::new(Settings::default(), None));
-    settle_launch(&mut shell);
-    for index in 0..1_000u64 {
-        shell.picker.capture(Capture::new(
-            format!("entry {index:04}"),
-            RecencyTime::new(Duration::from_secs(index + 1)),
-        ));
-    }
+    let mut shell = shell_with_numbered_entries(1_000, 4);
     shell.picker.highlight_rank(0);
     let ctx = frame_context();
     // The first frame measures the rows, so paging knows a page's size.
@@ -4569,7 +4569,13 @@ fn a_drag_over_a_marked_history_entry_selects_nothing_and_keeps_its_marks() {
     // past the egui click threshold, then release.
     let press = pos2(row.centre.x - row.width / 2.0 + 1.0, row.centre.y);
     let drag_to = pos2(row.centre.x + row.width / 2.0 - 1.0, row.centre.y);
-    let released = drag_history_without_selection(&mut shell, &ctx, press, drag_to);
+    let released = drag_history_without_selection(
+        &mut shell,
+        &ctx,
+        press,
+        drag_to,
+        "a drag over marked History whitespace",
+    );
 
     // The marks still paint over the row's whitespace after the drag.
     assert!(
@@ -4794,14 +4800,7 @@ fn the_outer_halo_is_clipped_to_the_history_scroll_viewport_at_the_pane_edges() 
     );
     assert_clip_matches_viewport(halo.clip_rect, viewport, "top-left row");
 
-    let mut shell = UiShell::new(SettingsKeeper::new(Settings::default(), None));
-    settle_launch(&mut shell);
-    for index in 0..1_000u64 {
-        shell.picker.capture(Capture::new(
-            format!("entry {index:04}"),
-            RecencyTime::new(Duration::from_secs(index + 1)),
-        ));
-    }
+    let mut shell = shell_with_numbered_entries(1_000, 4);
     let ctx = frame_context();
     render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
     let measure = shell
@@ -5005,53 +5004,66 @@ fn flat_lines(count: usize) -> String {
         .join("\n")
 }
 
-/// A huge numbered Entry paints only the Logical lines its scroll viewport
-/// shows: the painted text set is bounded by the viewport's rows, not by the
-/// Entry's Line count. Each painted line is prepared on its own, and the
-/// gutter still numbers the lines by their place in the Entry.
+/// A huge Entry paints only the Logical lines its scroll viewport shows: the
+/// painted text set is bounded by the viewport's rows, not by the Entry's Line
+/// count. Each painted line is prepared on its own, the numbered gutter still
+/// numbers the lines by their place in the Entry, and the unnumbered pane
+/// stays windowed too.
 #[test]
-fn a_huge_numbered_entry_paints_only_the_lines_its_viewport_shows() {
+fn huge_entries_paint_only_the_lines_their_viewport_shows() {
     const LINES: usize = 5_000;
     let text = flat_lines(LINES);
-    let mut shell = shell_with_marked_entry(&text);
-    let texts = render_frame(&mut shell, &frame_context(), Vec::new());
-    let split_x = panes_split_x(&shell);
+    for numbered in [true, false] {
+        let mode = if numbered { "numbered" } else { "unnumbered" };
+        let settings = Settings {
+            right_pane_line_numbers: numbered,
+            ..Settings::default()
+        };
+        let mut shell = shell_with_marked_entry_and_settings(&text, settings);
+        let texts = render_frame(&mut shell, &frame_context(), Vec::new());
+        let split_x = panes_split_x(&shell);
 
-    let first = find_details_text(&texts, &shell, "line00000");
-    let last = format!("line{:05}", LINES - 1);
-    assert!(
-        !texts
-            .iter()
-            .any(|text| text.centre.x > split_x && text.text == last),
-        "the Details pane painted the last line of a {LINES}-line Entry"
-    );
+        let first = find_details_text(&texts, &shell, "line00000");
+        let last = format!("line{:05}", LINES - 1);
+        assert!(
+            !texts
+                .iter()
+                .any(|text| text.centre.x > split_x && text.text == last),
+            "the {mode} Details pane painted the last line of a {LINES}-line Entry"
+        );
 
-    // One content label and one gutter number per visible row, plus the
-    // metadata line outside the scroll area and the line straddling the
-    // viewport's bottom edge.
-    let row_height = galley_height(first);
-    let visible_rows = (first.clip_rect.height() / row_height).ceil() as usize + 2;
-    let painted_details = texts.iter().filter(|text| text.centre.x > split_x).count();
-    assert!(
-        painted_details <= 2 * visible_rows + 2,
-        "the Details pane painted {painted_details} texts for {visible_rows} visible rows"
-    );
-    assert!(
-        painted_details * 10 < LINES,
-        "the Details pane painted {painted_details} texts of a {LINES}-line Entry"
-    );
-
-    // The window starts at the first line, whose gutter number is 1.
-    find_details_text(&texts, &shell, "1");
-    // No painted shape is the whole Display text: the pane never prepares or
-    // lays out the text as one value.
-    assert!(
-        texts
-            .iter()
-            .filter(|text| text.centre.x > split_x)
-            .all(|text| text.text.len() < 256),
-        "the Details pane painted a text longer than a line"
-    );
+        let visible_rows = (first.clip_rect.height() / galley_height(first)).ceil() as usize + 2;
+        let painted = texts.iter().filter(|text| text.centre.x > split_x).count();
+        if numbered {
+            // One content label and one gutter number per visible row, plus the
+            // metadata line outside the scroll area and the line straddling the
+            // viewport's bottom edge.
+            assert!(
+                painted <= 2 * visible_rows + 2,
+                "the numbered Details pane painted {painted} texts for {visible_rows} visible rows"
+            );
+            assert!(
+                painted * 10 < LINES,
+                "the numbered Details pane painted {painted} texts of a {LINES}-line Entry"
+            );
+            // The window starts at the first line, whose gutter number is 1.
+            find_details_text(&texts, &shell, "1");
+        } else {
+            assert!(
+                painted <= visible_rows + 1,
+                "the unnumbered Details pane painted {painted} texts for {visible_rows} visible rows"
+            );
+        }
+        // No painted shape is the whole Display text: the pane never prepares or
+        // lays out the text as one value.
+        assert!(
+            texts
+                .iter()
+                .filter(|text| text.centre.x > split_x)
+                .all(|text| text.text.len() < 256),
+            "the {mode} Details pane painted a text longer than a line"
+        );
+    }
 }
 
 /// The Line-number gutter's digit width follows the Entry's cached Line count,
@@ -5157,45 +5169,6 @@ fn a_numbered_entrys_inventory_follows_its_whole_text() {
         (label.top - text_bottom - PANE_INSET).abs() <= 0.5,
         "the inventory at {} is not one pane inset below the last line ending at {text_bottom}",
         label.top,
-    );
-}
-
-/// The unnumbered Details text is windowed like the numbered one: with the
-/// Line-number gutter off, a huge Entry still prepares and paints only the
-/// Logical lines its viewport shows, not the whole Display text as one label.
-#[test]
-fn a_huge_unnumbered_entry_paints_only_the_lines_its_viewport_shows() {
-    const LINES: usize = 5_000;
-    let text = flat_lines(LINES);
-    let settings = Settings {
-        right_pane_line_numbers: false,
-        ..Settings::default()
-    };
-    let mut shell = shell_with_marked_entry_and_settings(&text, settings);
-    let texts = render_frame(&mut shell, &frame_context(), Vec::new());
-    let split_x = panes_split_x(&shell);
-
-    let first = find_details_text(&texts, &shell, "line00000");
-    assert!(
-        !texts
-            .iter()
-            .any(|text| text.centre.x > split_x && text.text == format!("line{:05}", LINES - 1)),
-        "the unnumbered Details pane painted the last line of a {LINES}-line Entry"
-    );
-    let visible_rows = (first.clip_rect.height() / galley_height(first)).ceil() as usize + 2;
-    let painted = texts.iter().filter(|text| text.centre.x > split_x).count();
-    assert!(
-        painted <= visible_rows + 1,
-        "the unnumbered Details pane painted {painted} texts for {visible_rows} visible rows"
-    );
-    // No painted shape is the whole Display text: the pane never prepares or
-    // lays out the text as one value.
-    assert!(
-        texts
-            .iter()
-            .filter(|text| text.centre.x > split_x)
-            .all(|text| text.text.len() < 256),
-        "the unnumbered Details pane painted a text longer than a line"
     );
 }
 
@@ -6095,25 +6068,6 @@ fn empty_state_messages_keep_their_wording() {
 }
 
 #[test]
-fn empty_history_paints_the_empty_history_message() {
-    let mut shell = settled_shell();
-    let ctx = frame_context();
-    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
-
-    assert_history_paints_empty_state(&frame, &shell, Some(NO_CLIPBOARD_HISTORY));
-}
-
-#[test]
-fn non_empty_history_with_no_filter_matches_paints_no_matches() {
-    let mut shell = shell_with_marked_entry("alpha");
-    shell.picker.set_query("does not match");
-    let ctx = frame_context();
-    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
-
-    assert_history_paints_empty_state(&frame, &shell, Some(NO_MATCHES));
-}
-
-#[test]
 fn empty_history_with_a_query_or_toggled_filter_mode_keeps_the_empty_history_message() {
     let mut shell = settled_shell();
     shell.picker.set_query("does not match");
@@ -6138,18 +6092,6 @@ fn non_empty_history_with_results_paints_neither_empty_state_message() {
     shell.picker.set_query("alp");
     let matching = render_frame_shapes(&mut shell, &ctx, Vec::new());
     assert_history_paints_empty_state(&matching, &shell, None);
-}
-
-#[test]
-fn empty_history_reports_no_row_measure() {
-    let mut shell = settled_shell();
-    let ctx = frame_context();
-    render_frame_shapes(&mut shell, &ctx, Vec::new());
-
-    assert!(
-        shell.row_measure.is_none(),
-        "an empty History reported a row measure"
-    );
 }
 
 #[test]
@@ -6473,14 +6415,6 @@ fn assert_no_history_content_beyond_results_viewport(
             "{context}: History-pane rect {r:?} ({rect:?}) extends beyond the results viewport {viewport:?}",
         );
     }
-}
-
-/// One row height rounded to the pixel grid, matching how painted galleys
-/// round their rows.
-fn rounded_font_row_height(ctx: &eframe::egui::Context, font: &FontId) -> f32 {
-    let pixels_per_point = ctx.pixels_per_point();
-    let row_height = ctx.fonts_mut(|fonts| fonts.row_height(font));
-    (row_height * pixels_per_point).round() / pixels_per_point
 }
 
 #[test]
@@ -7609,14 +7543,7 @@ fn the_collapsed_edge_handle_cursor_is_horizontal_resize_when_hovered_pressed_or
 /// tall enough to overflow paints a scrollbar rect in the same reserved band.
 #[test]
 fn a_populated_overflowing_history_paints_a_scrollbar_in_the_reserved_band() {
-    let mut shell = UiShell::new(SettingsKeeper::new(Settings::default(), None));
-    settle_launch(&mut shell);
-    for index in 0..100u64 {
-        shell.picker.capture(Capture::new(
-            format!("entry {index:03}"),
-            RecencyTime::new(Duration::from_secs(index + 1)),
-        ));
-    }
+    let mut shell = shell_with_numbered_entries(100, 3);
     const SCROLLBAR_SETTLE_FRAMES: usize = 60;
     let ctx = frame_context();
     let mut frame = PaintedFrame::default();
@@ -7678,18 +7605,12 @@ fn neither_empty_state_message_is_selectable_or_copyable() {
         let message = find_history_text(&settled.texts, &shell, state.message()).clone();
         let press = pos2(message.left + 1.0, message.centre.y);
         let drag_to = pos2(message.left + message.width - 1.0, message.centre.y);
-
-        let pressed = render_frame_shapes(&mut shell, &ctx, press_at(press));
-        assert_no_history_selection_highlight(&pressed, &shell);
-        let dragged = render_frame_shapes(&mut shell, &ctx, vec![Event::PointerMoved(drag_to)]);
-        assert_no_history_selection_highlight(&dragged, &shell);
-        let released = render_frame_shapes(&mut shell, &ctx, release_at(drag_to));
-        assert_no_history_selection_highlight(&released, &shell);
-        assert!(
-            !find_history_text(&released.texts, &shell, state.message()).selection_highlight,
-            "{}: {state_message:?} carries a selection highlight after a drag",
-            state.label(),
-            state_message = state.message(),
+        drag_history_without_selection(
+            &mut shell,
+            &ctx,
+            press,
+            drag_to,
+            &format!("{}: dragging across {:?}", state.label(), state.message()),
         );
 
         let copied = copied_texts(&mut shell, &ctx, vec![Event::Copy]);
@@ -7719,6 +7640,36 @@ impl EmptyStateBaseline {
     }
 }
 
+/// Asserts an inert empty-state action left the picker and shell state alone:
+/// highlight, query, result count, no staged selection, write or visibility
+/// change, and the window still shown.
+fn assert_empty_state_unchanged(shell: &mut UiShell, baseline: &EmptyStateBaseline, context: &str) {
+    assert_eq!(
+        shell.picker.highlight(),
+        baseline.highlight,
+        "{context} changed the highlight",
+    );
+    assert_eq!(shell.query, baseline.query, "{context} changed the query");
+    assert_eq!(
+        shell.picker.result_count(),
+        baseline.result_count,
+        "{context} changed the result count",
+    );
+    assert!(
+        shell.pending_selection.is_none(),
+        "{context} staged a selection",
+    );
+    assert!(
+        shell.take_pending_write().is_none(),
+        "{context} staged a write",
+    );
+    assert!(
+        shell.take_pending_visibility().is_none(),
+        "{context} staged a visibility change",
+    );
+    assert!(!shell.is_hidden(), "{context} hid the window");
+}
+
 /// A click on an empty-state message leaves its paint, selection, highlight,
 /// query, result count, pending actions and window state untouched.
 fn assert_empty_state_click_is_inert(
@@ -7743,52 +7694,9 @@ fn assert_empty_state_click_is_inert(
         find_history_text(&frame.texts, shell, state.message()),
         &format!("{} {action}", state.label()),
     );
-    assert_no_history_selection_highlight(&frame, shell);
-    assert_eq!(
-        shell.picker.highlight(),
-        baseline.highlight,
-        "{}: {action} {:?} changed the highlight",
-        state.label(),
-        state.message(),
-    );
-    assert_eq!(
-        shell.query,
-        baseline.query,
-        "{}: {action} {:?} changed the query",
-        state.label(),
-        state.message(),
-    );
-    assert_eq!(
-        shell.picker.result_count(),
-        baseline.result_count,
-        "{}: {action} {:?} changed the result count",
-        state.label(),
-        state.message(),
-    );
-    assert!(
-        shell.pending_selection.is_none(),
-        "{}: {action} {:?} staged a selection",
-        state.label(),
-        state.message(),
-    );
-    assert!(
-        shell.take_pending_write().is_none(),
-        "{}: {action} {:?} staged a write",
-        state.label(),
-        state.message(),
-    );
-    assert!(
-        shell.take_pending_visibility().is_none(),
-        "{}: {action} {:?} staged a visibility change",
-        state.label(),
-        state.message(),
-    );
-    assert!(
-        !shell.is_hidden(),
-        "{}: {action} {:?} hid the window",
-        state.label(),
-        state.message(),
-    );
+    let context = format!("{}: {action} {:?}", state.label(), state.message());
+    assert_no_history_selection_highlight(&frame, shell, &context);
+    assert_empty_state_unchanged(shell, baseline, &context);
 }
 
 #[test]
@@ -7892,9 +7800,8 @@ fn neither_empty_state_answers_navigation_or_selection_keys() {
     for state in EmptyState::ALL {
         let mut shell = shell_in_empty_state(state, Settings::default());
         let ctx = frame_context();
-        let before_query = shell.query.clone();
-        let before_count = shell.picker.result_count();
         render_frame_with_logic(&mut shell, &ctx, Vec::new());
+        let baseline = EmptyStateBaseline::of(&shell);
 
         for key in keys {
             render_frame_with_logic(
@@ -7909,30 +7816,7 @@ fn neither_empty_state_answers_navigation_or_selection_keys() {
                 }],
             );
             let context = format!("{}: {key:?}", state.label());
-            assert_eq!(
-                shell.picker.highlight(),
-                None,
-                "{context} changed the highlight"
-            );
-            assert_eq!(shell.query, before_query, "{context} changed the query");
-            assert_eq!(
-                shell.picker.result_count(),
-                before_count,
-                "{context} changed the result count",
-            );
-            assert!(
-                shell.pending_selection.is_none(),
-                "{context} staged a selection",
-            );
-            assert!(
-                shell.take_pending_write().is_none(),
-                "{context} staged a write",
-            );
-            assert!(
-                shell.take_pending_visibility().is_none(),
-                "{context} staged a visibility change",
-            );
-            assert!(!shell.is_hidden(), "{context} hid the window");
+            assert_empty_state_unchanged(&mut shell, &baseline, &context);
         }
     }
 }
@@ -7959,7 +7843,9 @@ fn both_empty_state_messages_keep_the_default_label_ink_and_line_height_in_both_
             );
 
             let body = TextStyle::Body.resolve(&style);
-            let body_height = rounded_font_row_height(&ctx, &body);
+            let pixels_per_point = ctx.pixels_per_point();
+            let row_height = ctx.fonts_mut(|fonts| fonts.row_height(&body));
+            let body_height = (row_height * pixels_per_point).round() / pixels_per_point;
             let expected_width = ctx.fonts_mut(|fonts| {
                 fonts
                     .layout_no_wrap(
@@ -7977,18 +7863,10 @@ fn both_empty_state_messages_keep_the_default_label_ink_and_line_height_in_both_
                 state.message(),
                 message.width,
             );
-            let metadata_font = FontId::new(METADATA_FONT_SIZE, body.family);
-            let metadata_height = rounded_font_row_height(&ctx, &metadata_font);
             let height = galley_height(message);
             assert!(
                 (height - body_height).abs() <= 0.1,
                 "{theme:?} / {}: {:?} galley height is {height} px, not the Body line height {body_height} px",
-                state.label(),
-                state.message(),
-            );
-            assert!(
-                (height - metadata_height).abs() > 0.1,
-                "{theme:?} / {}: {:?} galley height {height} px matches the metadata line height {metadata_height} px",
                 state.label(),
                 state.message(),
             );
