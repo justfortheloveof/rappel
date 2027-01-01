@@ -275,8 +275,6 @@ fn place_on_cursor_monitor(
         [outer_rect.width(), outer_rect.height()],
         cursor_monitor.scale_factor,
     );
-    // Centers a physical window size in a work area and sends its top-left as
-    // the viewport's `OuterPosition`.
     let top_left = placement(cursor_monitor.work_area, size);
     let position = units.outer_position_from_physical(top_left);
     ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(position));
