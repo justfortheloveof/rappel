@@ -53,13 +53,13 @@ pub fn disable_window_transitions(hwnd: isize) -> Result<(), i32> {
 /// Hides a top-level window from desktop composition so an unpresented first
 /// frame is never shown. A failing call returns its HRESULT.
 pub fn cloak_window(hwnd: isize) -> Result<(), i32> {
-    set_cloaked(hwnd, true)
+    set_dwm_bool_attribute(hwnd, DWMWA_CLOAK as u32, true)
 }
 
 /// Reveals a window hidden by [`cloak_window`]. A failing call returns its
 /// HRESULT.
 pub fn uncloak_window(hwnd: isize) -> Result<(), i32> {
-    set_cloaked(hwnd, false)
+    set_dwm_bool_attribute(hwnd, DWMWA_CLOAK as u32, false)
 }
 
 /// Brings a top-level window to the foreground and focuses it.
@@ -136,10 +136,6 @@ fn foreground_thread_id() -> Option<u32> {
     // thread id is needed.
     let thread = unsafe { GetWindowThreadProcessId(foreground, std::ptr::null_mut()) };
     (thread != 0).then_some(thread)
-}
-
-fn set_cloaked(hwnd: isize, cloaked: bool) -> Result<(), i32> {
-    set_dwm_bool_attribute(hwnd, DWMWA_CLOAK as u32, cloaked)
 }
 
 fn set_dwm_bool_attribute(hwnd: isize, attribute: u32, enabled: bool) -> Result<(), i32> {

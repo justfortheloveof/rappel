@@ -205,18 +205,15 @@ where
             Some(sequence) => sequence,
             None => {
                 self.guard.observe(None, None);
-                drop(source);
                 return true;
             }
         };
         match self.guard.probe(sequence) {
             Probe::Echo => {
                 self.guard.record_handled(sequence);
-                drop(source);
                 return true;
             }
             Probe::Handled => {
-                drop(source);
                 return true;
             }
             Probe::Read => {}

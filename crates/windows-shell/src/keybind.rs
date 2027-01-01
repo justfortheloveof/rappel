@@ -1,10 +1,10 @@
 //! Windows global-hotkey adapter: one registered combo, polled on the UI thread.
 
+use std::collections::VecDeque;
+
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use rappel_core::{Keybind, KeybindKey, KeybindRegistration};
-
-use crate::keybind_registrations::KeybindRegistrationQueue;
 
 /// The manager operations the adapter needs from the OS hotkey backend.
 pub(crate) trait HotkeyPort: Sized {
@@ -39,7 +39,7 @@ impl HotkeyPort for GlobalHotKeyManager {
 pub(crate) struct KeybindAdapter<M: HotkeyPort = GlobalHotKeyManager> {
     manager: M,
     registered: Option<HotKey>,
-    pending_registrations: KeybindRegistrationQueue,
+    pending_registrations: VecDeque<KeybindRegistration>,
 }
 
 impl<M: HotkeyPort> KeybindAdapter<M> {
@@ -57,10 +57,10 @@ impl<M: HotkeyPort> KeybindAdapter<M> {
         let mut adapter = Self {
             manager,
             registered: None,
-            pending_registrations: KeybindRegistrationQueue::new(),
+            pending_registrations: VecDeque::new(),
         };
         let registration = adapter.register(saved);
-        adapter.pending_registrations.push(registration);
+        adapter.pending_registrations.push_back(registration);
         adapter
     }
 
@@ -73,12 +73,10 @@ impl<M: HotkeyPort> KeybindAdapter<M> {
     /// ignored, and there is no availability probe, denylist or alternative
     /// combo to try if the OS rejects `current`.
     pub(crate) fn rebind(&mut self, previous: &Keybind, current: &Keybind) {
-        match self.registered.take() {
-            Some(bound) => self.unregister(bound),
-            None => self.unregister(hotkey(previous)),
-        }
+        let bound = self.registered.take().unwrap_or_else(|| hotkey(previous));
+        self.unregister(bound);
         let registration = self.register(current);
-        self.pending_registrations.push(registration);
+        self.pending_registrations.push_back(registration);
     }
 
     fn unregister(&self, combo: HotKey) {
@@ -87,7 +85,7 @@ impl<M: HotkeyPort> KeybindAdapter<M> {
 
     /// Takes one queued synchronous registration outcome, if any.
     pub(crate) fn try_take_keybind_registration(&mut self) -> Option<KeybindRegistration> {
-        self.pending_registrations.try_take()
+        self.pending_registrations.pop_front()
     }
 
     /// Takes one press of the active combo, ignoring releases and stale ids.
@@ -260,13 +258,12 @@ fn code(key: KeybindKey) -> Code {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use std::collections::VecDeque;
     use std::rc::Rc;
 
     use global_hotkey::hotkey::HotKey;
     use rappel_core::{Keybind, KeybindKey, KeybindModifiers, KeybindRegistration};
 
-    use super::{HotkeyPort, KeybindAdapter, hotkey};
+    use super::{HotkeyPort, KeybindAdapter, VecDeque, hotkey};
 
     #[derive(Default)]
     struct FakeState {

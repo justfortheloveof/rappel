@@ -21,16 +21,9 @@ const FIRST_REGISTERED_FORMAT: u32 = 0xC000;
 const GMEM_INVALID_HANDLE: u32 = 0x8000;
 
 /// The clipboard, held open for the lifetime of one capture observation.
-pub(crate) struct Win32Source {
-    /// Never read: it is here so that dropping the source closes the clipboard
-    /// on every exit path, early returns included.
-    _clipboard: ClipboardGuard,
-}
+pub(crate) struct Win32Source;
 
-/// Closes the clipboard when the source that opened it is dropped.
-struct ClipboardGuard;
-
-impl Drop for ClipboardGuard {
+impl Drop for Win32Source {
     fn drop(&mut self) {
         let _ = raw::close();
     }
@@ -41,9 +34,7 @@ impl Win32Source {
     ///
     /// Returns `None` when every attempt fails, and no clipboard is left open.
     pub(crate) fn open() -> Option<Self> {
-        open_with_retry().then_some(Self {
-            _clipboard: ClipboardGuard,
-        })
+        open_with_retry().then_some(Self)
     }
 }
 
@@ -51,7 +42,11 @@ impl ClipboardSource for Win32Source {
     fn descriptors(&mut self) -> Vec<Descriptor> {
         raw::EnumFormats::new()
             .take(MAX_REPRESENTATIONS)
-            .map(descriptor)
+            .map(|id| Descriptor {
+                id,
+                name: registered_name(id),
+                size: probe_size(id),
+            })
             .collect()
     }
 
@@ -111,15 +106,6 @@ impl GlobalLockGuard {
 impl Drop for GlobalLockGuard {
     fn drop(&mut self) {
         let _ = unsafe { GlobalUnlock(self.global) };
-    }
-}
-
-/// One enumerated format as the policy sees it.
-fn descriptor(id: u32) -> Descriptor {
-    Descriptor {
-        id,
-        name: registered_name(id),
-        size: probe_size(id),
     }
 }
 

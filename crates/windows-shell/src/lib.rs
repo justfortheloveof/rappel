@@ -9,9 +9,6 @@ mod clipboard;
 #[cfg(any(target_os = "windows", test))]
 mod keybind;
 
-#[cfg(any(target_os = "windows", test))]
-mod keybind_registrations;
-
 #[cfg(target_os = "windows")]
 mod monitor;
 
@@ -38,7 +35,7 @@ pub struct WindowsShell {
     #[cfg(target_os = "windows")]
     keybind_adapter: Option<keybind::KeybindAdapter>,
     #[cfg(target_os = "windows")]
-    pending_keybind_registrations: keybind_registrations::KeybindRegistrationQueue,
+    pending_keybind_registrations: std::collections::VecDeque<KeybindRegistration>,
 }
 
 impl WindowsShell {
@@ -57,7 +54,7 @@ impl WindowsShell {
             .as_mut()
             .and_then(keybind::KeybindAdapter::try_take_keybind_registration)
         {
-            self.pending_keybind_registrations.push(outcome);
+            self.pending_keybind_registrations.push_back(outcome);
         }
     }
 
@@ -74,7 +71,7 @@ impl WindowsShell {
             None => {
                 self.keybind_adapter = None;
                 self.pending_keybind_registrations
-                    .push(KeybindRegistration::Failed);
+                    .push_back(KeybindRegistration::Failed);
             }
         }
     }
@@ -147,7 +144,7 @@ impl NativeShell for WindowsShell {
     /// Takes one queued keybind registration outcome, if any, in the order the
     /// registrations were attempted.
     fn try_take_keybind_registration(&mut self) -> Option<KeybindRegistration> {
-        if let Some(outcome) = self.pending_keybind_registrations.try_take() {
+        if let Some(outcome) = self.pending_keybind_registrations.pop_front() {
             return Some(outcome);
         }
         self.keybind_adapter

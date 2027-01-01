@@ -25,15 +25,13 @@ impl TextDecoder for Win32TextDecoder {
 
 /// Converts bytes into UTF-16 code units with the selected system code page.
 ///
-/// An empty conversion means the input was empty, oversized for the API or
-/// rejected by it; the policy treats that as no text and falls through.
+/// An empty conversion means the input was empty or rejected by it; the policy
+/// treats that as no text and falls through.
 fn decode_units(bytes: &[u8], code_page: CodePage) -> Vec<u16> {
     if bytes.is_empty() {
         return Vec::new();
     }
-    let Ok(input_len) = i32::try_from(bytes.len()) else {
-        return Vec::new();
-    };
+    let input_len = bytes.len() as i32;
     let code_page = match code_page {
         CodePage::Ansi => CP_ACP,
         CodePage::Oem => CP_OEMCP,
