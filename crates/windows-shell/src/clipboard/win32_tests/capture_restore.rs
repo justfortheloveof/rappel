@@ -2,6 +2,8 @@
 
 use rappel_core::{FormatRole, Kind, RestoreOutcome, SizeBudget};
 
+use super::super::capture_policy::{CodePage, TextDecoder};
+use super::super::win32_decoder::Win32TextDecoder;
 use super::fixture::{self, LegacyCodePage};
 use super::harness::ShellHarness;
 use super::{
@@ -76,6 +78,22 @@ fn unicode_text_round_trip() {
 #[test]
 fn legacy_ansi_and_oem_text_round_trip() {
     let legacy = fixture::legacy_text();
+    let decoder = Win32TextDecoder;
+    for (case, encoded, code_page) in [
+        ("CF_TEXT ANSI", legacy.ansi.as_slice(), CodePage::Ansi),
+        ("CF_OEMTEXT OEM", legacy.oem.as_slice(), CodePage::Oem),
+    ] {
+        assert_eq!(
+            decoder.decode(encoded, code_page),
+            legacy.text,
+            "{case}: Win32TextDecoder::decode differs"
+        );
+        assert_eq!(
+            decoder.decoded_len(encoded, code_page),
+            legacy.text.len(),
+            "{case}: Win32TextDecoder::decoded_len differs"
+        );
+    }
     let cases = [
         ("CF_TEXT ANSI", CF_TEXT, "CF_TEXT", legacy.ansi.as_slice()),
         (
