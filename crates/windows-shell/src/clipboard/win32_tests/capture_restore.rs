@@ -9,7 +9,8 @@ use super::{
     CF_UNICODETEXT, assert_bundle_matches_snapshot, assert_bytes_match,
     assert_representation_block, assert_restores_block, assert_retained_restore_order,
     assert_retained_restored, assert_retained_restored_in, assert_snapshot_block_bytes,
-    bundle_representation, lock_suite, retained_blocks, snapshot_format, write_and_await_accepted,
+    bundle_representation, describe_bytes, lock_suite, retained_blocks, snapshot_format,
+    write_and_await_accepted,
 };
 
 const CASE: &str = "unicode text round trip";
@@ -49,13 +50,27 @@ fn unicode_text_round_trip() {
 
     write_and_await_accepted(CASE, &mut harness, captured, &snapshot);
 
-    let restored = harness.fixture().read_block(CF_UNICODETEXT);
-    assert_bytes_match(
-        &format!("{CASE}: restored CF_UNICODETEXT"),
-        Some(bytes.as_slice()),
-        restored.as_deref(),
-        &snapshot.summary(),
-    );
+    let restored = match harness.fixture().read_block(CF_UNICODETEXT) {
+        Ok(restored) => restored,
+        Err(error) => {
+            let after = harness.fixture().snapshot(CASE);
+            panic!(
+                "{CASE}: restored CF_UNICODETEXT could not be read: {error}; capture snapshot: {}; post-restore clipboard: {}",
+                snapshot.summary(),
+                after.summary()
+            );
+        }
+    };
+    if restored.as_deref() != Some(bytes.as_slice()) {
+        let after = harness.fixture().snapshot(CASE);
+        panic!(
+            "{CASE}: restored CF_UNICODETEXT bytes differ (expected {} bytes, got {}); capture snapshot: {}; post-restore clipboard: {}",
+            bytes.len(),
+            describe_bytes(restored.as_deref()),
+            snapshot.summary(),
+            after.summary()
+        );
+    }
 }
 
 #[test]

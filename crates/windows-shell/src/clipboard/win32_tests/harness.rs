@@ -15,6 +15,7 @@ use crate::WindowsShell;
 use super::super::budget::SharedSizeBudget;
 use super::super::clock::wait_until;
 use super::super::echo::Sequence;
+use super::super::owner::ClipboardObserver;
 use super::super::platform::{
     RawClipboard, Win32Monitor, Win32MonitorPort, Win32MonitorStop, Win32Observer,
 };
@@ -571,7 +572,7 @@ where
     M: ClipboardMonitorPort + Send + 'static,
 {
     pub(super) fn start(case: &str, suite: &'a SuiteGuard, timings: Timings, port: M) -> Self {
-        Self::start_with_ports(case, suite, timings, port, RawClipboard)
+        Self::start_with_ports(case, suite, timings, port, Win32Observer, RawClipboard)
     }
 
     pub(super) fn start_with_writer<W>(
@@ -584,17 +585,32 @@ where
     where
         W: ClipboardWrite + Send + 'static,
     {
-        Self::start_with_ports(case, suite, timings, port, writer)
+        Self::start_with_ports(case, suite, timings, port, Win32Observer, writer)
     }
 
-    fn start_with_ports<W>(
+    pub(super) fn start_with_observer<O>(
         case: &str,
         suite: &'a SuiteGuard,
         timings: Timings,
         port: M,
+        observer: O,
+    ) -> Self
+    where
+        O: ClipboardObserver + Send + 'static,
+    {
+        Self::start_with_ports(case, suite, timings, port, observer, RawClipboard)
+    }
+
+    fn start_with_ports<O, W>(
+        case: &str,
+        suite: &'a SuiteGuard,
+        timings: Timings,
+        port: M,
+        observer: O,
         writer: W,
     ) -> Self
     where
+        O: ClipboardObserver + Send + 'static,
         W: ClipboardWrite + Send + 'static,
     {
         let fixture = Fixture::new();
@@ -613,7 +629,7 @@ where
                     initial_sequence,
                 },
                 port,
-                OwnerPorts::new(Win32Observer, Win32TextDecoder, writer),
+                OwnerPorts::new(observer, Win32TextDecoder, writer),
             )
         });
         let adapter = match started {
@@ -635,11 +651,23 @@ where
         self.core.set_blocks(case, blocks);
     }
 
+    pub(super) fn set_items(&self, case: &str, items: &[FixtureItem]) {
+        self.core.set_items(case, items);
+    }
+
+    pub(super) fn fixture(&self) -> &Fixture {
+        &self.core.fixture
+    }
+
     pub(super) fn write(&self, content: CapturedContent) -> Result<(), ShellError> {
         match self.core.source() {
             Some(adapter) => adapter.write(content),
             None => Err(ShellError::Stopped),
         }
+    }
+
+    pub(super) fn await_capture(&mut self, row: &str) -> CapturedContent {
+        self.core.await_capture(row)
     }
 
     pub(super) fn await_text_capture(
@@ -892,6 +920,113 @@ impl MonitorStop for RecoveringMonitorStop {
             self.shared.notify_all();
         }
         MonitorStop::stop(self.inner);
+    }
+}
+
+struct BlockingObserverShared {
+    state: Mutex<BlockingObserverState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct BlockingObserverState {
+    blocked: bool,
+    open: bool,
+}
+
+impl BlockingObserverShared {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(BlockingObserverState::default()),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, BlockingObserverState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn wait_until(
+        &self,
+        timeout: Duration,
+        ready: impl Fn(&BlockingObserverState) -> bool,
+    ) -> bool {
+        let deadline = Instant::now() + timeout;
+        let state = wait_until(
+            &self.changed,
+            self.lock(),
+            deadline,
+            Instant::now,
+            |state| ready(state),
+        );
+        ready(&state)
+    }
+}
+
+/// Real clipboard observer whose first open waits until the test opens its gate.
+pub(super) struct BlockingObserver {
+    inner: Win32Observer,
+    shared: Arc<BlockingObserverShared>,
+}
+
+impl BlockingObserver {
+    pub(super) fn new() -> (Self, BlockingObserverHandle) {
+        let shared = BlockingObserverShared::new();
+        (
+            Self {
+                inner: Win32Observer,
+                shared: Arc::clone(&shared),
+            },
+            BlockingObserverHandle { shared },
+        )
+    }
+
+    fn wait_for_gate(&self) {
+        let mut state = self.shared.lock();
+        state.blocked = true;
+        self.shared.changed.notify_all();
+        while !state.open {
+            state = self
+                .shared
+                .changed
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+}
+
+impl ClipboardObserver for BlockingObserver {
+    type Source = <Win32Observer as ClipboardObserver>::Source;
+
+    fn open(&mut self) -> Option<Self::Source> {
+        self.wait_for_gate();
+        self.inner.open()
+    }
+}
+
+/// Shared gate control for a [`BlockingObserver`].
+#[derive(Clone)]
+pub(super) struct BlockingObserverHandle {
+    shared: Arc<BlockingObserverShared>,
+}
+
+impl BlockingObserverHandle {
+    pub(super) fn wait_until_blocked(&self, timeout: Duration) -> bool {
+        self.shared.wait_until(timeout, |state| state.blocked)
+    }
+
+    pub(super) fn release(&self) {
+        let mut state = self.shared.lock();
+        state.open = true;
+        self.shared.changed.notify_all();
+    }
+}
+
+impl Drop for BlockingObserverHandle {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 

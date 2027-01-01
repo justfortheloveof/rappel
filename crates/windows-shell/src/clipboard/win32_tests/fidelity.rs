@@ -2,13 +2,15 @@
 
 use rappel_core::{Kind, SizeBudget};
 
+use super::super::platform::Win32MonitorPort;
+use super::super::timings::Timings;
 use super::fixture::{self, FixtureItem, PaletteAttempt};
-use super::harness::ShellHarness;
+use super::harness::{AdapterHarness, BlockingObserver, ShellHarness};
 use super::{
-    CF_BITMAP, CF_DIB, CF_DIBV5, CF_PALETTE, CF_UNICODETEXT, assert_bundle_matches_snapshot,
-    assert_bytes_match, assert_denied_representation, assert_denied_snapshot_format,
-    assert_retained_restored, assert_snapshot_block_bytes, bundle_representation, lock_suite,
-    retained_blocks, write_and_await_accepted,
+    CF_BITMAP, CF_DIB, CF_DIBV5, CF_PALETTE, CF_UNICODETEXT, EVENT_DEADLINE,
+    assert_bundle_matches_snapshot, assert_bytes_match, assert_denied_representation,
+    assert_denied_snapshot_format, assert_retained_restored, assert_snapshot_block_bytes,
+    bundle_representation, lock_suite, retained_blocks, write_and_await_accepted,
 };
 
 #[test]
@@ -135,7 +137,16 @@ fn handle_only_view_only_when_constructible() {
 #[test]
 fn capture_purity_preserves_clipboard_and_locks() {
     const CASE: &str = "capture purity with mixed formats and bitmap";
-    let mut harness = ShellHarness::start(lock_suite(), SizeBudget::default());
+    let (observer, control) = BlockingObserver::new();
+    let suite = lock_suite();
+    let mut harness = AdapterHarness::start_with_observer(
+        CASE,
+        &suite,
+        Timings::default(),
+        Win32MonitorPort,
+        observer,
+    );
+    let _gate_release_guard = control.clone();
     let custom = harness.fixture().register_format("CapturePurityCustom");
     let text_block = fixture::utf16_text_block("Rappel capture purity");
     let dib_block = fixture::dib_bottom_up(4, 3);
@@ -157,7 +168,15 @@ fn capture_purity_preserves_clipboard_and_locks() {
         FixtureItem::Bitmap,
     ];
     harness.set_items(CASE, &items);
+    if !control.wait_until_blocked(EVENT_DEADLINE) {
+        let state = harness.state_summary();
+        panic!(
+            "{CASE}: timed out after {:.3}s waiting for the capture observer to block before the before snapshot; {state}",
+            EVENT_DEADLINE.as_secs_f64()
+        );
+    }
     let before = harness.fixture().snapshot(CASE);
+    control.release();
     let captured = harness.await_capture(CASE);
     let after = harness.fixture().snapshot(CASE);
     let before_summary = before.summary();

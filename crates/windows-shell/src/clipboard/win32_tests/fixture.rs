@@ -3,10 +3,13 @@
 use std::fmt::{self, Write};
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use rappel_core::READ_CEILING;
 use windows_sys::Win32::Foundation::{
-    BOOL, GetLastError, GlobalFree, HANDLE, HGLOBAL, NO_ERROR, SetLastError,
+    BOOL, ERROR_ACCESS_DENIED, GetLastError, GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND,
+    NO_ERROR, SetLastError,
 };
 use windows_sys::Win32::Globalization::{
     CP_ACP, CP_OEMCP, GetACP, GetOEMCP, MultiByteToWideChar, WideCharToMultiByte,
@@ -19,8 +22,13 @@ use windows_sys::Win32::System::DataExchange::{
     GetClipboardFormatNameW, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW,
     SetClipboardData,
 };
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalFlags, GlobalLock, GlobalSize, GlobalUnlock,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_MESSAGE, RegisterClassExW,
+    UnregisterClassW, WNDCLASSEXW,
 };
 
 use super::{CF_LOCALE, CF_OEMTEXT, CF_TEXT, CF_UNICODETEXT};
@@ -119,19 +127,120 @@ const MARKER_BLOCKS: [(&str, &[u8]); 3] = [
     (CAN_INCLUDE_IN_HISTORY_MARKER, &CAN_INCLUDE_DWORD_ZERO),
 ];
 
+const OPEN_ATTEMPTS: usize = 100;
+const OPEN_BACKOFF: Duration = Duration::from_millis(10);
+const SNAPSHOT_ATTEMPTS: usize = 3;
+const SNAPSHOT_RETRY_BACKOFF: Duration = Duration::from_millis(10);
+const FIXTURE_WINDOW_CLASS_PREFIX: &str = "RappelClipboardFixtureWindow";
+
 static NEXT_FORMAT_INDEX: AtomicU32 = AtomicU32::new(1);
+static NEXT_WINDOW_CLASS_INDEX: AtomicU32 = AtomicU32::new(1);
+
+/// A hidden message-only window whose handle owns the fixture's clipboard
+/// sessions on the test thread.
+struct FixtureWindow {
+    hwnd: HWND,
+    class_name: Vec<u16>,
+    module: HINSTANCE,
+}
+
+impl FixtureWindow {
+    fn create() -> Result<Self, String> {
+        let index = NEXT_WINDOW_CLASS_INDEX.fetch_add(1, Ordering::Relaxed);
+        let class_name_text = format!("{FIXTURE_WINDOW_CLASS_PREFIX}.{index}");
+        let mut class_name: Vec<u16> = class_name_text.encode_utf16().collect();
+        class_name.push(0);
+        let module = unsafe { GetModuleHandleW(ptr::null()) };
+        if module == 0 {
+            let error = unsafe { GetLastError() };
+            return Err(format!(
+                "GetModuleHandleW failed for the fixture window (Win32 error {error})"
+            ));
+        }
+        let window_class = WNDCLASSEXW {
+            cbSize: u32::try_from(std::mem::size_of::<WNDCLASSEXW>())
+                .expect("WNDCLASSEXW size fits in u32"),
+            style: 0,
+            lpfnWndProc: Some(DefWindowProcW),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: module,
+            hIcon: 0,
+            hCursor: 0,
+            hbrBackground: 0,
+            lpszMenuName: ptr::null(),
+            lpszClassName: class_name.as_ptr(),
+            hIconSm: 0,
+        };
+        if unsafe { RegisterClassExW(&window_class) } == 0 {
+            let error = unsafe { GetLastError() };
+            return Err(format!(
+                "RegisterClassExW failed for {class_name_text:?} (Win32 error {error})"
+            ));
+        }
+        let window_name = [0u16];
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                class_name.as_ptr(),
+                window_name.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                0,
+                module,
+                ptr::null(),
+            )
+        };
+        if hwnd == 0 {
+            let error = unsafe { GetLastError() };
+            let _ = unsafe { UnregisterClassW(class_name.as_ptr(), module) };
+            return Err(format!(
+                "CreateWindowExW failed for {class_name_text:?} (Win32 error {error})"
+            ));
+        }
+        Ok(Self {
+            hwnd,
+            class_name,
+            module,
+        })
+    }
+}
+
+impl Drop for FixtureWindow {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+            let _ = UnregisterClassW(self.class_name.as_ptr(), self.module);
+        }
+    }
+}
 
 /// A clipboard open that is always closed when the guard drops.
-struct ClipboardGuard;
+struct ClipboardGuard {
+    _owner: HWND,
+}
 
 impl ClipboardGuard {
-    fn open() -> Result<Self, String> {
-        let opened = unsafe { OpenClipboard(0) };
-        if opened == 0 {
+    fn open(owner: HWND) -> Result<Self, String> {
+        for attempt in 0..OPEN_ATTEMPTS {
+            if unsafe { OpenClipboard(owner) } != 0 {
+                return Ok(Self { _owner: owner });
+            }
             let error = unsafe { GetLastError() };
-            return Err(format!("OpenClipboard failed (Win32 error {error})"));
+            if error != ERROR_ACCESS_DENIED {
+                return Err(format!("OpenClipboard failed (Win32 error {error})"));
+            }
+            if attempt + 1 < OPEN_ATTEMPTS {
+                thread::sleep(OPEN_BACKOFF);
+            }
         }
-        Ok(Self)
+        Err(format!(
+            "OpenClipboard failed after {OPEN_ATTEMPTS} attempts (Win32 error {ERROR_ACCESS_DENIED})"
+        ))
     }
 }
 
@@ -281,15 +390,24 @@ pub(super) enum PaletteAttempt {
 }
 
 /// Independent fixture that writes and observes the real Windows clipboard.
-pub(super) struct Fixture;
+pub(super) struct Fixture {
+    window: FixtureWindow,
+}
 
 impl Fixture {
     /// Clears the clipboard through the fixture. The caller must hold the suite
     /// lock.
     pub(super) fn new() -> Self {
-        let fixture = Self;
+        let window = FixtureWindow::create().unwrap_or_else(|error| {
+            panic!("could not create the fixture clipboard owner window: {error}")
+        });
+        let fixture = Self { window };
         fixture.clear();
         fixture
+    }
+
+    fn owner(&self) -> HWND {
+        self.window.hwnd
     }
 
     /// Opens the clipboard, empties it and closes it.
@@ -366,12 +484,12 @@ impl Fixture {
 
     /// Opens and closes the clipboard once through the fixture.
     pub(super) fn try_open(&self) -> Result<(), String> {
-        let _guard = ClipboardGuard::open()?;
+        let _guard = ClipboardGuard::open(self.owner())?;
         Ok(())
     }
 
     fn replace_clipboard<T>(&self, fill: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-        let guard = ClipboardGuard::open()?;
+        let guard = ClipboardGuard::open(self.owner())?;
         let cleared = unsafe { EmptyClipboard() };
         if cleared == 0 {
             let error = unsafe { GetLastError() };
@@ -383,17 +501,19 @@ impl Fixture {
     }
 
     /// Reads one non-denied clipboard block's raw bytes.
-    pub(super) fn read_block(&self, format_id: u32) -> Option<Vec<u8>> {
+    pub(super) fn read_block(&self, format_id: u32) -> Result<Option<Vec<u8>>, String> {
         if is_denied_handle(format_id) {
-            return None;
+            return Ok(None);
         }
-        let _guard = ClipboardGuard::open().ok()?;
-        let (global, _) = clipboard_global(format_id)?;
-        let size = unsafe { GlobalSize(global) } as u64;
+        let _guard = ClipboardGuard::open(self.owner())?;
+        let Some((global, _)) = clipboard_global(format_id)? else {
+            return Ok(None);
+        };
+        let size = clipboard_block_size(format_id, global)?;
         if size == 0 || size > READ_CEILING {
-            return None;
+            return Ok(None);
         }
-        read_locked(global, size)
+        read_locked(format_id, global, size).map(Some)
     }
 
     /// Reads the current clipboard sequence number.
@@ -403,21 +523,45 @@ impl Fixture {
 
     /// Opens the clipboard and records every enumerated format in order.
     pub(super) fn snapshot(&self, context: &str) -> Snapshot {
-        let _guard = ClipboardGuard::open().unwrap_or_else(|error| {
-            panic!("{context}: could not open clipboard for snapshot: {error}")
-        });
+        let mut last_error = String::new();
+        for attempt in 0..SNAPSHOT_ATTEMPTS {
+            match self.try_snapshot() {
+                Ok(snapshot) => return snapshot,
+                Err(error) => {
+                    last_error = error;
+                    if attempt + 1 < SNAPSHOT_ATTEMPTS {
+                        thread::sleep(SNAPSHOT_RETRY_BACKOFF);
+                    }
+                }
+            }
+        }
+        panic!(
+            "{context}: could not snapshot clipboard after {SNAPSHOT_ATTEMPTS} attempts: {last_error}"
+        );
+    }
+
+    fn try_snapshot(&self) -> Result<Snapshot, String> {
+        let _guard = ClipboardGuard::open(self.owner())?;
         let sequence = self.sequence();
         let mut formats = Vec::new();
         let mut current = 0;
         loop {
+            unsafe { SetLastError(NO_ERROR) };
             let format_id = unsafe { EnumClipboardFormats(current) };
             if format_id == 0 {
+                let error = unsafe { GetLastError() };
+                if error != NO_ERROR {
+                    return Err(format!(
+                        "EnumClipboardFormats failed after {} format(s) (Win32 error {error})",
+                        formats.len()
+                    ));
+                }
                 break;
             }
             formats.push(snapshot_format(format_id));
             current = format_id;
         }
-        Snapshot { sequence, formats }
+        Ok(Snapshot { sequence, formats })
     }
 
     /// Registers a unique test format name and returns its id and exact name.
@@ -489,6 +633,7 @@ pub(super) struct FormatSnapshot {
     pub(super) lock_count: Option<u32>,
     pub(super) bytes: Option<Vec<u8>>,
     pub(super) denied: bool,
+    pub(super) read_error: Option<String>,
 }
 
 impl fmt::Debug for FormatSnapshot {
@@ -501,6 +646,7 @@ impl fmt::Debug for FormatSnapshot {
             .field("lock_count", &self.lock_count)
             .field("denied", &self.denied)
             .field("bytes_len", &self.bytes.as_ref().map(Vec::len))
+            .field("read_error", &self.read_error)
             .finish()
     }
 }
@@ -554,9 +700,13 @@ fn push_formats(summary: &mut String, formats: &[FormatSnapshot]) {
         let bytes_len = format.bytes.as_ref().map(Vec::len);
         let _ = write!(
             summary,
-            "{{id=0x{:04X} name={:?} size={:?} lock_count={:?} bytes_len={:?} denied={}}}",
+            "{{id=0x{:04X} name={:?} size={:?} lock_count={:?} bytes_len={:?} denied={}",
             format.id, format.name, format.size, format.lock_count, bytes_len, format.denied
         );
+        if let Some(error) = &format.read_error {
+            let _ = write!(summary, " read_error={error:?}");
+        }
+        summary.push('}');
     }
 }
 
@@ -653,25 +803,57 @@ fn snapshot_format(format_id: u32) -> FormatSnapshot {
             lock_count: None,
             bytes: None,
             denied: true,
+            read_error: None,
         };
     }
     let name = format_name(format_id);
-    let Some((global, flags)) = clipboard_global(format_id) else {
-        return FormatSnapshot {
-            id: format_id,
-            name,
-            size: None,
-            lock_count: None,
-            bytes: None,
-            denied: false,
-        };
+    let (global, flags) = match clipboard_global(format_id) {
+        Ok(Some(pair)) => pair,
+        Ok(None) => {
+            return FormatSnapshot {
+                id: format_id,
+                name,
+                size: None,
+                lock_count: None,
+                bytes: None,
+                denied: false,
+                read_error: None,
+            };
+        }
+        Err(error) => {
+            return FormatSnapshot {
+                id: format_id,
+                name,
+                size: None,
+                lock_count: None,
+                bytes: None,
+                denied: false,
+                read_error: Some(error),
+            };
+        }
     };
     let lock_count = Some(flags & GMEM_LOCKCOUNT);
-    let size = unsafe { GlobalSize(global) } as u64;
-    let bytes = if size == 0 || size > READ_CEILING {
-        None
+    let size = match clipboard_block_size(format_id, global) {
+        Ok(size) => size,
+        Err(error) => {
+            return FormatSnapshot {
+                id: format_id,
+                name,
+                size: None,
+                lock_count,
+                bytes: None,
+                denied: false,
+                read_error: Some(error),
+            };
+        }
+    };
+    let (bytes, read_error) = if size == 0 || size > READ_CEILING {
+        (None, None)
     } else {
-        read_locked(global, size)
+        match read_locked(format_id, global, size) {
+            Ok(bytes) => (Some(bytes), None),
+            Err(error) => (None, Some(error)),
+        }
     };
     FormatSnapshot {
         id: format_id,
@@ -680,23 +862,42 @@ fn snapshot_format(format_id: u32) -> FormatSnapshot {
         lock_count,
         bytes,
         denied: false,
+        read_error,
     }
 }
 
-fn read_locked(global: HGLOBAL, size: u64) -> Option<Vec<u8>> {
-    let length = usize::try_from(size).ok()?;
+fn clipboard_block_size(format_id: u32, global: HGLOBAL) -> Result<u64, String> {
+    unsafe { SetLastError(NO_ERROR) };
+    let size = unsafe { GlobalSize(global) } as u64;
+    if size == 0 {
+        let error = unsafe { GetLastError() };
+        if error != NO_ERROR {
+            return Err(format!(
+                "GlobalSize failed for format {format_id} (Win32 error {error})"
+            ));
+        }
+    }
+    Ok(size)
+}
+
+fn read_locked(format_id: u32, global: HGLOBAL, size: u64) -> Result<Vec<u8>, String> {
+    let length = usize::try_from(size)
+        .map_err(|_| format!("block size {size} for format {format_id} does not fit in usize"))?;
     let mut buffer = vec![0u8; length];
     let pointer = unsafe { GlobalLock(global) };
     if pointer.is_null() {
-        return None;
+        let error = unsafe { GetLastError() };
+        return Err(format!(
+            "GlobalLock failed for format {format_id} ({length} bytes, Win32 error {error})"
+        ));
     }
     unsafe {
         ptr::copy_nonoverlapping(pointer.cast::<u8>(), buffer.as_mut_ptr(), length);
     }
-    if unlock_global(global).is_err() {
-        return None;
-    }
-    Some(buffer)
+    unlock_global(global).map_err(|error| {
+        format!("GlobalUnlock failed for format {format_id} (Win32 error {error})")
+    })?;
+    Ok(buffer)
 }
 
 fn unlock_global(global: HGLOBAL) -> Result<(), u32> {
@@ -714,20 +915,36 @@ fn unlock_global(global: HGLOBAL) -> Result<(), u32> {
     }
 }
 
-fn clipboard_global(format_id: u32) -> Option<(HGLOBAL, u32)> {
+fn clipboard_global(format_id: u32) -> Result<Option<(HGLOBAL, u32)>, String> {
     if is_denied_handle(format_id) {
-        return None;
+        return Ok(None);
     }
+    unsafe { SetLastError(NO_ERROR) };
     let handle: HANDLE = unsafe { GetClipboardData(format_id) };
     if handle == 0 {
-        return None;
+        let error = unsafe { GetLastError() };
+        if error == NO_ERROR {
+            return Ok(None);
+        }
+        return Err(format!(
+            "GetClipboardData failed for format {format_id} (Win32 error {error})"
+        ));
     }
     let global = handle as HGLOBAL;
+    unsafe { SetLastError(NO_ERROR) };
     let flags = unsafe { GlobalFlags(global) };
     if flags == GMEM_INVALID_HANDLE {
-        return None;
+        let error = unsafe { GetLastError() };
+        if error == NO_ERROR {
+            return Err(format!(
+                "GlobalFlags reported an invalid global handle for format {format_id}"
+            ));
+        }
+        return Err(format!(
+            "GlobalFlags failed for format {format_id} (Win32 error {error})"
+        ));
     }
-    Some((global, flags))
+    Ok(Some((global, flags)))
 }
 
 fn format_name(format_id: u32) -> Option<String> {

@@ -434,18 +434,35 @@ fn assert_restores_block(
     let snapshot = check.snapshot;
     let summary = snapshot.summary();
     write_and_await_accepted(check.case, harness, captured, snapshot);
-    let restored = harness.fixture().read_block(format_id).unwrap_or_else(|| {
+    let restored = match harness.fixture().read_block(format_id) {
+        Ok(Some(restored)) => restored,
+        Ok(None) => {
+            let after = harness.fixture().snapshot(check.case);
+            panic!(
+                "{}: restored format {format_id} is missing; capture snapshot: {summary}; post-restore clipboard: {}",
+                check.case,
+                after.summary()
+            );
+        }
+        Err(error) => {
+            let after = harness.fixture().snapshot(check.case);
+            panic!(
+                "{}: restored format {format_id} could not be read: {error}; capture snapshot: {summary}; post-restore clipboard: {}",
+                check.case,
+                after.summary()
+            );
+        }
+    };
+    if restored != check.bytes {
+        let after = harness.fixture().snapshot(check.case);
         panic!(
-            "{}: restored format {format_id} is missing: {summary}",
-            check.case
-        )
-    });
-    assert_bytes_match(
-        &format!("{}: restored format {format_id}", check.case),
-        Some(check.bytes),
-        Some(restored.as_slice()),
-        &summary,
-    );
+            "{}: restored format {format_id} bytes differ (expected {} bytes, got {} bytes); capture snapshot: {summary}; post-restore clipboard: {}",
+            check.case,
+            check.bytes.len(),
+            restored.len(),
+            after.summary()
+        );
+    }
 }
 
 /// Copies each retained representation's bytes by format id for restore checks.
