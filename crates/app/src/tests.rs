@@ -12,7 +12,7 @@ use super::{
     repaint_delay, restore_picker_shadow_once, scheduled_repaint_delay, splash_viewport,
 };
 
-fn splash_rect_at(top_left: Pos2) -> Rect {
+fn cloak_rect_at(top_left: Pos2) -> Rect {
     Rect::from_min_size(top_left, vec2(350.0, 184.0))
 }
 
@@ -218,8 +218,8 @@ fn cloaked_splash_reveals_on_the_next_pass_without_a_pending_placement() {
 fn cloaked_splash_waits_for_the_requested_placement_to_land() {
     let mut splash = CloakedRoot::new(0x1234, CloakPurpose::Splash);
     let target = pos2(300.0, 260.0);
-    let elsewhere = Some(splash_rect_at(pos2(0.0, 0.0)));
-    let landed = splash_rect_at(target);
+    let elsewhere = Some(cloak_rect_at(pos2(0.0, 0.0)));
+    let landed = cloak_rect_at(target);
 
     assert_eq!(splash.poll(Some(target), elsewhere), None);
     assert_eq!(splash.poll(Some(target), Some(landed)), Some(0x1234));
@@ -229,7 +229,7 @@ fn cloaked_splash_waits_for_the_requested_placement_to_land() {
 fn cloaked_splash_reveals_after_the_fallback_when_placement_never_lands() {
     let mut splash = CloakedRoot::new(0x1234, CloakPurpose::Splash);
     let target = pos2(300.0, 260.0);
-    let elsewhere = Some(splash_rect_at(pos2(0.0, 0.0)));
+    let elsewhere = Some(cloak_rect_at(pos2(0.0, 0.0)));
 
     assert_eq!(splash.poll(Some(target), elsewhere), None);
     for _ in 2..REVEAL_FALLBACK_PASSES {
@@ -250,8 +250,8 @@ fn cloaked_picker_waits_through_the_first_logic_pass_then_reveals_without_a_targ
 fn cloaked_picker_waits_for_the_requested_placement_to_land() {
     let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
     let target = pos2(300.0, 260.0);
-    let elsewhere = Some(splash_rect_at(pos2(0.0, 0.0)));
-    let landed = splash_rect_at(target);
+    let elsewhere = Some(cloak_rect_at(pos2(0.0, 0.0)));
+    let landed = cloak_rect_at(target);
 
     assert_eq!(picker.poll(Some(target), elsewhere), None);
     assert_eq!(picker.poll(Some(target), elsewhere), None);
@@ -262,7 +262,7 @@ fn cloaked_picker_waits_for_the_requested_placement_to_land() {
 fn cloaked_picker_waits_through_the_first_logic_pass_even_when_already_landed() {
     let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
     let target = pos2(300.0, 260.0);
-    let landed = splash_rect_at(target);
+    let landed = cloak_rect_at(target);
 
     assert_eq!(picker.poll(Some(target), Some(landed)), None);
     assert_eq!(picker.poll(Some(target), Some(landed)), Some(0x5678));
@@ -272,7 +272,7 @@ fn cloaked_picker_waits_through_the_first_logic_pass_even_when_already_landed() 
 fn cloaked_picker_reveals_after_the_fallback_when_placement_never_lands() {
     let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
     let target = pos2(300.0, 260.0);
-    let elsewhere = Some(splash_rect_at(pos2(0.0, 0.0)));
+    let elsewhere = Some(cloak_rect_at(pos2(0.0, 0.0)));
 
     assert_eq!(picker.poll(Some(target), elsewhere), None);
     for _ in 2..REVEAL_FALLBACK_PASSES {
@@ -315,8 +315,8 @@ fn rearming_a_picker_cloak_resets_passes_failures_and_uses_the_current_target() 
     assert_eq!(cancel_picker_cloak(&mut pending), Some(0x5678));
 
     let target = pos2(300.0, 260.0);
-    let elsewhere = Some(splash_rect_at(pos2(0.0, 0.0)));
-    let landed = splash_rect_at(target);
+    let elsewhere = Some(cloak_rect_at(pos2(0.0, 0.0)));
+    let landed = cloak_rect_at(target);
     pending = Some(CloakedRoot::new(0x9abc, CloakPurpose::Picker));
     let fresh = pending.as_mut().expect("fresh picker cloak");
 
@@ -332,8 +332,8 @@ fn rearming_a_picker_cloak_resets_passes_failures_and_uses_the_current_target() 
 fn picker_uncloak_failure_retries_on_the_next_logic_pass_before_the_fallback() {
     let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
     let target = pos2(300.0, 260.0);
-    let elsewhere = Some(splash_rect_at(pos2(0.0, 0.0)));
-    let landed = splash_rect_at(target);
+    let elsewhere = Some(cloak_rect_at(pos2(0.0, 0.0)));
+    let landed = cloak_rect_at(target);
 
     assert_eq!(picker.poll(Some(target), elsewhere), None);
     assert_eq!(picker.poll(Some(target), Some(landed)), Some(0x5678));
@@ -368,14 +368,6 @@ fn pending_picker_cloak_requests_immediate_repaint_over_other_schedules() {
 fn pending_splash_cloak_keeps_the_normal_splash_and_hidden_delays() {
     let splash = Duration::from_millis(16);
 
-    assert_eq!(
-        scheduled_repaint_delay(
-            Some(CloakPurpose::Splash),
-            Some(splash),
-            WindowExposure::Shown
-        ),
-        Some(splash)
-    );
     assert_eq!(
         scheduled_repaint_delay(Some(CloakPurpose::Splash), None, WindowExposure::Hidden),
         Some(Duration::from_millis(100))

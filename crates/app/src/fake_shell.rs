@@ -91,12 +91,7 @@ impl DrainOutcome for bool {
     }
 }
 
-fn record_drain<T: DrainOutcome>(
-    calls: &mut usize,
-    taken: &mut usize,
-    take: impl FnOnce() -> T,
-) -> T {
-    *calls += 1;
+fn record_taken<T: DrainOutcome>(taken: &mut usize, take: impl FnOnce() -> T) -> T {
     let value = take();
     if value.was_taken() {
         *taken += 1;
@@ -272,16 +267,16 @@ impl NativeShell for FakeShell {
 
     fn try_take_capture(&mut self) -> Option<CapturedContent> {
         let state = self.state.get_mut();
-        let capture = state.captures.pop_front();
-        state.drain_counts.captures_taken += usize::from(capture.is_some());
-        capture
+        record_taken(&mut state.drain_counts.captures_taken, || {
+            state.captures.pop_front()
+        })
     }
 
     fn try_take_restore_outcome(&mut self) -> Option<RestoreOutcome> {
         let state = self.state.get_mut();
-        let outcome = state.restore_outcomes.pop_front();
-        state.drain_counts.restore_outcomes_taken += usize::from(outcome.is_some());
-        outcome
+        record_taken(&mut state.drain_counts.restore_outcomes_taken, || {
+            state.restore_outcomes.pop_front()
+        })
     }
 
     fn start_keybind(&mut self, saved: &Keybind) {
@@ -298,18 +293,17 @@ impl NativeShell for FakeShell {
 
     fn try_take_keybind_registration(&mut self) -> Option<KeybindRegistration> {
         let state = self.state.get_mut();
-        record_drain(
-            &mut state.drain_counts.keybind_registration_calls,
-            &mut state.drain_counts.keybind_registrations_taken,
-            || state.keybind_registrations.pop_front(),
-        )
+        state.drain_counts.keybind_registration_calls += 1;
+        record_taken(&mut state.drain_counts.keybind_registrations_taken, || {
+            state.keybind_registrations.pop_front()
+        })
     }
 
     fn try_take_keybind(&self) -> bool {
         let state = &mut *self.state.borrow_mut();
-        let pressed = std::mem::take(&mut state.keybind_pressed);
-        state.drain_counts.keybinds_taken += usize::from(pressed);
-        pressed
+        record_taken(&mut state.drain_counts.keybinds_taken, || {
+            std::mem::take(&mut state.keybind_pressed)
+        })
     }
 
     fn cursor_monitor(&self) -> Option<CursorMonitor> {
@@ -325,29 +319,26 @@ impl NativeShell for FakeShell {
 
     fn try_take_workspace_change(&self) -> bool {
         let state = &mut *self.state.borrow_mut();
-        record_drain(
-            &mut state.drain_counts.workspace_change_calls,
-            &mut state.drain_counts.workspace_changes_taken,
-            || std::mem::take(&mut state.workspace_changed),
-        )
+        state.drain_counts.workspace_change_calls += 1;
+        record_taken(&mut state.drain_counts.workspace_changes_taken, || {
+            std::mem::take(&mut state.workspace_changed)
+        })
     }
 
     fn try_take_window_exposed(&self) -> bool {
         let state = &mut *self.state.borrow_mut();
-        record_drain(
-            &mut state.drain_counts.window_exposed_calls,
-            &mut state.drain_counts.window_exposures_taken,
-            || std::mem::take(&mut state.window_exposed),
-        )
+        state.drain_counts.window_exposed_calls += 1;
+        record_taken(&mut state.drain_counts.window_exposures_taken, || {
+            std::mem::take(&mut state.window_exposed)
+        })
     }
 
     fn try_take_window_concealed(&self) -> bool {
         let state = &mut *self.state.borrow_mut();
-        record_drain(
-            &mut state.drain_counts.window_concealed_calls,
-            &mut state.drain_counts.window_concealments_taken,
-            || std::mem::take(&mut state.window_concealed),
-        )
+        state.drain_counts.window_concealed_calls += 1;
+        record_taken(&mut state.drain_counts.window_concealments_taken, || {
+            std::mem::take(&mut state.window_concealed)
+        })
     }
 
     fn summon(&mut self) {
