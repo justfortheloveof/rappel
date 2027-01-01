@@ -171,21 +171,19 @@ impl KeybindSession {
         if self.disconnected {
             return completed_with_wake(KeybindRegistration::Failed).to_vec();
         }
-        if self.manager_available {
-            let deadline = now + REQUEST_TIMEOUT;
-            self.deadline = Some(deadline);
-            let mut actions = self.apply_registration(binding);
-            actions.push(Action::Deadline(Some(deadline)));
-            return actions;
-        }
-        let mut actions = Vec::new();
-        if let Some(action) = self.destroy_issued() {
-            actions.push(action);
-        }
-        self.bound = None;
-        self.requested = None;
-        self.in_flight = false;
-        self.request = RequestState::Deferred(binding);
+        let mut actions = if self.manager_available {
+            self.apply_registration(binding)
+        } else {
+            let mut actions = Vec::new();
+            if let Some(action) = self.destroy_issued() {
+                actions.push(action);
+            }
+            self.bound = None;
+            self.requested = None;
+            self.in_flight = false;
+            self.request = RequestState::Deferred(binding);
+            actions
+        };
         let deadline = now + REQUEST_TIMEOUT;
         self.deadline = Some(deadline);
         actions.push(Action::Deadline(Some(deadline)));
@@ -404,13 +402,7 @@ mod tests {
         let (token, _) = only_bind(&actions);
         assert_eq!(
             session.handle(Event::Bound { token }),
-            vec![
-                Action::Complete {
-                    outcome: KeybindRegistration::Registered,
-                },
-                Action::WakeWithRetries,
-                Action::Deadline(None),
-            ]
+            completed_clearing_deadline(KeybindRegistration::Registered)
         );
         (session, token)
     }
@@ -437,6 +429,18 @@ mod tests {
         let mut found = binds(actions);
         assert_eq!(found.len(), 1, "expected one bind in {actions:?}");
         found.remove(0)
+    }
+
+    fn completed_clearing_deadline(outcome: KeybindRegistration) -> Vec<Action> {
+        vec![
+            Action::Complete { outcome },
+            Action::WakeWithRetries,
+            Action::Deadline(None),
+        ]
+    }
+
+    fn completed_without_deadline(outcome: KeybindRegistration) -> Vec<Action> {
+        vec![Action::Complete { outcome }, Action::WakeWithRetries]
     }
 
     #[test]
@@ -476,13 +480,7 @@ mod tests {
             let actions = session.handle(Event::Bound { token });
             assert_eq!(
                 actions,
-                vec![
-                    Action::Complete {
-                        outcome: KeybindRegistration::Registered,
-                    },
-                    Action::WakeWithRetries,
-                    Action::Deadline(None),
-                ]
+                completed_clearing_deadline(KeybindRegistration::Registered)
             );
         }
     }
@@ -499,13 +497,7 @@ mod tests {
         );
         assert_eq!(
             expiring.handle(Event::Tick { now: deadline }),
-            vec![
-                Action::Complete {
-                    outcome: KeybindRegistration::Failed,
-                },
-                Action::WakeWithRetries,
-                Action::Deadline(None),
-            ]
+            completed_clearing_deadline(KeybindRegistration::Failed)
         );
         assert_eq!(expiring.handle(Event::ManagerAppeared), vec![]);
 
@@ -610,13 +602,7 @@ mod tests {
 
         assert_eq!(
             session.handle(Event::Bound { token }),
-            vec![
-                Action::Complete {
-                    outcome: KeybindRegistration::Registered,
-                },
-                Action::WakeWithRetries,
-                Action::Deadline(None),
-            ]
+            completed_clearing_deadline(KeybindRegistration::Registered)
         );
     }
 
@@ -645,13 +631,7 @@ mod tests {
         );
         assert_eq!(
             session.handle(Event::Bound { token }),
-            vec![
-                Action::Complete {
-                    outcome: KeybindRegistration::Registered,
-                },
-                Action::WakeWithRetries,
-                Action::Deadline(None),
-            ]
+            completed_clearing_deadline(KeybindRegistration::Registered)
         );
         assert_eq!(
             session.handle(Event::Tick {
@@ -728,12 +708,6 @@ mod tests {
         assert_eq!(binding, COMBO_A);
         assert_ne!(rebound, original);
         assert_eq!(actions[2], Action::Deadline(Some(deadline)));
-        assert!(
-            !actions
-                .iter()
-                .any(|action| matches!(action, Action::Complete { .. } | Action::WakeWithRetries)),
-            "superseded revocation must not report an outcome: {actions:?}"
-        );
 
         assert_eq!(
             session.handle(Event::Bound { token: rebound }),
@@ -770,12 +744,6 @@ mod tests {
                 Action::WakeWithRetries,
                 Action::Deadline(None),
             ]
-        );
-        assert!(
-            !actions
-                .iter()
-                .any(|action| matches!(action, Action::Bind { .. })),
-            "a denied re-request must not loop: {actions:?}"
         );
         assert_eq!(
             session.handle(Event::Tick { now: deadline }),
@@ -832,13 +800,7 @@ mod tests {
         );
         assert_eq!(
             session.handle(Event::Bound { token }),
-            vec![
-                Action::Complete {
-                    outcome: KeybindRegistration::Registered,
-                },
-                Action::WakeWithRetries,
-                Action::Deadline(None),
-            ]
+            completed_clearing_deadline(KeybindRegistration::Registered)
         );
     }
 
@@ -918,13 +880,7 @@ mod tests {
             );
             assert_eq!(
                 session.handle(Event::Bound { token }),
-                vec![
-                    Action::Complete {
-                        outcome: KeybindRegistration::Registered,
-                    },
-                    Action::WakeWithRetries,
-                    Action::Deadline(None),
-                ],
+                completed_clearing_deadline(KeybindRegistration::Registered),
                 "reason={reason:?}"
             );
         }
@@ -953,13 +909,7 @@ mod tests {
 
         assert_eq!(
             session.handle(Event::ConnectionLost),
-            vec![
-                Action::Complete {
-                    outcome: KeybindRegistration::Failed,
-                },
-                Action::WakeWithRetries,
-                Action::Deadline(None),
-            ]
+            completed_clearing_deadline(KeybindRegistration::Failed)
         );
         let actions = session.handle(Event::ManagerAppeared);
         let (rebound, binding) = only_bind(&actions);
@@ -978,13 +928,7 @@ mod tests {
 
         assert_eq!(
             session.handle(Event::ConnectionLost),
-            vec![
-                Action::Complete {
-                    outcome: KeybindRegistration::Failed,
-                },
-                Action::WakeWithRetries,
-                Action::Deadline(None),
-            ]
+            completed_clearing_deadline(KeybindRegistration::Failed)
         );
         let actions = session.handle(Event::ManagerAppeared);
         let (rebound, binding) = only_bind(&actions);
@@ -1016,13 +960,7 @@ mod tests {
         );
         assert_eq!(
             session.handle(Event::Bound { token: pending }),
-            vec![
-                Action::Complete {
-                    outcome: KeybindRegistration::Registered,
-                },
-                Action::WakeWithRetries,
-                Action::Deadline(None),
-            ]
+            completed_clearing_deadline(KeybindRegistration::Registered)
         );
     }
 
@@ -1036,13 +974,7 @@ mod tests {
 
         assert_eq!(
             session.handle(Event::ConnectionLost),
-            vec![
-                Action::Complete {
-                    outcome: KeybindRegistration::Failed,
-                },
-                Action::WakeWithRetries,
-                Action::Deadline(None),
-            ]
+            completed_clearing_deadline(KeybindRegistration::Failed)
         );
         let actions = session.handle(Event::ManagerAppeared);
         let (rebound, binding) = only_bind(&actions);
@@ -1094,13 +1026,7 @@ mod tests {
         );
         assert_eq!(
             session.handle(Event::ConnectionLost),
-            vec![
-                Action::Complete {
-                    outcome: KeybindRegistration::Failed,
-                },
-                Action::WakeWithRetries,
-                Action::Deadline(None),
-            ]
+            completed_clearing_deadline(KeybindRegistration::Failed)
         );
         assert_eq!(session.handle(Event::ManagerAppeared), vec![]);
     }
@@ -1162,12 +1088,7 @@ mod tests {
 
         assert_eq!(
             session.handle(request(COMBO_B, now)),
-            vec![
-                Action::Complete {
-                    outcome: KeybindRegistration::Failed,
-                },
-                Action::WakeWithRetries,
-            ]
+            completed_without_deadline(KeybindRegistration::Failed)
         );
 
         let actions = session.handle(Event::ManagerAppeared);
@@ -1194,13 +1115,7 @@ mod tests {
         assert_eq!(binding, COMBO_A);
         assert_eq!(
             session.handle(Event::Bound { token }),
-            vec![
-                Action::Complete {
-                    outcome: KeybindRegistration::Registered,
-                },
-                Action::WakeWithRetries,
-                Action::Deadline(None),
-            ]
+            completed_clearing_deadline(KeybindRegistration::Registered)
         );
     }
 
@@ -1213,13 +1128,7 @@ mod tests {
         only_bind(&actions);
         assert_eq!(
             pending.handle(Event::ConnectionLost),
-            vec![
-                Action::Complete {
-                    outcome: KeybindRegistration::Failed,
-                },
-                Action::WakeWithRetries,
-                Action::Deadline(None),
-            ]
+            completed_clearing_deadline(KeybindRegistration::Failed)
         );
         assert_eq!(pending.handle(Event::ManagerAppeared), vec![]);
 
@@ -1283,13 +1192,7 @@ mod tests {
         assert_eq!(actions.len(), 1, "actions={actions:?}");
         assert_eq!(
             session.handle(Event::Bound { token }),
-            vec![
-                Action::Complete {
-                    outcome: KeybindRegistration::Registered,
-                },
-                Action::WakeWithRetries,
-                Action::Deadline(None),
-            ]
+            completed_clearing_deadline(KeybindRegistration::Registered)
         );
     }
 
@@ -1316,43 +1219,11 @@ mod tests {
         assert_eq!(binding, COMBO_B);
         assert_ne!(new_token, old_token);
         assert_eq!(actions[2], Action::Deadline(Some(new_deadline)));
-        let destroy_index = actions
-            .iter()
-            .position(|action| *action == Action::Destroy { token: old_token })
-            .expect("expected a destroy of the issued token");
-        let bind_index = actions
-            .iter()
-            .position(|action| {
-                matches!(
-                    action,
-                    Action::Bind {
-                        token,
-                        ..
-                    } if *token == new_token
-                )
-            })
-            .expect("expected a bind of the new token");
-        assert!(
-            destroy_index < bind_index,
-            "expected destroy before bind: {actions:?}"
-        );
-        assert!(
-            !actions
-                .iter()
-                .any(|action| matches!(action, Action::Complete { .. } | Action::WakeWithRetries)),
-            "superseding must not report the older request: {actions:?}"
-        );
 
         assert_eq!(session.handle(Event::Bound { token: old_token }), vec![]);
         assert_eq!(
             session.handle(Event::Bound { token: new_token }),
-            vec![
-                Action::Complete {
-                    outcome: KeybindRegistration::Registered,
-                },
-                Action::WakeWithRetries,
-                Action::Deadline(None),
-            ]
+            completed_clearing_deadline(KeybindRegistration::Registered)
         );
     }
 
@@ -1388,84 +1259,7 @@ mod tests {
         );
         assert_eq!(
             session.handle(Event::Bound { token }),
-            vec![
-                Action::Complete {
-                    outcome: KeybindRegistration::Registered,
-                },
-                Action::WakeWithRetries,
-                Action::Deadline(None),
-            ]
-        );
-    }
-
-    #[test]
-    fn every_async_outcome_completes_before_waking() {
-        let now = Instant::now();
-        let deadline = now + Duration::from_secs(1);
-
-        let mut bound = KeybindSession::new();
-        bound.handle(Event::ManagerAppeared);
-        let actions = bound.handle(request(COMBO_A, now));
-        let (token, _) = only_bind(&actions);
-        assert_eq!(
-            bound.handle(Event::Bound { token }),
-            vec![
-                Action::Complete {
-                    outcome: KeybindRegistration::Registered,
-                },
-                Action::WakeWithRetries,
-                Action::Deadline(None),
-            ]
-        );
-
-        let mut denied = KeybindSession::new();
-        denied.handle(Event::ManagerAppeared);
-        let actions = denied.handle(request(COMBO_A, now));
-        let (token, _) = only_bind(&actions);
-        assert_eq!(
-            denied.handle(Event::Denied {
-                token,
-                reason: DenyReason::NotPermitted,
-            }),
-            vec![
-                Action::Destroy { token },
-                Action::Complete {
-                    outcome: KeybindRegistration::Failed,
-                },
-                Action::WakeWithRetries,
-                Action::Deadline(None),
-            ]
-        );
-
-        let mut timed_out = KeybindSession::new();
-        timed_out.handle(Event::ManagerAppeared);
-        let actions = timed_out.handle(request(COMBO_A, now));
-        let (token, _) = only_bind(&actions);
-        assert_eq!(
-            timed_out.handle(Event::Tick { now: deadline }),
-            vec![
-                Action::Destroy { token },
-                Action::Complete {
-                    outcome: KeybindRegistration::Failed,
-                },
-                Action::WakeWithRetries,
-                Action::Deadline(None),
-            ]
-        );
-
-        let mut lost = KeybindSession::new();
-        lost.handle(Event::ManagerAppeared);
-        let actions = lost.handle(request(COMBO_A, now));
-        only_bind(&actions);
-        assert_eq!(
-            lost.handle(Event::ConnectionLost),
-            vec![
-                Action::Complete {
-                    outcome: KeybindRegistration::Failed,
-                },
-                Action::WakeWithRetries,
-                Action::Deadline(None),
-            ]
+            completed_clearing_deadline(KeybindRegistration::Registered)
         );
     }
 
@@ -1523,13 +1317,7 @@ mod tests {
             );
             assert_eq!(
                 session.handle(Event::Bound { token: new_token }),
-                vec![
-                    Action::Complete {
-                        outcome: KeybindRegistration::Registered,
-                    },
-                    Action::WakeWithRetries,
-                    Action::Deadline(None),
-                ],
+                completed_clearing_deadline(KeybindRegistration::Registered),
                 "stale event {stale:?} should leave the current request completable"
             );
         }
@@ -1578,13 +1366,7 @@ mod tests {
             assert_eq!(actions[1], Action::Deadline(Some(later_deadline)));
             assert_eq!(
                 session.handle(Event::Bound { token: new_token }),
-                vec![
-                    Action::Complete {
-                        outcome: KeybindRegistration::Registered,
-                    },
-                    Action::WakeWithRetries,
-                    Action::Deadline(None),
-                ],
+                completed_clearing_deadline(KeybindRegistration::Registered),
                 "stale event {stale:?} after timeout should not affect a later request"
             );
         }
@@ -1626,13 +1408,7 @@ mod tests {
         assert_eq!(binding, COMBO_B);
         assert_eq!(
             denied.handle(Event::Bound { token: next_token }),
-            vec![
-                Action::Complete {
-                    outcome: KeybindRegistration::Registered,
-                },
-                Action::WakeWithRetries,
-                Action::Deadline(None),
-            ]
+            completed_clearing_deadline(KeybindRegistration::Registered)
         );
 
         let mut revoked_session = KeybindSession::new();

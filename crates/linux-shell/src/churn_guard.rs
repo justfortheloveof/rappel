@@ -21,19 +21,11 @@ use std::time::{Duration, Instant};
 /// workspace switch.
 pub(crate) const SUMMON_CHURN_GUARD: Duration = Duration::from_millis(500);
 
-/// The deadline an executed summon arms the post-summon churn guard with.
-pub(crate) fn summon_churn_guard_deadline(now: Instant) -> Option<Instant> {
-    Some(now + SUMMON_CHURN_GUARD)
-}
-
 /// Whether the post-summon churn guard is active at `now`: armed by an
 /// executed summon, active only strictly before its deadline, and expiring on
 /// its own — the timestamps are compared, no timer is needed.
 pub(crate) fn churn_guard_is_active(guard_until: Option<Instant>, now: Instant) -> bool {
-    match guard_until {
-        Some(until) => now < until,
-        None => false,
-    }
+    guard_until.is_some_and(|until| now < until)
 }
 
 /// What this frame does with a focus-loss edge, judged against the churn
@@ -82,19 +74,7 @@ pub(crate) fn judge_focus_edge(
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{
-        FocusEdgeAction, SUMMON_CHURN_GUARD, churn_guard_is_active, judge_focus_edge,
-        summon_churn_guard_deadline,
-    };
-
-    #[test]
-    fn a_summon_arms_a_churn_guard_deadline() {
-        let now = Instant::now();
-
-        let deadline = summon_churn_guard_deadline(now);
-
-        assert_eq!(deadline, Some(now + SUMMON_CHURN_GUARD));
-    }
+    use super::{FocusEdgeAction, churn_guard_is_active, judge_focus_edge};
 
     #[test]
     fn the_churn_guard_is_active_only_strictly_before_its_deadline() {

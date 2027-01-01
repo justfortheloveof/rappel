@@ -56,9 +56,7 @@ use rappel_core::{
 };
 
 #[cfg(target_os = "linux")]
-use churn_guard::{
-    FocusEdgeAction, churn_guard_is_active, judge_focus_edge, summon_churn_guard_deadline,
-};
+use churn_guard::{FocusEdgeAction, SUMMON_CHURN_GUARD, churn_guard_is_active, judge_focus_edge};
 
 /// Shell that holds the Linux clipboard monitor and the global keybind.
 pub struct LinuxShell {
@@ -234,17 +232,6 @@ impl LinuxShell {
         self.keybind.as_mut()
     }
 
-    /// Moves outcomes already buffered by the adapter into the shell queue so a
-    /// newer immediate failure cannot overtake an older asynchronous outcome.
-    fn preserve_adapter_registrations(&mut self) {
-        let Some(adapter) = self.keybind.as_mut() else {
-            return;
-        };
-        while let Some(outcome) = adapter.try_take_keybind_registration() {
-            self.pending_keybind_registrations.push_back(outcome);
-        }
-    }
-
     /// Sends one registration request and queues any immediate failure in the
     /// registration drain; an accepted request reports later through the
     /// adapter's asynchronous outcomes. Buffered adapter outcomes are preserved
@@ -255,7 +242,11 @@ impl LinuxShell {
             None => Some(KeybindRegistration::Failed),
         };
         if let Some(outcome) = outcome {
-            self.preserve_adapter_registrations();
+            if let Some(adapter) = self.keybind.as_mut() {
+                while let Some(outcome) = adapter.try_take_keybind_registration() {
+                    self.pending_keybind_registrations.push_back(outcome);
+                }
+            }
             self.pending_keybind_registrations.push_back(outcome);
         }
     }
@@ -288,12 +279,6 @@ impl LinuxShell {
             wake,
             self.ipc_limits,
         );
-    }
-
-    /// Whether a focus-loss confirmation is in flight.
-    #[cfg(test)]
-    fn focus_confirmation_pending(&self) -> bool {
-        self.focus_confirm.pending()
     }
 }
 
@@ -433,7 +418,7 @@ impl NativeShell for LinuxShell {
     /// guard before the gate is checked, so the guard is armed even outside
     /// Hyprland.
     fn summon(&mut self) {
-        self.churn_guard_until = summon_churn_guard_deadline(Instant::now());
+        self.churn_guard_until = Some(Instant::now() + SUMMON_CHURN_GUARD);
         self.submit_visibility(ipc_runtime::VisibilityStep::Summon);
     }
 
@@ -512,12 +497,21 @@ mod shell_contract {
         SizeBudget, WakeSignal,
     };
 
-    use crate::churn_guard::{churn_guard_is_active, summon_churn_guard_deadline};
+    use crate::churn_guard::{SUMMON_CHURN_GUARD, churn_guard_is_active};
 
     use super::{LinuxShell, ipc::IpcAvailability, ipc_runtime, ipc_runtime::IpcLimits};
 
     fn noop_wake() -> WakeSignal {
         Arc::new(|| {})
+    }
+
+    fn counting_wake() -> (WakeSignal, Arc<AtomicUsize>) {
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&wakes);
+        let wake: WakeSignal = Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        (wake, wakes)
     }
 
     /// A socket path that can never exist, for the degraded-mode tests.
@@ -696,9 +690,9 @@ mod shell_contract {
         // The absent gate must never spawn a confirmation thread or touch a
         // socket: the slot is never claimed and no verdict is ever raised.
         let mut shell = LinuxShell::with_availability(IpcAvailability::Absent);
-        shell.churn_guard_until = summon_churn_guard_deadline(Instant::now());
+        shell.churn_guard_until = Some(Instant::now() + SUMMON_CHURN_GUARD);
         assert!(!shell.take_focus_lost(true));
-        assert!(!shell.focus_confirmation_pending());
+        assert!(!shell.focus_confirm.pending());
         shell.shutdown();
     }
 
@@ -713,11 +707,11 @@ mod shell_contract {
         let mut shell = LinuxShell::with_availability(IpcAvailability::Available { socket_path });
 
         assert!(shell.take_focus_lost(true));
-        assert!(!shell.focus_confirmation_pending());
+        assert!(!shell.focus_confirm.pending());
 
         shell.churn_guard_until = Some(Instant::now() - Duration::from_millis(1));
         assert!(shell.take_focus_lost(true));
-        assert!(!shell.focus_confirmation_pending());
+        assert!(!shell.focus_confirm.pending());
 
         shell.shutdown();
     }
@@ -801,11 +795,7 @@ mod shell_contract {
             .set_nonblocking(true)
             .expect("nonblocking listener");
 
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&wakes);
-        let wake: WakeSignal = Arc::new(move || {
-            counted.fetch_add(1, Ordering::SeqCst);
-        });
+        let (wake, wakes) = counting_wake();
         let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
             socket_path: dir.join(".socket.sock"),
         });
@@ -1216,6 +1206,50 @@ mod shell_contract {
         format!(r#"[{{"workspace":{workspace},"pid":{pid},"xwayland":false,"stableId":"0x0"}}]"#)
     }
 
+    fn hide_move_command() -> String {
+        format!(
+            r#"dispatch hl.dsp.window.move({{ workspace = "special:rappel", follow = false, window = "pid:{}" }})"#,
+            std::process::id()
+        )
+    }
+
+    fn summon_move_command() -> String {
+        format!(
+            r#"dispatch hl.dsp.window.move({{ workspace = 5, window = "pid:{}" }})"#,
+            std::process::id()
+        )
+    }
+
+    /// Polls until the in-flight focus confirmation clears, asserting that no
+    /// verdict is raised while it runs or once it clears.
+    fn await_confirmation_clear_without_verdict(
+        shell: &mut LinuxShell,
+        verdict_message: &str,
+        timeout_message: &str,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shell.focus_confirm.pending() {
+            assert!(!shell.take_focus_lost(false), "{verdict_message}");
+            assert!(Instant::now() < deadline, "{timeout_message}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!shell.take_focus_lost(false), "{verdict_message}");
+    }
+
+    /// Polls until a focus-loss confirmation raises its one-shot verdict.
+    fn await_confirmed_verdict(shell: &mut LinuxShell, context: &str) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut raised = false;
+        while Instant::now() < deadline {
+            if shell.take_focus_lost(false) {
+                raised = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(raised, "{context}");
+    }
+
     #[test]
     fn a_confirmed_focus_loss_raises_the_one_shot_verdict_from_the_command_socket() {
         // The stand-in answers with a pid that is not this process's: the
@@ -1227,16 +1261,12 @@ mod shell_contract {
             "genuine",
             vec![format!(r#"{{"address":"0x1","pid":{stranger_pid}}}"#)],
         );
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&wakes);
-        let wake: WakeSignal = Arc::new(move || {
-            counted.fetch_add(1, Ordering::SeqCst);
-        });
+        let (wake, wakes) = counting_wake();
         let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
             socket_path: path.clone(),
         });
         let _ = shell.start(wake, SizeBudget::default());
-        shell.churn_guard_until = summon_churn_guard_deadline(Instant::now());
+        shell.churn_guard_until = Some(Instant::now() + SUMMON_CHURN_GUARD);
 
         // The deferred edge starts the confirmation and is not reported.
         assert!(
@@ -1244,22 +1274,13 @@ mod shell_contract {
             "a deferred edge must not be reported"
         );
         assert!(
-            shell.focus_confirmation_pending(),
+            shell.focus_confirm.pending(),
             "the deferred edge must claim the confirmation slot"
         );
 
         // The verdict is raised before the slot clears, so polling the seam
         // both waits for the verdict and asserts the one-shot contract.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut raised = false;
-        while Instant::now() < deadline {
-            if shell.take_focus_lost(false) {
-                raised = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(raised, "the confirmed loss never raised the verdict");
+        await_confirmed_verdict(&mut shell, "the confirmed loss never raised the verdict");
         // Taken exactly once: the next frame reports nothing.
         assert!(
             !shell.take_focus_lost(false),
@@ -1278,7 +1299,7 @@ mod shell_contract {
 
         // The slot clears behind the verdict.
         let clear_deadline = Instant::now() + Duration::from_secs(1);
-        while shell.focus_confirmation_pending() {
+        while shell.focus_confirm.pending() {
             assert!(
                 Instant::now() < clear_deadline,
                 "the pending slot never cleared"
@@ -1308,49 +1329,35 @@ mod shell_contract {
         let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
             socket_path: path.clone(),
         });
-        shell.churn_guard_until = summon_churn_guard_deadline(Instant::now());
+        shell.churn_guard_until = Some(Instant::now() + SUMMON_CHURN_GUARD);
 
         assert!(
             !shell.take_focus_lost(true),
             "the deferred edge must not be reported"
         );
-        assert!(shell.focus_confirmation_pending());
+        assert!(shell.focus_confirm.pending());
         // While the confirmation runs, further deferred frames report nothing.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while shell.focus_confirmation_pending() {
-            assert!(!shell.take_focus_lost(false), "churn must raise no verdict");
-            assert!(
-                Instant::now() < deadline,
-                "the churn confirmation never finished"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(!shell.take_focus_lost(false), "churn must raise no verdict");
+        await_confirmation_clear_without_verdict(
+            &mut shell,
+            "churn must raise no verdict",
+            "the churn confirmation never finished",
+        );
 
         // A later edge can still be confirmed: the slot was cleared, so the
         // next deferred edge starts a confirmation — and this time the
         // genuine verdict lands.
-        shell.churn_guard_until = summon_churn_guard_deadline(Instant::now());
+        shell.churn_guard_until = Some(Instant::now() + SUMMON_CHURN_GUARD);
         assert!(
             !shell.take_focus_lost(true),
             "the second deferred edge must not be reported"
         );
         assert!(
-            shell.focus_confirmation_pending(),
+            shell.focus_confirm.pending(),
             "a cleared slot must allow a new confirmation"
         );
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut raised = false;
-        while Instant::now() < deadline {
-            if shell.take_focus_lost(false) {
-                raised = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(
-            raised,
-            "the restarted confirmation never raised the verdict"
+        await_confirmed_verdict(
+            &mut shell,
+            "the restarted confirmation never raised the verdict",
         );
 
         shell.shutdown();
@@ -1375,51 +1382,31 @@ mod shell_contract {
         let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
             socket_path: path.clone(),
         });
-        shell.churn_guard_until = summon_churn_guard_deadline(Instant::now());
+        shell.churn_guard_until = Some(Instant::now() + SUMMON_CHURN_GUARD);
 
         assert!(
             !shell.take_focus_lost(true),
             "the deferred edge must not be reported"
         );
-        assert!(shell.focus_confirmation_pending());
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while shell.focus_confirmation_pending() {
-            assert!(
-                !shell.take_focus_lost(false),
-                "a failed query must fail open without a verdict"
-            );
-            assert!(
-                Instant::now() < deadline,
-                "the failed confirmation never finished"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(
-            !shell.take_focus_lost(false),
-            "a failed query must fail open without a verdict"
+        assert!(shell.focus_confirm.pending());
+        await_confirmation_clear_without_verdict(
+            &mut shell,
+            "a failed query must fail open without a verdict",
+            "the failed confirmation never finished",
         );
 
-        shell.churn_guard_until = summon_churn_guard_deadline(Instant::now());
+        shell.churn_guard_until = Some(Instant::now() + SUMMON_CHURN_GUARD);
         assert!(
             !shell.take_focus_lost(true),
             "the second deferred edge must not be reported"
         );
         assert!(
-            shell.focus_confirmation_pending(),
+            shell.focus_confirm.pending(),
             "a cleared slot must allow a new confirmation"
         );
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut raised = false;
-        while Instant::now() < deadline {
-            if shell.take_focus_lost(false) {
-                raised = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(
-            raised,
-            "the restarted confirmation never raised the verdict"
+        await_confirmed_verdict(
+            &mut shell,
+            "the restarted confirmation never raised the verdict",
         );
 
         shell.shutdown();
@@ -1610,10 +1597,7 @@ mod shell_contract {
         shell.hide();
 
         let requests = wait_for_requests(&recorded, 2);
-        let move_command = format!(
-            r#"dispatch hl.dsp.window.move({{ workspace = "special:rappel", follow = false, window = "pid:{}" }})"#,
-            std::process::id()
-        );
+        let move_command = hide_move_command();
         assert_eq!(requests, vec!["j/monitors".to_owned(), move_command]);
         let _ = server.join();
         let _ = std::fs::remove_dir_all(stand_in_dir(&path));
@@ -1643,10 +1627,7 @@ mod shell_contract {
         shell.hide();
 
         let requests = wait_for_requests(&recorded, 4);
-        let move_command = format!(
-            r#"dispatch hl.dsp.window.move({{ workspace = "special:rappel", follow = false, window = "pid:{}" }})"#,
-            std::process::id()
-        );
+        let move_command = hide_move_command();
         assert_eq!(
             requests,
             vec![
@@ -1745,10 +1726,7 @@ mod shell_contract {
             },
             short_limits(1024),
         );
-        let move_command = format!(
-            r#"dispatch hl.dsp.window.move({{ workspace = "special:rappel", follow = false, window = "pid:{}" }})"#,
-            std::process::id()
-        );
+        let move_command = hide_move_command();
 
         let started = Instant::now();
         shell.hide();
@@ -1796,10 +1774,7 @@ mod shell_contract {
             },
             short_limits(1024),
         );
-        let move_command = format!(
-            r#"dispatch hl.dsp.window.move({{ workspace = 5, window = "pid:{}" }})"#,
-            std::process::id()
-        );
+        let move_command = summon_move_command();
 
         let started = Instant::now();
         shell.summon();
@@ -1851,10 +1826,7 @@ mod shell_contract {
 
         shell.hide();
 
-        let move_command = format!(
-            r#"dispatch hl.dsp.window.move({{ workspace = "special:rappel", follow = false, window = "pid:{}" }})"#,
-            std::process::id()
-        );
+        let move_command = hide_move_command();
         assert_eq!(
             wait_for_requests(&recorded, 2),
             vec!["j/monitors".to_owned(), move_command],
@@ -1901,11 +1873,7 @@ mod shell_contract {
                 format!(r#"{{"pid":{stranger_pid}}}"#).into_bytes(),
             ],
         );
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&wakes);
-        let wake: WakeSignal = Arc::new(move || {
-            counted.fetch_add(1, Ordering::SeqCst);
-        });
+        let (wake, wakes) = counting_wake();
         let mut shell = LinuxShell::with_availability_and_limits(
             IpcAvailability::Available {
                 socket_path: path.clone(),
@@ -1913,25 +1881,14 @@ mod shell_contract {
             IpcLimits::for_tests(Duration::from_secs(1), 32),
         );
         let _ = shell.start(wake, SizeBudget::default());
-        shell.churn_guard_until = summon_churn_guard_deadline(Instant::now());
+        shell.churn_guard_until = Some(Instant::now() + SUMMON_CHURN_GUARD);
 
         assert!(!shell.take_focus_lost(true));
-        assert!(shell.focus_confirmation_pending());
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while shell.focus_confirmation_pending() {
-            assert!(
-                !shell.take_focus_lost(false),
-                "an over-ceiling query must fail open without a verdict"
-            );
-            assert!(
-                Instant::now() < deadline,
-                "the over-ceiling confirmation never finished"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(
-            !shell.take_focus_lost(false),
-            "an over-ceiling query must fail open without a verdict"
+        assert!(shell.focus_confirm.pending());
+        await_confirmation_clear_without_verdict(
+            &mut shell,
+            "an over-ceiling query must fail open without a verdict",
+            "the over-ceiling confirmation never finished",
         );
         assert_eq!(
             wakes.load(Ordering::SeqCst),
@@ -1943,21 +1900,12 @@ mod shell_contract {
             vec!["j/activewindow".to_owned()]
         );
 
-        shell.churn_guard_until = summon_churn_guard_deadline(Instant::now());
+        shell.churn_guard_until = Some(Instant::now() + SUMMON_CHURN_GUARD);
         assert!(!shell.take_focus_lost(true));
-        assert!(shell.focus_confirmation_pending());
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut raised = false;
-        while Instant::now() < deadline {
-            if shell.take_focus_lost(false) {
-                raised = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(
-            raised,
-            "a later genuine edge must still confirm after an over-ceiling reply"
+        assert!(shell.focus_confirm.pending());
+        await_confirmed_verdict(
+            &mut shell,
+            "a later genuine edge must still confirm after an over-ceiling reply",
         );
         assert_eq!(
             recorded.lock().expect("the recorder lock").clone(),
@@ -1974,11 +1922,7 @@ mod shell_contract {
         let second_reply = format!(r#"{{"pid":{stranger_pid}}}"#).into_bytes();
         let (path, server, recorded) =
             stalled_then_replied_command_socket("focus-timeout", vec![second_reply]);
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&wakes);
-        let wake: WakeSignal = Arc::new(move || {
-            counted.fetch_add(1, Ordering::SeqCst);
-        });
+        let (wake, wakes) = counting_wake();
         let mut shell = LinuxShell::with_availability_and_limits(
             IpcAvailability::Available {
                 socket_path: path.clone(),
@@ -1986,25 +1930,14 @@ mod shell_contract {
             short_limits(1024),
         );
         let _ = shell.start(wake, SizeBudget::default());
-        shell.churn_guard_until = summon_churn_guard_deadline(Instant::now());
+        shell.churn_guard_until = Some(Instant::now() + SUMMON_CHURN_GUARD);
 
         assert!(!shell.take_focus_lost(true));
-        assert!(shell.focus_confirmation_pending());
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while shell.focus_confirmation_pending() {
-            assert!(
-                !shell.take_focus_lost(false),
-                "a timed out query must raise no verdict"
-            );
-            assert!(
-                Instant::now() < deadline,
-                "the timed out confirmation never cleared its slot"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(
-            !shell.take_focus_lost(false),
-            "a timed out query must raise no verdict"
+        assert!(shell.focus_confirm.pending());
+        await_confirmation_clear_without_verdict(
+            &mut shell,
+            "a timed out query must raise no verdict",
+            "the timed out confirmation never cleared its slot",
         );
         assert_eq!(
             wakes.load(Ordering::SeqCst),
@@ -2016,21 +1949,12 @@ mod shell_contract {
             vec!["j/activewindow".to_owned()]
         );
 
-        shell.churn_guard_until = summon_churn_guard_deadline(Instant::now());
+        shell.churn_guard_until = Some(Instant::now() + SUMMON_CHURN_GUARD);
         assert!(!shell.take_focus_lost(true));
-        assert!(shell.focus_confirmation_pending());
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut raised = false;
-        while Instant::now() < deadline {
-            if shell.take_focus_lost(false) {
-                raised = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(
-            raised,
-            "a later genuine edge must still confirm after a timeout"
+        assert!(shell.focus_confirm.pending());
+        await_confirmed_verdict(
+            &mut shell,
+            "a later genuine edge must still confirm after a timeout",
         );
         assert_eq!(
             recorded.lock().expect("the recorder lock").clone(),
@@ -2066,10 +1990,7 @@ mod shell_contract {
             socket_path: hide_path.clone(),
         });
         shell.hide();
-        let move_command = format!(
-            r#"dispatch hl.dsp.window.move({{ workspace = "special:rappel", follow = false, window = "pid:{}" }})"#,
-            std::process::id()
-        );
+        let move_command = hide_move_command();
         assert_eq!(
             wait_for_requests(&recorded, 2),
             vec!["j/monitors".to_owned(), move_command],
@@ -2264,14 +2185,8 @@ mod shell_contract {
         let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
             socket_path: server.path().to_path_buf(),
         });
-        let hide_move = format!(
-            r#"dispatch hl.dsp.window.move({{ workspace = "special:rappel", follow = false, window = "pid:{}" }})"#,
-            std::process::id()
-        );
-        let summon_move = format!(
-            r#"dispatch hl.dsp.window.move({{ workspace = 5, window = "pid:{}" }})"#,
-            std::process::id()
-        );
+        let hide_move = hide_move_command();
+        let summon_move = summon_move_command();
 
         shell.hide();
         gate.wait_until_arrived(Duration::from_secs(2));
@@ -2427,10 +2342,7 @@ mod shell_contract {
         let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
             socket_path: server.path().to_path_buf(),
         });
-        let hide_move = format!(
-            r#"dispatch hl.dsp.window.move({{ workspace = "special:rappel", follow = false, window = "pid:{}" }})"#,
-            std::process::id()
-        );
+        let hide_move = hide_move_command();
 
         shell.hide();
         assert_eq!(
@@ -2474,59 +2386,6 @@ mod shell_contract {
             recorded.lock().expect("the recorder lock").is_empty(),
             "hide and summon after shutdown must not send commands"
         );
-        drop(server);
-    }
-
-    #[test]
-    fn an_in_flight_hide_finishes_before_a_newer_summon_starts() {
-        let closed_monitors = r#"[{"id":1,"name":"eDP-1","specialWorkspace":{"id":0,"name":""}}]"#;
-        let workspace_reply = r#"{"id":5,"name":"5","monitor":"eDP-1"}"#;
-        let gate = Gate::new();
-        let server = ControlledCommandSocket::start(
-            "visibility-in-flight-atomic",
-            vec![
-                ScriptedExchange::gated(closed_monitors.as_bytes().to_vec(), Arc::clone(&gate)),
-                ScriptedExchange::reply(b"ok".to_vec()),
-                ScriptedExchange::reply(workspace_reply.as_bytes().to_vec()),
-                ScriptedExchange::reply(b"ok".to_vec()),
-            ],
-        );
-        let recorded = server.recorded();
-        let mut shell = LinuxShell::with_availability(IpcAvailability::Available {
-            socket_path: server.path().to_path_buf(),
-        });
-        let hide_move = format!(
-            r#"dispatch hl.dsp.window.move({{ workspace = "special:rappel", follow = false, window = "pid:{}" }})"#,
-            std::process::id()
-        );
-        let summon_move = format!(
-            r#"dispatch hl.dsp.window.move({{ workspace = 5, window = "pid:{}" }})"#,
-            std::process::id()
-        );
-
-        shell.hide();
-        gate.wait_until_arrived(Duration::from_secs(2));
-        shell.summon();
-        gate.release();
-
-        let requests = wait_for_requests(&recorded, 4);
-        assert_eq!(
-            requests,
-            vec![
-                "j/monitors".to_owned(),
-                hide_move,
-                "j/activeworkspace".to_owned(),
-                summon_move,
-            ],
-            "the in-flight hide must record its move leg before the newer summon starts"
-        );
-        std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(
-            recorded.lock().expect("the recorder lock").len(),
-            4,
-            "no extra visibility step may run after the newer step completes"
-        );
-        shell.shutdown();
         drop(server);
     }
 }

@@ -47,34 +47,15 @@ const CONFIRM_DELAY: Duration = Duration::from_millis(50);
 /// no-op once a pass has already taken the verdict.
 const WAKE_RETRIES: [Duration; 2] = [Duration::from_millis(200), Duration::from_millis(600)];
 
-/// What a confirmation's query answer leaves behind: whether to raise the
-/// one-shot confirmed-lost verdict and whether to fire the safety-net wakes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ConfirmVerdict {
-    /// Raise the one-shot confirmed-lost signal.
-    confirmed: bool,
-    /// Fire the safety-net wakes.
-    wakes: bool,
-}
-
-/// The verdict a query answer produces. `Ok(false)` — the window is not the
-/// active window — is the genuine loss: raise the verdict and wake the frame
-/// loop. `Ok(true)` is the summon's own churn: the window is active and
-/// focused, streaming frames, so the verdict is consumed within ~16 ms and
-/// silence is enough. An `Err` fails open: a query that cannot answer does not
-/// hide. The pending slot is cleared whatever the answer, so a failure cannot
-/// block a later genuine edge.
-pub(crate) fn verdict_for(answer: Result<bool, ShellError>) -> ConfirmVerdict {
-    match answer {
-        Ok(false) => ConfirmVerdict {
-            confirmed: true,
-            wakes: true,
-        },
-        _ => ConfirmVerdict {
-            confirmed: false,
-            wakes: false,
-        },
-    }
+/// Whether a query answer is the genuine loss. `Ok(false)` — the window is not
+/// the active window — raises the verdict and wakes the frame loop. `Ok(true)`
+/// is the summon's own churn: the window is active and focused, streaming
+/// frames, so the verdict is consumed within ~16 ms and silence is enough. An
+/// `Err` fails open: a query that cannot answer does not hide. The pending slot
+/// is cleared whatever the answer, so a failure cannot block a later genuine
+/// edge.
+pub(crate) fn verdict_for(answer: Result<bool, ShellError>) -> bool {
+    matches!(answer, Ok(false))
 }
 
 /// The confirmation's shared state: the one-shot verdict, the in-flight flag
@@ -173,8 +154,8 @@ fn run(
         return;
     }
     let answer = ipc_runtime::active_window_is_app(&socket_path, pid, limits);
-    let verdict = verdict_for(answer);
-    if verdict.confirmed {
+    let confirmed = verdict_for(answer);
+    if confirmed {
         // Raised before the slot clears, so the earliest pass that runs sees
         // the verdict and the slot clears behind it — no frame can mistake the
         // gap for an idle shell and start a second confirmation.
@@ -183,7 +164,7 @@ fn run(
     // The slot is cleared whatever the answer: the confirmation is over, so a
     // failed or churned verdict cannot block a later genuine edge.
     pending.store(false, Ordering::Release);
-    if verdict.wakes {
+    if confirmed {
         wake();
         for delay in WAKE_RETRIES {
             if !platform::sleep_unless_stopped(delay, &stopping) {
@@ -198,19 +179,13 @@ fn run(
 mod tests {
     use rappel_core::ShellError;
 
-    use super::{ConfirmVerdict, verdict_for};
+    use super::verdict_for;
 
     #[test]
     fn a_window_that_is_not_active_raises_the_confirmed_loss_and_the_wakes() {
         // The genuine loss: the deferred edge judged real — raise the
         // one-shot verdict and wake the frame loop.
-        assert_eq!(
-            verdict_for(Ok(false)),
-            ConfirmVerdict {
-                confirmed: true,
-                wakes: true,
-            }
-        );
+        assert!(verdict_for(Ok(false)));
     }
 
     #[test]
@@ -218,13 +193,7 @@ mod tests {
         // The summon's own churn: the window is active and focused, streaming
         // frames at 60 fps, so the verdict is consumed within ~16 ms and
         // silence is enough.
-        assert_eq!(
-            verdict_for(Ok(true)),
-            ConfirmVerdict {
-                confirmed: false,
-                wakes: false,
-            }
-        );
+        assert!(!verdict_for(Ok(true)));
     }
 
     #[test]
@@ -232,12 +201,8 @@ mod tests {
         // A query that cannot answer does not hide: no verdict, no wakes.
         // The pending slot is cleared whatever the answer, so a later genuine
         // edge still confirms.
-        assert_eq!(
-            verdict_for(Err(ShellError::Ipc("connect failed".to_owned()))),
-            ConfirmVerdict {
-                confirmed: false,
-                wakes: false,
-            }
-        );
+        assert!(!verdict_for(Err(ShellError::Ipc(
+            "connect failed".to_owned()
+        ))));
     }
 }

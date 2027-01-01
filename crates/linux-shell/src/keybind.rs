@@ -489,23 +489,23 @@ impl KeybindState {
                     self.destroy_hotkey(token);
                 }
             }
-            Action::Complete { outcome } => self.complete_request(outcome),
+            Action::Complete { outcome } => {
+                let _ = self.registrations.send(outcome);
+            }
             Action::Press => {
                 if qh.is_some() {
                     self.pressed.store(true, Ordering::Release);
                 }
             }
             Action::Wake => (self.wake)(),
-            Action::WakeWithRetries => self.schedule_wake(),
+            Action::WakeWithRetries => {
+                spawn_wake_schedule(Arc::clone(&self.wake), Arc::clone(&self.stopping));
+            }
             // Logging needs the compositor's message, so the revocation
             // translation handles this action at the point of dispatch.
             Action::LogRevocation => {}
             Action::Deadline(deadline) => self.next_deadline = deadline,
         }
-    }
-
-    fn schedule_wake(&self) {
-        spawn_wake_schedule(Arc::clone(&self.wake), Arc::clone(&self.stopping));
     }
 
     /// Feeds one event to the session with no live connection and executes
@@ -514,11 +514,6 @@ impl KeybindState {
         for action in self.session.handle(event) {
             self.execute(None, action);
         }
-    }
-
-    /// Marks the session's connection restored before a fresh serve loop.
-    fn connection_established(&mut self) {
-        self.handle_offline(Event::Connected);
     }
 
     /// Sends one bind request. The seat is null — the binding covers every
@@ -551,11 +546,6 @@ impl KeybindState {
         {
             hotkey.destroy();
         }
-    }
-
-    /// Posts one completed request outcome to the drain channel.
-    fn complete_request(&mut self, outcome: KeybindRegistration) {
-        let _ = self.registrations.send(outcome);
     }
 
     /// Posts the outcomes of interrupted pending requests and runs the
@@ -610,7 +600,7 @@ fn run(
             Ok(connection) => {
                 backoff = platform::INITIAL_BACKOFF;
                 failure_announced = false;
-                state.connection_established();
+                state.handle_offline(Event::Connected);
                 connection
             }
             Err(error) => {
@@ -667,7 +657,13 @@ fn wait_backoff(
         match commands.recv_timeout(remaining.min(BACKOFF_COMMAND_POLL)) {
             Ok(Command::Stop) => return false,
             Ok(Command::Register { binding }) => {
-                fail_disconnected_request(state, binding);
+                tracing::error!(
+                    "global keybind registration requested while disconnected from the compositor"
+                );
+                state.handle_offline(Event::Request {
+                    binding,
+                    now: Instant::now(),
+                });
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
@@ -676,16 +672,6 @@ fn wait_backoff(
             }
         }
     }
-}
-
-/// Fails one registration request received while disconnected: one ERROR
-/// line, then the session's immediate failure posted to the drain and woken.
-fn fail_disconnected_request(state: &mut KeybindState, binding: Binding) {
-    tracing::error!("global keybind registration requested while disconnected from the compositor");
-    state.handle_offline(Event::Request {
-        binding,
-        now: Instant::now(),
-    });
 }
 
 /// The command-channel wait: the earlier of the poll interval and the next
@@ -902,39 +888,25 @@ mod tests {
 
     #[test]
     fn each_modifier_contributes_its_own_bit() {
-        let shift = combo(
-            KeybindKey::KeyA,
-            KeybindModifiers {
-                shift: true,
-                ..none()
-            },
-        );
-        let ctrl = combo(
-            KeybindKey::KeyA,
-            KeybindModifiers {
-                ctrl: true,
-                ..none()
-            },
-        );
-        let alt = combo(
-            KeybindKey::KeyA,
-            KeybindModifiers {
-                alt: true,
-                ..none()
-            },
-        );
-        let win = combo(
-            KeybindKey::KeyA,
-            KeybindModifiers {
-                win: true,
-                ..none()
-            },
-        );
-        assert_eq!(binding_for(&shift).modifiers, 1);
-        assert_eq!(binding_for(&ctrl).modifiers, 2);
-        assert_eq!(binding_for(&alt).modifiers, 4);
-        // The model's win is the protocol's Super bit on every path.
-        assert_eq!(binding_for(&win).modifiers, 8);
+        for (shift, ctrl, alt, win, expected) in [
+            (true, false, false, false, 1),
+            (false, true, false, false, 2),
+            (false, false, true, false, 4),
+            // The model's win is the protocol's Super bit on every path.
+            (false, false, false, true, 8),
+        ] {
+            let modifiers = KeybindModifiers {
+                shift,
+                ctrl,
+                alt,
+                win,
+            };
+            assert_eq!(
+                binding_for(&combo(KeybindKey::KeyA, modifiers)).modifiers,
+                expected,
+                "{modifiers:?}"
+            );
+        }
     }
 
     #[test]
@@ -1116,64 +1088,53 @@ mod tests {
 
     #[test]
     fn denial_and_revocation_reasons_are_named_for_the_log_line() {
+        for (wire, expected) in [(0, "already_bound"), (1, "not_permitted"), (2, "invalid")] {
+            let reason = DenyReason::try_from(wire).expect("known denial reason");
+            assert_eq!(
+                deny_reason_name(&WEnum::Value(reason)),
+                expected,
+                "wire reason {wire}"
+            );
+        }
         assert_eq!(
-            deny_reason_name(&WEnum::Value(
-                DenyReason::try_from(0).expect("already_bound")
-            )),
-            "already_bound"
+            deny_reason_name(&WEnum::Unknown(9)),
+            "unknown (9)",
+            "wire reason 9"
         );
-        assert_eq!(
-            deny_reason_name(&WEnum::Value(
-                DenyReason::try_from(1).expect("not_permitted")
-            )),
-            "not_permitted"
-        );
-        assert_eq!(
-            deny_reason_name(&WEnum::Value(DenyReason::try_from(2).expect("invalid"))),
-            "invalid"
-        );
-        assert_eq!(deny_reason_name(&WEnum::Unknown(9)), "unknown (9)");
 
-        assert_eq!(revoke_reason_name(&WEnum::Unknown(7)), "unknown (7)");
         assert_eq!(
-            revoke_reason_name(&WEnum::Value(RevokeReason::try_from(0).expect("removed"))),
-            "removed"
+            revoke_reason_name(&WEnum::Unknown(7)),
+            "unknown (7)",
+            "wire reason 7"
         );
-        assert_eq!(
-            revoke_reason_name(&WEnum::Value(
-                RevokeReason::try_from(1).expect("superseded")
-            )),
-            "superseded"
-        );
-        assert_eq!(
-            revoke_reason_name(&WEnum::Value(
-                RevokeReason::try_from(2).expect("not_permitted")
-            )),
-            "not_permitted"
-        );
+        for (wire, expected) in [(0, "removed"), (1, "superseded"), (2, "not_permitted")] {
+            let reason = RevokeReason::try_from(wire).expect("known revocation reason");
+            assert_eq!(
+                revoke_reason_name(&WEnum::Value(reason)),
+                expected,
+                "wire reason {wire}"
+            );
+        }
     }
 
     #[test]
     fn wire_revocation_reasons_normalise_to_the_session_reason_class() {
-        assert_eq!(
-            session_revoke_reason(&WEnum::Value(RevokeReason::try_from(0).expect("removed"))),
-            SessionRevokeReason::Removed
-        );
-        assert_eq!(
-            session_revoke_reason(&WEnum::Value(
-                RevokeReason::try_from(1).expect("superseded")
-            )),
-            SessionRevokeReason::Superseded
-        );
-        assert_eq!(
-            session_revoke_reason(&WEnum::Value(
-                RevokeReason::try_from(2).expect("not_permitted")
-            )),
-            SessionRevokeReason::NotPermitted
-        );
+        for (wire, expected) in [
+            (0, SessionRevokeReason::Removed),
+            (1, SessionRevokeReason::Superseded),
+            (2, SessionRevokeReason::NotPermitted),
+        ] {
+            let reason = RevokeReason::try_from(wire).expect("known revocation reason");
+            assert_eq!(
+                session_revoke_reason(&WEnum::Value(reason)),
+                expected,
+                "wire reason {wire}"
+            );
+        }
         assert_eq!(
             session_revoke_reason(&WEnum::Unknown(7)),
-            SessionRevokeReason::Unknown
+            SessionRevokeReason::Unknown,
+            "wire reason 7"
         );
     }
 }
