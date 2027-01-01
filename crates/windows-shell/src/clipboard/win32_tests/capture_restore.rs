@@ -79,10 +79,24 @@ fn unicode_text_round_trip() {
 fn legacy_ansi_and_oem_text_round_trip() {
     let legacy = fixture::legacy_text();
     let decoder = Win32TextDecoder;
-    for (case, encoded, code_page) in [
-        ("CF_TEXT ANSI", legacy.ansi.as_slice(), CodePage::Ansi),
-        ("CF_OEMTEXT OEM", legacy.oem.as_slice(), CodePage::Oem),
-    ] {
+    let cases = [
+        (
+            "CF_TEXT ANSI",
+            CF_TEXT,
+            "CF_TEXT",
+            legacy.ansi.as_slice(),
+            CodePage::Ansi,
+        ),
+        (
+            "CF_OEMTEXT OEM",
+            CF_OEMTEXT,
+            "CF_OEMTEXT",
+            legacy.oem.as_slice(),
+            CodePage::Oem,
+        ),
+    ];
+
+    for (case, format_id, label, encoded, code_page) in cases {
         assert_eq!(
             decoder.decode(encoded, code_page),
             legacy.text,
@@ -93,18 +107,7 @@ fn legacy_ansi_and_oem_text_round_trip() {
             legacy.text.len(),
             "{case}: Win32TextDecoder::decoded_len differs"
         );
-    }
-    let cases = [
-        ("CF_TEXT ANSI", CF_TEXT, "CF_TEXT", legacy.ansi.as_slice()),
-        (
-            "CF_OEMTEXT OEM",
-            CF_OEMTEXT,
-            "CF_OEMTEXT",
-            legacy.oem.as_slice(),
-        ),
-    ];
 
-    for (case, format_id, label, encoded) in cases {
         let mut bytes = encoded.to_vec();
         bytes.extend_from_slice(&[0, 0, 0]);
 
