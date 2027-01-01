@@ -733,8 +733,16 @@ where
             .await_text_capture(row, expected_text, expected_wakes)
     }
 
+    pub(super) fn await_wakes(&mut self, row: &str, expected_wakes: u64) {
+        self.core.await_wakes(row, expected_wakes);
+    }
+
     pub(super) fn assert_quiet(&mut self, row: &str, expected_wakes: u64) {
         self.core.assert_quiet(row, expected_wakes);
+    }
+
+    pub(super) fn await_restore_outcome(&mut self, row: &str) -> RestoreOutcome {
+        self.core.await_restore_outcome(row)
     }
 
     pub(super) fn drop_adapter(&mut self) -> Duration {
@@ -1371,6 +1379,65 @@ impl Drop for BlockingWriterHandle {
     }
 }
 
+/// Which format writes a [`FailingWriter`] refuses.
+#[derive(Clone, Copy)]
+enum FailingFormat {
+    One(u32),
+    All,
+}
+
+/// Real clipboard writer that refuses selected format writes and delegates
+/// every other operation to the raw clipboard.
+pub(super) struct FailingWriter {
+    inner: RawClipboard,
+    failing: FailingFormat,
+}
+
+impl FailingWriter {
+    pub(super) fn failing_one(format_id: u32) -> Self {
+        Self {
+            inner: RawClipboard,
+            failing: FailingFormat::One(format_id),
+        }
+    }
+
+    pub(super) fn failing_all() -> Self {
+        Self {
+            inner: RawClipboard,
+            failing: FailingFormat::All,
+        }
+    }
+}
+
+impl ClipboardWrite for FailingWriter {
+    fn open(&mut self) -> bool {
+        ClipboardWrite::open(&mut self.inner)
+    }
+
+    fn empty(&mut self) -> bool {
+        ClipboardWrite::empty(&mut self.inner)
+    }
+
+    fn set(&mut self, format_id: u32, bytes: &[u8]) -> bool {
+        let fails = match self.failing {
+            FailingFormat::One(failed) => format_id == failed,
+            FailingFormat::All => true,
+        };
+        if fails {
+            return false;
+        }
+        ClipboardWrite::set(&mut self.inner, format_id, bytes)
+    }
+
+    fn sequence(&mut self) -> Sequence {
+        ClipboardWrite::sequence(&mut self.inner)
+    }
+
+    fn close(&mut self) -> bool {
+        ClipboardWrite::close(&mut self.inner)
+    }
+}
+
 impl Drop for ShellHarness {
     fn drop(&mut self) {
         let _ = panic::catch_unwind(AssertUnwindSafe(|| self.shutdown()));
@@ -1400,6 +1467,44 @@ pub(super) fn assert_single_error_event(
         panic!(
             "{case}: expected exactly one content-free ERROR event with message {expected_message:?}; {context}; events: [{}]",
             describe_events(events, Some(expected_message)),
+        );
+    }
+}
+
+const RESTORE_WRITE_FAILURE_MESSAGE: &str = "clipboard restore could not write a clipboard format";
+
+pub(super) fn assert_restore_write_failure_events(
+    case: &str,
+    events: &[RecordedEvent],
+    expected_format_ids: &[u32],
+    payloads: &[&str],
+    context: &str,
+) {
+    let content_leaked = events.iter().any(|event| {
+        payloads.iter().any(|payload| {
+            !payload.is_empty()
+                && (event.message.contains(payload)
+                    || event
+                        .fields
+                        .iter()
+                        .any(|(name, value)| name.contains(payload) || value.contains(payload)))
+        })
+    });
+    let events_match = events
+        .iter()
+        .zip(expected_format_ids)
+        .all(|(event, format_id)| {
+            event.level == Level::ERROR
+                && event.message == RESTORE_WRITE_FAILURE_MESSAGE
+                && event.fields.len() == 1
+                && event.fields[0].0 == "format_id"
+                && event.fields[0].1 == format_id.to_string()
+        });
+    if events.len() != expected_format_ids.len() || !events_match || content_leaked {
+        panic!(
+            "{case}: expected exactly {} content-free ERROR event(s) with message {RESTORE_WRITE_FAILURE_MESSAGE:?} and format ids {expected_format_ids:?}; {context}; events: [{}]",
+            expected_format_ids.len(),
+            describe_events(events, Some(RESTORE_WRITE_FAILURE_MESSAGE)),
         );
     }
 }
