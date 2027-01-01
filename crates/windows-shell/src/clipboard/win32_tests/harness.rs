@@ -1444,6 +1444,19 @@ impl Drop for ShellHarness {
     }
 }
 
+fn events_contain_payload(events: &[RecordedEvent], payloads: &[&str]) -> bool {
+    events.iter().any(|event| {
+        payloads.iter().any(|payload| {
+            !payload.is_empty()
+                && (event.message.contains(payload)
+                    || event
+                        .fields
+                        .iter()
+                        .any(|(name, value)| name.contains(payload) || value.contains(payload)))
+        })
+    })
+}
+
 pub(super) fn assert_single_error_event(
     case: &str,
     events: &[RecordedEvent],
@@ -1451,18 +1464,11 @@ pub(super) fn assert_single_error_event(
     payload: &str,
     context: &str,
 ) {
-    let content_leaked = events.iter().any(|event| {
-        event.message.contains(payload)
-            || event
-                .fields
-                .iter()
-                .any(|(name, value)| name.contains(payload) || value.contains(payload))
-    });
     if events.len() != 1
         || events[0].level != Level::ERROR
         || events[0].message != expected_message
         || !events[0].fields.is_empty()
-        || content_leaked
+        || events_contain_payload(events, &[payload])
     {
         panic!(
             "{case}: expected exactly one content-free ERROR event with message {expected_message:?}; {context}; events: [{}]",
@@ -1480,16 +1486,6 @@ pub(super) fn assert_restore_write_failure_events(
     payloads: &[&str],
     context: &str,
 ) {
-    let content_leaked = events.iter().any(|event| {
-        payloads.iter().any(|payload| {
-            !payload.is_empty()
-                && (event.message.contains(payload)
-                    || event
-                        .fields
-                        .iter()
-                        .any(|(name, value)| name.contains(payload) || value.contains(payload)))
-        })
-    });
     let events_match = events
         .iter()
         .zip(expected_format_ids)
@@ -1500,10 +1496,16 @@ pub(super) fn assert_restore_write_failure_events(
                 && event.fields[0].0 == "format_id"
                 && event.fields[0].1 == format_id.to_string()
         });
-    if events.len() != expected_format_ids.len() || !events_match || content_leaked {
+    if events.len() != expected_format_ids.len() || !events_match {
         panic!(
-            "{case}: expected exactly {} content-free ERROR event(s) with message {RESTORE_WRITE_FAILURE_MESSAGE:?} and format ids {expected_format_ids:?}; {context}; events: [{}]",
+            "{case}: expected exactly {} ERROR event(s) with message {RESTORE_WRITE_FAILURE_MESSAGE:?} and format ids {expected_format_ids:?}; {context}; events: [{}]",
             expected_format_ids.len(),
+            describe_events(events, Some(RESTORE_WRITE_FAILURE_MESSAGE)),
+        );
+    }
+    if events_contain_payload(events, payloads) {
+        panic!(
+            "{case}: expected content-free restore failure events without payload text; {context}; events: [{}]",
             describe_events(events, Some(RESTORE_WRITE_FAILURE_MESSAGE)),
         );
     }
