@@ -27,6 +27,8 @@ const CF_GDIOBJLAST: u32 = 0x03FF;
 
 const CASE: &str = "unicode text round trip";
 const TEXT: &str = "Rappel café 😀 text";
+const FILE_DISPLAY_PREFIX: &str = "\u{f4a5} File:\n";
+const FILES_DISPLAY_PREFIX: &str = "\u{f4a5} Files:\n";
 
 #[test]
 fn unicode_text_round_trip() {
@@ -182,8 +184,15 @@ fn legacy_ansi_and_oem_text_round_trip() {
             "{case}: display text differs: {}",
             snapshot.summary()
         );
-        assert_representation_block(&captured, format_id, label, &bytes, case, &snapshot);
-        assert_restores_block(&mut harness, captured, format_id, &bytes, case, &snapshot);
+        let check = BlockCheck {
+            case,
+            format_id,
+            label,
+            bytes: &bytes,
+            snapshot: &snapshot,
+        };
+        assert_representation_block(&captured, &check);
+        assert_restores_block(&mut harness, captured, &check);
     }
 }
 
@@ -217,22 +226,15 @@ fn hdrop_files_capture_and_restore() {
             captured.display_text().len(),
             snapshot.summary()
         );
-        assert_representation_block(
-            &captured,
-            CF_HDROP,
-            "CF_HDROP",
-            &case.block,
-            case.name,
-            &snapshot,
-        );
-        assert_restores_block(
-            &mut harness,
-            captured,
-            CF_HDROP,
-            &case.block,
-            case.name,
-            &snapshot,
-        );
+        let check = BlockCheck {
+            case: case.name,
+            format_id: CF_HDROP,
+            label: "CF_HDROP",
+            bytes: &case.block,
+            snapshot: &snapshot,
+        };
+        assert_representation_block(&captured, &check);
+        assert_restores_block(&mut harness, captured, &check);
     }
 }
 
@@ -324,6 +326,10 @@ struct HdropCase {
 }
 
 fn hdrop_cases() -> Vec<HdropCase> {
+    const LARGE_PATH_COUNT: usize = 400;
+    // All generated paths are 191 bytes; 341 complete paths fit under the cap.
+    const LARGE_SHOWN_COUNT: usize = 341;
+
     let wide_single = vec![r"C:\Users\Rappel\single-file.txt".to_owned()];
     let wide_many = vec![
         r"C:\Users\Rappel\Documents\café.txt".to_owned(),
@@ -335,7 +341,16 @@ fn hdrop_cases() -> Vec<HdropCase> {
         format!(r"C:\Users\{}\notes.txt", legacy.text),
         format!(r"C:\Users\{}\archive\notes.txt", legacy.text),
     ];
-    let large_paths: Vec<String> = (0..400).map(large_path).collect();
+    let large_paths: Vec<String> = (0..LARGE_PATH_COUNT).map(large_path).collect();
+    assert!(
+        large_paths.join("\n").len() > 64 * 1024,
+        "the large path list must exceed the 64 KiB Display text cap"
+    );
+    let large_display = format!(
+        "{FILES_DISPLAY_PREFIX}{}\nand {} more",
+        large_paths[..LARGE_SHOWN_COUNT].join("\n"),
+        large_paths.len() - LARGE_SHOWN_COUNT
+    );
 
     vec![
         valid_hdrop_case(
@@ -353,14 +368,16 @@ fn hdrop_cases() -> Vec<HdropCase> {
             &ansi_paths,
             fixture::dropfiles_ansi(&as_strs(&ansi_paths), LegacyCodePage::Ansi),
         ),
-        valid_hdrop_case(
-            "CF_HDROP over 64 KiB path list",
-            &large_paths,
-            fixture::dropfiles_wide(&as_strs(&large_paths)),
-        ),
+        HdropCase {
+            name: "CF_HDROP over 64 KiB path list",
+            block: fixture::dropfiles_wide(&as_strs(&large_paths)),
+            kind: Kind::Files,
+            display_text: large_display,
+            file_count: Some(large_paths.len()),
+        },
         HdropCase {
             name: "CF_HDROP truncated wide path list",
-            block: truncated_wide_dropfiles(),
+            block: fixture::truncated_wide_dropfiles(r"C:\Users\Rappel\truncated.txt"),
             kind: Kind::Other,
             display_text: "CF_HDROP".to_owned(),
             file_count: None,
@@ -373,9 +390,18 @@ fn valid_hdrop_case(name: &'static str, paths: &[String], block: Vec<u8>) -> Hdr
         name,
         block,
         kind: Kind::Files,
-        display_text: expected_file_list_display(paths),
+        display_text: joined_file_display(paths),
         file_count: Some(paths.len()),
     }
+}
+
+fn joined_file_display(paths: &[String]) -> String {
+    let prefix = if paths.len() == 1 {
+        FILE_DISPLAY_PREFIX
+    } else {
+        FILES_DISPLAY_PREFIX
+    };
+    format!("{prefix}{}", paths.join("\n"))
 }
 
 fn as_strs(paths: &[String]) -> Vec<&str> {
@@ -392,113 +418,60 @@ fn large_path(index: usize) -> String {
     format!(r"C:\Users\Rappel\Documents\{FILLER}\project-{index:03}\report-{index:03}.txt")
 }
 
-fn truncated_wide_dropfiles() -> Vec<u8> {
-    let mut block = vec![0u8; 20];
-    let files_offset: u32 = 20;
-    block[0..4].copy_from_slice(&files_offset.to_le_bytes());
-    block[16..20].copy_from_slice(&1u32.to_le_bytes());
-    for unit in r"C:\Users\Rappel\truncated.txt".encode_utf16() {
-        block.extend_from_slice(&unit.to_le_bytes());
-    }
-    block
-}
-
-fn expected_file_list_display(paths: &[String]) -> String {
-    const CAP: usize = 64 * 1024;
-    const FILE_PREFIX: &str = "\u{f4a5} File:\n";
-    const FILES_PREFIX: &str = "\u{f4a5} Files:\n";
-    let mut body = String::new();
-    let mut shown = 0;
-    for (index, path) in paths.iter().enumerate() {
-        if index == 0 {
-            if path.len() <= CAP {
-                body.push_str(path);
-            } else {
-                body.push_str(&truncate_for_cap(path, CAP));
-            }
-            shown = 1;
-            continue;
-        }
-        if body.len() + "\n".len() + path.len() > CAP {
-            break;
-        }
-        body.push('\n');
-        body.push_str(path);
-        shown += 1;
-    }
-    let prefix = if paths.len() == 1 {
-        FILE_PREFIX
-    } else {
-        FILES_PREFIX
-    };
-    let mut display = String::with_capacity(prefix.len() + body.len());
-    display.push_str(prefix);
-    display.push_str(&body);
-    let omitted = paths.len().saturating_sub(shown);
-    if omitted > 0 {
-        display.push_str(&format!("\nand {omitted} more"));
-    }
-    display
-}
-
-fn truncate_for_cap(text: &str, cap: usize) -> String {
-    const ELLIPSIS: &str = "…";
-    let mut end = cap.saturating_sub(ELLIPSIS.len()).min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let mut truncated = String::with_capacity(end + ELLIPSIS.len());
-    truncated.push_str(&text[..end]);
-    truncated.push_str(ELLIPSIS);
-    truncated
-}
-
-fn assert_representation_block(
-    captured: &CapturedContent,
+struct BlockCheck<'a> {
+    case: &'a str,
     format_id: u32,
-    expected_label: &str,
-    expected_bytes: &[u8],
-    case: &str,
-    snapshot: &Snapshot,
-) {
+    label: &'a str,
+    bytes: &'a [u8],
+    snapshot: &'a Snapshot,
+}
+
+fn assert_representation_block(captured: &CapturedContent, check: &BlockCheck<'_>) {
+    let format_id = check.format_id;
+    let snapshot = check.snapshot;
+    let summary = snapshot.summary();
     let representation = captured
         .bundle()
         .iter()
         .find(|representation| representation.format_id() == format_id)
         .unwrap_or_else(|| {
             panic!(
-                "{case}: bundle does not contain format {format_id}: {}",
-                snapshot.summary()
+                "{}: bundle does not contain format {format_id}: {summary}",
+                check.case
             )
         });
-    let summary = snapshot.summary();
     assert_eq!(
         representation.label(),
-        expected_label,
-        "{case}: label differs for format {format_id}: {summary}"
+        check.label,
+        "{}: label differs for format {format_id}: {summary}",
+        check.case
     );
     assert_eq!(
         representation.role(),
         FormatRole::Content,
-        "{case}: role differs for format {format_id}: {summary}"
+        "{}: role differs for format {format_id}: {summary}",
+        check.case
     );
     assert_eq!(
         representation.size(),
-        Some(expected_bytes.len() as u64),
-        "{case}: size differs for format {format_id}: {summary}"
+        Some(check.bytes.len() as u64),
+        "{}: size differs for format {format_id}: {summary}",
+        check.case
     );
     assert!(
         representation.is_retained(),
-        "{case}: format {format_id} was not retained: {summary}"
+        "{}: format {format_id} was not retained: {summary}",
+        check.case
     );
     let bytes = representation
         .bytes()
-        .unwrap_or_else(|| panic!("{case}: format {format_id} has no bytes: {summary}"));
+        .unwrap_or_else(|| panic!("{}: format {format_id} has no bytes: {summary}", check.case));
     assert!(
-        &bytes[..] == expected_bytes,
-        "{case}: retained bytes differ for format {format_id} \
+        &bytes[..] == check.bytes,
+        "{}: retained bytes differ for format {format_id} \
          (expected {} bytes, got {} bytes): {summary}",
-        expected_bytes.len(),
+        check.case,
+        check.bytes.len(),
         bytes.len()
     );
 }
@@ -506,36 +479,36 @@ fn assert_representation_block(
 fn assert_restores_block(
     harness: &mut ShellHarness,
     captured: CapturedContent,
-    format_id: u32,
-    expected_bytes: &[u8],
-    case: &str,
-    snapshot: &Snapshot,
+    check: &BlockCheck<'_>,
 ) {
+    let format_id = check.format_id;
+    let snapshot = check.snapshot;
+    let summary = snapshot.summary();
     let write_result = harness.write(captured);
     assert!(
         write_result.is_ok(),
-        "{case}: write failed: {write_result:?}; {}",
-        snapshot.summary()
+        "{}: write failed: {write_result:?}; {summary}",
+        check.case
     );
-    let outcome = harness.await_restore_outcome(case);
+    let outcome = harness.await_restore_outcome(check.case);
     assert_eq!(
         outcome,
         RestoreOutcome::Accepted,
-        "{case}: restore outcome differs: {}",
-        snapshot.summary()
+        "{}: restore outcome differs: {summary}",
+        check.case
     );
     let restored = harness.fixture().read_block(format_id).unwrap_or_else(|| {
         panic!(
-            "{case}: restored format {format_id} is missing: {}",
-            snapshot.summary()
+            "{}: restored format {format_id} is missing: {summary}",
+            check.case
         )
     });
     assert!(
-        restored.as_slice() == expected_bytes,
-        "{case}: restored bytes differ for format {format_id} \
-         (expected {} bytes, got {} bytes): {}",
-        expected_bytes.len(),
-        restored.len(),
-        snapshot.summary()
+        restored.as_slice() == check.bytes,
+        "{}: restored bytes differ for format {format_id} \
+         (expected {} bytes, got {} bytes): {summary}",
+        check.case,
+        check.bytes.len(),
+        restored.len()
     );
 }

@@ -503,24 +503,65 @@ pub(super) fn encode_legacy(text: &str, code_page: LegacyCodePage) -> Vec<u8> {
     }
 }
 
-fn try_encode_legacy(text: &str, code_page: LegacyCodePage) -> Result<Vec<u8>, String> {
+#[derive(Clone, Copy)]
+struct SystemCodePage {
+    legacy: LegacyCodePage,
+    id: u32,
+    number: u32,
+}
+
+impl LegacyCodePage {
+    fn system(self) -> SystemCodePage {
+        match self {
+            Self::Ansi => SystemCodePage {
+                legacy: self,
+                id: CP_ACP,
+                number: unsafe { GetACP() },
+            },
+            Self::Oem => SystemCodePage {
+                legacy: self,
+                id: CP_OEMCP,
+                number: unsafe { GetOEMCP() },
+            },
+        }
+    }
+}
+
+fn try_encode_legacy(text: &str, legacy: LegacyCodePage) -> Result<Vec<u8>, String> {
     if text.is_empty() {
         return Ok(Vec::new());
     }
-    let page = code_page_value(code_page);
-    let page_number = system_code_page(code_page);
+    let code_page = legacy.system();
     let wide: Vec<u16> = text.encode_utf16().collect();
-    let wide_len = i32::try_from(wide.len()).map_err(|_| {
+    let encoded = encode_wide(&wide, code_page, text)?;
+    let units = decode_multi_byte(&encoded, code_page, text)?;
+    let round_trip = String::from_utf16(&units).map_err(|_| {
         format!(
-            "text {text:?} has {} UTF-16 units, too many to encode on code page \
-             {page_number} ({code_page:?})",
-            wide.len()
+            "decoded bytes for {text:?} are not valid UTF-16 on code page {} ({:?})",
+            code_page.number, code_page.legacy
         )
     })?;
+    if round_trip != text {
+        return Err(format!(
+            "text {text:?} does not round-trip through code page {} ({:?}): decoded as {round_trip:?}",
+            code_page.number, code_page.legacy
+        ));
+    }
+    Ok(encoded)
+}
 
+fn encode_wide(wide: &[u16], code_page: SystemCodePage, text: &str) -> Result<Vec<u8>, String> {
+    let wide_len = i32::try_from(wide.len()).map_err(|_| {
+        format!(
+            "text {text:?} has {} UTF-16 units, too many to encode on code page {} ({:?})",
+            wide.len(),
+            code_page.number,
+            code_page.legacy
+        )
+    })?;
     let needed = unsafe {
         WideCharToMultiByte(
-            page,
+            code_page.id,
             0,
             wide.as_ptr(),
             wide_len,
@@ -533,21 +574,21 @@ fn try_encode_legacy(text: &str, code_page: LegacyCodePage) -> Result<Vec<u8>, S
     if needed <= 0 {
         let error = unsafe { GetLastError() };
         return Err(format!(
-            "WideCharToMultiByte size query failed for {text:?} on code page \
-             {page_number} ({code_page:?}, Win32 error {error})"
+            "WideCharToMultiByte size query failed for {text:?} on code page {} ({:?}, Win32 error {error})",
+            code_page.number, code_page.legacy
         ));
     }
     let capacity = usize::try_from(needed).map_err(|_| {
         format!(
-            "encoded length {needed} is invalid for {text:?} on code page \
-             {page_number} ({code_page:?})"
+            "encoded length {needed} is invalid for {text:?} on code page {} ({:?})",
+            code_page.number, code_page.legacy
         )
     })?;
     let mut encoded = vec![0u8; capacity];
     let mut used_default: BOOL = 0;
     let written = unsafe {
         WideCharToMultiByte(
-            page,
+            code_page.id,
             0,
             wide.as_ptr(),
             wide_len,
@@ -560,52 +601,70 @@ fn try_encode_legacy(text: &str, code_page: LegacyCodePage) -> Result<Vec<u8>, S
     if written <= 0 {
         let error = unsafe { GetLastError() };
         return Err(format!(
-            "WideCharToMultiByte conversion failed for {text:?} on code page \
-             {page_number} ({code_page:?}, Win32 error {error})"
+            "WideCharToMultiByte conversion failed for {text:?} on code page {} ({:?}, Win32 error {error})",
+            code_page.number, code_page.legacy
         ));
     }
     if written != needed {
         return Err(format!(
             "WideCharToMultiByte wrote {written} bytes instead of {needed} for {text:?} \
-             on code page {page_number} ({code_page:?})"
+             on code page {} ({:?})",
+            code_page.number, code_page.legacy
         ));
     }
     if used_default != 0 {
         return Err(format!(
-            "text {text:?} is not lossless on code page {page_number} ({code_page:?}): \
-             a default character was substituted"
+            "text {text:?} is not lossless on code page {} ({:?}): \
+             a default character was substituted",
+            code_page.number, code_page.legacy
         ));
     }
-    let written_len = usize::try_from(written).map_err(|_| {
+    Ok(encoded)
+}
+
+fn decode_multi_byte(
+    encoded: &[u8],
+    code_page: SystemCodePage,
+    text: &str,
+) -> Result<Vec<u16>, String> {
+    let input_len = i32::try_from(encoded.len()).map_err(|_| {
         format!(
-            "written length {written} is invalid for {text:?} on code page \
-             {page_number} ({code_page:?})"
+            "encoded text for {text:?} has {} bytes, too many to decode on code page {} ({:?})",
+            encoded.len(),
+            code_page.number,
+            code_page.legacy
         )
     })?;
-    encoded.truncate(written_len);
-
-    let decoded_units =
-        unsafe { MultiByteToWideChar(page, 0, encoded.as_ptr(), written, ptr::null_mut(), 0) };
+    let decoded_units = unsafe {
+        MultiByteToWideChar(
+            code_page.id,
+            0,
+            encoded.as_ptr(),
+            input_len,
+            ptr::null_mut(),
+            0,
+        )
+    };
     if decoded_units <= 0 {
         let error = unsafe { GetLastError() };
         return Err(format!(
-            "MultiByteToWideChar size query failed for {text:?} on code page \
-             {page_number} ({code_page:?}, Win32 error {error})"
+            "MultiByteToWideChar size query failed for {text:?} on code page {} ({:?}, Win32 error {error})",
+            code_page.number, code_page.legacy
         ));
     }
-    let decoded_capacity = usize::try_from(decoded_units).map_err(|_| {
+    let capacity = usize::try_from(decoded_units).map_err(|_| {
         format!(
-            "decoded length {decoded_units} is invalid for {text:?} on code page \
-             {page_number} ({code_page:?})"
+            "decoded length {decoded_units} is invalid for {text:?} on code page {} ({:?})",
+            code_page.number, code_page.legacy
         )
     })?;
-    let mut units = vec![0u16; decoded_capacity];
+    let mut units = vec![0u16; capacity];
     let decoded = unsafe {
         MultiByteToWideChar(
-            page,
+            code_page.id,
             0,
             encoded.as_ptr(),
-            written,
+            input_len,
             units.as_mut_ptr(),
             decoded_units,
         )
@@ -613,56 +672,39 @@ fn try_encode_legacy(text: &str, code_page: LegacyCodePage) -> Result<Vec<u8>, S
     if decoded <= 0 {
         let error = unsafe { GetLastError() };
         return Err(format!(
-            "MultiByteToWideChar conversion failed for {text:?} on code page \
-             {page_number} ({code_page:?}, Win32 error {error})"
+            "MultiByteToWideChar conversion failed for {text:?} on code page {} ({:?}, Win32 error {error})",
+            code_page.number, code_page.legacy
         ));
     }
     if decoded != decoded_units {
         return Err(format!(
             "MultiByteToWideChar wrote {decoded} units instead of {decoded_units} for \
-             {text:?} on code page {page_number} ({code_page:?})"
+             {text:?} on code page {} ({:?})",
+            code_page.number, code_page.legacy
         ));
     }
-    let decoded_len = usize::try_from(decoded).map_err(|_| {
-        format!(
-            "decoded length {decoded} is invalid for {text:?} on code page \
-             {page_number} ({code_page:?})"
-        )
-    })?;
-    units.truncate(decoded_len);
-    let round_trip = String::from_utf16(&units).map_err(|_| {
-        format!(
-            "decoded bytes for {text:?} are not valid UTF-16 on code page \
-             {page_number} ({code_page:?})"
-        )
-    })?;
-    if round_trip != text {
-        return Err(format!(
-            "text {text:?} does not round-trip through code page {page_number} \
-             ({code_page:?}): decoded as {round_trip:?}"
-        ));
-    }
-    Ok(encoded)
+    Ok(units)
 }
 
-fn code_page_value(code_page: LegacyCodePage) -> u32 {
-    match code_page {
-        LegacyCodePage::Ansi => CP_ACP,
-        LegacyCodePage::Oem => CP_OEMCP,
-    }
+#[derive(Clone, Copy)]
+enum DropFilesEncoding {
+    Ansi,
+    Wide,
 }
 
-fn system_code_page(code_page: LegacyCodePage) -> u32 {
-    match code_page {
-        LegacyCodePage::Ansi => unsafe { GetACP() },
-        LegacyCodePage::Oem => unsafe { GetOEMCP() },
+impl DropFilesEncoding {
+    fn f_wide(self) -> u32 {
+        match self {
+            Self::Ansi => 0,
+            Self::Wide => 1,
+        }
     }
 }
 
 /// Builds a wide `DROPFILES` block listing `paths` as NUL-terminated UTF-16LE
 /// strings followed by a final extra NUL terminator.
 pub(super) fn dropfiles_wide(paths: &[&str]) -> Vec<u8> {
-    let mut block = dropfiles_header(true);
+    let mut block = dropfiles_header(DropFilesEncoding::Wide);
     for &path in paths {
         for unit in path.encode_utf16() {
             block.extend_from_slice(&unit.to_le_bytes());
@@ -676,7 +718,7 @@ pub(super) fn dropfiles_wide(paths: &[&str]) -> Vec<u8> {
 /// Builds an ANSI `DROPFILES` block encoding `paths` under `code_page` as
 /// NUL-terminated bytes followed by a final extra NUL terminator.
 pub(super) fn dropfiles_ansi(paths: &[&str], code_page: LegacyCodePage) -> Vec<u8> {
-    let mut block = dropfiles_header(false);
+    let mut block = dropfiles_header(DropFilesEncoding::Ansi);
     for &path in paths {
         block.extend_from_slice(&encode_legacy(path, code_page));
         block.push(0);
@@ -685,13 +727,22 @@ pub(super) fn dropfiles_ansi(paths: &[&str], code_page: LegacyCodePage) -> Vec<u
     block
 }
 
-fn dropfiles_header(wide: bool) -> Vec<u8> {
+/// Builds a wide `DROPFILES` block whose single path is cut off without a
+/// terminating NUL unit.
+pub(super) fn truncated_wide_dropfiles(path: &str) -> Vec<u8> {
+    let mut block = dropfiles_header(DropFilesEncoding::Wide);
+    for unit in path.encode_utf16() {
+        block.extend_from_slice(&unit.to_le_bytes());
+    }
+    block
+}
+
+fn dropfiles_header(encoding: DropFilesEncoding) -> Vec<u8> {
     let mut header = vec![0u8; DROPFILES_HEADER_LEN];
     let files_offset = DROPFILES_HEADER_LEN as u32;
     header[DROPFILES_PFILES_OFFSET..DROPFILES_PFILES_OFFSET + 4]
         .copy_from_slice(&files_offset.to_le_bytes());
-    let f_wide: u32 = if wide { 1 } else { 0 };
     header[DROPFILES_FWIDE_OFFSET..DROPFILES_FWIDE_OFFSET + 4]
-        .copy_from_slice(&f_wide.to_le_bytes());
+        .copy_from_slice(&encoding.f_wide().to_le_bytes());
     header
 }
