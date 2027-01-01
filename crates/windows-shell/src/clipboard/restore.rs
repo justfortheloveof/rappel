@@ -7,7 +7,7 @@
 
 use rappel_core::{CapturedContent, RestoreOutcome};
 
-use super::capture_policy::{WriteOp, restore_plan};
+use super::capture_policy::restore_plan;
 use super::echo::{EchoGuard, Sequence};
 
 /// One clipboard operation that failed during a restore.
@@ -79,7 +79,7 @@ pub(crate) fn execute(
     guard: &mut EchoGuard,
     clipboard: &mut impl ClipboardWrite,
 ) -> RestoreReport {
-    let plan: Vec<WriteOp> = restore_plan(content);
+    let plan = restore_plan(content);
     if plan.is_empty() {
         return RestoreReport::new(RestoreOutcome::Rejected, Vec::new());
     }

@@ -399,8 +399,17 @@ enum DroppedFact {
     FileList(FileListSummary),
     /// A readable image; `None` means its header did not parse.
     Image(Option<(u32, u32)>),
-    /// The decoded text of a plain-text block that decoded non-empty.
-    Text { format_id: u32, text: String },
+    /// The decoded text of a plain-text block that decoded non-empty, with its
+    /// preference rank.
+    Text { rank: usize, text: String },
+}
+
+/// A dropped plain-text candidate: its recorded index, preference rank and
+/// decoded text.
+struct DroppedText {
+    index: usize,
+    rank: usize,
+    text: String,
 }
 
 /// Display facts derived while reading blocks that retention will not keep.
@@ -411,7 +420,7 @@ enum DroppedFact {
 /// immediately.
 struct DroppedFacts {
     facts: Vec<Option<DroppedFact>>,
-    text: Option<(usize, usize, String)>,
+    text: Option<DroppedText>,
     file_list_found: bool,
     readable_image_found: bool,
 }
@@ -457,12 +466,9 @@ impl DroppedFacts {
                 }
                 self.facts[index] = Some(fact);
             }
-            DroppedFact::Text { format_id, text } => {
-                let Some(rank) = plain_text_rank(format_id) else {
-                    return;
-                };
-                if self.text.as_ref().is_none_or(|(_, held, _)| rank < *held) {
-                    self.text = Some((index, rank, text));
+            DroppedFact::Text { rank, text } => {
+                if self.text.as_ref().is_none_or(|held| rank < held.rank) {
+                    self.text = Some(DroppedText { index, rank, text });
                 }
             }
         }
@@ -493,8 +499,8 @@ impl DroppedFacts {
     /// Takes a dropped text block's decoded text when one is stored for this
     /// index.
     fn take_text(&mut self, index: usize) -> Option<String> {
-        let (text_index, _, text) = self.text.as_mut()?;
-        (*text_index == index).then(|| std::mem::take(text))
+        let held = self.text.as_mut()?;
+        (held.index == index).then(|| std::mem::take(&mut held.text))
     }
 }
 
@@ -516,10 +522,9 @@ fn dropped_fact(
     if let Some(format) = descriptor.image_format() {
         return Some(DroppedFact::Image(parse_image_dimensions(format, block)));
     }
-    if !skip_text && plain_text_rank(descriptor.id).is_some() {
-        let format_id = descriptor.id;
-        return decode_plain_text(format_id, block, decoder)
-            .map(|text| DroppedFact::Text { format_id, text });
+    if !skip_text && let Some(rank) = plain_text_rank(descriptor.id) {
+        return decode_plain_text(descriptor.id, block, decoder)
+            .map(|text| DroppedFact::Text { rank, text });
     }
     None
 }
