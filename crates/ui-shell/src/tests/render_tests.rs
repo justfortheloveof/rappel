@@ -6654,11 +6654,11 @@ fn assert_divider_line_is_neutral(
     );
 }
 
-/// The frame's one 6 × 26 px `kind` handle centred on `centre_x`.
+/// The frame's one 6 × 26 px `label` handle centred on `centre_x`.
 fn painted_handle_centred_on<'a>(
     frame: &'a PaintedFrame,
     centre_x: f32,
-    kind: &str,
+    label: &str,
 ) -> &'a PaintedRect {
     let handles: Vec<&PaintedRect> = frame
         .rects
@@ -6672,7 +6672,7 @@ fn painted_handle_centred_on<'a>(
     assert_eq!(
         handles.len(),
         1,
-        "the frame paints {} 6 × 26 {kind} handles centred on x={centre_x}, not one: {handles:?}",
+        "the frame paints {} 6 × 26 {label} handles centred on x={centre_x}, not one: {handles:?}",
         handles.len()
     );
     handles[0]
@@ -6700,54 +6700,148 @@ fn assert_no_edge_line(frame: &PaintedFrame, context: &str) {
     );
 }
 
-fn settled_grip_shell(grip: Grip, theme: Theme) -> (UiShell, eframe::egui::Context) {
-    match grip {
-        Grip::Divider => settled_pointer_shell(theme),
-        Grip::Edge => settled_collapsed_details_shell(theme),
-    }
-}
+const AWAY_OFFSET_Y: f32 = 60.0;
+const DRAG_OFFSET_Y: f32 = 80.0;
 
-fn grip_name(grip: Grip) -> &'static str {
-    match grip {
-        Grip::Divider => "divider",
-        Grip::Edge => "collapsed edge",
-    }
-}
-
-fn grip_handle<'a>(
+#[derive(Clone, Copy)]
+struct GripCase {
     grip: Grip,
-    frame: &'a PaintedFrame,
-    window: Rect,
-    shell: &UiShell,
-) -> &'a PaintedRect {
-    match grip {
-        Grip::Divider => painted_divider_handle(frame, panes_split_x_in_window(shell, window)),
-        Grip::Edge => painted_edge_handle(frame, window.right() - PANEL_MARGIN),
+    name: &'static str,
+    line_name: &'static str,
+    collapse_verb: &'static str,
+    collapse_past: &'static str,
+    release_over_action: &'static str,
+    double_click_percent: u8,
+    active_frame_is_move: bool,
+}
+
+const DIVIDER: GripCase = GripCase {
+    grip: Grip::Divider,
+    name: "divider",
+    line_name: "divider line",
+    collapse_verb: "collapse",
+    collapse_past: "collapsed",
+    release_over_action: "releasing the divider drag over the handle",
+    double_click_percent: 100,
+    active_frame_is_move: false,
+};
+
+const EDGE: GripCase = GripCase {
+    grip: Grip::Edge,
+    name: "collapsed edge",
+    line_name: "collapsed edge strip",
+    collapse_verb: "restore",
+    collapse_past: "restored",
+    release_over_action: "releasing the collapsed edge drag over the restored divider handle",
+    double_click_percent: 35,
+    active_frame_is_move: true,
+};
+
+impl GripCase {
+    fn shell(self, theme: Theme) -> (UiShell, eframe::egui::Context) {
+        match self.grip {
+            Grip::Divider => settled_pointer_shell(theme),
+            Grip::Edge => settled_collapsed_details_shell(theme),
+        }
+    }
+
+    fn handle<'a>(self, frame: &'a PaintedFrame, window: Rect, shell: &UiShell) -> &'a PaintedRect {
+        match self.grip {
+            Grip::Divider => painted_divider_handle(frame, panes_split_x_in_window(shell, window)),
+            Grip::Edge => painted_edge_handle(frame, window.right() - PANEL_MARGIN),
+        }
+    }
+
+    fn assert_divider_line(
+        self,
+        frame: &PaintedFrame,
+        ctx: &eframe::egui::Context,
+        theme: Theme,
+        split_x: f32,
+        context: &str,
+    ) {
+        assert_divider_line_is_neutral(
+            frame,
+            ctx,
+            theme,
+            split_x,
+            &format!("{} / {context}", self.name),
+        );
+    }
+
+    fn assert_line(
+        self,
+        frame: &PaintedFrame,
+        ctx: &eframe::egui::Context,
+        theme: Theme,
+        split_x: f32,
+        context: &str,
+    ) {
+        match self.grip {
+            Grip::Divider => self.assert_divider_line(frame, ctx, theme, split_x, context),
+            Grip::Edge => {
+                assert_no_edge_line(frame, &format!("{theme:?} / {} / {context}", self.name))
+            }
+        }
+    }
+
+    fn away_point(self, handle_centre: Pos2) -> Pos2 {
+        pos2(handle_centre.x, handle_centre.y - AWAY_OFFSET_Y)
+    }
+
+    fn away_drag_x(self, window: Rect, split_x: f32) -> f32 {
+        match self.grip {
+            Grip::Divider => split_x + 120.0,
+            Grip::Edge => mid_pane_x(window),
+        }
     }
 }
 
-fn release_over_cursor_action(grip: Grip) -> &'static str {
-    match grip {
-        Grip::Divider => "releasing the divider drag over the handle",
-        Grip::Edge => "releasing the collapsed edge drag over the restored divider handle",
-    }
+fn mid_pane_x(window: Rect) -> f32 {
+    window.left() + PANEL_MARGIN + panes_width(window.width()) / 2.0
 }
 
-fn assert_default_cursor(frame: &PaintedFrame, theme: Theme, action: &str) {
+fn assert_cursor(frame: &PaintedFrame, theme: Theme, action: &str, expected: CursorIcon) {
     assert_eq!(
-        frame.cursor_icon,
-        CursorIcon::Default,
-        "{theme:?}: {action} emitted {:?}, not the arrow cursor",
+        frame.cursor_icon, expected,
+        "{theme:?}: {action} emitted {:?}, not the expected {expected:?} cursor",
         frame.cursor_icon
     );
 }
 
-fn assert_resize_cursor(frame: &PaintedFrame, theme: Theme, action: &str) {
+fn assert_handle_fill(
+    handle: &PaintedRect,
+    expected: Color32,
+    theme: Theme,
+    grip: GripCase,
+    action: &str,
+) {
     assert_eq!(
-        frame.cursor_icon,
-        CursorIcon::ResizeHorizontal,
-        "{theme:?}: {action} emitted {:?}, not the horizontal-resize cursor",
-        frame.cursor_icon
+        handle.fill, expected,
+        "{theme:?}: {} {action}: handle fill is {:?}, not {expected:?}",
+        grip.name, handle.fill
+    );
+}
+
+fn assert_edge_handle_geometry(
+    handle: &PaintedRect,
+    ctx: &eframe::egui::Context,
+    theme: Theme,
+    window: Rect,
+) {
+    let edge_x = window.right() - PANEL_MARGIN;
+    assert!(
+        (handle.rect.right() - edge_x).abs() <= 0.01,
+        "{theme:?}: the collapsed edge handle sits at x={}..={}, not hugging the pane area's right edge {edge_x}",
+        handle.rect.left(),
+        handle.rect.right()
+    );
+    let (top, bottom) = pane_area_vertical_bounds(ctx, theme);
+    let expected_center_y = (top + bottom) / 2.0;
+    assert!(
+        (handle.rect.center().y - expected_center_y).abs() <= 0.01,
+        "{theme:?}: the collapsed edge handle is centred on y={}, not the pane area's centre {expected_center_y}",
+        handle.rect.center().y
     );
 }
 
@@ -6756,50 +6850,55 @@ fn drive_grip_to_drag(
     shell: &mut UiShell,
     ctx: &eframe::egui::Context,
     theme: Theme,
-    grip: Grip,
+    grip: GripCase,
     settled: &PaintedFrame,
     drag_to: Pos2,
 ) {
-    assert_default_cursor(
+    assert_cursor(
         settled,
         theme,
-        &format!("the settled {} frame", grip_name(grip)),
+        &format!("the settled {} frame", grip.name),
+        CursorIcon::Default,
     );
-    let handle_centre = grip_handle(grip, settled, window, shell).rect.center();
+    let handle_centre = grip.handle(settled, window, shell).rect.center();
 
     let hovered = render_frame_shapes_in_window(window, shell, ctx, move_to(handle_centre));
-    assert_resize_cursor(
+    assert_cursor(
         &hovered,
         theme,
-        &format!("hovering the {} handle", grip_name(grip)),
+        &format!("hovering the {} handle", grip.name),
+        CursorIcon::ResizeHorizontal,
     );
 
     let pressed = render_frame_shapes_in_window(window, shell, ctx, press_at(handle_centre));
-    assert_resize_cursor(
+    assert_cursor(
         &pressed,
         theme,
-        &format!("pressing the {} handle", grip_name(grip)),
+        &format!("pressing the {} handle", grip.name),
+        CursorIcon::ResizeHorizontal,
     );
 
     let held = render_frame_shapes_in_window(window, shell, ctx, Vec::new());
-    assert_resize_cursor(
+    assert_cursor(
         &held,
         theme,
-        &format!("holding the pressed {} handle", grip_name(grip)),
+        &format!("holding the pressed {} handle", grip.name),
+        CursorIcon::ResizeHorizontal,
     );
 
     render_frame_shapes_in_window(window, shell, ctx, move_to(drag_to));
     let dragged = render_frame_shapes_in_window(window, shell, ctx, Vec::new());
-    let dragged_handle = grip_handle(grip, &dragged, window, shell).rect;
+    let dragged_handle = grip.handle(&dragged, window, shell).rect;
     assert!(
         !dragged_handle.contains(drag_to),
         "{theme:?}: the drag target {drag_to:?} is still on the {} handle {dragged_handle:?}",
-        grip_name(grip)
+        grip.name
     );
-    assert_resize_cursor(
+    assert_cursor(
         &dragged,
         theme,
-        &format!("dragging the {} handle off it", grip_name(grip)),
+        &format!("dragging the {} handle off it", grip.name),
+        CursorIcon::ResizeHorizontal,
     );
 }
 
@@ -6808,258 +6907,170 @@ fn assert_release_away_clears_drag_cursor(
     shell: &mut UiShell,
     ctx: &eframe::egui::Context,
     theme: Theme,
-    grip: Grip,
+    grip: GripCase,
     drag_to: Pos2,
 ) {
     let released = render_frame_shapes_in_window(window, shell, ctx, release_at(drag_to));
-    assert_default_cursor(
+    assert_cursor(
         &released,
         theme,
-        &format!(
-            "releasing the {} drag away from the handle",
-            grip_name(grip)
-        ),
+        &format!("releasing the {} drag away from the handle", grip.name),
+        CursorIcon::Default,
     );
     let after_release = render_frame_shapes_in_window(window, shell, ctx, Vec::new());
-    assert_default_cursor(
+    assert_cursor(
         &after_release,
         theme,
-        &format!(
-            "the frame after releasing the {} drag away",
-            grip_name(grip)
-        ),
+        &format!("the frame after releasing the {} drag away", grip.name),
+        CursorIcon::Default,
     );
 }
 
-fn assert_release_over_dragged_handle_cursor(window: Rect, theme: Theme, grip: Grip) {
-    let (mut shell, ctx) = settled_grip_shell(grip, theme);
+fn assert_release_over_dragged_handle_cursor(window: Rect, theme: Theme, grip: GripCase) {
+    let (mut shell, ctx) = grip.shell(theme);
     let settled = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
-    let handle_centre = grip_handle(grip, &settled, window, &shell).rect.center();
-    let target_x = window.left() + PANEL_MARGIN + panes_width(window.width()) / 2.0;
-    let drag_to = pos2(target_x, handle_centre.y + 80.0);
+    let handle_centre = grip.handle(&settled, window, &shell).rect.center();
+    let target_x = mid_pane_x(window);
+    let drag_to = pos2(target_x, handle_centre.y + DRAG_OFFSET_Y);
 
     render_frame_shapes_in_window(window, &mut shell, &ctx, press_at(handle_centre));
     render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(drag_to));
     render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
     let moved = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+    // An edge drag restores Details mid-drag, so both grips paint a divider
+    // handle at the dragged target here.
     let current_centre = painted_divider_handle(&moved, target_x).rect.center();
     render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(current_centre));
     let released =
         render_frame_shapes_in_window(window, &mut shell, &ctx, release_at(current_centre));
-    assert_resize_cursor(&released, theme, release_over_cursor_action(grip));
+    assert_cursor(
+        &released,
+        theme,
+        grip.release_over_action,
+        CursorIcon::ResizeHorizontal,
+    );
 }
 
-fn assert_double_click_handle_cursor(window: Rect, theme: Theme, grip: Grip) {
-    let (mut shell, ctx) = settled_grip_shell(grip, theme);
+fn assert_double_click_handle_cursor(window: Rect, theme: Theme, grip: GripCase) {
+    let (mut shell, ctx) = grip.shell(theme);
     let settled = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
-    let handle_centre = grip_handle(grip, &settled, window, &shell).rect.center();
+    let handle_centre = grip.handle(&settled, window, &shell).rect.center();
 
     render_frame_shapes_in_window(window, &mut shell, &ctx, click_at(handle_centre));
     let double_clicked =
         render_frame_shapes_in_window(window, &mut shell, &ctx, click_at(handle_centre));
-    assert_resize_cursor(
+    assert_cursor(
         &double_clicked,
         theme,
-        &format!("double-clicking the {} handle", grip_name(grip)),
+        &format!("double-clicking the {} handle", grip.name),
+        CursorIcon::ResizeHorizontal,
     );
 }
 
-fn grip_line_name(grip: Grip) -> &'static str {
-    match grip {
-        Grip::Divider => "divider line",
-        Grip::Edge => "collapsed edge strip",
-    }
-}
-
-fn grip_collapse_verb(grip: Grip) -> &'static str {
-    match grip {
-        Grip::Divider => "collapse",
-        Grip::Edge => "restore",
-    }
-}
-
-fn grip_collapse_past(grip: Grip) -> &'static str {
-    match grip {
-        Grip::Divider => "collapsed",
-        Grip::Edge => "restored",
-    }
-}
-
-fn grip_away_point(grip: Grip, window: Rect, shell: &UiShell, handle_centre: Pos2) -> Pos2 {
-    let x = match grip {
-        Grip::Divider => panes_split_x_in_window(shell, window),
-        Grip::Edge => window.right() - PANEL_MARGIN - 3.0,
-    };
-    pos2(x, handle_centre.y - 60.0)
-}
-
-fn grip_away_drag_x(grip: Grip, window: Rect, split_x: f32) -> f32 {
-    match grip {
-        Grip::Divider => split_x + 120.0,
-        Grip::Edge => window.left() + PANEL_MARGIN + panes_width(window.width()) / 2.0,
-    }
-}
-
-fn assert_grip_line(
-    grip: Grip,
-    frame: &PaintedFrame,
-    ctx: &eframe::egui::Context,
-    theme: Theme,
-    split_x: f32,
-    context: &str,
-) {
-    match grip {
-        Grip::Divider => assert_divider_line_is_neutral(frame, ctx, theme, split_x, context),
-        Grip::Edge => assert_no_edge_line(frame, &format!("{theme:?} / {context}")),
-    }
-}
-
-fn assert_neutral_fill(handle: &PaintedRect, neutral: Color32, theme: Theme, context: &str) {
-    assert_eq!(
-        handle.fill, neutral,
-        "{theme:?}: {context}: handle fill is {:?}, not neutral {neutral:?}",
-        handle.fill
-    );
-}
-
-fn assert_accent_fill(handle: &PaintedRect, theme: Theme, context: &str) {
-    assert_eq!(
-        handle.fill, ACCENT,
-        "{theme:?}: {context}: handle fill is {:?}, not Accent",
-        handle.fill
-    );
-}
-
-fn assert_settled_grip_geometry(
-    grip: Grip,
-    handle: &PaintedRect,
-    ctx: &eframe::egui::Context,
-    theme: Theme,
-    window: Rect,
-) {
-    if let Grip::Edge = grip {
-        let edge_x = window.right() - PANEL_MARGIN;
-        assert!(
-            (handle.rect.right() - edge_x).abs() <= 0.01,
-            "{theme:?}: the collapsed edge handle sits at x={}..={}, not hugging the pane area's right edge {edge_x}",
-            handle.rect.left(),
-            handle.rect.right()
-        );
-        let (top, bottom) = pane_area_vertical_bounds(ctx, theme);
-        let expected_center_y = (top + bottom) / 2.0;
-        assert!(
-            (handle.rect.center().y - expected_center_y).abs() <= 0.01,
-            "{theme:?}: the collapsed edge handle is centred on y={}, not the pane area's centre {expected_center_y}",
-            handle.rect.center().y
-        );
-    }
-}
-
-fn assert_grip_hover_switches(window: Rect, grip: Grip, theme: Theme) {
-    let (mut shell, ctx) = settled_grip_shell(grip, theme);
+fn assert_grip_hover_switches(window: Rect, grip: GripCase, theme: Theme) {
+    let (mut shell, ctx) = grip.shell(theme);
     let neutral = neutral_stroke(&ctx, theme);
     let settled = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
     let split_x = panes_split_x_in_window(&shell, window);
-    assert_grip_line(grip, &settled, &ctx, theme, split_x, "settled");
-    let handle = grip_handle(grip, &settled, window, &shell);
-    assert_settled_grip_geometry(grip, handle, &ctx, theme, window);
-    assert_neutral_fill(handle, neutral, theme, "settled");
+    grip.assert_line(&settled, &ctx, theme, split_x, "settled");
+    let handle = grip.handle(&settled, window, &shell);
+    if let Grip::Edge = grip.grip {
+        assert_edge_handle_geometry(handle, &ctx, theme, window);
+    }
+    assert_handle_fill(handle, neutral, theme, grip, "settled");
     let handle_centre = handle.rect.center();
-    let away_point = grip_away_point(grip, window, &shell, handle_centre);
+    let away_point = grip.away_point(handle_centre);
 
     let away_hovered = render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(away_point));
-    assert_grip_line(
-        grip,
+    grip.assert_line(
         &away_hovered,
         &ctx,
         theme,
         split_x,
         "hovering away from the handle",
     );
-    assert_default_cursor(
+    assert_cursor(
         &away_hovered,
         theme,
-        &format!("hovering the {}", grip_line_name(grip)),
+        &format!("hovering the {}", grip.line_name),
+        CursorIcon::Default,
     );
-    assert_neutral_fill(
-        grip_handle(grip, &away_hovered, window, &shell),
+    assert_handle_fill(
+        grip.handle(&away_hovered, window, &shell),
         neutral,
         theme,
+        grip,
         "hovering away from the handle",
     );
 
     let handle_hovered =
         render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(handle_centre));
-    assert_grip_line(
+    grip.assert_line(&handle_hovered, &ctx, theme, split_x, "hovering the handle");
+    assert_handle_fill(
+        grip.handle(&handle_hovered, window, &shell),
+        ACCENT,
+        theme,
         grip,
-        &handle_hovered,
-        &ctx,
-        theme,
-        split_x,
-        "hovering the handle",
-    );
-    assert_accent_fill(
-        grip_handle(grip, &handle_hovered, window, &shell),
-        theme,
         "hovering the handle",
     );
 
     let away_again = render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(away_point));
-    assert_grip_line(
-        grip,
+    grip.assert_line(
         &away_again,
         &ctx,
         theme,
         split_x,
         "moving from the handle away",
     );
-    assert_neutral_fill(
-        grip_handle(grip, &away_again, window, &shell),
+    assert_handle_fill(
+        grip.handle(&away_again, window, &shell),
         neutral,
         theme,
+        grip,
         "moving from the handle away",
     );
 
     let back_on_handle =
         render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(handle_centre));
-    assert_grip_line(
-        grip,
+    grip.assert_line(
         &back_on_handle,
         &ctx,
         theme,
         split_x,
         "moving back onto the handle",
     );
-    assert_accent_fill(
-        grip_handle(grip, &back_on_handle, window, &shell),
+    assert_handle_fill(
+        grip.handle(&back_on_handle, window, &shell),
+        ACCENT,
         theme,
+        grip,
         "moving back onto the handle",
     );
 }
 
-fn assert_grip_away_drag_is_inert(window: Rect, grip: Grip, theme: Theme) {
-    let (mut shell, ctx) = settled_grip_shell(grip, theme);
+fn assert_grip_away_drag_is_inert(window: Rect, grip: GripCase, theme: Theme) {
+    let (mut shell, ctx) = grip.shell(theme);
     let neutral = neutral_stroke(&ctx, theme);
     let settled = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
     let split_x = panes_split_x_in_window(&shell, window);
-    let handle_centre = grip_handle(grip, &settled, window, &shell).rect.center();
-    let away_point = grip_away_point(grip, window, &shell, handle_centre);
+    let handle_centre = grip.handle(&settled, window, &shell).rect.center();
+    let away_point = grip.away_point(handle_centre);
     let initial_percent = shell.settings().left_pane_percent;
-    let drag_to = pos2(grip_away_drag_x(grip, window, split_x), away_point.y);
+    let drag_to = pos2(grip.away_drag_x(window, split_x), away_point.y);
 
     let pressed = render_frame_shapes_in_window(window, &mut shell, &ctx, press_at(away_point));
-    assert_grip_line(
-        grip,
+    grip.assert_line(
         &pressed,
         &ctx,
         theme,
         split_x,
         "pressing away from the handle",
     );
-    assert_neutral_fill(
-        grip_handle(grip, &pressed, window, &shell),
+    assert_handle_fill(
+        grip.handle(&pressed, window, &shell),
         neutral,
         theme,
+        grip,
         "pressing away from the handle",
     );
     render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(drag_to));
@@ -7070,37 +7081,31 @@ fn assert_grip_away_drag_is_inert(window: Rect, grip: Grip, theme: Theme) {
         shell.settings().left_pane_percent,
         initial_percent,
         "{theme:?}: pressing and dragging the {} away from the handle moved the split to {}%, not the unchanged {initial_percent}%",
-        grip_line_name(grip),
+        grip.line_name,
         shell.settings().left_pane_percent
     );
     assert!(
         (panes_split_x_in_window(&shell, window) - split_x).abs() <= 0.01,
         "{theme:?}: pressing and dragging the {} away from the handle moved the split from {split_x}",
-        grip_line_name(grip)
+        grip.line_name
     );
-    assert_grip_line(
-        grip,
-        &released,
-        &ctx,
-        theme,
-        split_x,
-        "after away drag release",
-    );
-    assert_neutral_fill(
-        grip_handle(grip, &released, window, &shell),
+    grip.assert_line(&released, &ctx, theme, split_x, "after away drag release");
+    assert_handle_fill(
+        grip.handle(&released, window, &shell),
         neutral,
         theme,
+        grip,
         "after away drag release",
     );
 }
 
-fn assert_grip_away_double_click_is_inert(window: Rect, grip: Grip, theme: Theme) {
-    let (mut shell, ctx) = settled_grip_shell(grip, theme);
+fn assert_grip_away_double_click_is_inert(window: Rect, grip: GripCase, theme: Theme) {
+    let (mut shell, ctx) = grip.shell(theme);
     let neutral = neutral_stroke(&ctx, theme);
     let settled = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
     let split_x = panes_split_x_in_window(&shell, window);
-    let handle_centre = grip_handle(grip, &settled, window, &shell).rect.center();
-    let away_point = grip_away_point(grip, window, &shell, handle_centre);
+    let handle_centre = grip.handle(&settled, window, &shell).rect.center();
+    let away_point = grip.away_point(handle_centre);
     let initial_percent = shell.settings().left_pane_percent;
 
     render_frame_shapes_in_window(window, &mut shell, &ctx, click_at(away_point));
@@ -7109,80 +7114,75 @@ fn assert_grip_away_double_click_is_inert(window: Rect, grip: Grip, theme: Theme
     assert_eq!(
         shell.settings().left_pane_percent,
         initial_percent,
-        "{theme:?}: double-clicking the {} away from the handle {} the Details pane to {}%, not the unchanged {initial_percent}%",
-        grip_line_name(grip),
-        grip_collapse_past(grip),
+        "{theme:?}: {}: double-clicking the {} away from the handle {} the Details pane to {}%, not the unchanged {initial_percent}%",
+        grip.name,
+        grip.line_name,
+        grip.collapse_past,
         shell.settings().left_pane_percent
     );
     let after = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
-    assert_grip_line(
-        grip,
-        &after,
-        &ctx,
-        theme,
-        split_x,
-        "after away double-click",
-    );
-    assert_neutral_fill(
-        grip_handle(grip, &after, window, &shell),
+    grip.assert_line(&after, &ctx, theme, split_x, "after away double-click");
+    assert_handle_fill(
+        grip.handle(&after, window, &shell),
         neutral,
         theme,
+        grip,
         "after away double-click",
     );
 }
 
-fn assert_grip_handle_drag_and_release(window: Rect, grip: Grip, theme: Theme) {
-    let (mut shell, ctx) = settled_grip_shell(grip, theme);
+fn assert_grip_handle_drag_and_release(window: Rect, grip: GripCase, theme: Theme) {
+    let (mut shell, ctx) = grip.shell(theme);
     let neutral = neutral_stroke(&ctx, theme);
     let settled = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
     let split_x = panes_split_x_in_window(&shell, window);
-    let handle_centre = grip_handle(grip, &settled, window, &shell).rect.center();
-    let target_x = window.left() + PANEL_MARGIN + panes_width(window.width()) / 2.0;
-    let drag_to = pos2(target_x, handle_centre.y + 80.0);
+    let handle_centre = grip.handle(&settled, window, &shell).rect.center();
+    let target_x = mid_pane_x(window);
+    let drag_to = pos2(target_x, handle_centre.y + DRAG_OFFSET_Y);
 
     let pressed = render_frame_shapes_in_window(window, &mut shell, &ctx, press_at(handle_centre));
-    assert_grip_line(grip, &pressed, &ctx, theme, split_x, "pressing the handle");
-    assert_accent_fill(
-        grip_handle(grip, &pressed, window, &shell),
+    grip.assert_line(&pressed, &ctx, theme, split_x, "pressing the handle");
+    assert_handle_fill(
+        grip.handle(&pressed, window, &shell),
+        ACCENT,
         theme,
+        grip,
         "pressing the handle",
     );
 
-    let active = match grip {
-        Grip::Divider => {
-            render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(drag_to));
-            render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new())
-        }
-        Grip::Edge => render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(drag_to)),
+    // Both grips advance the same move + two-frame sequence; the divider's
+    // active state is observed on the first settle frame, the edge's on the
+    // move frame.
+    let moved = render_frame_shapes_in_window(window, &mut shell, &ctx, move_to(drag_to));
+    let first_settle = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
+    let active = if grip.active_frame_is_move {
+        &moved
+    } else {
+        &first_settle
     };
-    assert_grip_line(
+    grip.assert_line(active, &ctx, theme, split_x, "starting the handle drag");
+    assert_handle_fill(
+        grip.handle(active, window, &shell),
+        ACCENT,
+        theme,
         grip,
-        &active,
-        &ctx,
-        theme,
-        split_x,
-        "starting the handle drag",
-    );
-    assert_accent_fill(
-        grip_handle(grip, &active, window, &shell),
-        theme,
         "starting the handle drag",
     );
 
-    if let Grip::Edge = grip {
-        render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
-    }
     let tracked = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
-    assert_divider_line_is_neutral(
+    let tracked_handle = painted_divider_handle(&tracked, target_x);
+    grip.assert_divider_line(
         &tracked,
         &ctx,
         theme,
         target_x,
         "dragging the handle to the middle",
     );
-    assert_accent_fill(
-        painted_divider_handle(&tracked, target_x),
+    assert_handle_fill(
+        tracked_handle,
+        ACCENT,
         theme,
+        grip,
         "dragging the handle to the middle",
     );
 
@@ -7191,10 +7191,10 @@ fn assert_grip_handle_drag_and_release(window: Rect, grip: Grip, theme: Theme) {
         shell.settings().left_pane_percent,
         50,
         "{theme:?}: releasing the {} handle drag at the middle did not store 50%, got {}%",
-        grip_name(grip),
+        grip.name,
         shell.settings().left_pane_percent
     );
-    assert_divider_line_is_neutral(
+    grip.assert_divider_line(
         &released,
         &ctx,
         theme,
@@ -7203,45 +7203,43 @@ fn assert_grip_handle_drag_and_release(window: Rect, grip: Grip, theme: Theme) {
     );
 
     let after_release = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
-    assert_divider_line_is_neutral(
+    grip.assert_divider_line(
         &after_release,
         &ctx,
         theme,
         target_x,
         "after releasing the handle away from it",
     );
-    assert_neutral_fill(
+    assert_handle_fill(
         painted_divider_handle(&after_release, target_x),
         neutral,
         theme,
+        grip,
         "after releasing the handle away from it",
     );
 }
 
-fn assert_grip_handle_double_click_restores(window: Rect, grip: Grip, theme: Theme) {
-    let (mut shell, ctx) = settled_grip_shell(grip, theme);
+fn assert_grip_handle_double_click(window: Rect, grip: GripCase, theme: Theme) {
+    let (mut shell, ctx) = grip.shell(theme);
     let settled = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
-    let handle_centre = grip_handle(grip, &settled, window, &shell).rect.center();
+    let handle_centre = grip.handle(&settled, window, &shell).rect.center();
 
     render_frame_shapes_in_window(window, &mut shell, &ctx, click_at(handle_centre));
     render_frame_shapes_in_window(window, &mut shell, &ctx, click_at(handle_centre));
 
-    let expected = match grip {
-        Grip::Divider => 100,
-        Grip::Edge => 35,
-    };
     assert_eq!(
         shell.settings().left_pane_percent,
-        expected,
-        "{theme:?}: double-clicking the {} handle did not {} the Details pane to {expected}%, got {}%",
-        grip_name(grip),
-        grip_collapse_verb(grip),
+        grip.double_click_percent,
+        "{theme:?}: double-clicking the {} handle did not {} the Details pane to {}%, got {}%",
+        grip.name,
+        grip.collapse_verb,
+        grip.double_click_percent,
         shell.settings().left_pane_percent
     );
-    if let Grip::Edge = grip {
+    if let Grip::Edge = grip.grip {
         let restored = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
         let split_x = panes_split_x_in_window(&shell, window);
-        assert_divider_line_is_neutral(
+        grip.assert_divider_line(
             &restored,
             &ctx,
             theme,
@@ -7262,16 +7260,14 @@ fn assert_grip_handle_double_click_restores(window: Rect, grip: Grip, theme: The
 #[test]
 fn the_divider_line_is_neutral_and_inert_while_only_its_handle_drives_hover_drag_and_collapse() {
     let window = window_rect();
-    let dark = Theme::Dark;
 
     for theme in [Theme::Dark, Theme::Light] {
-        assert_grip_hover_switches(window, Grip::Divider, theme);
+        assert_grip_hover_switches(window, DIVIDER, theme);
+        assert_grip_away_drag_is_inert(window, DIVIDER, theme);
+        assert_grip_away_double_click_is_inert(window, DIVIDER, theme);
+        assert_grip_handle_drag_and_release(window, DIVIDER, theme);
+        assert_grip_handle_double_click(window, DIVIDER, theme);
     }
-
-    assert_grip_away_drag_is_inert(window, Grip::Divider, dark);
-    assert_grip_away_double_click_is_inert(window, Grip::Divider, dark);
-    assert_grip_handle_drag_and_release(window, Grip::Divider, dark);
-    assert_grip_handle_double_click_restores(window, Grip::Divider, dark);
 }
 
 /// Details collapsed: the edge strip paints no line and stays inert away from
@@ -7286,16 +7282,14 @@ fn the_divider_line_is_neutral_and_inert_while_only_its_handle_drives_hover_drag
 #[test]
 fn the_collapsed_details_edge_strip_is_inert_while_only_its_handle_drives_hover_drag_and_restore() {
     let window = window_rect();
-    let dark = Theme::Dark;
 
     for theme in [Theme::Dark, Theme::Light] {
-        assert_grip_hover_switches(window, Grip::Edge, theme);
+        assert_grip_hover_switches(window, EDGE, theme);
+        assert_grip_away_drag_is_inert(window, EDGE, theme);
+        assert_grip_away_double_click_is_inert(window, EDGE, theme);
+        assert_grip_handle_drag_and_release(window, EDGE, theme);
+        assert_grip_handle_double_click(window, EDGE, theme);
     }
-
-    assert_grip_away_drag_is_inert(window, Grip::Edge, dark);
-    assert_grip_away_double_click_is_inert(window, Grip::Edge, dark);
-    assert_grip_handle_drag_and_release(window, Grip::Edge, dark);
-    assert_grip_handle_double_click_restores(window, Grip::Edge, dark);
 }
 
 /// The divider handle shows the horizontal-resize cursor when hovered,
@@ -7305,15 +7299,15 @@ fn the_collapsed_details_edge_strip_is_inert_while_only_its_handle_drives_hover_
 #[test]
 fn the_divider_handle_cursor_is_horizontal_resize_when_hovered_pressed_or_released_over_it_and_while_dragging()
  {
-    let grip = Grip::Divider;
+    let grip = DIVIDER;
     let window = window_rect();
-    let target_x = window.left() + PANEL_MARGIN + panes_width(window.width()) / 2.0;
+    let target_x = mid_pane_x(window);
 
     for theme in [Theme::Dark, Theme::Light] {
-        let (mut shell, ctx) = settled_grip_shell(grip, theme);
+        let (mut shell, ctx) = grip.shell(theme);
         let settled = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
-        let handle_centre = grip_handle(grip, &settled, window, &shell).rect.center();
-        let drag_to = pos2(target_x, handle_centre.y + 80.0);
+        let handle_centre = grip.handle(&settled, window, &shell).rect.center();
+        let drag_to = pos2(target_x, handle_centre.y + DRAG_OFFSET_Y);
 
         drive_grip_to_drag(window, &mut shell, &ctx, theme, grip, &settled, drag_to);
         assert_release_away_clears_drag_cursor(window, &mut shell, &ctx, theme, grip, drag_to);
@@ -7331,15 +7325,15 @@ fn the_divider_handle_cursor_is_horizontal_resize_when_hovered_pressed_or_releas
 #[test]
 fn the_collapsed_edge_handle_cursor_is_horizontal_resize_when_hovered_pressed_or_released_over_it_and_while_dragging_across_restore()
  {
-    let grip = Grip::Edge;
+    let grip = EDGE;
     let window = window_rect();
-    let target_x = window.left() + PANEL_MARGIN + panes_width(window.width()) / 2.0;
+    let target_x = mid_pane_x(window);
 
     for theme in [Theme::Dark, Theme::Light] {
-        let (mut shell, ctx) = settled_grip_shell(grip, theme);
+        let (mut shell, ctx) = grip.shell(theme);
         let settled = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
-        let handle_centre = grip_handle(grip, &settled, window, &shell).rect.center();
-        let drag_to = pos2(target_x, handle_centre.y + 80.0);
+        let handle_centre = grip.handle(&settled, window, &shell).rect.center();
+        let drag_to = pos2(target_x, handle_centre.y + DRAG_OFFSET_Y);
 
         drive_grip_to_drag(window, &mut shell, &ctx, theme, grip, &settled, drag_to);
 
@@ -7348,7 +7342,12 @@ fn the_collapsed_edge_handle_cursor_is_horizontal_resize_when_hovered_pressed_or
         // horizontal-resize cursor.
         let restored = render_frame_shapes_in_window(window, &mut shell, &ctx, Vec::new());
         let _ = painted_divider_handle(&restored, target_x);
-        assert_resize_cursor(&restored, theme, "the mid-drag restore switch");
+        assert_cursor(
+            &restored,
+            theme,
+            "the mid-drag restore switch",
+            CursorIcon::ResizeHorizontal,
+        );
 
         assert_release_away_clears_drag_cursor(window, &mut shell, &ctx, theme, grip, drag_to);
         assert_release_over_dragged_handle_cursor(window, theme, grip);
