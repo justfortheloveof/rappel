@@ -11,7 +11,7 @@ use rappel_core::{
 
 use crate::WindowsShell;
 
-use super::fixture::Fixture;
+use super::fixture::{Fixture, FixtureItem};
 use super::{EVENT_DEADLINE, SuiteGuard, TimeoutReport};
 
 /// A signal counter that wakes bounded waits without losing notifications.
@@ -119,6 +119,15 @@ impl ShellHarness {
         if let Err(error) = self.fixture.set_blocks(blocks) {
             let clipboard = self.clipboard_summary();
             panic!("{case}: could not set clipboard blocks: {error}; clipboard: {clipboard}");
+        }
+    }
+
+    /// Replaces the clipboard content with a case's items and reports the case
+    /// and clipboard state on failure.
+    pub(super) fn set_items(&self, case: &str, items: &[FixtureItem]) {
+        if let Err(error) = self.fixture.try_set_items(items) {
+            let clipboard = self.clipboard_summary();
+            panic!("{case}: could not set clipboard items: {error}; clipboard: {clipboard}");
         }
     }
 

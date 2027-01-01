@@ -11,6 +11,9 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Globalization::{
     CP_ACP, CP_OEMCP, GetACP, GetOEMCP, MultiByteToWideChar, WideCharToMultiByte,
 };
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateBitmap, CreatePalette, DeleteObject, HGDIOBJ, LOGPALETTE, PALETTEENTRY,
+};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
     GetClipboardFormatNameW, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW,
@@ -167,6 +170,83 @@ impl Drop for ClipboardBlock {
     }
 }
 
+/// A GDI object that is deleted unless ownership is transferred to the
+/// clipboard.
+struct ClipboardGdiObject {
+    handle: HGDIOBJ,
+    kind: &'static str,
+}
+
+impl ClipboardGdiObject {
+    fn bitmap() -> Result<Self, String> {
+        let bits = [0u8; 16];
+        let handle = unsafe { CreateBitmap(2, 2, 1, 32, bits.as_ptr().cast()) };
+        if handle == 0 {
+            let error = unsafe { GetLastError() };
+            return Err(format!("CreateBitmap failed (Win32 error {error})"));
+        }
+        Ok(Self {
+            handle,
+            kind: "HBITMAP",
+        })
+    }
+
+    fn palette() -> Result<Self, String> {
+        let palette = LOGPALETTE {
+            palVersion: 0x300,
+            palNumEntries: 1,
+            palPalEntry: [PALETTEENTRY {
+                peRed: 0,
+                peGreen: 0,
+                peBlue: 0,
+                peFlags: 0,
+            }],
+        };
+        let handle = unsafe { CreatePalette(&palette) };
+        if handle == 0 {
+            let error = unsafe { GetLastError() };
+            return Err(format!("CreatePalette failed (Win32 error {error})"));
+        }
+        Ok(Self {
+            handle,
+            kind: "HPALETTE",
+        })
+    }
+
+    fn as_handle(&self) -> HANDLE {
+        self.handle as HANDLE
+    }
+
+    fn kind(&self) -> &'static str {
+        self.kind
+    }
+}
+
+impl Drop for ClipboardGdiObject {
+    fn drop(&mut self) {
+        unsafe {
+            DeleteObject(self.handle);
+        }
+    }
+}
+
+/// One clipboard item to place during a single clipboard session.
+pub(super) enum FixtureItem {
+    /// A raw global-memory block for `format_id`.
+    Block { format_id: u32, bytes: Vec<u8> },
+    /// A real `HBITMAP` set as `CF_BITMAP`.
+    Bitmap,
+}
+
+/// The result of attempting to place only a palette on the clipboard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PaletteAttempt {
+    /// The palette was set on the clipboard.
+    Set,
+    /// The palette could not be constructed or set.
+    Rejected(String),
+}
+
 /// Independent fixture that writes and observes the real Windows clipboard.
 pub(super) struct Fixture;
 
@@ -213,17 +293,63 @@ impl Fixture {
     }
 
     fn set_block_slices(&self, blocks: &[(u32, &[u8])]) -> Result<(), String> {
+        self.replace_clipboard(|| {
+            for &(format_id, bytes) in blocks {
+                set_clipboard_block(format_id, bytes)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Replaces the clipboard content with the given items in one clipboard
+    /// session.
+    pub(super) fn try_set_items(&self, items: &[FixtureItem]) -> Result<(), String> {
+        self.replace_clipboard(|| {
+            for item in items {
+                match item {
+                    FixtureItem::Block { format_id, bytes } => {
+                        set_clipboard_block(*format_id, bytes)?;
+                    }
+                    FixtureItem::Bitmap => {
+                        set_clipboard_handle(CF_BITMAP, ClipboardGdiObject::bitmap()?)?;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Replaces the clipboard content with only a real `HPALETTE` on
+    /// `CF_PALETTE`.
+    pub(super) fn try_set_palette_only(&self) -> Result<PaletteAttempt, String> {
+        self.replace_clipboard(|| {
+            let palette = match ClipboardGdiObject::palette() {
+                Ok(palette) => palette,
+                Err(error) => return Ok(PaletteAttempt::Rejected(error)),
+            };
+            match set_clipboard_handle(CF_PALETTE, palette) {
+                Ok(()) => Ok(PaletteAttempt::Set),
+                Err(error) => Ok(PaletteAttempt::Rejected(error)),
+            }
+        })
+    }
+
+    /// Opens and closes the clipboard once through the fixture.
+    pub(super) fn try_open(&self) -> Result<(), String> {
+        let _guard = ClipboardGuard::open()?;
+        Ok(())
+    }
+
+    fn replace_clipboard<T>(&self, fill: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         let guard = ClipboardGuard::open()?;
         let cleared = unsafe { EmptyClipboard() };
         if cleared == 0 {
             let error = unsafe { GetLastError() };
             return Err(format!("EmptyClipboard failed (Win32 error {error})"));
         }
-        for &(format_id, bytes) in blocks {
-            set_clipboard_block(format_id, bytes)?;
-        }
+        let result = fill()?;
         drop(guard);
-        Ok(())
+        Ok(result)
     }
 
     /// Reads one non-denied clipboard block's raw bytes.
@@ -378,7 +504,22 @@ fn set_clipboard_block(format_id: u32, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+fn set_clipboard_handle(format_id: u32, object: ClipboardGdiObject) -> Result<(), String> {
+    let kind = object.kind();
+    let stored = unsafe { SetClipboardData(format_id, object.as_handle()) };
+    if stored == 0 {
+        let error = unsafe { GetLastError() };
+        return Err(format!(
+            "SetClipboardData failed for {kind} format {format_id} (Win32 error {error})"
+        ));
+    }
+    std::mem::forget(object);
+    Ok(())
+}
+
 fn snapshot_format(format_id: u32) -> FormatSnapshot {
+    // Denied handle formats are recorded by identity only; their handles are
+    // never read, sized, locked or freed.
     if is_denied_handle(format_id) {
         return FormatSnapshot {
             id: format_id,
