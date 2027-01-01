@@ -226,6 +226,46 @@ fn assert_snapshot_block_bytes<'a>(
     format
 }
 
+/// Asserts a snapshot format is a denied handle recorded by identity only.
+fn assert_denied_snapshot_format(case: &str, snapshot: &Snapshot, format_id: u32, context: &str) {
+    let summary = snapshot.summary();
+    let format = snapshot_format(case, snapshot, format_id);
+    assert!(
+        format.denied,
+        "{case}: {context} format {format_id} is not denied: {summary}"
+    );
+    assert!(
+        format.size.is_none() && format.lock_count.is_none() && format.bytes.is_none(),
+        "{case}: {context} format {format_id} has metadata or bytes: {summary}"
+    );
+}
+
+/// Asserts a captured representation is a bare denied handle.
+fn assert_denied_representation(case: &str, representation: &Representation, summary: &str) {
+    assert_eq!(
+        representation.role(),
+        FormatRole::Denied,
+        "{case}: format {} role differs: {summary}",
+        representation.format_id()
+    );
+    assert_eq!(
+        representation.size(),
+        None,
+        "{case}: format {} size differs: {summary}",
+        representation.format_id()
+    );
+    assert!(
+        representation.bytes().is_none(),
+        "{case}: format {} has bytes: {summary}",
+        representation.format_id()
+    );
+    assert!(
+        !representation.is_retained(),
+        "{case}: format {} was retained: {summary}",
+        representation.format_id()
+    );
+}
+
 /// Asserts the captured Bundle matches the fixture snapshot entry for entry.
 fn assert_bundle_matches_snapshot(case: &str, captured: &CapturedContent, snapshot: &Snapshot) {
     let summary = snapshot.summary();

@@ -42,6 +42,15 @@ const DIB_24BPP: u16 = 24;
 const DIB_32BPP: u16 = 32;
 const DIB_PLANES: u16 = 1;
 const DIB_PIXELS_PER_METER: i32 = 2835;
+
+const FIXTURE_BITMAP_WIDTH: i32 = 2;
+const FIXTURE_BITMAP_HEIGHT: i32 = 2;
+const FIXTURE_BITMAP_PLANES: u32 = 1;
+const FIXTURE_BITMAP_BIT_COUNT: u32 = 32;
+const FIXTURE_BITMAP_BYTES: usize = FIXTURE_BITMAP_WIDTH as usize
+    * FIXTURE_BITMAP_HEIGHT as usize
+    * (FIXTURE_BITMAP_BIT_COUNT as usize / 8);
+const FIXTURE_PALETTE_VERSION: u16 = 0x0300;
 const BITMAPV5_RED_MASK: u32 = 0x00FF_0000;
 const BITMAPV5_GREEN_MASK: u32 = 0x0000_FF00;
 const BITMAPV5_BLUE_MASK: u32 = 0x0000_00FF;
@@ -172,28 +181,30 @@ impl Drop for ClipboardBlock {
 
 /// A GDI object that is deleted unless ownership is transferred to the
 /// clipboard.
-struct ClipboardGdiObject {
-    handle: HGDIOBJ,
-    kind: &'static str,
-}
+struct ClipboardGdiObject(HGDIOBJ);
 
 impl ClipboardGdiObject {
     fn bitmap() -> Result<Self, String> {
-        let bits = [0u8; 16];
-        let handle = unsafe { CreateBitmap(2, 2, 1, 32, bits.as_ptr().cast()) };
+        let bits = [0u8; FIXTURE_BITMAP_BYTES];
+        let handle = unsafe {
+            CreateBitmap(
+                FIXTURE_BITMAP_WIDTH,
+                FIXTURE_BITMAP_HEIGHT,
+                FIXTURE_BITMAP_PLANES,
+                FIXTURE_BITMAP_BIT_COUNT,
+                bits.as_ptr().cast(),
+            )
+        };
         if handle == 0 {
             let error = unsafe { GetLastError() };
             return Err(format!("CreateBitmap failed (Win32 error {error})"));
         }
-        Ok(Self {
-            handle,
-            kind: "HBITMAP",
-        })
+        Ok(Self(handle))
     }
 
     fn palette() -> Result<Self, String> {
         let palette = LOGPALETTE {
-            palVersion: 0x300,
+            palVersion: FIXTURE_PALETTE_VERSION,
             palNumEntries: 1,
             palPalEntry: [PALETTEENTRY {
                 peRed: 0,
@@ -207,25 +218,20 @@ impl ClipboardGdiObject {
             let error = unsafe { GetLastError() };
             return Err(format!("CreatePalette failed (Win32 error {error})"));
         }
-        Ok(Self {
-            handle,
-            kind: "HPALETTE",
-        })
+        Ok(Self(handle))
     }
 
     fn as_handle(&self) -> HANDLE {
-        self.handle as HANDLE
-    }
-
-    fn kind(&self) -> &'static str {
-        self.kind
+        self.0 as HANDLE
     }
 }
 
 impl Drop for ClipboardGdiObject {
     fn drop(&mut self) {
-        unsafe {
-            DeleteObject(self.handle);
+        if self.0 != 0 {
+            unsafe {
+                DeleteObject(self.0);
+            }
         }
     }
 }
@@ -267,13 +273,7 @@ impl Fixture {
     }
 
     fn try_clear(&self) -> Result<(), String> {
-        let _guard = ClipboardGuard::open()?;
-        let cleared = unsafe { EmptyClipboard() };
-        if cleared == 0 {
-            let error = unsafe { GetLastError() };
-            return Err(format!("EmptyClipboard failed (Win32 error {error})"));
-        }
-        Ok(())
+        self.replace_clipboard(|| Ok(()))
     }
 
     /// Replaces the clipboard content with the given raw blocks.
@@ -493,27 +493,25 @@ impl fmt::Debug for Snapshot {
 fn set_clipboard_block(format_id: u32, bytes: &[u8]) -> Result<(), String> {
     let block = ClipboardBlock::allocate(bytes)?;
     block.fill(bytes)?;
-    let stored = unsafe { SetClipboardData(format_id, block.handle() as HANDLE) };
+    store_clipboard_data(format_id, block.handle() as HANDLE)?;
+    std::mem::forget(block);
+    Ok(())
+}
+
+fn set_clipboard_handle(format_id: u32, object: ClipboardGdiObject) -> Result<(), String> {
+    store_clipboard_data(format_id, object.as_handle())?;
+    std::mem::forget(object);
+    Ok(())
+}
+
+fn store_clipboard_data(format_id: u32, handle: HANDLE) -> Result<(), String> {
+    let stored = unsafe { SetClipboardData(format_id, handle) };
     if stored == 0 {
         let error = unsafe { GetLastError() };
         return Err(format!(
             "SetClipboardData failed for format {format_id} (Win32 error {error})"
         ));
     }
-    std::mem::forget(block);
-    Ok(())
-}
-
-fn set_clipboard_handle(format_id: u32, object: ClipboardGdiObject) -> Result<(), String> {
-    let kind = object.kind();
-    let stored = unsafe { SetClipboardData(format_id, object.as_handle()) };
-    if stored == 0 {
-        let error = unsafe { GetLastError() };
-        return Err(format!(
-            "SetClipboardData failed for {kind} format {format_id} (Win32 error {error})"
-        ));
-    }
-    std::mem::forget(object);
     Ok(())
 }
 

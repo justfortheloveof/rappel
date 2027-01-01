@@ -1,13 +1,14 @@
 //! Denied-handle fidelity, handle-only View-only and capture purity.
 
-use rappel_core::{FormatRole, Kind, SizeBudget};
+use rappel_core::{Kind, SizeBudget};
 
 use super::fixture::{self, FixtureItem, PaletteAttempt};
 use super::harness::ShellHarness;
 use super::{
     CF_BITMAP, CF_DIB, CF_DIBV5, CF_PALETTE, CF_UNICODETEXT, assert_bundle_matches_snapshot,
-    assert_bytes_match, assert_retained_restored, assert_snapshot_block_bytes,
-    bundle_representation, lock_suite, retained_blocks, snapshot_format, write_and_await_accepted,
+    assert_bytes_match, assert_denied_representation, assert_denied_snapshot_format,
+    assert_retained_restored, assert_snapshot_block_bytes, bundle_representation, lock_suite,
+    retained_blocks, write_and_await_accepted,
 };
 
 #[test]
@@ -36,39 +37,14 @@ fn denied_bitmap_handle_capture_and_restore() {
         let snapshot = harness.fixture().snapshot(case);
         let summary = snapshot.summary();
 
-        let bitmap = snapshot_format(case, &snapshot, CF_BITMAP);
-        assert!(
-            bitmap.denied,
-            "{case}: snapshot CF_BITMAP is not denied: {summary}"
-        );
-        assert!(
-            bitmap.size.is_none() && bitmap.lock_count.is_none() && bitmap.bytes.is_none(),
-            "{case}: snapshot CF_BITMAP has metadata or bytes: {summary}"
-        );
+        assert_denied_snapshot_format(case, &snapshot, CF_BITMAP, "clipboard");
         for (format_id, bytes) in &content_blocks {
             assert_snapshot_block_bytes(case, &snapshot, *format_id, bytes);
         }
         assert_bundle_matches_snapshot(case, &captured, &snapshot);
 
         let representation = bundle_representation(case, &captured, CF_BITMAP, &summary);
-        assert_eq!(
-            representation.role(),
-            FormatRole::Denied,
-            "{case}: CF_BITMAP role differs: {summary}"
-        );
-        assert_eq!(
-            representation.size(),
-            None,
-            "{case}: CF_BITMAP size differs: {summary}"
-        );
-        assert!(
-            representation.bytes().is_none(),
-            "{case}: CF_BITMAP has bytes: {summary}"
-        );
-        assert!(
-            !representation.is_retained(),
-            "{case}: CF_BITMAP was retained: {summary}"
-        );
+        assert_denied_representation(case, representation, &summary);
 
         let retained = retained_blocks(&captured);
         assert!(
@@ -129,14 +105,7 @@ fn handle_only_view_only_when_constructible() {
     }
 
     let captured = harness.await_capture(CASE);
-    let palette = snapshot_format(CASE, &snapshot, CF_PALETTE);
-    assert!(
-        palette.denied
-            && palette.size.is_none()
-            && palette.lock_count.is_none()
-            && palette.bytes.is_none(),
-        "{CASE}: snapshot CF_PALETTE is not a denied handle without metadata: {summary}"
-    );
+    assert_denied_snapshot_format(CASE, &snapshot, CF_PALETTE, "clipboard");
     assert!(
         !captured.is_restorable(),
         "{CASE}: handle-only capture should be view-only: {summary}"
@@ -151,28 +120,7 @@ fn handle_only_view_only_when_constructible() {
         "{CASE}: Bundle has no representation: {summary}"
     );
     for representation in captured.bundle().iter() {
-        assert_eq!(
-            representation.role(),
-            FormatRole::Denied,
-            "{CASE}: representation format {} has non-denied role: {summary}",
-            representation.format_id()
-        );
-        assert_eq!(
-            representation.size(),
-            None,
-            "{CASE}: representation format {} has a size: {summary}",
-            representation.format_id()
-        );
-        assert!(
-            representation.bytes().is_none(),
-            "{CASE}: representation format {} has bytes: {summary}",
-            representation.format_id()
-        );
-        assert!(
-            !representation.is_retained(),
-            "{CASE}: representation format {} was retained: {summary}",
-            representation.format_id()
-        );
+        assert_denied_representation(CASE, representation, &summary);
     }
     assert_bundle_matches_snapshot(CASE, &captured, &snapshot);
     if snapshot.formats.len() == 1 {
@@ -289,37 +237,12 @@ fn capture_purity_preserves_clipboard_and_locks() {
     );
 
     for (label, snapshot) in [("before", &before), ("after", &after)] {
-        let bitmap = snapshot_format(CASE, snapshot, CF_BITMAP);
-        assert!(
-            bitmap.denied
-                && bitmap.size.is_none()
-                && bitmap.lock_count.is_none()
-                && bitmap.bytes.is_none(),
-            "{CASE}: {label} snapshot CF_BITMAP is not a bare denied handle: {}",
-            snapshot.summary()
-        );
+        assert_denied_snapshot_format(CASE, snapshot, CF_BITMAP, label);
     }
 
     assert_bundle_matches_snapshot(CASE, &captured, &after);
     let bitmap = bundle_representation(CASE, &captured, CF_BITMAP, &after_summary);
-    assert_eq!(
-        bitmap.role(),
-        FormatRole::Denied,
-        "{CASE}: CF_BITMAP role differs: {after_summary}"
-    );
-    assert_eq!(
-        bitmap.size(),
-        None,
-        "{CASE}: CF_BITMAP size differs: {after_summary}"
-    );
-    assert!(
-        bitmap.bytes().is_none(),
-        "{CASE}: CF_BITMAP has bytes: {after_summary}"
-    );
-    assert!(
-        !bitmap.is_retained(),
-        "{CASE}: CF_BITMAP was retained: {after_summary}"
-    );
+    assert_denied_representation(CASE, bitmap, &after_summary);
 
     if let Err(error) = harness.fixture().try_open() {
         panic!(
