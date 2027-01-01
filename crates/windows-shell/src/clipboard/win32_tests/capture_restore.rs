@@ -671,7 +671,7 @@ fn registered_formats_markers_and_context_capture_and_restore() {
 }
 
 struct ViewOnlyCase {
-    name: &'static str,
+    name: String,
     label: &'static str,
     format_id: u32,
     role: FormatRole,
@@ -681,22 +681,9 @@ struct ViewOnlyCase {
 #[test]
 fn view_only_marker_and_context_copies() {
     let mut cases = Vec::new();
-    for (name, marker_name) in [
-        (
-            "ExcludeClipboardContentFromMonitorProcessing marker only",
-            fixture::EXCLUDE_FROM_MONITORING_MARKER,
-        ),
-        (
-            "Clipboard Viewer Ignore marker only",
-            fixture::CLIPBOARD_VIEWER_IGNORE_MARKER,
-        ),
-        (
-            "CanIncludeInClipboardHistory marker only",
-            fixture::CAN_INCLUDE_IN_HISTORY_MARKER,
-        ),
-    ] {
+    for marker_name in fixture::MARKERS {
         cases.push(ViewOnlyCase {
-            name,
+            name: format!("{marker_name} marker only"),
             label: marker_name,
             format_id: fixture::register_named_format(marker_name),
             role: FormatRole::Marker,
@@ -704,7 +691,7 @@ fn view_only_marker_and_context_copies() {
         });
     }
     cases.push(ViewOnlyCase {
-        name: "CF_LOCALE only",
+        name: "CF_LOCALE only".to_owned(),
         label: "CF_LOCALE",
         format_id: CF_LOCALE,
         role: FormatRole::Context,
@@ -712,42 +699,38 @@ fn view_only_marker_and_context_copies() {
     });
 
     for case in cases {
+        let name = case.name.as_str();
         let mut harness = ShellHarness::start(lock_suite(), SizeBudget::default());
-        harness.set_blocks(case.name, &[(case.format_id, case.block.clone())]);
-        let captured = harness.await_capture(case.name);
-        let snapshot = harness.fixture().snapshot(case.name);
+        harness.set_blocks(name, &[(case.format_id, case.block.clone())]);
+        let captured = harness.await_capture(name);
+        let snapshot = harness.fixture().snapshot(name);
         let summary = snapshot.summary();
 
         assert!(
             !captured.is_restorable(),
-            "{}: capture is restorable but should be view-only: {summary}",
-            case.name
+            "{name}: capture is restorable but should be view-only: {summary}"
         );
         assert_eq!(
             captured.display_text(),
             case.label,
-            "{}: display text differs: {summary}",
-            case.name
+            "{name}: display text differs: {summary}"
         );
         assert_eq!(
             captured.kind(),
             Kind::Other,
-            "{}: capture kind differs: {summary}",
-            case.name
+            "{name}: capture kind differs: {summary}"
         );
-        assert_snapshot_block_bytes(case.name, &snapshot, case.format_id, &case.block);
-        assert_bundle_matches_snapshot(case.name, &captured, &snapshot);
+        assert_snapshot_block_bytes(name, &snapshot, case.format_id, &case.block);
+        assert_bundle_matches_snapshot(name, &captured, &snapshot);
         assert!(
             !captured.bundle().is_empty(),
-            "{}: Bundle has no representation: {summary}",
-            case.name
+            "{name}: Bundle has no representation: {summary}"
         );
         for representation in captured.bundle().iter() {
             assert_eq!(
                 representation.role(),
                 case.role,
-                "{}: representation format {} has role {:?} instead of {:?}: {summary}",
-                case.name,
+                "{name}: representation format {} has role {:?} instead of {:?}: {summary}",
                 representation.format_id(),
                 representation.role(),
                 case.role
@@ -757,28 +740,24 @@ fn view_only_marker_and_context_copies() {
         let write_result = harness.write(captured);
         assert!(
             write_result.is_ok(),
-            "{}: write call failed: {write_result:?}; {summary}",
-            case.name
+            "{name}: write call failed: {write_result:?}; {summary}"
         );
-        let outcome = harness.await_restore_outcome(case.name);
+        let outcome = harness.await_restore_outcome(name);
         assert_eq!(
             outcome,
             RestoreOutcome::Rejected,
-            "{}: restore outcome differs: {summary}",
-            case.name
+            "{name}: restore outcome differs: {summary}"
         );
 
-        let after = harness.fixture().snapshot(case.name);
+        let after = harness.fixture().snapshot(name);
         let after_summary = after.summary();
         assert_eq!(
             after.sequence, snapshot.sequence,
-            "{}: rejected write changed clipboard sequence (before: {summary}; after: {after_summary})",
-            case.name
+            "{name}: rejected write changed clipboard sequence (before: {summary}; after: {after_summary})"
         );
         assert_eq!(
             after.formats, snapshot.formats,
-            "{}: rejected write changed clipboard formats (before: {summary}; after: {after_summary})",
-            case.name
+            "{name}: rejected write changed clipboard formats (before: {summary}; after: {after_summary})"
         );
     }
 }

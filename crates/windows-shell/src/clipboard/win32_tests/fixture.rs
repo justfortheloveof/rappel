@@ -77,6 +77,24 @@ pub(super) const CLIPBOARD_VIEWER_IGNORE_MARKER: &str = "Clipboard Viewer Ignore
 /// The registered name of the marker that controls clipboard history inclusion.
 pub(super) const CAN_INCLUDE_IN_HISTORY_MARKER: &str = "CanIncludeInClipboardHistory";
 
+/// The registered names of all three sensitivity markers.
+pub(super) const MARKERS: [&str; 3] = [
+    EXCLUDE_FROM_MONITORING_MARKER,
+    CLIPBOARD_VIEWER_IGNORE_MARKER,
+    CAN_INCLUDE_IN_HISTORY_MARKER,
+];
+
+const CAN_INCLUDE_DWORD_ZERO: [u8; 4] = 0u32.to_le_bytes();
+
+const MARKER_BLOCKS: [(&str, &[u8]); 3] = [
+    (
+        EXCLUDE_FROM_MONITORING_MARKER,
+        b"exclude clipboard monitor processing",
+    ),
+    (CLIPBOARD_VIEWER_IGNORE_MARKER, b"clipboard viewer ignore"),
+    (CAN_INCLUDE_IN_HISTORY_MARKER, &CAN_INCLUDE_DWORD_ZERO),
+];
+
 static NEXT_FORMAT_INDEX: AtomicU32 = AtomicU32::new(1);
 
 /// A clipboard open that is always closed when the guard drops.
@@ -987,14 +1005,8 @@ pub(super) fn cf_locale_block(lcid: u32) -> Vec<u8> {
 
 /// Builds a non-empty payload for a sensitivity marker's registered name.
 pub(super) fn marker_block(name: &str) -> Vec<u8> {
-    if name.eq_ignore_ascii_case(EXCLUDE_FROM_MONITORING_MARKER) {
-        return b"exclude clipboard monitor processing".to_vec();
-    }
-    if name.eq_ignore_ascii_case(CLIPBOARD_VIEWER_IGNORE_MARKER) {
-        return b"clipboard viewer ignore".to_vec();
-    }
-    if name.eq_ignore_ascii_case(CAN_INCLUDE_IN_HISTORY_MARKER) {
-        return dword_block(0);
-    }
-    panic!("unknown sensitivity marker format {name:?}");
+    MARKER_BLOCKS
+        .iter()
+        .find_map(|(marker, block)| marker.eq_ignore_ascii_case(name).then(|| block.to_vec()))
+        .unwrap_or_else(|| panic!("unknown sensitivity marker format {name:?}"))
 }
