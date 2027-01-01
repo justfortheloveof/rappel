@@ -44,6 +44,9 @@ mod win32_open;
 #[cfg(target_os = "windows")]
 mod win32_source;
 
+#[cfg(all(test, target_os = "windows"))]
+mod win32_tests;
+
 #[cfg(target_os = "windows")]
 use rappel_core::{CapturedContent, RestoreOutcome, ShellError, SizeBudget, WakeSignal};
 

@@ -38,6 +38,8 @@ mise run pre-commit
 
 Run `mise run ci` before opening a pull request when you can.
 
+The Windows test suite replaces the current clipboard content and serializes its own clipboard tests.
+
 ## Project structure
 
 Rappel is a Cargo workspace; dependencies point inward from adapters to policy.

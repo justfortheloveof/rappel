@@ -87,7 +87,7 @@ fn current_sequence() -> Sequence {
 }
 
 /// Opens read observations through the Win32 clipboard port.
-struct Win32Observer;
+pub(super) struct Win32Observer;
 
 impl ClipboardObserver for Win32Observer {
     type Source = Win32Source;
@@ -101,7 +101,7 @@ impl ClipboardObserver for Win32Observer {
 ///
 /// Each call is one raw Win32 call: the block's memory belongs to the clipboard
 /// after a successful set, so nothing is freed here.
-struct RawClipboard;
+pub(super) struct RawClipboard;
 
 impl ClipboardWrite for RawClipboard {
     /// Opens the clipboard, backing off while another process holds it.
