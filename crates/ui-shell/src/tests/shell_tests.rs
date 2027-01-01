@@ -183,7 +183,6 @@ fn push_zoom_key(ctx: &eframe::egui::Context, key: eframe::egui::Key) {
 
 fn run_rejected_scale_shortcuts(normal_focus: Option<Focus>) {
     let (_dir, store, mut shell) = clamp_shell(150);
-    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
     shell.apply_interface_scale(&ctx);
     super::harness::render_frame(&mut shell, &ctx, Vec::new());
@@ -259,15 +258,18 @@ fn assert_staged_text(content: &CapturedContent, text: &str) {
     assert!(content.bundle().is_empty());
 }
 
+/// Takes the pending write and asserts that it is the plain text `text`.
+fn take_staged_text(shell: &mut UiShell, text: &str, expectation: &str) {
+    let write = shell.take_pending_write().expect(expectation);
+    assert_staged_text(&write, text);
+}
+
 /// Asserts that selection staged exactly one write of `text` and left the
 /// window shown with no visibility command.
 fn assert_selection_staged_once(shell: &mut UiShell, text: &str) {
     assert!(!shell.is_hidden());
     assert_eq!(shell.take_pending_visibility(), None);
-    let write = shell
-        .take_pending_write()
-        .expect("selection stages a write");
-    assert_staged_text(&write, text);
+    take_staged_text(shell, text, "selection stages a write");
     assert!(shell.take_pending_write().is_none());
 }
 
@@ -286,10 +288,7 @@ fn assert_hidden_once(shell: &mut UiShell, ctx: &eframe::egui::Context) {
 /// then after an accepted Restore emptied the query and left the whole
 /// History with the chosen entry first and highlighted.
 fn assert_selection_cleared_the_query(shell: &mut UiShell, chosen: &str) {
-    let write = shell
-        .take_pending_write()
-        .expect("selection stages a write");
-    assert_staged_text(&write, chosen);
+    take_staged_text(shell, chosen, "selection stages a write");
     assert_eq!(shell.query, "a");
     assert_eq!(result_texts(shell), ["alpha", "beta"]);
     assert_eq!(shell.picker.highlight(), Some(1));
@@ -442,10 +441,7 @@ fn repeated_selection_while_a_restore_is_pending_is_inert() {
     let mut shell = shell_filtered_by_a();
     shell.picker.highlight_rank(1);
     press_enter(&mut shell);
-    let write = shell
-        .take_pending_write()
-        .expect("the first selection stages a write");
-    assert_staged_text(&write, "beta");
+    take_staged_text(&mut shell, "beta", "the first selection stages a write");
 
     press_enter(&mut shell);
     let ctx = eframe::egui::Context::default();
@@ -489,10 +485,7 @@ fn a_rejected_outcome_clears_pending_and_preserves_state_for_retry() {
     shell.picker.highlight_rank(1);
     let selected = shell.picker.highlighted().unwrap().id();
     press_enter(&mut shell);
-    let write = shell
-        .take_pending_write()
-        .expect("selection stages a write");
-    assert_staged_text(&write, "beta");
+    take_staged_text(&mut shell, "beta", "selection stages a write");
 
     let ctx = deliver_restore_outcome(&mut shell, RestoreOutcome::Rejected);
 
@@ -529,10 +522,7 @@ fn a_same_frame_capture_after_an_accepted_outcome_stays_newest() {
     let mut shell = shell_filtered_by_a();
     shell.picker.highlight_rank(1);
     press_enter(&mut shell);
-    let write = shell
-        .take_pending_write()
-        .expect("selection stages a write");
-    assert_staged_text(&write, "beta");
+    take_staged_text(&mut shell, "beta", "selection stages a write");
     let ctx = eframe::egui::Context::default();
 
     shell.logic(
@@ -638,10 +628,11 @@ fn manual_hide_while_pending_then_rejected_leaves_history_hidden_and_unchanged()
                     .iter()
                     .all(|command| !matches!(command, ViewportCommand::Visible(true)))
             );
-            let write = shell
-                .take_pending_write()
-                .expect("a fresh selection stages a write while hidden");
-            assert_staged_text(&write, &highlighted);
+            take_staged_text(
+                &mut shell,
+                &highlighted,
+                "a fresh selection stages a write while hidden",
+            );
             assert!(shell.take_pending_write().is_none());
         }
     }
@@ -653,10 +644,7 @@ fn captures_navigation_and_filtering_remain_available_while_a_restore_is_pending
     shell.picker.highlight_rank(1);
     let selected = shell.picker.highlighted().unwrap().id();
     press_enter(&mut shell);
-    let write = shell
-        .take_pending_write()
-        .expect("selection stages a write");
-    assert_staged_text(&write, "alpha");
+    take_staged_text(&mut shell, "alpha", "selection stages a write");
 
     press_key(&mut shell, eframe::egui::Key::ArrowUp);
     assert_eq!(shell.picker.highlight(), Some(0));
@@ -1561,7 +1549,8 @@ fn saved_shell(settings: Settings) -> (tempfile::TempDir, SettingsStore, UiShell
     let dir = tempfile::tempdir().unwrap();
     let store = SettingsStore::at(dir.path().join("settings.toml"));
     store.save(&settings).unwrap();
-    let shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    let mut shell = UiShell::new(SettingsKeeper::load(Some(store.clone())));
+    settle_launch(&mut shell);
     (dir, store, shell)
 }
 
@@ -2112,7 +2101,6 @@ fn the_bundled_font_reports_its_line_heights() {
 #[test]
 fn a_pane_drag_applies_on_release_and_persists_on_hide() {
     let (_dir, store, mut shell) = saved_shell(Settings::default());
-    settle_launch(&mut shell);
     let ctx = eframe::egui::Context::default();
     mark_settings_file_untouched(&store);
 
@@ -2201,10 +2189,7 @@ fn manually_hide_a_pending_selection(
     shell.picker.highlight_rank(1);
     let selected = shell.picker.highlighted().unwrap().id();
     press_enter(&mut shell);
-    let write = shell
-        .take_pending_write()
-        .expect("selection stages a write");
-    assert_staged_text(&write, "beta");
+    take_staged_text(&mut shell, "beta", "selection stages a write");
 
     let hide_ctx = eframe::egui::Context::default();
     if by_escape {
@@ -2556,7 +2541,6 @@ fn a_saved_interface_scale_is_applied_before_the_first_rendered_frame() {
 #[test]
 fn editing_interface_scale_applies_live_and_persists_on_hide() {
     let (_dir, store, mut shell) = saved_shell(Settings::default());
-    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
     shell.open_settings();
     mark_settings_file_untouched(&store);
@@ -2589,7 +2573,6 @@ fn editing_interface_scale_applies_live_and_persists_on_hide() {
 #[test]
 fn settings_zoom_shortcuts_apply_live_and_persist_on_hide() {
     let (_dir, store, mut shell) = saved_shell(Settings::default());
-    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
     shell.logic(&ctx, FrameEvents::default());
     shell.open_settings();
@@ -2672,7 +2655,6 @@ fn settings_zoom_shortcuts_apply_live_and_persist_on_hide() {
 #[test]
 fn multiple_settings_zoom_shortcuts_in_one_frame_apply_in_order() {
     let (_dir, store, mut shell) = saved_shell(Settings::default());
-    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
     shell.logic(&ctx, FrameEvents::default());
     shell.open_settings();
@@ -2741,6 +2723,7 @@ fn settings_zoom_shortcuts_clamp_and_do_not_rewrite_unchanged_scale() {
     for &(percent, key, scale) in SCALE_CLAMP_CASES {
         let (_dir, store, mut shell) = clamp_shell(percent);
         let ctx = super::harness::frame_context();
+        shell.apply_interface_scale(&ctx);
         shell.logic(&ctx, FrameEvents::default());
         shell.open_settings();
         mark_settings_file_untouched(&store);
@@ -2768,7 +2751,6 @@ fn modified_settings_zoom_combos_leave_the_scale_untouched() {
 fn normal_screen_zoom_shortcuts_step_and_reset_from_both_focus_states() {
     for focus in [Focus::Filter, Focus::Gear] {
         let (_dir, store, mut shell) = saved_shell(Settings::default());
-        settle_launch(&mut shell);
         let ctx = super::harness::frame_context();
         if focus == Focus::Gear {
             focus_gear(&mut shell);
@@ -2810,7 +2792,6 @@ fn normal_screen_zoom_shortcuts_step_and_reset_from_both_focus_states() {
             interface_scale_percent: 150,
             ..Settings::default()
         });
-        settle_launch(&mut reset_shell);
         let reset_ctx = super::harness::frame_context();
         if focus == Focus::Gear {
             focus_gear(&mut reset_shell);
@@ -2842,6 +2823,7 @@ fn normal_screen_zoom_shortcuts_clamp_and_do_not_rewrite_unchanged_scale() {
     for &(percent, key, scale) in SCALE_CLAMP_CASES {
         let (_dir, store, mut shell) = clamp_shell(percent);
         let ctx = super::harness::frame_context();
+        shell.apply_interface_scale(&ctx);
         shell.logic(&ctx, FrameEvents::default());
         super::harness::render_frame(&mut shell, &ctx, Vec::new());
         assert_eq!(ctx.zoom_factor(), scale, "{percent}");
@@ -2919,7 +2901,6 @@ fn normal_screen_zoom_shortcuts_leave_the_search_and_visibility_untouched() {
 #[test]
 fn normal_screen_zoom_shortcut_continues_from_a_scale_edited_in_settings() {
     let (_dir, store, mut shell) = saved_shell(Settings::default());
-    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
     shell.logic(&ctx, FrameEvents::default());
     shell.open_settings();
@@ -2974,7 +2955,6 @@ fn normal_screen_zoom_shortcut_continues_from_a_scale_edited_in_settings() {
 #[test]
 fn keybind_capture_wins_over_ctrl_equals_on_the_settings_screen() {
     let (_dir, store, mut shell) = saved_shell(Settings::default());
-    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
     shell.logic(&ctx, FrameEvents::default());
     shell.open_settings();
@@ -3023,76 +3003,8 @@ fn keybind_capture_wins_over_ctrl_equals_on_the_settings_screen() {
 }
 
 #[test]
-fn restore_defaults_applies_live_and_persists_on_hide() {
-    let (_dir, store, mut shell) = saved_shell(Settings {
-        interface_scale_percent: 150,
-        ..Settings::default()
-    });
-    settle_launch(&mut shell);
-    let ctx = super::harness::frame_context();
-    shell.apply_interface_scale(&ctx);
-    super::harness::render_frame(&mut shell, &ctx, Vec::new());
-    assert_eq!(ctx.zoom_factor(), 1.5);
-    shell.open_settings();
-    mark_settings_file_untouched(&store);
-
-    shell.restore_defaults(&ctx);
-
-    assert_eq!(shell.settings(), &Settings::default());
-    assert_settings_file_untouched(&store);
-    assert_eq!(
-        shell
-            .settings_form
-            .draft(NumberField::InterfaceScalePercent),
-        100.0
-    );
-    super::harness::render_frame(&mut shell, &ctx, Vec::new());
-    assert_eq!(ctx.zoom_factor(), 1.0);
-
-    shell.apply_action(&ctx, AppAction::Close);
-    assert!(shell.is_hidden());
-    assert_settings_persisted(&store, &Settings::default());
-}
-
-#[test]
-fn restore_defaults_resets_every_knob_and_derived_state() {
-    let settings = Settings {
-        max_entries: 7,
-        left_pane_percent: 90,
-        filter_mode: FilterMode::Substring,
-        clear_filter_field: ClearFilterField::OnSelection,
-        keybind: ctrl_k(),
-        left_pane_metadata: true,
-        right_pane_line_numbers: false,
-        interface_scale_percent: 150,
-        ..Settings::default()
-    };
-    let mut shell = UiShell::new(SettingsKeeper::new(settings, None));
-    shell.open_settings();
-    shell.start_capture();
-
-    shell.restore_defaults(&eframe::egui::Context::default());
-
-    assert_eq!(shell.settings(), &Settings::default());
-    assert!(!shell.capturing_keybind);
-    assert_eq!(shell.settings_form.draft(NumberField::MaxEntries), 1000.0);
-    assert_eq!(
-        shell.settings_form.draft(NumberField::LeftPanePercent),
-        35.0
-    );
-    assert_eq!(
-        shell
-            .settings_form
-            .draft(NumberField::InterfaceScalePercent),
-        100.0
-    );
-    assert_eq!(shell.take_keybind_change().unwrap().previous, ctrl_k());
-}
-
-#[test]
 fn an_out_of_range_number_is_neither_applied_nor_persisted() {
     let (_dir, store, mut shell) = saved_shell(Settings::default());
-    settle_launch(&mut shell);
     let ctx = eframe::egui::Context::default();
     shell.open_settings();
     mark_settings_file_untouched(&store);
@@ -3322,7 +3234,6 @@ fn editing_window_size_at_150_percent_interface_scale_queues_viewport_points_and
         interface_scale_percent: 150,
         ..Settings::default()
     });
-    settle_launch(&mut shell);
     let ctx = eframe::egui::Context::default();
     seed_viewport_at_interface_scale(
         &ctx,
@@ -3383,7 +3294,6 @@ fn restore_defaults_resizes_at_the_active_interface_scale_before_the_new_scale_a
         window_height: 700,
         ..Settings::default()
     });
-    settle_launch(&mut shell);
     let ctx = eframe::egui::Context::default();
     seed_viewport_at_interface_scale(
         &ctx,
@@ -3413,7 +3323,6 @@ fn a_user_resize_at_150_percent_interface_scale_persists_native_logical_pixels_o
         interface_scale_percent: 150,
         ..Settings::default()
     });
-    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
     ctx.options_mut(|options| options.zoom_factor = 1.5);
 
@@ -3458,7 +3367,6 @@ fn changing_interface_scale_at_realistic_geometry_leaves_native_size_unchanged()
         interface_scale_percent: 150,
         ..Settings::default()
     });
-    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
     ctx.options_mut(|options| options.zoom_factor = 1.5);
 
@@ -3553,7 +3461,6 @@ fn startup_with_saved_150_percent_interface_scale_preserves_native_logical_windo
 fn leaving_settings_writes_nothing_and_keeps_the_change_for_the_next_hide() {
     for route in ["done", "escape", "keybind", "summon"] {
         let (_dir, store, mut shell) = saved_shell(Settings::default());
-        settle_launch(&mut shell);
         let ctx = super::harness::frame_context();
         shell.open_settings();
         mark_settings_file_untouched(&store);
@@ -3613,7 +3520,6 @@ fn leaving_settings_writes_nothing_and_keeps_the_change_for_the_next_hide() {
 #[test]
 fn reconfiguring_the_hidden_picker_closes_settings_without_writing() {
     let (_dir, store, mut shell) = saved_shell(Settings::default());
-    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
     shell.open_settings();
     mark_settings_file_untouched(&store);
@@ -3651,18 +3557,24 @@ fn restore_defaults_resets_live_settings_and_waits_for_hide_to_write() {
         filter_mode: FilterMode::Substring,
         clear_filter_field: ClearFilterField::OnSelection,
         keybind: ctrl_k(),
+        left_pane_metadata: true,
+        right_pane_line_numbers: false,
         interface_scale_percent: 150,
         ..Settings::default()
     };
     let (_dir, store, mut shell) = saved_shell(initial);
-    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
+    shell.apply_interface_scale(&ctx);
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
+    assert_eq!(ctx.zoom_factor(), 1.5);
     shell.open_settings();
+    shell.start_capture();
     mark_settings_file_untouched(&store);
 
     shell.restore_defaults(&ctx);
 
     assert_eq!(shell.settings(), &Settings::default());
+    assert!(!shell.capturing_keybind);
     assert_settings_file_untouched(&store);
     assert_eq!(shell.settings_form.draft(NumberField::MaxEntries), 1000.0);
     assert_eq!(
@@ -3676,6 +3588,8 @@ fn restore_defaults_resets_live_settings_and_waits_for_hide_to_write() {
         100.0
     );
     assert_eq!(shell.take_keybind_change().unwrap().previous, ctrl_k());
+    super::harness::render_frame(&mut shell, &ctx, Vec::new());
+    assert_eq!(ctx.zoom_factor(), 1.0);
 
     shell.handle_settings_event(&ctx, SettingsEvent::Done, PANES_WIDTH);
     assert!(!shell.settings_open());
@@ -3697,7 +3611,6 @@ fn every_hide_route_persists_dirty_settings_once() {
         "accepted-restore",
     ] {
         let (_dir, store, mut shell) = saved_shell(Settings::default());
-        settle_launch(&mut shell);
         let ctx = super::harness::frame_context();
         if route == "accepted-restore" {
             shell.picker.capture(Capture::new(
@@ -3778,7 +3691,6 @@ fn every_hide_route_persists_dirty_settings_once() {
 #[test]
 fn a_hide_while_already_hidden_does_not_flush_again() {
     let (_dir, store, mut shell) = saved_shell(Settings::default());
-    settle_launch(&mut shell);
     let ctx = eframe::egui::Context::default();
     mark_settings_file_untouched(&store);
 
@@ -3893,7 +3805,6 @@ fn a_failed_hide_flush_logs_once_keeps_values_and_retries_on_the_next_hide() {
 #[test]
 fn normal_screen_filter_mode_pane_drag_and_zoom_persist_on_hide() {
     let (_dir, store, mut shell) = saved_shell(Settings::default());
-    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
     mark_settings_file_untouched(&store);
 
@@ -3946,7 +3857,6 @@ fn normal_screen_filter_mode_pane_drag_and_zoom_persist_on_hide() {
 #[test]
 fn unchanged_settings_and_a_default_restore_write_nothing_on_hide() {
     let (_dir, store, mut shell) = saved_shell(Settings::default());
-    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
     shell.open_settings();
     mark_settings_file_untouched(&store);
@@ -3978,7 +3888,6 @@ fn unchanged_settings_and_a_default_restore_write_nothing_on_hide() {
 #[test]
 fn multiple_pre_hide_edits_coalesce_into_one_final_write_at_hide() {
     let (_dir, store, mut shell) = saved_shell(Settings::default());
-    settle_launch(&mut shell);
     let ctx = super::harness::frame_context();
     shell.open_settings();
     mark_settings_file_untouched(&store);

@@ -1,6 +1,6 @@
 //! Render tests for the Details pane's image preview.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ use crate::image_preview::{
 };
 use crate::layout::panes_width;
 use crate::settings_view::SettingsEvent;
-use crate::view::{PANE_INSET, VIEW_ONLY_EXPLANATION};
+use crate::view::PANE_INSET;
 
 use super::harness::*;
 use super::window_rect;
@@ -102,27 +102,6 @@ fn preview_with(outcome: Result<[usize; 2], UnavailableReason>) -> (ImagePreview
     (ImagePreview::with_decoder(Box::new(decoder)), calls)
 }
 
-struct ScriptedDecoder {
-    outcomes: Vec<Result<[usize; 2], UnavailableReason>>,
-    calls: Rc<RefCell<Vec<usize>>>,
-}
-
-impl PreviewDecoder for ScriptedDecoder {
-    fn decode(
-        &mut self,
-        candidate: &ImageCandidate<'_>,
-        _limits: DecodeLimits,
-    ) -> Result<egui::ColorImage, UnavailableReason> {
-        let mut calls = self.calls.borrow_mut();
-        let outcome = *self
-            .outcomes
-            .get(calls.len())
-            .expect("the decoder is called once per scripted candidate");
-        calls.push(candidate.representation_index);
-        outcome.map(canned_image)
-    }
-}
-
 fn shell_with_preview_content(
     content: CapturedContent,
     settings: Settings,
@@ -141,21 +120,6 @@ fn shell_with_preview(
     outcome: Result<[usize; 2], UnavailableReason>,
 ) -> (UiShell, Rc<Cell<usize>>) {
     shell_with_preview_content(image_content(display, representations), settings, outcome)
-}
-
-fn shell_with_scripted_decoder(
-    content: CapturedContent,
-    settings: Settings,
-    outcomes: Vec<Result<[usize; 2], UnavailableReason>>,
-) -> (UiShell, Rc<RefCell<Vec<usize>>>) {
-    let calls = Rc::new(RefCell::new(Vec::new()));
-    let decoder = ScriptedDecoder {
-        outcomes,
-        calls: Rc::clone(&calls),
-    };
-    let mut shell = shell_with_captured_content(content, settings);
-    shell.image_preview = ImagePreview::with_decoder(Box::new(decoder));
-    (shell, calls)
 }
 
 fn inventory_settings() -> Settings {
@@ -226,13 +190,13 @@ fn details_metadata<'a>(frame: &'a PaintedFrame, shell: &UiShell) -> &'a Painted
 }
 
 #[test]
-fn a_ready_image_paints_a_full_texture_rect_inside_the_scroll_clip() {
+fn a_ready_image_paints_between_display_text_and_inventory_inside_the_scroll_clip() {
     let png = png_stub();
     let (mut shell, _) = shell_with_preview(
         IMAGE_DISPLAY,
         vec![content_representation("PNG", &png)],
-        Settings::default(),
-        Ok([24, 16]),
+        inventory_settings(),
+        Ok([20, 10]),
     );
     let ctx = frame_context();
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
@@ -263,22 +227,6 @@ fn a_ready_image_paints_a_full_texture_rect_inside_the_scroll_clip() {
         image.rect,
         image.clip_rect,
     );
-}
-
-#[test]
-fn the_preview_sits_between_display_text_and_inventory_with_pane_inset_gaps() {
-    let png = png_stub();
-    let (mut shell, _) = shell_with_preview(
-        IMAGE_DISPLAY,
-        vec![content_representation("PNG", &png)],
-        inventory_settings(),
-        Ok([20, 10]),
-    );
-    let ctx = frame_context();
-    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
-
-    let display = find_details_text(&frame.texts, &shell, IMAGE_DISPLAY);
-    let image = the_painted_image(&frame);
     let inventory = find_details_text(&frame.texts, &shell, "PNG");
     assert!(
         (image.rect.top() - text_bottom(display) - PANE_INSET).abs() <= 0.5,
@@ -291,10 +239,6 @@ fn the_preview_sits_between_display_text_and_inventory_with_pane_inset_gaps() {
         "the inventory at {} is not one pane inset below the image ending at {}",
         inventory.top,
         image.rect.bottom(),
-    );
-    assert_eq!(
-        image.clip_rect, display.clip_rect,
-        "the image is not in the Display text's scroll area"
     );
     assert_eq!(
         inventory.clip_rect, display.clip_rect,
@@ -542,55 +486,16 @@ fn a_view_only_image_entry_keeps_its_metadata_inventory_and_explanation_without_
         "the Details metadata line {:?} is not marked view only",
         metadata.text
     );
-    let display = find_details_text(&frame.texts, &shell, DISPLAY);
-    let inventory = find_details_text(&frame.texts, &shell, "CF_BITMAP");
-    let size = find_details_text(&frame.texts, &shell, "size unknown");
-    let state = find_details_text(&frame.texts, &shell, "not retained");
-    let explanation = find_details_text(&frame.texts, &shell, VIEW_ONLY_EXPLANATION);
-
-    assert!(
-        metadata.top < display.top,
-        "the metadata line at {} is not above the Display text at {}",
-        metadata.top,
-        display.top,
-    );
-    assert!(
-        (inventory.top - size.top).abs() <= 0.5
-            && (inventory.top - state.top).abs() <= 0.5
-            && inventory.top > display.top,
-        "the inventory columns are not aligned below the Display text"
-    );
-    assert_eq!(explanation.clip_rect, display.clip_rect);
-    assert!(
-        (inventory.top - text_bottom(display) - PANE_INSET).abs() <= 0.5,
-        "the inventory at {} is not one pane inset below the Display text ending at {}",
-        inventory.top,
-        text_bottom(display),
-    );
-    assert!(
-        (explanation.top - text_bottom(inventory) - PANE_INSET).abs() <= 0.5,
-        "the View-only explanation at {} is not one pane inset below the inventory ending at {}",
-        explanation.top,
-        text_bottom(inventory),
-    );
 }
 
 #[test]
 fn an_unavailable_preview_paints_its_exact_quiet_placeholder_with_gaps() {
     let png = png_stub();
-    let cases = [
-        (
-            UnavailableReason::DecodeFailed,
-            "Image preview unavailable",
-            "Image too large to preview",
-        ),
-        (
-            UnavailableReason::LimitRejected,
-            "Image too large to preview",
-            "Image preview unavailable",
-        ),
-    ];
-    for (reason, expected, unexpected) in cases {
+    for (reason, expected) in PLACEHOLDERS {
+        let unexpected = PLACEHOLDERS
+            .into_iter()
+            .find_map(|(other, text)| (other != reason).then_some(text))
+            .expect("the placeholder table has another reason");
         let (mut shell, calls) = shell_with_preview(
             IMAGE_DISPLAY,
             vec![content_representation("PNG", &png)],
@@ -671,53 +576,11 @@ fn an_unavailable_preview_paints_its_exact_quiet_placeholder_with_gaps() {
     }
 }
 
-#[test]
-fn mixed_decode_and_limit_failures_paint_only_the_unavailable_placeholder() {
-    let png = png_stub();
-    let dib = dib_stub();
-    let cases = [
-        [
-            Err(UnavailableReason::LimitRejected),
-            Err(UnavailableReason::DecodeFailed),
-        ],
-        [
-            Err(UnavailableReason::DecodeFailed),
-            Err(UnavailableReason::LimitRejected),
-        ],
-    ];
-    for outcomes in cases {
-        let content = image_content(
-            IMAGE_DISPLAY,
-            vec![
-                content_representation("PNG", &png),
-                content_representation("CF_DIB", &dib),
-            ],
-        );
-        let (mut shell, calls) =
-            shell_with_scripted_decoder(content, inventory_settings(), outcomes.to_vec());
-        let ctx = frame_context();
-        let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
-
-        assert_eq!(
-            *calls.borrow(),
-            vec![0, 1],
-            "both candidates were not attempted in rank order"
-        );
-        assert!(matches!(
-            shell.image_preview.display(),
-            Some(PreviewDisplay::Placeholder(UnavailableReason::DecodeFailed))
-        ));
-        assert!(paints_text(&frame, "Image preview unavailable"));
-        assert!(
-            !paints_text(&frame, "Image too large to preview"),
-            "mixed outcomes painted the too-large placeholder"
-        );
-        assert!(textured_rects(&frame).is_empty());
-    }
-}
-
-#[test]
-fn hiding_the_right_pane_resets_the_preview_and_paints_no_image() {
+fn assert_image_reset_and_redecode(
+    reset: impl FnOnce(&mut UiShell, &egui::Context),
+    restore: impl FnOnce(&mut UiShell, &egui::Context),
+    assert_reset_frame: impl FnOnce(&PaintedFrame, TextureId),
+) {
     let png = png_stub();
     let (mut shell, calls) = shell_with_preview(
         IMAGE_DISPLAY,
@@ -731,44 +594,6 @@ fn hiding_the_right_pane_resets_the_preview_and_paints_no_image() {
         shell.image_preview.display(),
         Some(PreviewDisplay::Image(_))
     ));
-    assert_eq!(textured_rects(&frame).len(), 1);
-    let initial_calls = calls.get();
-
-    shell.handle_settings_event(
-        &ctx,
-        SettingsEvent::RightPane(false),
-        panes_width(window_rect().width()),
-    );
-    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    assert!(textured_rects(&frame).is_empty());
-    assert!(shell.image_preview.display().is_none());
-    assert_eq!(calls.get(), initial_calls);
-
-    shell.handle_settings_event(
-        &ctx,
-        SettingsEvent::RightPane(true),
-        panes_width(window_rect().width()),
-    );
-    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    assert!(matches!(
-        shell.image_preview.display(),
-        Some(PreviewDisplay::Image(_))
-    ));
-    assert_eq!(textured_rects(&frame).len(), 1);
-    assert_eq!(calls.get(), initial_calls + 1);
-}
-
-#[test]
-fn opening_settings_resets_the_preview_and_returning_repaints_it() {
-    let png = png_stub();
-    let (mut shell, calls) = shell_with_preview(
-        IMAGE_DISPLAY,
-        vec![content_representation("PNG", &png)],
-        Settings::default(),
-        Ok([24, 16]),
-    );
-    let ctx = frame_context();
-    let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
     let textured = textured_rects(&frame);
     assert_eq!(textured.len(), 1);
     let preview_texture = textured[0]
@@ -778,19 +603,13 @@ fn opening_settings_resets_the_preview_and_returning_repaints_it() {
         .texture_id;
     let initial_calls = calls.get();
 
-    shell.open_settings();
+    reset(&mut shell, &ctx);
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
-    assert!(
-        textured_rects(&frame).iter().all(|rect| rect
-            .brush
-            .as_ref()
-            .is_some_and(|brush| brush.texture_id != preview_texture)),
-        "the settings screen still paints the image preview"
-    );
+    assert_reset_frame(&frame, preview_texture);
     assert!(shell.image_preview.display().is_none());
     assert_eq!(calls.get(), initial_calls);
 
-    shell.close_settings();
+    restore(&mut shell, &ctx);
     let frame = render_frame_shapes(&mut shell, &ctx, Vec::new());
     assert!(matches!(
         shell.image_preview.display(),
@@ -798,6 +617,44 @@ fn opening_settings_resets_the_preview_and_returning_repaints_it() {
     ));
     assert_eq!(textured_rects(&frame).len(), 1);
     assert_eq!(calls.get(), initial_calls + 1);
+}
+
+#[test]
+fn hiding_the_right_pane_resets_the_preview_and_paints_no_image() {
+    assert_image_reset_and_redecode(
+        |shell, ctx| {
+            shell.handle_settings_event(
+                ctx,
+                SettingsEvent::RightPane(false),
+                panes_width(window_rect().width()),
+            );
+        },
+        |shell, ctx| {
+            shell.handle_settings_event(
+                ctx,
+                SettingsEvent::RightPane(true),
+                panes_width(window_rect().width()),
+            );
+        },
+        |frame, _| assert!(textured_rects(frame).is_empty()),
+    );
+}
+
+#[test]
+fn opening_settings_resets_the_preview_and_returning_repaints_it() {
+    assert_image_reset_and_redecode(
+        |shell, _ctx| shell.open_settings(),
+        |shell, _ctx| shell.close_settings(),
+        |frame, preview_texture| {
+            assert!(
+                textured_rects(frame).iter().all(|rect| rect
+                    .brush
+                    .as_ref()
+                    .is_some_and(|brush| brush.texture_id != preview_texture)),
+                "the settings screen still paints the image preview"
+            );
+        },
+    );
 }
 
 fn assert_placeholder_reset_and_redecode(

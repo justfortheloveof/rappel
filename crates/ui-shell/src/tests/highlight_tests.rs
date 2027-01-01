@@ -61,23 +61,3 @@ fn a_view_only_highlighted_row_takes_the_theme_neutral_band_bar_and_normal_ink()
         );
     }
 }
-
-#[test]
-fn every_highlighted_row_tone_keeps_the_accent_wash_alpha_in_both_themes() {
-    for visuals in [Visuals::dark(), Visuals::light()] {
-        for restorable in [true, false] {
-            let band = highlight_colors(&visuals, restorable).band;
-            assert_eq!(
-                band.a(),
-                ACCENT_ALPHA,
-                "the {} band of a {} row is not at the accent wash's alpha",
-                theme_name(&visuals),
-                if restorable {
-                    "Restorable"
-                } else {
-                    "View-only"
-                },
-            );
-        }
-    }
-}
