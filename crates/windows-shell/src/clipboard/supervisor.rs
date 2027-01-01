@@ -1730,7 +1730,7 @@ mod tests {
         fn exit(&self, _span: &tracing::span::Id) {}
     }
 
-    fn assert_logs_are_content_free<'a>(events: impl IntoIterator<Item = &'a RecordedEvent>) {
+    fn assert_logs_are_content_free(events: &[RecordedEvent]) {
         for event in events {
             assert!(
                 !event.message.contains("secret"),
@@ -1877,7 +1877,7 @@ mod tests {
         assert_eq!(events.len(), 1, "one panic logs one loss");
         assert_eq!(events[0].message, "clipboard monitor lost");
         assert!(events[0].fields.is_empty());
-        assert_logs_are_content_free(events.iter());
+        assert_logs_are_content_free(&events);
         drop(events);
 
         {
@@ -1893,9 +1893,10 @@ mod tests {
     }
 
     #[test]
-    fn failed_recovery_attempts_are_quiet_and_have_no_attempt_limit() {
+    fn failed_recovery_attempts_wait_growing_backoff_and_survive_panics_without_an_attempt_limit() {
         let initial = Duration::from_millis(5);
         let max = Duration::from_millis(20);
+        let failed_creates = 8;
         let clipboard = Arc::new(Mutex::new(ClipboardData::default()));
         let (mut harness, recorded) = start_logged_with(
             Arc::clone(&clipboard),
@@ -1905,17 +1906,19 @@ mod tests {
         let monitor_thread = harness.monitor.wait_until("the monitor to wait", |state| {
             state.create_threads.first().copied()
         });
-        for _ in 0..8 {
+        for _ in 0..failed_creates {
             harness.monitor.fail_create("busy");
         }
         harness.monitor.panic_create();
         harness.monitor.create_with_panicking_stop_handle();
         harness.monitor.fail_create("busy");
         harness.monitor.script_error("monitor failed");
+        let expected_creates = failed_creates + 5;
         harness
             .monitor
             .wait_until("the successful replacement monitor", |state| {
-                (state.create_threads.len() == 13 && state.next_threads.len() >= 2).then_some(())
+                (state.create_threads.len() == expected_creates && state.next_threads.len() >= 2)
+                    .then_some(())
             });
 
         let (
@@ -1935,7 +1938,7 @@ mod tests {
                 state.stop_calls,
             )
         });
-        assert_eq!(create_threads.len(), 13);
+        assert_eq!(create_threads.len(), expected_creates);
         assert!(
             create_threads.iter().all(|id| *id == monitor_thread),
             "every attempt ran on the monitor thread"
@@ -1944,7 +1947,7 @@ mod tests {
             .windows(2)
             .map(|pair| pair[1] - pair[0])
             .collect();
-        assert_eq!(gaps.len(), 12);
+        assert_eq!(gaps.len(), expected_creates - 1);
         assert!(
             gaps[0] >= initial,
             "the first recovery waited the initial delay {initial:?}: {:?}",
@@ -1984,7 +1987,6 @@ mod tests {
         );
         assert_eq!(events[0].message, "clipboard monitor lost");
         assert!(events[0].fields.is_empty());
-        assert_logs_are_content_free(events.iter());
         drop(events);
 
         {
@@ -2090,7 +2092,6 @@ mod tests {
                 .all(|event| event.message == "clipboard monitor lost" && event.fields.is_empty()),
             "every loss logs the same content-free message"
         );
-        assert_logs_are_content_free(events.iter());
         drop(events);
         drop(harness.adapter);
     }
@@ -2485,7 +2486,7 @@ mod tests {
     }
 
     #[test]
-    fn dropping_the_adapter_with_a_stuck_owner_returns_at_the_limit_stops_both_and_logs_once() {
+    fn unwinding_with_a_stuck_owner_returns_at_the_limit_stops_both_and_logs_once() {
         let monitor = FakeMonitorShared::new();
         let gate = Gate::closed();
         let owner_gate = Arc::clone(&gate);
@@ -2564,7 +2565,7 @@ mod tests {
             event.message
         );
         assert!(event.fields.is_empty());
-        assert_logs_are_content_free(std::iter::once(event));
+        assert_logs_are_content_free(&events);
         drop(events);
         assert!(
             finished_rx.try_recv().is_err(),
@@ -2584,7 +2585,17 @@ mod tests {
             shutdown_limit,
             ..Timings::default()
         };
-        let (harness, recorded) = start_logged_with(clipboard, timings, None);
+        let (mut harness, recorded) = start_logged_with(clipboard, timings, None);
+        harness
+            .adapter
+            .write(CapturedContent::text("restored"))
+            .expect("the owner is alive");
+        harness.await_wake();
+        assert_eq!(
+            harness.adapter.try_take_restore_outcome(),
+            Some(RestoreOutcome::Accepted)
+        );
+        let owner_thread = lock(&harness.clipboard).writer_threads[0];
         let monitor_thread = harness.monitor.wait_until("the monitor to wait", |state| {
             state.next_threads.first().copied()
         });
@@ -2613,8 +2624,9 @@ mod tests {
         );
         assert!(lock(&recorded).is_empty(), "normal shutdown logs nothing");
         assert_monitor_stopped_and_joined(&monitor, monitor_thread);
-        assert!(
-            lock(&clipboard).owner_exit_thread.is_some(),
+        assert_eq!(
+            lock(&clipboard).owner_exit_thread,
+            Some(owner_thread),
             "the finished owner was joined"
         );
     }
@@ -2767,7 +2779,7 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].message, "clipboard owner ended unexpectedly");
         assert!(events[0].fields.is_empty());
-        assert_logs_are_content_free(events.iter());
+        assert_logs_are_content_free(&events);
         drop(events);
         drop(harness.adapter);
     }
@@ -2801,7 +2813,7 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].message, "clipboard owner ended unexpectedly");
         assert!(events[0].fields.is_empty());
-        assert_logs_are_content_free(events.iter());
+        assert_logs_are_content_free(&events);
         drop(events);
         drop(harness.adapter);
     }
@@ -2813,13 +2825,16 @@ mod tests {
         lock(&clipboard).write_open_gate = Some(Arc::clone(&gate));
         let (harness, recorded) = start_logged_with(clipboard, Timings::default(), None);
         let FakeHarness {
-            adapter,
+            mut adapter,
             monitor,
             clipboard,
             wakes,
             ..
         } = harness;
         let mailbox = adapter.mailbox.clone();
+        // Keep the outcome receiver to inspect outcomes after the adapter drops.
+        let (_placeholder_tx, placeholder) = mpsc::channel();
+        let outcomes = std::mem::replace(&mut adapter.outcomes, placeholder);
         adapter
             .write(CapturedContent::text("secret in progress"))
             .expect("the owner is alive");
@@ -2833,6 +2848,7 @@ mod tests {
             .read(|state| state.create_thread)
             .expect("the monitor thread created a monitor");
 
+        let dropped = Instant::now();
         let (done_tx, done_rx) = mpsc::channel();
         let dropper = thread::spawn(move || {
             drop(adapter);
@@ -2850,7 +2866,13 @@ mod tests {
             .recv_timeout(WAIT_LIMIT)
             .expect("the dropped adapter finishes");
         dropper.join().expect("the dropping thread finishes");
+        assert!(
+            dropped.elapsed() < Duration::from_secs(1),
+            "drop returned promptly after the in-progress write finished"
+        );
 
+        assert_eq!(outcomes.try_recv().ok(), Some(RestoreOutcome::Accepted));
+        assert_eq!(outcomes.try_recv().ok(), None);
         assert!(wakes.try_recv().is_ok(), "the in-progress write wakes once");
         assert!(
             wakes.try_recv().is_err(),
@@ -2864,6 +2886,10 @@ mod tests {
         assert!(
             lock(&recorded).is_empty(),
             "a normal drop logs no unexpected owner end"
+        );
+        assert!(
+            lock(&clipboard).owner_exit_thread.is_some(),
+            "the finished owner was joined"
         );
         assert_monitor_stopped_and_joined(&monitor, monitor_thread);
     }
@@ -2891,7 +2917,7 @@ mod tests {
             assert_eq!(events.len(), 1, "no further log after giving up");
             assert_eq!(events[0].message, "clipboard copy could not be read");
             assert!(events[0].fields.is_empty());
-            assert_logs_are_content_free(events.iter());
+            assert_logs_are_content_free(&events);
         }
         assert!(harness.adapter.try_take_capture().is_none());
         assert!(harness.wakes.try_recv().is_err());
@@ -2930,7 +2956,7 @@ mod tests {
             "clipboard restore could not empty the clipboard"
         );
         assert!(events[0].fields.is_empty());
-        assert_logs_are_content_free(events.iter());
+        assert_logs_are_content_free(&events);
     }
 
     #[test]
@@ -2961,6 +2987,6 @@ mod tests {
             events[0].fields,
             vec![("format_id".to_owned(), CF_UNICODETEXT.to_string())]
         );
-        assert_logs_are_content_free(events.iter());
+        assert_logs_are_content_free(&events);
     }
 }
