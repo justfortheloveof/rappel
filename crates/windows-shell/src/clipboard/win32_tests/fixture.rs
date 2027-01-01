@@ -3,14 +3,15 @@
 use std::fmt::{self, Write};
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use rappel_core::READ_CEILING;
 use windows_sys::Win32::Foundation::{
-    BOOL, ERROR_ACCESS_DENIED, GetLastError, GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND,
-    NO_ERROR, SetLastError,
+    BOOL, ERROR_ACCESS_DENIED, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT,
+    NO_ERROR, SetLastError, WPARAM,
 };
 use windows_sys::Win32::Globalization::{
     CP_ACP, CP_OEMCP, GetACP, GetOEMCP, MultiByteToWideChar, WideCharToMultiByte,
@@ -28,8 +29,9 @@ use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalFlags, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_MESSAGE, RegisterClassExW,
-    UnregisterClassW, WNDCLASSEXW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE,
+    MSG, PostMessageW, PostQuitMessage, RegisterClassExW, TranslateMessage, UnregisterClassW,
+    WM_CLOSE, WM_DESTROY, WNDCLASSEXW,
 };
 
 use super::super::clock::wait_until;
@@ -134,6 +136,7 @@ const OPEN_BACKOFF: Duration = Duration::from_millis(10);
 const SNAPSHOT_ATTEMPTS: usize = 3;
 const SNAPSHOT_RETRY_BACKOFF: Duration = Duration::from_millis(10);
 const FIXTURE_WINDOW_CLASS_PREFIX: &str = "RappelClipboardFixtureWindow";
+const FIXTURE_WINDOW_THREAD_NAME: &str = "rappel-clipboard-fixture-window";
 const CONTENTION_HOLDER_THREAD_NAME: &str = "rappel-clipboard-contention-holder";
 const CONTENTION_DROP_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -141,85 +144,148 @@ static NEXT_FORMAT_INDEX: AtomicU32 = AtomicU32::new(1);
 static NEXT_WINDOW_CLASS_INDEX: AtomicU32 = AtomicU32::new(1);
 
 /// A hidden message-only window whose handle owns the fixture's clipboard
-/// sessions on the test thread.
+/// sessions. The window lives on a dedicated thread that pumps messages so
+/// synchronous clipboard notifications are handled without blocking restore.
 struct FixtureWindow {
     hwnd: HWND,
-    class_name: Vec<u16>,
-    module: HINSTANCE,
+    pump: Option<thread::JoinHandle<()>>,
 }
 
 impl FixtureWindow {
     fn create() -> Result<Self, String> {
         let index = NEXT_WINDOW_CLASS_INDEX.fetch_add(1, Ordering::Relaxed);
         let class_name_text = format!("{FIXTURE_WINDOW_CLASS_PREFIX}.{index}");
-        let mut class_name: Vec<u16> = class_name_text.encode_utf16().collect();
-        class_name.push(0);
-        let module = unsafe { GetModuleHandleW(ptr::null()) };
-        if module == 0 {
-            let error = unsafe { GetLastError() };
-            return Err(format!(
-                "GetModuleHandleW failed for the fixture window (Win32 error {error})"
-            ));
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let pump = thread::Builder::new()
+            .name(FIXTURE_WINDOW_THREAD_NAME.to_owned())
+            .spawn(move || run_fixture_window_thread(&class_name_text, ready_tx))
+            .map_err(|error| format!("could not spawn the fixture window pump thread: {error}"))?;
+        match ready_rx.recv() {
+            Ok(Ok(hwnd)) => Ok(Self {
+                hwnd,
+                pump: Some(pump),
+            }),
+            Ok(Err(error)) => {
+                let _ = pump.join();
+                Err(error)
+            }
+            Err(_) => {
+                let _ = pump.join();
+                Err("fixture window pump thread exited before reporting its window".to_owned())
+            }
         }
-        let window_class = WNDCLASSEXW {
-            cbSize: u32::try_from(std::mem::size_of::<WNDCLASSEXW>())
-                .expect("WNDCLASSEXW size fits in u32"),
-            style: 0,
-            lpfnWndProc: Some(DefWindowProcW),
-            cbClsExtra: 0,
-            cbWndExtra: 0,
-            hInstance: module,
-            hIcon: 0,
-            hCursor: 0,
-            hbrBackground: 0,
-            lpszMenuName: ptr::null(),
-            lpszClassName: class_name.as_ptr(),
-            hIconSm: 0,
-        };
-        if unsafe { RegisterClassExW(&window_class) } == 0 {
-            let error = unsafe { GetLastError() };
-            return Err(format!(
-                "RegisterClassExW failed for {class_name_text:?} (Win32 error {error})"
-            ));
-        }
-        let window_name = [0u16];
-        let hwnd = unsafe {
-            CreateWindowExW(
-                0,
-                class_name.as_ptr(),
-                window_name.as_ptr(),
-                0,
-                0,
-                0,
-                0,
-                0,
-                HWND_MESSAGE,
-                0,
-                module,
-                ptr::null(),
-            )
-        };
-        if hwnd == 0 {
-            let error = unsafe { GetLastError() };
-            let _ = unsafe { UnregisterClassW(class_name.as_ptr(), module) };
-            return Err(format!(
-                "CreateWindowExW failed for {class_name_text:?} (Win32 error {error})"
-            ));
-        }
-        Ok(Self {
-            hwnd,
-            class_name,
-            module,
-        })
     }
 }
 
 impl Drop for FixtureWindow {
     fn drop(&mut self) {
-        unsafe {
-            let _ = DestroyWindow(self.hwnd);
-            let _ = UnregisterClassW(self.class_name.as_ptr(), self.module);
+        let _ = unsafe { PostMessageW(self.hwnd, WM_CLOSE, 0, 0) };
+        if let Some(pump) = self.pump.take() {
+            let _ = pump.join();
         }
+    }
+}
+
+fn run_fixture_window_thread(class_name_text: &str, ready: mpsc::Sender<Result<HWND, String>>) {
+    let mut class_name: Vec<u16> = class_name_text.encode_utf16().collect();
+    class_name.push(0);
+    let module = unsafe { GetModuleHandleW(ptr::null()) };
+    if module == 0 {
+        let error = unsafe { GetLastError() };
+        let _ = ready.send(Err(format!(
+            "GetModuleHandleW failed for the fixture window (Win32 error {error})"
+        )));
+        return;
+    }
+    let window_class = WNDCLASSEXW {
+        cbSize: u32::try_from(std::mem::size_of::<WNDCLASSEXW>())
+            .expect("WNDCLASSEXW size fits in u32"),
+        style: 0,
+        lpfnWndProc: Some(fixture_window_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: module,
+        hIcon: 0,
+        hCursor: 0,
+        hbrBackground: 0,
+        lpszMenuName: ptr::null(),
+        lpszClassName: class_name.as_ptr(),
+        hIconSm: 0,
+    };
+    if unsafe { RegisterClassExW(&window_class) } == 0 {
+        let error = unsafe { GetLastError() };
+        let _ = ready.send(Err(format!(
+            "RegisterClassExW failed for {class_name_text:?} (Win32 error {error})"
+        )));
+        return;
+    }
+    let window_name = [0u16];
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            window_name.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            0,
+            module,
+            ptr::null(),
+        )
+    };
+    if hwnd == 0 {
+        let error = unsafe { GetLastError() };
+        let _ = unsafe { UnregisterClassW(class_name.as_ptr(), module) };
+        let _ = ready.send(Err(format!(
+            "CreateWindowExW failed for {class_name_text:?} (Win32 error {error})"
+        )));
+        return;
+    }
+    if ready.send(Ok(hwnd)).is_err() {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+            let _ = UnregisterClassW(class_name.as_ptr(), module);
+        }
+        return;
+    }
+    let mut message: MSG = unsafe { std::mem::zeroed() };
+    loop {
+        let result = unsafe { GetMessageW(&mut message, 0, 0, 0) };
+        if result <= 0 {
+            break;
+        }
+        unsafe {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+        let _ = UnregisterClassW(class_name.as_ptr(), module);
+    }
+}
+
+unsafe extern "system" fn fixture_window_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match message {
+        WM_CLOSE => {
+            if unsafe { DestroyWindow(hwnd) } == 0 {
+                unsafe { PostQuitMessage(0) };
+            }
+            0
+        }
+        WM_DESTROY => {
+            unsafe { PostQuitMessage(0) };
+            0
+        }
+        _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
 }
 
