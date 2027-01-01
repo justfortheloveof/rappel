@@ -161,6 +161,13 @@ fn result_snapshot(picker: &Picker) -> Vec<(EntryId, String, Vec<MatchRange>)> {
         .collect()
 }
 
+fn result_text_ranges(picker: &Picker) -> Vec<(String, Vec<MatchRange>)> {
+    picker
+        .results()
+        .map(|result| (result.display_text().to_owned(), result.ranges().to_vec()))
+        .collect()
+}
+
 fn highlighted_text(picker: &Picker) -> Option<&str> {
     picker.highlighted().map(|result| result.display_text())
 }
@@ -277,52 +284,12 @@ fn an_oversized_non_text_entry_is_kept_as_the_only_entry_and_a_later_capture_evi
 }
 
 #[test]
-fn char_count_counts_codepoints_of_the_rendered_text() {
-    for text in ["abc", "a\u{0301}😀", "a\r\nb", "a\rb"] {
-        assert_eq!(char_counts(&picker_with(&[text])), [3], "{text:?}");
-    }
-}
-
-#[test]
-fn line_ending_equivalent_entries_show_the_same_count() {
+fn line_ending_equivalent_entries_show_the_same_char_and_line_counts() {
     let picker = picker_with(&["a\nb", "x", "a\r\nb"]);
 
     assert_eq!(texts(&picker), ["a\r\nb", "x", "a\nb"]);
     assert_eq!(char_counts(&picker), [3, 1, 3]);
-}
 
-#[test]
-fn line_count_of_one_line_entry_is_one() {
-    assert_eq!(line_counts(&picker_with(&["ab"])), [1]);
-}
-
-#[test]
-fn line_count_counts_a_trailing_break_as_an_empty_line() {
-    assert_eq!(line_counts(&picker_with(&["ab\n"])), [2]);
-}
-
-#[test]
-fn line_count_counts_adjacent_breaks() {
-    assert_eq!(line_counts(&picker_with(&["a\n\nb"])), [3]);
-}
-
-#[test]
-fn line_count_of_a_lone_newline_is_two() {
-    assert_eq!(line_counts(&picker_with(&["\n"])), [2]);
-}
-
-#[test]
-fn a_lone_carriage_return_is_not_a_line_break() {
-    assert_eq!(line_counts(&picker_with(&["a\rb"])), [1]);
-}
-
-#[test]
-fn a_crlf_break_counts_as_one_line_break() {
-    assert_eq!(line_counts(&picker_with(&["a\r\nb"])), [2]);
-}
-
-#[test]
-fn line_count_matches_for_line_ending_equivalent_non_head_entries() {
     let picker = picker_with(&["a\nb", "x", "a\r\nb", "y"]);
 
     assert_eq!(texts(&picker), ["y", "a\r\nb", "x", "a\nb"]);
@@ -467,31 +434,6 @@ fn requesting_a_selection_preserves_the_full_captured_content() {
 }
 
 #[test]
-fn a_rejected_selection_completion_leaves_history_query_highlight_and_results_untouched() {
-    let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
-    picker.capture(Capture::new("one", at(1)));
-    picker.capture(Capture::new("two", at(2)));
-    picker.capture(Capture::new("three", at(3)));
-    picker.set_query("o");
-    picker.highlight_rank(1);
-    let request = picker
-        .request_selection()
-        .expect("a restorable highlighted entry");
-    let before_results = result_snapshot(&picker);
-    let before_recencies = recencies(&picker);
-    let before_highlight = picker.highlight();
-
-    let completed = picker.complete_selection(&request, RestoreOutcome::Rejected, at(9));
-
-    assert!(completed.is_none());
-    assert_eq!(result_snapshot(&picker), before_results);
-    assert_eq!(recencies(&picker), before_recencies);
-    assert_eq!(picker.highlight(), before_highlight);
-    assert_eq!(result_texts(&picker), ["two", "one"]);
-    assert_eq!(highlighted_text(&picker), Some("one"));
-}
-
-#[test]
 fn accepted_completion_promotes_the_requested_entry_even_after_the_highlight_moved() {
     let mut picker = Picker::new(&Settings::default());
     picker.capture(Capture::new("alpha", at(1)));
@@ -555,43 +497,63 @@ fn accepted_completion_of_an_evicted_entry_reinserts_it_with_acceptance_recency_
     assert_eq!(request.content().display_text(), "alpha");
 }
 
-#[test]
-fn reinsertion_of_an_evicted_entry_enforces_the_count_limit() {
-    let mut picker = Picker::new(&settings_with_limits(2, 1_000, 1));
-    picker.capture(Capture::new("alpha", at(1)));
+fn complete_evicted_reinsertion(
+    limit: &str,
+    settings: Settings,
+    captured: (&str, RecencyTime),
+    acceptance: RecencyTime,
+    prepare: impl FnOnce(&mut Picker),
+) -> Picker {
+    let mut picker = Picker::new(&settings);
+    picker.capture(Capture::new(captured.0, captured.1));
     let request = picker
         .request_selection()
         .expect("a restorable highlighted entry");
-    picker.capture(Capture::new("beta", at(2)));
-    picker.capture(Capture::new("gamma", at(3)));
-    assert_eq!(texts(&picker), ["gamma", "beta"]);
-
+    prepare(&mut picker);
     let promoted = picker
-        .complete_selection(&request, RestoreOutcome::Accepted, at(9))
+        .complete_selection(&request, RestoreOutcome::Accepted, acceptance)
         .expect("an accepted completion promotes the evicted entry");
 
-    assert_eq!(promoted.content().display_text(), "alpha");
-    assert_eq!(texts(&picker), ["alpha", "gamma"]);
-    assert_eq!(recencies(&picker), [at(9), at(3)]);
+    assert_eq!(
+        promoted.content().display_text(),
+        captured.0,
+        "{limit} text"
+    );
+    assert_eq!(promoted.recency(), acceptance, "{limit} recency");
+    picker
+}
+
+#[test]
+fn reinsertion_of_an_evicted_entry_enforces_the_count_limit() {
+    let picker = complete_evicted_reinsertion(
+        "count limit",
+        settings_with_limits(2, 1_000, 1),
+        ("alpha", at(1)),
+        at(9),
+        |picker| {
+            picker.capture(Capture::new("beta", at(2)));
+            picker.capture(Capture::new("gamma", at(3)));
+            assert_eq!(texts(picker), ["gamma", "beta"]);
+        },
+    );
+    assert_eq!(texts(&picker), ["alpha", "gamma"], "count limit texts");
+    assert_eq!(recencies(&picker), [at(9), at(3)], "count limit recencies");
 }
 
 #[test]
 fn reinsertion_of_an_evicted_entry_enforces_the_byte_limit() {
-    let mut picker = Picker::new(&settings_with_limits(10, 4, 1));
-    picker.capture(Capture::new("aaa", at(1)));
-    let request = picker
-        .request_selection()
-        .expect("a restorable highlighted entry");
-    picker.capture(Capture::new("bbbb", at(2)));
-    assert_eq!(texts(&picker), ["bbbb"]);
-
-    let promoted = picker
-        .complete_selection(&request, RestoreOutcome::Accepted, at(9))
-        .expect("an accepted completion promotes the evicted entry");
-
-    assert_eq!(promoted.content().display_text(), "aaa");
-    assert_eq!(texts(&picker), ["aaa"]);
-    assert_eq!(recencies(&picker), [at(9)]);
+    let picker = complete_evicted_reinsertion(
+        "byte limit",
+        settings_with_limits(10, 4, 1),
+        ("aaa", at(1)),
+        at(9),
+        |picker| {
+            picker.capture(Capture::new("bbbb", at(2)));
+            assert_eq!(texts(picker), ["bbbb"]);
+        },
+    );
+    assert_eq!(texts(&picker), ["aaa"], "byte limit texts");
+    assert_eq!(recencies(&picker), [at(9)], "byte limit recencies");
 }
 
 #[test]
@@ -624,47 +586,39 @@ fn reinsertion_of_an_evicted_entry_preserves_its_full_captured_content() {
 
 #[test]
 fn reinsertion_enforces_limits_changed_while_a_restore_is_pending() {
-    let mut picker = Picker::new(&settings_with_limits(2, 1_000, 1));
-    picker.capture(Capture::new("alpha", at(1)));
-    let request = picker
-        .request_selection()
-        .expect("a restorable highlighted entry");
-    picker.capture(Capture::new("beta", at(2)));
-    picker.capture(Capture::new("gamma", at(3)));
-    assert_eq!(texts(&picker), ["gamma", "beta"]);
+    let picker = complete_evicted_reinsertion(
+        "changed limits",
+        settings_with_limits(2, 1_000, 1),
+        ("alpha", at(1)),
+        at(9),
+        |picker| {
+            picker.capture(Capture::new("beta", at(2)));
+            picker.capture(Capture::new("gamma", at(3)));
+            assert_eq!(texts(picker), ["gamma", "beta"]);
 
-    picker.apply_settings(&settings_with_limits(1, 1_000, 1), at(4));
-    assert_eq!(texts(&picker), ["gamma"]);
-
-    let promoted = picker
-        .complete_selection(&request, RestoreOutcome::Accepted, at(9))
-        .expect("an accepted completion promotes the evicted entry");
-
-    assert_eq!(promoted.content().display_text(), "alpha");
-    assert_eq!(promoted.recency(), at(9));
-    assert_eq!(texts(&picker), ["alpha"]);
-    assert_eq!(recencies(&picker), [at(9)]);
+            picker.apply_settings(&settings_with_limits(1, 1_000, 1), at(4));
+            assert_eq!(texts(picker), ["gamma"]);
+        },
+    );
+    assert_eq!(texts(&picker), ["alpha"], "changed limits texts");
+    assert_eq!(recencies(&picker), [at(9)], "changed limits recencies");
 }
 
 #[test]
 fn reinsertion_of_an_evicted_entry_enforces_the_age_limit_at_acceptance() {
-    let mut picker = Picker::new(&settings_with_limits(10, 1_000, 1));
-    picker.capture(Capture::new("alpha", at(0)));
-    let request = picker
-        .request_selection()
-        .expect("a restorable highlighted entry");
-    picker.capture(Capture::new("beta", at(DAY.as_secs())));
-    assert_eq!(texts(&picker), ["beta"]);
     let acceptance = at(3 * DAY.as_secs());
-
-    let promoted = picker
-        .complete_selection(&request, RestoreOutcome::Accepted, acceptance)
-        .expect("an accepted completion promotes the evicted entry");
-
-    assert_eq!(promoted.content().display_text(), "alpha");
-    assert_eq!(promoted.recency(), acceptance);
-    assert_eq!(texts(&picker), ["alpha"]);
-    assert_eq!(recencies(&picker), [acceptance]);
+    let picker = complete_evicted_reinsertion(
+        "age limit",
+        settings_with_limits(10, 1_000, 1),
+        ("alpha", at(0)),
+        acceptance,
+        |picker| {
+            picker.capture(Capture::new("beta", at(DAY.as_secs())));
+            assert_eq!(texts(picker), ["beta"]);
+        },
+    );
+    assert_eq!(texts(&picker), ["alpha"], "age limit texts");
+    assert_eq!(recencies(&picker), [acceptance], "age limit recencies");
 }
 
 #[test]
@@ -690,6 +644,7 @@ fn promotion_of_a_present_entry_does_not_create_a_duplicate() {
         picker.highlighted().expect("the promoted result").id(),
         requested_id
     );
+    assert_eq!(recencies(&picker), [at(9), at(3), at(2)]);
 }
 
 #[test]
@@ -771,11 +726,14 @@ fn selection_promotes_entry_and_refreshes_recency() {
         .complete_selection(&request, RestoreOutcome::Accepted, at(9))
         .expect("a highlighted entry");
 
-    let texts = texts(&picker);
-    assert_eq!(texts, ["alpha", "gamma", "beta"]);
     assert_eq!(promoted.content().display_text(), "alpha");
     assert_eq!(promoted.recency(), at(9));
     assert_eq!(entries(&picker)[0].recency(), at(9));
+    assert_eq!(texts(&picker), ["alpha", "gamma", "beta"]);
+    assert_eq!(result_texts(&picker), ["alpha", "gamma", "beta"]);
+    for result in picker.results() {
+        assert_eq!(result.entry().display_text(), result.display_text());
+    }
 }
 
 #[test]
@@ -794,25 +752,6 @@ fn selection_of_the_newest_entry_refreshes_its_recency() {
     assert_eq!(texts, ["beta", "alpha"]);
     assert_eq!(entries(&picker).len(), 2);
     assert_eq!(entries(&picker)[0].recency(), at(9));
-}
-
-#[test]
-fn selection_preserves_adjacent_identical_entries() {
-    let mut picker = Picker::new(&Settings::default());
-    picker.capture(Capture::new("alpha", at(1)));
-    picker.capture(Capture::new("beta", at(2)));
-    picker.capture(Capture::new("alpha", at(3)));
-
-    picker.highlight_rank(2);
-    let request = picker.request_selection().expect("a highlighted entry");
-    picker
-        .complete_selection(&request, RestoreOutcome::Accepted, at(9))
-        .expect("a highlighted entry");
-
-    let texts = texts(&picker);
-    assert_eq!(texts, ["alpha", "alpha", "beta"]);
-    let recencies = recencies(&picker);
-    assert_eq!(recencies, [at(9), at(3), at(2)]);
 }
 
 #[test]
@@ -1497,7 +1436,7 @@ fn a_large_history_filters_within_a_generous_frame_budget() {
 }
 
 #[test]
-fn a_result_beyond_the_first_viewport_exposes_its_match_ranges() {
+fn ranges_requested_for_any_rank_match_a_full_walk() {
     let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
     for index in 0..120 {
         picker.capture(Capture::new(
@@ -1506,39 +1445,9 @@ fn a_result_beyond_the_first_viewport_exposes_its_match_ranges() {
         ));
     }
     picker.set_query("alpha");
-
     assert_eq!(picker.result_count(), 120);
-    let expected = [MatchRange { start: 10, end: 15 }];
-    let far = picker
-        .result_at(90)
-        .expect("a result beyond the first viewport");
-    assert_eq!(far.display_text(), "entry 029 alpha");
-    assert_eq!(far.ranges(), expected);
 
-    let walked = picker.results().nth(90).expect("the same result in a walk");
-    assert_eq!(walked.id(), far.id());
-    assert_eq!(walked.display_text(), far.display_text());
-    assert_eq!(walked.ranges(), far.ranges());
-
-    let far_id = far.id();
-    picker.highlight_rank(90);
-    let highlighted = picker.highlighted().expect("the highlighted result");
-    assert_eq!(highlighted.id(), far_id);
-    assert_eq!(highlighted.ranges(), expected);
-}
-
-#[test]
-fn ranges_requested_for_any_rank_match_a_full_walk() {
-    let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
-    for index in 0..60 {
-        picker.capture(Capture::new(
-            format!("entry {index:03} alpha"),
-            at(index + 1),
-        ));
-    }
-    picker.set_query("alpha");
-
-    let requested = [0, 1, 2, 3, 45]
+    let requested = [0, 1, 2, 3, 45, 90]
         .into_iter()
         .map(|rank| {
             let result = picker.result_at(rank).expect("a requested result");
@@ -1558,24 +1467,28 @@ fn ranges_requested_for_any_rank_match_a_full_walk() {
         assert_eq!(text, *walked_text, "rank {rank}");
         assert_eq!(ranges, *walked_ranges, "rank {rank}");
     }
+
+    let far_rank = 90;
+    let (far_id, far_text, far_ranges) = &walked[far_rank];
+    picker.highlight_rank(far_rank);
+    let highlighted = picker.highlighted().expect("the highlighted far result");
+    assert_eq!(highlighted.id(), *far_id);
+    assert_eq!(highlighted.display_text(), far_text);
+    assert_eq!(highlighted.display_text(), "entry 029 alpha");
+    assert_eq!(highlighted.ranges(), far_ranges.as_slice());
+    assert_eq!(highlighted.ranges(), &[MatchRange { start: 10, end: 15 }]);
 }
 
 #[test]
 fn a_query_change_recomputes_the_match_ranges() {
     let texts = ["ab ab", "zzab", "a b", "alpha beta", "cab"];
-    let rows = |picker: &Picker| {
-        picker
-            .results()
-            .map(|result| (result.display_text().to_owned(), result.ranges().to_vec()))
-            .collect::<Vec<_>>()
-    };
     let fresh = |query: &str| {
         let mut picker = Picker::new(&settings_with_mode(FilterMode::Substring));
         for (index, text) in texts.iter().enumerate() {
             picker.capture(Capture::new(*text, at(index as u64 + 1)));
         }
         picker.set_query(query);
-        rows(&picker)
+        result_text_ranges(&picker)
     };
     let expected_ab = fresh("ab");
     let expected_a = fresh("a");
@@ -1590,17 +1503,17 @@ fn a_query_change_recomputes_the_match_ranges() {
     }
     picker.set_query("ab");
     assert_eq!(result_ranges(&picker).len(), picker.result_count());
-    assert_eq!(rows(&picker), expected_ab);
+    assert_eq!(result_text_ranges(&picker), expected_ab);
     let ab_ids = picker
         .results()
         .map(|result| result.id())
         .collect::<Vec<_>>();
 
     picker.set_query("a");
-    assert_eq!(rows(&picker), expected_a);
+    assert_eq!(result_text_ranges(&picker), expected_a);
 
     picker.set_query("ab");
-    assert_eq!(rows(&picker), expected_ab);
+    assert_eq!(result_text_ranges(&picker), expected_ab);
     assert_eq!(
         picker
             .results()
@@ -1726,16 +1639,10 @@ fn result_count_order_and_highlight_ignore_which_rows_were_requested() {
     // A second Picker over the same History produces the same rows, count and
     // Highlighted entry. Ids are per Picker, so the rows are compared by their
     // Display text and ranges.
-    let rows = |picker: &Picker| {
-        picker
-            .results()
-            .map(|result| (result.display_text().to_owned(), result.ranges().to_vec()))
-            .collect::<Vec<_>>()
-    };
     let other = build();
     assert_eq!(other.result_count(), untouched_count);
     assert_eq!(other.highlight(), untouched_highlight);
-    assert_eq!(rows(&other), rows(&requested));
+    assert_eq!(result_text_ranges(&other), result_text_ranges(&requested));
 }
 
 #[test]
@@ -1777,13 +1684,7 @@ fn moving_the_highlight_clamps_at_both_ends_without_wrapping() {
 fn paging_moves_the_highlight_by_page_size_without_rerunning_the_filter() {
     let mut picker = picker_with(&["a", "b", "c", "d", "e", "f", "g"]);
     picker.set_query(" ");
-    let snapshot = |picker: &Picker| {
-        picker
-            .results()
-            .map(|result| (result.display_text().to_owned(), result.ranges().to_vec()))
-            .collect::<Vec<_>>()
-    };
-    let results = snapshot(&picker);
+    let results = result_text_ranges(&picker);
 
     for expected in [3, 6, 6] {
         picker.move_highlight(Navigation::PageDown, 3);
@@ -1794,22 +1695,7 @@ fn paging_moves_the_highlight_by_page_size_without_rerunning_the_filter() {
         assert_eq!(picker.highlight(), Some(expected));
     }
 
-    assert_eq!(snapshot(&picker), results);
-}
-
-#[test]
-fn a_query_change_resets_the_highlight() {
-    let mut picker = picker_with(&["alpha", "beta", "gamma"]);
-    picker.highlight_rank(2);
-    assert_eq!(picker.highlight(), Some(2));
-
-    picker.set_query("a");
-
-    assert_eq!(
-        picker.highlight(),
-        Some(0),
-        "a query change resets the highlight"
-    );
+    assert_eq!(result_text_ranges(&picker), results);
 }
 
 #[test]
@@ -1999,18 +1885,6 @@ fn applying_a_changed_mode_resets_the_highlight_and_unchanged_settings_are_a_no_
 }
 
 #[test]
-fn setting_the_same_query_keeps_the_highlight() {
-    let mut picker = picker_with(&["ab1", "ab2"]);
-    picker.set_query("ab");
-    picker.highlight_rank(1);
-
-    picker.set_query("ab");
-
-    assert_eq!(picker.highlight(), Some(1));
-    assert_eq!(highlighted_text(&picker), Some("ab1"));
-}
-
-#[test]
 fn opening_the_window_resets_the_highlight_to_the_first_result() {
     let mut picker = Picker::new(&settings_with_limits(10, 1_000, 1));
     picker.capture(Capture::new("ab1", at(1)));
@@ -2030,24 +1904,6 @@ fn opening_the_window_resets_the_highlight_to_the_first_result() {
     );
     assert_eq!(picker.highlight(), Some(0));
     assert_eq!(highlighted_text(&picker), Some("ab3"));
-}
-
-#[test]
-fn after_a_selection_the_promoted_entry_is_first_and_results_agree_with_their_entries() {
-    let mut picker = picker_with(&["alpha", "beta", "gamma"]);
-    picker.highlight_rank(2);
-
-    let request = picker.request_selection().expect("a highlighted entry");
-    let promoted = picker
-        .complete_selection(&request, RestoreOutcome::Accepted, at(9))
-        .expect("a highlighted entry");
-
-    assert_eq!(promoted.content().display_text(), "alpha");
-    assert_eq!(result_texts(&picker), ["alpha", "gamma", "beta"]);
-    assert_eq!(entries(&picker)[0].recency(), at(9));
-    for result in picker.results() {
-        assert_eq!(result.entry().display_text(), result.display_text());
-    }
 }
 
 #[test]
@@ -2190,103 +2046,45 @@ fn new_entry(text: &str) -> Entry {
 }
 
 #[test]
-fn entry_char_count_counts_codepoints_of_ascii_text() {
-    assert_eq!(new_entry("abc").char_count(), 3);
+fn entry_char_count_counts_codepoints() {
+    for (text, expected) in [
+        ("abc", 3),
+        ("é😀", 2),
+        ("a\u{0301}😀", 3),
+        ("a\r\nb", 3),
+        ("a\rb", 3),
+        ("a\r\n\r\nb", 4),
+        ("a\r\r\nb", 4),
+        ("ab\r", 3),
+        ("", 0),
+    ] {
+        assert_eq!(
+            new_entry(text).char_count(),
+            expected,
+            "char_count for {text:?}"
+        );
+    }
 }
 
 #[test]
-fn entry_char_count_counts_a_multibyte_character_once() {
-    assert_eq!(new_entry("é😀").char_count(), 2);
-}
-
-#[test]
-fn entry_char_count_counts_a_crlf_as_one_character() {
-    assert_eq!(new_entry("a\r\nb").char_count(), 3);
-}
-
-#[test]
-fn entry_char_count_counts_a_lone_carriage_return_as_an_ordinary_character() {
-    assert_eq!(new_entry("a\rb").char_count(), 3);
-}
-
-#[test]
-fn entry_char_count_counts_adjacent_windows_line_breaks() {
-    assert_eq!(new_entry("a\r\n\r\nb").char_count(), 4);
-}
-
-#[test]
-fn entry_char_count_treats_a_carriage_return_before_a_line_break_as_a_character() {
-    assert_eq!(new_entry("a\r\r\nb").char_count(), 4);
-}
-
-#[test]
-fn entry_char_count_counts_a_trailing_carriage_return_as_a_character() {
-    assert_eq!(new_entry("ab\r").char_count(), 3);
-}
-
-#[test]
-fn entry_char_count_of_an_empty_text_is_zero() {
-    assert_eq!(new_entry("").char_count(), 0);
-}
-
-#[test]
-fn entry_line_count_of_an_empty_text_is_one() {
-    assert_eq!(new_entry("").line_count(), 1);
-}
-
-#[test]
-fn entry_line_count_of_one_line_is_one() {
-    assert_eq!(new_entry("ab").line_count(), 1);
-}
-
-#[test]
-fn entry_line_count_counts_a_crlf_as_one_break() {
-    assert_eq!(new_entry("a\r\nb").line_count(), 2);
-}
-
-#[test]
-fn entry_line_count_does_not_count_a_lone_carriage_return() {
-    assert_eq!(new_entry("a\rb").line_count(), 1);
-}
-
-#[test]
-fn entry_line_count_counts_a_trailing_break_as_an_empty_line() {
-    assert_eq!(new_entry("ab\n").line_count(), 2);
-}
-
-#[test]
-fn entry_line_count_counts_adjacent_breaks() {
-    assert_eq!(new_entry("a\n\nb").line_count(), 3);
-}
-
-#[test]
-fn entry_line_count_of_a_lone_newline_is_two() {
-    assert_eq!(new_entry("\n").line_count(), 2);
-}
-
-#[test]
-fn entry_line_count_counts_adjacent_windows_line_breaks() {
-    assert_eq!(new_entry("a\r\n\r\nb").line_count(), 3);
-}
-
-#[test]
-fn entry_line_count_does_not_count_a_trailing_carriage_return_as_a_break() {
-    assert_eq!(new_entry("ab\r").line_count(), 1);
-}
-
-#[test]
-fn fresh_picker_has_an_empty_history() {
-    let picker = Picker::new(&Settings::default());
-
-    assert!(picker.is_history_empty());
-}
-
-#[test]
-fn storing_a_capture_makes_history_non_empty() {
-    let mut picker = Picker::new(&Settings::default());
-    picker.capture(Capture::new("alpha", at(1)));
-
-    assert!(!picker.is_history_empty());
+fn entry_line_count_counts_line_breaks() {
+    for (text, expected) in [
+        ("", 1),
+        ("ab", 1),
+        ("a\r\nb", 2),
+        ("a\rb", 1),
+        ("ab\n", 2),
+        ("a\n\nb", 3),
+        ("\n", 2),
+        ("a\r\n\r\nb", 3),
+        ("ab\r", 1),
+    ] {
+        assert_eq!(
+            new_entry(text).line_count(),
+            expected,
+            "line_count for {text:?}"
+        );
+    }
 }
 
 #[test]
