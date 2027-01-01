@@ -1465,10 +1465,10 @@ fn cancellation_bounded_wait_gives_up_without_summoning_at_splash_geometry() {
         }
     );
 
-    let splash_geometry = handoff_geom();
+    let handoff_geometry = handoff_geom();
     for frame in 0..59 {
         let (frame_commands, frame_painted) =
-            run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
+            run_shell_frame(&mut shell, &ctx, handoff_geometry, FrameEvents::default());
         assert!(
             frame_commands.is_empty(),
             "frame {frame}: {frame_commands:?}"
@@ -1488,7 +1488,7 @@ fn cancellation_bounded_wait_gives_up_without_summoning_at_splash_geometry() {
     }
 
     let (bound_commands, bound_painted) =
-        run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
+        run_shell_frame(&mut shell, &ctx, handoff_geometry, FrameEvents::default());
     assert!(bound_commands.is_empty(), "{bound_commands:?}");
     assert_no_paint(&bound_painted);
     assert_eq!(shell_phase(&shell), Phase::Landed { summon: false });
@@ -1498,7 +1498,7 @@ fn cancellation_bounded_wait_gives_up_without_summoning_at_splash_geometry() {
     assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), saved_file);
 
     let (next_commands, _) =
-        run_shell_frame(&mut shell, &ctx, splash_geometry, FrameEvents::default());
+        run_shell_frame(&mut shell, &ctx, handoff_geometry, FrameEvents::default());
     assert!(next_commands.is_empty(), "{next_commands:?}");
     assert!(shell.is_hidden());
     assert_eq!(shell.take_pending_visibility(), None);
