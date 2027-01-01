@@ -5,9 +5,8 @@ use rappel_core::SizeBudget;
 use super::fixture;
 use super::harness::ShellHarness;
 use super::{
-    CF_LOCALE, assert_bundle_matches_snapshot, assert_retained_restore_order,
-    assert_retained_restored_in, assert_snapshot_block_bytes, lock_suite, retained_blocks,
-    write_and_await_accepted,
+    assert_bundle_matches_snapshot, assert_retained_restore_order, assert_retained_restored_in,
+    assert_snapshot_block_bytes, lock_suite, retained_blocks, write_and_await_accepted,
 };
 
 struct OwnWrite {
@@ -40,13 +39,6 @@ fn own_write_yields_one_accepted_outcome_and_no_echo_capture() {
     let blocks = fixture::sequence_stable_text_blocks(TEXT);
     let OwnWrite { harness, retained } = own_write_without_echo(CASE, TEXT, &blocks);
     let restored = harness.fixture().snapshot(CASE);
-    let summary = restored.summary();
-    assert!(
-        retained
-            .iter()
-            .any(|(format_id, _)| *format_id == CF_LOCALE),
-        "{CASE}: retained blocks do not include CF_LOCALE: {summary}"
-    );
     assert_retained_restored_in(CASE, &restored, &retained);
     assert_retained_restore_order(CASE, &restored, &retained);
 }

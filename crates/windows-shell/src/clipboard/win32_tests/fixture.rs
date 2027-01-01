@@ -34,7 +34,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::super::clock::wait_until;
-use super::{CF_LOCALE, CF_OEMTEXT, CF_TEXT, CF_UNICODETEXT};
+use super::{
+    CF_BITMAP, CF_LOCALE, CF_OEMTEXT, CF_PALETTE, CF_TEXT, CF_UNICODETEXT, is_denied_format,
+};
 
 const GMEM_INVALID_HANDLE: u32 = 0x8000;
 const GMEM_LOCKCOUNT: u32 = 0x00FF;
@@ -89,18 +91,6 @@ const PNG_INTERLACE: u8 = 0;
 
 const HTML_START_FRAGMENT: &str = "<!--StartFragment-->";
 const HTML_END_FRAGMENT: &str = "<!--EndFragment-->";
-
-const CF_BITMAP: u32 = 2;
-const CF_METAFILEPICT: u32 = 3;
-const CF_PALETTE: u32 = 9;
-const CF_ENHMETAFILE: u32 = 14;
-const CF_OWNERDISPLAY: u32 = 0x0080;
-const CF_DSPTEXT: u32 = 0x0081;
-const CF_DSPBITMAP: u32 = 0x0082;
-const CF_DSPMETAFILEPICT: u32 = 0x0083;
-const CF_DSPENHMETAFILE: u32 = 0x008E;
-const CF_GDIOBJFIRST: u32 = 0x0300;
-const CF_GDIOBJLAST: u32 = 0x03FF;
 
 /// The registered name of the marker that excludes content from monitor
 /// processing.
@@ -233,15 +223,13 @@ fn run_fixture_window_thread(ready: mpsc::Sender<Result<(HWND, u32), String>>) {
 }
 
 /// A clipboard open that is always closed when the guard drops.
-struct ClipboardGuard {
-    _owner: HWND,
-}
+struct ClipboardGuard;
 
 impl ClipboardGuard {
     fn open(owner: HWND) -> Result<Self, String> {
         for attempt in 0..OPEN_ATTEMPTS {
             if unsafe { OpenClipboard(owner) } != 0 {
-                return Ok(Self { _owner: owner });
+                return Ok(Self);
             }
             let error = unsafe { GetLastError() };
             if error != ERROR_ACCESS_DENIED {
@@ -454,10 +442,6 @@ fn hold_clipboard(shared: &SharedContention, hold_duration: Duration) -> Result<
 struct ClipboardBlock(HGLOBAL);
 
 impl ClipboardBlock {
-    fn allocate(bytes: &[u8]) -> Result<Self, String> {
-        Self::allocate_len(bytes.len())
-    }
-
     fn allocate_len(length: usize) -> Result<Self, String> {
         let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE, length) };
         if handle.is_null() {
@@ -467,10 +451,6 @@ impl ClipboardBlock {
             ));
         }
         Ok(Self(handle))
-    }
-
-    fn handle(&self) -> HGLOBAL {
-        self.0
     }
 
     fn fill(&self, bytes: &[u8]) -> Result<(), String> {
@@ -611,13 +591,9 @@ impl Fixture {
 
     /// Opens the clipboard, empties it and closes it.
     pub(super) fn clear(&self) {
-        if let Err(error) = self.try_clear() {
+        if let Err(error) = self.replace_clipboard(|| Ok(())) {
             panic!("could not clear clipboard: {error}");
         }
-    }
-
-    fn try_clear(&self) -> Result<(), String> {
-        self.replace_clipboard(|| Ok(()))
     }
 
     /// Replaces the clipboard content with the given raw blocks.
@@ -701,7 +677,7 @@ impl Fixture {
 
     /// Reads one non-denied clipboard block's raw bytes.
     pub(super) fn read_block(&self, format_id: u32) -> Result<Option<Vec<u8>>, String> {
-        if is_denied_handle(format_id) {
+        if is_denied_format(format_id) {
             return Ok(None);
         }
         let _guard = ClipboardGuard::open(self.owner())?;
@@ -762,16 +738,11 @@ impl Fixture {
         }
         Ok(Snapshot { sequence, formats })
     }
-
-    /// Registers a unique test format name and returns its id and exact name.
-    pub(super) fn register_format(&self, slug: &str) -> RegisteredFormat {
-        register_format(slug)
-    }
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = self.try_clear();
+        let _ = self.replace_clipboard(|| Ok(()));
     }
 }
 
@@ -798,14 +769,10 @@ pub(super) struct RegisteredBlock {
 
 /// Registers `count` distinct formats with distinct non-empty payloads in
 /// placement order.
-pub(super) fn distinct_registered_blocks(
-    fixture: &Fixture,
-    slug: &str,
-    count: usize,
-) -> Vec<RegisteredBlock> {
+pub(super) fn distinct_registered_blocks(slug: &str, count: usize) -> Vec<RegisteredBlock> {
     (0..count)
         .map(|index| {
-            let format = fixture.register_format(slug);
+            let format = register_format(slug);
             let bytes = format!("{slug}-payload-{index:03}").into_bytes();
             RegisteredBlock { format, bytes }
         })
@@ -909,18 +876,8 @@ fn push_formats(summary: &mut String, formats: &[FormatSnapshot]) {
     }
 }
 
-impl fmt::Debug for Snapshot {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Snapshot")
-            .field("sequence", &self.sequence)
-            .field("formats", &self.formats)
-            .finish()
-    }
-}
-
 fn set_clipboard_block(format_id: u32, bytes: &[u8]) -> Result<(), String> {
-    let block = ClipboardBlock::allocate(bytes)?;
+    let block = ClipboardBlock::allocate_len(bytes.len())?;
     block.fill(bytes)?;
     store_clipboard_block(format_id, block)
 }
@@ -937,7 +894,7 @@ fn set_clipboard_pattern_block(format_id: u32, length: usize) -> Result<(), Stri
 }
 
 fn store_clipboard_block(format_id: u32, block: ClipboardBlock) -> Result<(), String> {
-    store_clipboard_data(format_id, block.handle() as HANDLE)?;
+    store_clipboard_data(format_id, block.0 as HANDLE)?;
     std::mem::forget(block);
     Ok(())
 }
@@ -994,7 +951,7 @@ fn store_clipboard_data(format_id: u32, handle: HANDLE) -> Result<(), String> {
 fn snapshot_format(format_id: u32) -> FormatSnapshot {
     // Denied handle formats are recorded by identity only; their handles are
     // never read, sized, locked or freed.
-    if is_denied_handle(format_id) {
+    if is_denied_format(format_id) {
         return FormatSnapshot {
             id: format_id,
             name: None,
@@ -1115,7 +1072,7 @@ fn unlock_global(global: HGLOBAL) -> Result<(), u32> {
 }
 
 fn clipboard_global(format_id: u32) -> Result<Option<(HGLOBAL, u32)>, String> {
-    if is_denied_handle(format_id) {
+    if is_denied_format(format_id) {
         return Ok(None);
     }
     unsafe { SetLastError(NO_ERROR) };
@@ -1171,21 +1128,6 @@ fn current_sequence() -> Option<u32> {
         0 => None,
         sequence => Some(sequence),
     }
-}
-
-fn is_denied_handle(format_id: u32) -> bool {
-    matches!(
-        format_id,
-        CF_BITMAP
-            | CF_PALETTE
-            | CF_ENHMETAFILE
-            | CF_METAFILEPICT
-            | CF_OWNERDISPLAY
-            | CF_DSPTEXT
-            | CF_DSPBITMAP
-            | CF_DSPMETAFILEPICT
-            | CF_DSPENHMETAFILE
-    ) || (CF_GDIOBJFIRST..=CF_GDIOBJLAST).contains(&format_id)
 }
 
 /// Selects which system code page encodes legacy text.

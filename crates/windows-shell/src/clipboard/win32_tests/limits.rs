@@ -1,14 +1,15 @@
 //! Size budget, format cap and Read ceiling limits.
 
-use rappel_core::{CapturedContent, FormatRole, Kind, Representation, RestoreOutcome, SizeBudget};
+use rappel_core::{FormatRole, Kind, Representation, SizeBudget};
 
-use super::fixture::{self, FixtureItem, Snapshot};
+use super::fixture::{self, FixtureItem};
 use super::harness::ShellHarness;
 use super::{
-    BlockCheck, assert_bytes_match, assert_representation_block, assert_retained_restored_in,
-    assert_snapshot_block_bytes, bundle_representation, describe_bytes, expected_bytes,
-    expected_label, expected_role, expected_size, lock_suite, retained_blocks, snapshot_format,
-    write_and_await_accepted,
+    BlockCheck, assert_bundle_matches_snapshot, assert_representation_block,
+    assert_representation_matches_snapshot, assert_retained_restored_in,
+    assert_snapshot_block_bytes, bundle_representation, describe_bytes, lock_suite,
+    retained_blocks, snapshot_format, write_and_await_accepted,
+    write_rejected_without_clipboard_change,
 };
 
 /// Asserts a captured representation records an unread oversized block.
@@ -47,38 +48,6 @@ fn assert_oversized_representation(
     );
 }
 
-/// Writes a View-only capture and asserts the clipboard is untouched.
-fn write_rejected_without_clipboard_change(
-    case: &str,
-    harness: &mut ShellHarness,
-    captured: CapturedContent,
-    before: &Snapshot,
-) {
-    let before_summary = before.summary();
-    let write_result = harness.write(captured);
-    assert!(
-        write_result.is_ok(),
-        "{case}: write call failed: {write_result:?}; {before_summary}"
-    );
-    let outcome = harness.await_restore_outcome(case);
-    assert_eq!(
-        outcome,
-        RestoreOutcome::Rejected,
-        "{case}: restore outcome differs: {before_summary}"
-    );
-
-    let after = harness.fixture().snapshot(case);
-    let after_summary = after.summary();
-    assert_eq!(
-        after.sequence, before.sequence,
-        "{case}: rejected write changed clipboard sequence (before: {before_summary}; after: {after_summary})"
-    );
-    assert_eq!(
-        after.formats, before.formats,
-        "{case}: rejected write changed clipboard formats (before: {before_summary}; after: {after_summary})"
-    );
-}
-
 #[test]
 fn size_budget_bounds_retention_and_restore() {
     const BUDGET: u64 = fixture::MIN_SIZE_BUDGET_BYTES;
@@ -86,7 +55,7 @@ fn size_budget_bounds_retention_and_restore() {
     {
         const CASE: &str = "oversized block alone with minimum budget";
         let mut harness = ShellHarness::start(lock_suite(), SizeBudget::new(BUDGET));
-        let large = harness.fixture().register_format("BudgetOversizeAlone");
+        let large = fixture::register_format("BudgetOversizeAlone");
         harness.set_items(
             CASE,
             &[FixtureItem::Pattern {
@@ -130,9 +99,9 @@ fn size_budget_bounds_retention_and_restore() {
         const CASE: &str = "oversized block beside small formats under minimum budget";
         const SMALL_LEN: usize = (BUDGET as usize) / 2;
         let mut harness = ShellHarness::start(lock_suite(), SizeBudget::new(BUDGET));
-        let large = harness.fixture().register_format("BudgetOversizeMixed");
-        let small_one = harness.fixture().register_format("BudgetSmallOne");
-        let small_two = harness.fixture().register_format("BudgetSmallTwo");
+        let large = fixture::register_format("BudgetOversizeMixed");
+        let small_one = fixture::register_format("BudgetSmallOne");
+        let small_two = fixture::register_format("BudgetSmallTwo");
         let small_one_bytes = vec![0x5A; SMALL_LEN];
         let small_two_bytes = vec![0xA5; SMALL_LEN];
         let items = [
@@ -203,7 +172,7 @@ fn size_budget_bounds_retention_and_restore() {
     {
         const CASE: &str = "changed size budget applies to the next capture";
         let mut harness = ShellHarness::start(lock_suite(), SizeBudget::new(BUDGET));
-        let large = harness.fixture().register_format("BudgetChanged");
+        let large = fixture::register_format("BudgetChanged");
         let items = [FixtureItem::Pattern {
             format_id: large.id,
             length: fixture::LARGE_BLOCK_LEN,
@@ -231,26 +200,8 @@ fn size_budget_bounds_retention_and_restore() {
         let second = harness.await_capture(CASE);
         let second_snapshot = harness.fixture().snapshot(CASE);
         let second_summary = second_snapshot.summary();
+        assert_bundle_matches_snapshot(CASE, &second, &second_snapshot);
         let second_representation = bundle_representation(CASE, &second, large.id, &second_summary);
-        assert_eq!(
-            second_representation.label(),
-            large.name,
-            "{CASE}: changed-budget representation label differs: {second_summary}"
-        );
-        assert_eq!(
-            second_representation.role(),
-            FormatRole::Content,
-            "{CASE}: changed-budget representation role differs: {second_summary}"
-        );
-        assert_eq!(
-            second_representation.size(),
-            Some(fixture::LARGE_BLOCK_LEN as u64),
-            "{CASE}: changed-budget representation size differs: {second_summary}"
-        );
-        assert!(
-            second_representation.is_retained(),
-            "{CASE}: changed-budget representation was not retained: {second_summary}"
-        );
         let bytes = second_representation.bytes().unwrap_or_else(|| {
             panic!("{CASE}: changed-budget representation has no bytes: {second_summary}")
         });
@@ -282,7 +233,7 @@ fn format_cap_records_first_256_formats() {
     const FORMAT_CAP: usize = 256;
 
     let mut harness = ShellHarness::start(lock_suite(), SizeBudget::default());
-    let blocks = fixture::distinct_registered_blocks(harness.fixture(), "FormatCap", FORMAT_COUNT);
+    let blocks = fixture::distinct_registered_blocks("FormatCap", FORMAT_COUNT);
     let raw_blocks: Vec<(u32, Vec<u8>)> = blocks
         .into_iter()
         .map(|block| (block.format.id, block.bytes))
@@ -310,50 +261,7 @@ fn format_cap_records_first_256_formats() {
             .bundle()
             .get(index)
             .unwrap_or_else(|| panic!("{CASE}: Bundle is missing representation {index}: {brief}"));
-        let role = expected_role(format);
-        let expected_size = expected_size(format, role);
-        let expected_bytes = expected_bytes(format, role);
-        let context = format!(
-            "{CASE}: representation {index} expected format 0x{:04X} ({:?}) but got 0x{:04X} ({})",
-            format.id,
-            format.name,
-            representation.format_id(),
-            representation.label()
-        );
-        assert_eq!(
-            representation.format_id(),
-            format.id,
-            "{context}: format id differs: {brief}"
-        );
-        assert_eq!(
-            representation.label(),
-            expected_label(format),
-            "{context}: label differs: {brief}"
-        );
-        assert_eq!(
-            representation.role(),
-            role,
-            "{context}: role differs: {brief}"
-        );
-        assert_eq!(
-            representation.size(),
-            expected_size,
-            "{context}: size differs: {brief}"
-        );
-        assert_bytes_match(
-            &format!("{context}: bytes"),
-            expected_bytes,
-            representation.bytes().map(|bytes| bytes.as_ref()),
-            &brief,
-        );
-        assert!(
-            representation.is_retained(),
-            "{context}: format was not retained: {brief}"
-        );
-        assert!(
-            !representation.is_process_local_reference(),
-            "{context}: format is marked process-local: {brief}"
-        );
+        assert_representation_matches_snapshot(CASE, index, representation, format, &brief);
     }
 
     for format in snapshot.formats.iter().skip(FORMAT_CAP) {
@@ -379,7 +287,7 @@ fn read_ceiling_oversized_capture_and_write_rejection() {
     let oversize_len = fixture::OVER_READ_CEILING_LEN;
 
     let mut harness = ShellHarness::start(lock_suite(), SizeBudget::default());
-    let oversize = harness.fixture().register_format("ReadCeilingOversize");
+    let oversize = fixture::register_format("ReadCeilingOversize");
     harness.set_items(
         CASE,
         &[FixtureItem::Pattern {

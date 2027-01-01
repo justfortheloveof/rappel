@@ -8,9 +8,8 @@ use super::fixture::{self, FixtureItem, PaletteAttempt};
 use super::harness::{AdapterHarness, BlockingObserver, ShellHarness};
 use super::{
     CF_BITMAP, CF_DIB, CF_DIBV5, CF_PALETTE, CF_UNICODETEXT, EVENT_DEADLINE,
-    assert_bundle_matches_snapshot, assert_bytes_match, assert_denied_representation,
-    assert_denied_snapshot_format, assert_retained_restored, assert_snapshot_block_bytes,
-    bundle_representation, lock_suite, retained_blocks, write_and_await_accepted,
+    assert_bundle_matches_snapshot, assert_denied_snapshot_format, assert_retained_restored,
+    assert_snapshot_block_bytes, lock_suite, retained_blocks, write_and_await_accepted,
 };
 
 #[test]
@@ -44,9 +43,6 @@ fn denied_bitmap_handle_capture_and_restore() {
             assert_snapshot_block_bytes(case, &snapshot, *format_id, bytes);
         }
         assert_bundle_matches_snapshot(case, &captured, &snapshot);
-
-        let representation = bundle_representation(case, &captured, CF_BITMAP, &summary);
-        assert_denied_representation(case, representation, &summary);
 
         let retained = retained_blocks(&captured);
         assert!(
@@ -121,9 +117,6 @@ fn handle_only_view_only_when_constructible() {
         !captured.bundle().is_empty(),
         "{CASE}: Bundle has no representation: {summary}"
     );
-    for representation in captured.bundle().iter() {
-        assert_denied_representation(CASE, representation, &summary);
-    }
     assert_bundle_matches_snapshot(CASE, &captured, &snapshot);
     if snapshot.formats.len() == 1 {
         assert_eq!(
@@ -147,7 +140,7 @@ fn capture_purity_preserves_clipboard_and_locks() {
         observer,
     );
     let _gate_release_guard = control.clone();
-    let custom = harness.fixture().register_format("CapturePurityCustom");
+    let custom = fixture::register_format("CapturePurityCustom");
     let text_block = fixture::utf16_text_block("Rappel capture purity");
     let dib_block = fixture::dib_bottom_up(4, 3);
     let custom_block = b"capture purity registered payload".to_vec();
@@ -188,40 +181,9 @@ fn capture_purity_preserves_clipboard_and_locks() {
         "{CASE}: capture changed clipboard sequence: {both_summaries}"
     );
     assert_eq!(
-        after.formats.len(),
-        before.formats.len(),
-        "{CASE}: capture changed clipboard format count: {both_summaries}"
+        after.formats, before.formats,
+        "{CASE}: capture changed clipboard formats: {both_summaries}"
     );
-    for (index, (before_format, after_format)) in
-        before.formats.iter().zip(&after.formats).enumerate()
-    {
-        let context = format!(
-            "{CASE}: format {index} (id 0x{:04X}) changed during capture",
-            before_format.id
-        );
-        assert_eq!(
-            after_format.id, before_format.id,
-            "{context}: id differs: {both_summaries}"
-        );
-        assert_eq!(
-            after_format.name, before_format.name,
-            "{context}: name differs: {both_summaries}"
-        );
-        assert_eq!(
-            after_format.size, before_format.size,
-            "{context}: size differs: {both_summaries}"
-        );
-        assert_eq!(
-            after_format.denied, before_format.denied,
-            "{context}: denied flag differs: {both_summaries}"
-        );
-        assert_bytes_match(
-            &format!("{context}: bytes"),
-            before_format.bytes.as_deref(),
-            after_format.bytes.as_deref(),
-            &both_summaries,
-        );
-    }
 
     for (format_id, bytes) in [
         (CF_UNICODETEXT, text_block.as_slice()),
@@ -260,8 +222,6 @@ fn capture_purity_preserves_clipboard_and_locks() {
     }
 
     assert_bundle_matches_snapshot(CASE, &captured, &after);
-    let bitmap = bundle_representation(CASE, &captured, CF_BITMAP, &after_summary);
-    assert_denied_representation(CASE, bitmap, &after_summary);
 
     if let Err(error) = harness.fixture().try_open() {
         panic!(

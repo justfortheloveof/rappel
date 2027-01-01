@@ -1,6 +1,7 @@
 //! Shell harness, wake signal and bounded waits for real clipboard tests.
 
 use std::collections::VecDeque;
+use std::ops::{Deref, DerefMut};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::ThreadId;
@@ -28,7 +29,7 @@ use super::super::supervisor::{
 use super::super::timings::Timings;
 use super::super::win32_decoder::Win32TextDecoder;
 use super::fixture::{Fixture, FixtureItem};
-use super::{EVENT_DEADLINE, QUIET_PERIOD, SHUTDOWN_DEADLINE, SuiteGuard, TimeoutReport};
+use super::{EVENT_DEADLINE, QUIET_PERIOD, SHUTDOWN_DEADLINE, SuiteGuard};
 
 /// A signal counter that wakes bounded waits without losing notifications.
 pub(super) struct WakeHandle {
@@ -201,7 +202,7 @@ impl tracing::Subscriber for RecordingSubscriber {
 }
 
 /// The source a harness drains captures and restore outcomes from.
-trait CaptureFeed {
+pub(super) trait CaptureFeed {
     fn take_capture(&mut self) -> Option<CapturedContent>;
     fn take_outcome(&mut self) -> Option<RestoreOutcome>;
 }
@@ -230,7 +231,7 @@ where
 }
 
 /// Shared fixture, wake handle and drained event queues for a started harness.
-struct HarnessCore<S> {
+pub(super) struct HarnessCore<S> {
     source: Option<S>,
     wake: WakeHandle,
     fixture: Fixture,
@@ -249,6 +250,10 @@ impl<S: CaptureFeed> HarnessCore<S> {
         }
     }
 
+    pub(super) fn fixture(&self) -> &Fixture {
+        &self.fixture
+    }
+
     fn wake_signal(&self) -> WakeSignal {
         self.wake.wake_signal()
     }
@@ -265,18 +270,18 @@ impl<S: CaptureFeed> HarnessCore<S> {
         self.source.take()
     }
 
-    fn set_blocks(&self, case: &str, blocks: &[(u32, Vec<u8>)]) {
+    pub(super) fn set_blocks(&self, case: &str, blocks: &[(u32, Vec<u8>)]) {
         set_fixture_blocks(&self.fixture, case, blocks);
     }
 
-    fn set_items(&self, case: &str, items: &[FixtureItem]) {
+    pub(super) fn set_items(&self, case: &str, items: &[FixtureItem]) {
         if let Err(error) = self.fixture.try_set_items(items) {
             let clipboard = self.clipboard_summary();
             panic!("{case}: could not set clipboard items: {error}; clipboard: {clipboard}");
         }
     }
 
-    fn await_capture(&mut self, row: &str) -> CapturedContent {
+    pub(super) fn await_capture(&mut self, row: &str) -> CapturedContent {
         if let Some(capture) = self.pending_captures.pop_front() {
             return capture;
         }
@@ -286,7 +291,7 @@ impl<S: CaptureFeed> HarnessCore<S> {
         })
     }
 
-    fn await_text_capture(
+    pub(super) fn await_text_capture(
         &mut self,
         row: &str,
         expected_text: &str,
@@ -317,7 +322,7 @@ impl<S: CaptureFeed> HarnessCore<S> {
         capture
     }
 
-    fn await_wakes(&mut self, row: &str, expected_wakes: u64) {
+    pub(super) fn await_wakes(&mut self, row: &str, expected_wakes: u64) {
         let started = Instant::now();
         let condition = format!("at least {expected_wakes} clipboard wake(s)");
         let wakes = self.wait_bounded(row, &condition, |harness| {
@@ -334,7 +339,7 @@ impl<S: CaptureFeed> HarnessCore<S> {
         }
     }
 
-    fn assert_quiet(&mut self, row: &str, expected_wakes: u64) {
+    pub(super) fn assert_quiet(&mut self, row: &str, expected_wakes: u64) {
         let started = Instant::now();
         self.drain_queues();
         let generation = self.wake.count();
@@ -365,7 +370,7 @@ impl<S: CaptureFeed> HarnessCore<S> {
         );
     }
 
-    fn await_restore_outcome(&mut self, row: &str) -> RestoreOutcome {
+    pub(super) fn await_restore_outcome(&mut self, row: &str) -> RestoreOutcome {
         if let Some(outcome) = self.pending_outcomes.pop_front() {
             return outcome;
         }
@@ -403,17 +408,14 @@ impl<S: CaptureFeed> HarnessCore<S> {
             let now = Instant::now();
             if now >= end {
                 let clipboard = self.clipboard_summary();
-                let report = TimeoutReport {
-                    row,
-                    condition,
-                    elapsed: started.elapsed(),
-                    deadline: EVENT_DEADLINE,
-                    clipboard: &clipboard,
-                    pending_captures: self.pending_captures.len(),
-                    pending_outcomes: self.pending_outcomes.len(),
-                    wakes: self.wake.count(),
-                };
-                panic!("{}", report.message());
+                panic!(
+                    "{row}: timed out after {:.3}s waiting for {condition} (deadline {:.3}s); clipboard: {clipboard}; pending captures: {}, pending outcomes: {}, wakes: {}",
+                    started.elapsed().as_secs_f64(),
+                    EVENT_DEADLINE.as_secs_f64(),
+                    self.pending_captures.len(),
+                    self.pending_outcomes.len(),
+                    self.wake.count(),
+                );
             }
             self.wake
                 .wait_for_change(last_generation, end.saturating_duration_since(now));
@@ -424,7 +426,7 @@ impl<S: CaptureFeed> HarnessCore<S> {
         fixture_clipboard_summary(&self.fixture)
     }
 
-    fn state_summary(&self) -> String {
+    pub(super) fn state_summary(&self) -> String {
         harness_state_summary(
             &self.fixture,
             self.pending_captures.len(),
@@ -503,64 +505,14 @@ impl ShellHarness {
         })
     }
 
-    pub(super) fn fixture(&self) -> &Fixture {
-        &self.core.fixture
-    }
-
     /// Replaces the size budget the next capture reads.
     pub(super) fn set_size_budget(&self, size_budget: SizeBudget) {
         NativeShell::set_size_budget(self.shell(), size_budget);
     }
 
-    /// Replaces the clipboard content with a case's raw blocks and reports the
-    /// case and clipboard state on failure.
-    pub(super) fn set_blocks(&self, case: &str, blocks: &[(u32, Vec<u8>)]) {
-        self.core.set_blocks(case, blocks);
-    }
-
-    /// Replaces the clipboard content with a case's items and reports the case
-    /// and clipboard state on failure.
-    pub(super) fn set_items(&self, case: &str, items: &[FixtureItem]) {
-        self.core.set_items(case, items);
-    }
-
     /// Queues a write through the public shell interface.
     pub(super) fn write(&self, content: CapturedContent) -> Result<(), ShellError> {
         NativeShell::write(self.shell(), content)
-    }
-
-    /// Drains one capture, waiting no longer than the event deadline.
-    pub(super) fn await_capture(&mut self, row: &str) -> CapturedContent {
-        self.core.await_capture(row)
-    }
-
-    /// Waits for the expected wake and one text capture, asserting its exact
-    /// display text.
-    pub(super) fn await_text_capture(
-        &mut self,
-        row: &str,
-        expected_text: &str,
-        expected_wakes: u64,
-    ) -> CapturedContent {
-        self.core
-            .await_text_capture(row, expected_text, expected_wakes)
-    }
-
-    /// Waits for the clipboard wake count and asserts it is exactly
-    /// `expected_wakes`.
-    pub(super) fn await_wakes(&mut self, row: &str, expected_wakes: u64) {
-        self.core.await_wakes(row, expected_wakes);
-    }
-
-    /// Asserts no capture, restore outcome or wake arrives during the quiet
-    /// period.
-    pub(super) fn assert_quiet(&mut self, row: &str, expected_wakes: u64) {
-        self.core.assert_quiet(row, expected_wakes);
-    }
-
-    /// Drains one restore outcome, waiting no longer than the event deadline.
-    pub(super) fn await_restore_outcome(&mut self, row: &str) -> RestoreOutcome {
-        self.core.await_restore_outcome(row)
     }
 
     /// Stops the clipboard threads; repeated calls are harmless.
@@ -599,12 +551,22 @@ impl ShellHarness {
         self.events.snapshot()
     }
 
-    pub(super) fn state_summary(&self) -> String {
-        self.core.state_summary()
-    }
-
     fn shell(&self) -> &WindowsShell {
         self.core.source().expect("Windows shell is absent")
+    }
+}
+
+impl Deref for ShellHarness {
+    type Target = HarnessCore<WindowsShell>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
+}
+
+impl DerefMut for ShellHarness {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.core
     }
 }
 
@@ -700,49 +662,11 @@ where
         }
     }
 
-    pub(super) fn set_blocks(&self, case: &str, blocks: &[(u32, Vec<u8>)]) {
-        self.core.set_blocks(case, blocks);
-    }
-
-    pub(super) fn set_items(&self, case: &str, items: &[FixtureItem]) {
-        self.core.set_items(case, items);
-    }
-
-    pub(super) fn fixture(&self) -> &Fixture {
-        &self.core.fixture
-    }
-
     pub(super) fn write(&self, content: CapturedContent) -> Result<(), ShellError> {
         match self.core.source() {
             Some(adapter) => adapter.write(content),
             None => Err(ShellError::Stopped),
         }
-    }
-
-    pub(super) fn await_capture(&mut self, row: &str) -> CapturedContent {
-        self.core.await_capture(row)
-    }
-
-    pub(super) fn await_text_capture(
-        &mut self,
-        row: &str,
-        expected_text: &str,
-        expected_wakes: u64,
-    ) -> CapturedContent {
-        self.core
-            .await_text_capture(row, expected_text, expected_wakes)
-    }
-
-    pub(super) fn await_wakes(&mut self, row: &str, expected_wakes: u64) {
-        self.core.await_wakes(row, expected_wakes);
-    }
-
-    pub(super) fn assert_quiet(&mut self, row: &str, expected_wakes: u64) {
-        self.core.assert_quiet(row, expected_wakes);
-    }
-
-    pub(super) fn await_restore_outcome(&mut self, row: &str) -> RestoreOutcome {
-        self.core.await_restore_outcome(row)
     }
 
     pub(super) fn drop_adapter(&mut self) -> Duration {
@@ -786,9 +710,25 @@ where
         }
         events
     }
+}
 
-    pub(super) fn state_summary(&self) -> String {
-        self.core.state_summary()
+impl<M> Deref for AdapterHarness<'_, M>
+where
+    M: ClipboardMonitorPort + Send + 'static,
+{
+    type Target = HarnessCore<ClipboardAdapter<M>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
+}
+
+impl<M> DerefMut for AdapterHarness<'_, M>
+where
+    M: ClipboardMonitorPort + Send + 'static,
+{
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.core
     }
 }
 
@@ -1134,36 +1074,33 @@ impl MonitorStop for TriggerMonitorStop {
     }
 }
 
-struct BlockingObserverShared {
-    state: Mutex<BlockingObserverState>,
+struct BlockingGateShared {
+    state: Mutex<BlockingGateState>,
     changed: Condvar,
 }
 
 #[derive(Default)]
-struct BlockingObserverState {
+struct BlockingGateState {
     blocked: bool,
     open: bool,
+    finished: bool,
 }
 
-impl BlockingObserverShared {
+impl BlockingGateShared {
     fn new() -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::new(BlockingObserverState::default()),
+            state: Mutex::new(BlockingGateState::default()),
             changed: Condvar::new(),
         })
     }
 
-    fn lock(&self) -> MutexGuard<'_, BlockingObserverState> {
+    fn lock(&self) -> MutexGuard<'_, BlockingGateState> {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn wait_until(
-        &self,
-        timeout: Duration,
-        ready: impl Fn(&BlockingObserverState) -> bool,
-    ) -> bool {
+    fn wait_until(&self, timeout: Duration, ready: impl Fn(&BlockingGateState) -> bool) -> bool {
         let deadline = Instant::now() + timeout;
         let state = wait_until(
             &self.changed,
@@ -1174,17 +1111,41 @@ impl BlockingObserverShared {
         );
         ready(&state)
     }
+
+    fn wait_for_gate(&self) {
+        let mut state = self.lock();
+        state.blocked = true;
+        self.changed.notify_all();
+        while !state.open {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
+    fn release(&self) {
+        let mut state = self.lock();
+        state.open = true;
+        self.changed.notify_all();
+    }
+
+    fn mark_finished(&self) {
+        let mut state = self.lock();
+        state.finished = true;
+        self.changed.notify_all();
+    }
 }
 
 /// Real clipboard observer whose first open waits until the test opens its gate.
 pub(super) struct BlockingObserver {
     inner: Win32Observer,
-    shared: Arc<BlockingObserverShared>,
+    shared: Arc<BlockingGateShared>,
 }
 
 impl BlockingObserver {
     pub(super) fn new() -> (Self, BlockingObserverHandle) {
-        let shared = BlockingObserverShared::new();
+        let shared = BlockingGateShared::new();
         (
             Self {
                 inner: Win32Observer,
@@ -1193,26 +1154,13 @@ impl BlockingObserver {
             BlockingObserverHandle { shared },
         )
     }
-
-    fn wait_for_gate(&self) {
-        let mut state = self.shared.lock();
-        state.blocked = true;
-        self.shared.changed.notify_all();
-        while !state.open {
-            state = self
-                .shared
-                .changed
-                .wait(state)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-        }
-    }
 }
 
 impl ClipboardObserver for BlockingObserver {
     type Source = <Win32Observer as ClipboardObserver>::Source;
 
     fn open(&mut self) -> Option<Self::Source> {
-        self.wait_for_gate();
+        self.shared.wait_for_gate();
         self.inner.open()
     }
 }
@@ -1220,7 +1168,7 @@ impl ClipboardObserver for BlockingObserver {
 /// Shared gate control for a [`BlockingObserver`].
 #[derive(Clone)]
 pub(super) struct BlockingObserverHandle {
-    shared: Arc<BlockingObserverShared>,
+    shared: Arc<BlockingGateShared>,
 }
 
 impl BlockingObserverHandle {
@@ -1229,9 +1177,7 @@ impl BlockingObserverHandle {
     }
 
     pub(super) fn release(&self) {
-        let mut state = self.shared.lock();
-        state.open = true;
-        self.shared.changed.notify_all();
+        self.shared.release();
     }
 }
 
@@ -1241,54 +1187,15 @@ impl Drop for BlockingObserverHandle {
     }
 }
 
-struct BlockingWriterShared {
-    state: Mutex<BlockingWriterState>,
-    changed: Condvar,
-}
-
-#[derive(Default)]
-struct BlockingWriterState {
-    blocked: bool,
-    open: bool,
-    finished: bool,
-}
-
-impl BlockingWriterShared {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            state: Mutex::new(BlockingWriterState::default()),
-            changed: Condvar::new(),
-        })
-    }
-
-    fn lock(&self) -> MutexGuard<'_, BlockingWriterState> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    fn wait_until(&self, timeout: Duration, ready: impl Fn(&BlockingWriterState) -> bool) -> bool {
-        let deadline = Instant::now() + timeout;
-        let state = wait_until(
-            &self.changed,
-            self.lock(),
-            deadline,
-            Instant::now,
-            |state| ready(state),
-        );
-        ready(&state)
-    }
-}
-
 /// Real clipboard writer whose first set waits until the test opens its gate.
 pub(super) struct BlockingWriter {
     inner: RawClipboard,
-    shared: Arc<BlockingWriterShared>,
+    shared: Arc<BlockingGateShared>,
 }
 
 impl BlockingWriter {
     pub(super) fn new() -> (Self, BlockingWriterHandle) {
-        let shared = BlockingWriterShared::new();
+        let shared = BlockingGateShared::new();
         (
             Self {
                 inner: RawClipboard,
@@ -1296,19 +1203,6 @@ impl BlockingWriter {
             },
             BlockingWriterHandle { shared },
         )
-    }
-
-    fn wait_for_gate(&self) {
-        let mut state = self.shared.lock();
-        state.blocked = true;
-        self.shared.changed.notify_all();
-        while !state.open {
-            state = self
-                .shared
-                .changed
-                .wait(state)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-        }
     }
 }
 
@@ -1322,7 +1216,7 @@ impl ClipboardWrite for BlockingWriter {
     }
 
     fn set(&mut self, format_id: u32, bytes: &[u8]) -> bool {
-        self.wait_for_gate();
+        self.shared.wait_for_gate();
         ClipboardWrite::set(&mut self.inner, format_id, bytes)
     }
 
@@ -1337,16 +1231,14 @@ impl ClipboardWrite for BlockingWriter {
 
 impl Drop for BlockingWriter {
     fn drop(&mut self) {
-        let mut state = self.shared.lock();
-        state.finished = true;
-        self.shared.changed.notify_all();
+        self.shared.mark_finished();
     }
 }
 
 /// Shared gate control for a [`BlockingWriter`].
 #[derive(Clone)]
 pub(super) struct BlockingWriterHandle {
-    shared: Arc<BlockingWriterShared>,
+    shared: Arc<BlockingGateShared>,
 }
 
 impl BlockingWriterHandle {
@@ -1355,9 +1247,7 @@ impl BlockingWriterHandle {
     }
 
     pub(super) fn release(&self) {
-        let mut state = self.shared.lock();
-        state.open = true;
-        self.shared.changed.notify_all();
+        self.shared.release();
     }
 
     pub(super) fn wait_until_finished(&self, timeout: Duration) -> bool {

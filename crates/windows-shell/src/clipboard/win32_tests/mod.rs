@@ -65,34 +65,6 @@ fn lock_suite() -> SuiteGuard {
     }
 }
 
-/// Shared failure context for a bounded wait timeout.
-struct TimeoutReport<'a> {
-    row: &'a str,
-    condition: &'a str,
-    elapsed: Duration,
-    deadline: Duration,
-    clipboard: &'a str,
-    pending_captures: usize,
-    pending_outcomes: usize,
-    wakes: u64,
-}
-
-impl TimeoutReport<'_> {
-    fn message(&self) -> String {
-        format!(
-            "{}: timed out after {:.3}s waiting for {} (deadline {:.3}s); clipboard: {}; pending captures: {}, pending outcomes: {}, wakes: {}",
-            self.row,
-            self.elapsed.as_secs_f64(),
-            self.condition,
-            self.deadline.as_secs_f64(),
-            self.clipboard,
-            self.pending_captures,
-            self.pending_outcomes,
-            self.wakes,
-        )
-    }
-}
-
 /// Describes a payload by presence and length only.
 fn describe_bytes(bytes: Option<&[u8]>) -> String {
     match bytes {
@@ -172,12 +144,7 @@ fn is_denied_format(id: u32) -> bool {
 }
 
 fn is_marker_name(name: &str) -> bool {
-    const MARKERS: [&str; 3] = [
-        "ExcludeClipboardContentFromMonitorProcessing",
-        "Clipboard Viewer Ignore",
-        "CanIncludeInClipboardHistory",
-    ];
-    MARKERS
+    fixture::MARKERS
         .iter()
         .any(|marker| name.eq_ignore_ascii_case(marker))
 }
@@ -242,30 +209,71 @@ fn assert_denied_snapshot_format(case: &str, snapshot: &Snapshot, format_id: u32
     );
 }
 
-/// Asserts a captured representation is a bare denied handle.
-fn assert_denied_representation(case: &str, representation: &Representation, summary: &str) {
+/// Asserts a captured representation matches one snapshot format entry.
+fn assert_representation_matches_snapshot(
+    case: &str,
+    index: usize,
+    representation: &Representation,
+    format: &FormatSnapshot,
+    snapshot_summary: &str,
+) {
+    let context = format!(
+        "{case}: representation {index} expected format 0x{:04X} ({:?}) but got 0x{:04X} ({})",
+        format.id,
+        format.name,
+        representation.format_id(),
+        representation.label()
+    );
+    let role = expected_role(format);
+    let size = expected_size(format, role);
+
     assert_eq!(
-        representation.role(),
-        FormatRole::Denied,
-        "{case}: format {} role differs: {summary}",
+        representation.format_id(),
+        format.id,
+        "{context}: format id differs (expected {}, got {}): {snapshot_summary}",
+        format.id,
         representation.format_id()
+    );
+    assert_eq!(
+        representation.label(),
+        expected_label(format),
+        "{context}: label differs: {snapshot_summary}"
     );
     assert_eq!(
         representation.size(),
-        None,
-        "{case}: format {} size differs: {summary}",
-        representation.format_id()
+        size,
+        "{context}: size differs (expected {size:?}, got {:?}): {snapshot_summary}",
+        representation.size()
+    );
+    assert_bytes_match(
+        &format!("{context}: bytes"),
+        expected_bytes(format, role),
+        representation.bytes().map(|bytes| bytes.as_ref()),
+        snapshot_summary,
+    );
+    assert_eq!(
+        representation.role(),
+        role,
+        "{context}: role differs: {snapshot_summary}"
     );
     assert!(
-        representation.bytes().is_none(),
-        "{case}: format {} has bytes: {summary}",
-        representation.format_id()
+        !representation.is_process_local_reference(),
+        "{context}: format is marked process-local: {snapshot_summary}"
     );
-    assert!(
-        !representation.is_retained(),
-        "{case}: format {} was retained: {summary}",
-        representation.format_id()
-    );
+    if role != FormatRole::Denied {
+        assert!(
+            format.size.is_some(),
+            "{case}: snapshot format {} has no size: {snapshot_summary}",
+            format.id
+        );
+        if format.bytes.as_ref().is_some_and(|bytes| !bytes.is_empty()) {
+            assert!(
+                representation.is_retained(),
+                "{case}: small non-empty format {} was not retained: {snapshot_summary}",
+                format.id
+            );
+        }
+    }
 }
 
 /// Asserts the captured Bundle matches the fixture snapshot entry for entry.
@@ -284,61 +292,46 @@ fn assert_bundle_matches_snapshot(case: &str, captured: &CapturedContent, snapsh
     for (index, (representation, format)) in
         captured.bundle().iter().zip(&snapshot.formats).enumerate()
     {
-        let context = format!(
-            "{case}: representation {index} format {} disagrees with snapshot",
-            representation.format_id()
-        );
-        let role = expected_role(format);
-        let size = expected_size(format, role);
-
-        assert_eq!(
-            representation.format_id(),
-            format.id,
-            "{context}: format id differs (expected {}, got {}): {summary}",
-            format.id,
-            representation.format_id()
-        );
-        assert_eq!(
-            representation.label(),
-            expected_label(format),
-            "{context}: label differs: {summary}"
-        );
-        assert_eq!(
-            representation.size(),
-            size,
-            "{context}: size differs (expected {size:?}, got {:?}): {summary}",
-            representation.size()
-        );
-        assert_bytes_match(
-            &format!("{context}: bytes"),
-            expected_bytes(format, role),
-            representation.bytes().map(|bytes| bytes.as_ref()),
-            &summary,
-        );
-        assert_eq!(
-            representation.role(),
-            role,
-            "{context}: role differs: {summary}"
-        );
-        assert!(
-            !representation.is_process_local_reference(),
-            "{context}: format is marked process-local: {summary}"
-        );
-        if role != FormatRole::Denied {
-            assert!(
-                format.size.is_some(),
-                "{case}: snapshot format {} has no size: {summary}",
-                format.id
-            );
-            if format.bytes.as_ref().is_some_and(|bytes| !bytes.is_empty()) {
-                assert!(
-                    representation.is_retained(),
-                    "{case}: small non-empty format {} was not retained: {summary}",
-                    format.id
-                );
-            }
-        }
+        assert_representation_matches_snapshot(case, index, representation, format, &summary);
     }
+}
+
+/// Asserts a rejected write left the clipboard sequence and formats unchanged.
+fn assert_snapshot_unchanged(case: &str, before: &Snapshot, after: &Snapshot) {
+    let before_summary = before.summary();
+    let after_summary = after.summary();
+    assert_eq!(
+        after.sequence, before.sequence,
+        "{case}: rejected write changed clipboard sequence (before: {before_summary}; after: {after_summary})"
+    );
+    assert_eq!(
+        after.formats, before.formats,
+        "{case}: rejected write changed clipboard formats (before: {before_summary}; after: {after_summary})"
+    );
+}
+
+/// Writes a View-only capture and asserts the clipboard is untouched.
+fn write_rejected_without_clipboard_change(
+    case: &str,
+    harness: &mut ShellHarness,
+    captured: CapturedContent,
+    before: &Snapshot,
+) {
+    let before_summary = before.summary();
+    let write_result = harness.write(captured);
+    assert!(
+        write_result.is_ok(),
+        "{case}: write call failed: {write_result:?}; {before_summary}"
+    );
+    let outcome = harness.await_restore_outcome(case);
+    assert_eq!(
+        outcome,
+        RestoreOutcome::Rejected,
+        "{case}: restore outcome differs: {before_summary}"
+    );
+
+    let after = harness.fixture().snapshot(case);
+    assert_snapshot_unchanged(case, before, &after);
 }
 
 /// Finds one representation in a captured Bundle or reports its absence.

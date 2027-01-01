@@ -1,6 +1,6 @@
 //! Capture and restore round trips for text, files, images and rich text.
 
-use rappel_core::{FormatRole, Kind, RestoreOutcome, SizeBudget};
+use rappel_core::{Kind, SizeBudget};
 
 use super::super::capture_policy::{CodePage, TextDecoder};
 use super::super::win32_decoder::Win32TextDecoder;
@@ -11,8 +11,8 @@ use super::{
     CF_UNICODETEXT, assert_bundle_matches_snapshot, assert_bytes_match,
     assert_representation_block, assert_restores_block, assert_retained_restore_order,
     assert_retained_restored, assert_retained_restored_in, assert_snapshot_block_bytes,
-    bundle_representation, describe_bytes, lock_suite, retained_blocks, snapshot_format,
-    write_and_await_accepted,
+    bundle_representation, lock_suite, retained_blocks, snapshot_format, write_and_await_accepted,
+    write_rejected_without_clipboard_change,
 };
 
 const CASE: &str = "unicode text round trip";
@@ -50,29 +50,14 @@ fn unicode_text_round_trip() {
 
     assert_bundle_matches_snapshot(CASE, &captured, &snapshot);
 
-    write_and_await_accepted(CASE, &mut harness, captured, &snapshot);
-
-    let restored = match harness.fixture().read_block(CF_UNICODETEXT) {
-        Ok(restored) => restored,
-        Err(error) => {
-            let after = harness.fixture().snapshot(CASE);
-            panic!(
-                "{CASE}: restored CF_UNICODETEXT could not be read: {error}; capture snapshot: {}; post-restore clipboard: {}",
-                snapshot.summary(),
-                after.summary()
-            );
-        }
+    let check = BlockCheck {
+        case: CASE,
+        format_id: CF_UNICODETEXT,
+        label: "CF_UNICODETEXT",
+        bytes: &bytes,
+        snapshot: &snapshot,
     };
-    if restored.as_deref() != Some(bytes.as_slice()) {
-        let after = harness.fixture().snapshot(CASE);
-        panic!(
-            "{CASE}: restored CF_UNICODETEXT bytes differ (expected {} bytes, got {}); capture snapshot: {}; post-restore clipboard: {}",
-            bytes.len(),
-            describe_bytes(restored.as_deref()),
-            snapshot.summary(),
-            after.summary()
-        );
-    }
+    assert_restores_block(&mut harness, captured, &check);
 }
 
 #[test]
@@ -289,7 +274,6 @@ struct ImageCase {
     display_text: String,
     required_ids: Vec<u32>,
     readable_ids: Vec<u32>,
-    marker_id: Option<u32>,
 }
 
 #[test]
@@ -306,7 +290,6 @@ fn image_formats_and_marker_capture_and_restore() {
             display_text: format!("{IMAGE_DISPLAY_PREFIX}Image: 4×3, CF_DIB"),
             required_ids: vec![CF_BITMAP, CF_DIB, CF_DIBV5],
             readable_ids: vec![CF_DIB, CF_DIBV5],
-            marker_id: None,
         },
         ImageCase {
             name: "CF_DIB top-down negative height",
@@ -314,7 +297,6 @@ fn image_formats_and_marker_capture_and_restore() {
             display_text: format!("{IMAGE_DISPLAY_PREFIX}Image: 3×2, CF_DIB"),
             required_ids: vec![CF_BITMAP, CF_DIB, CF_DIBV5],
             readable_ids: vec![CF_DIB, CF_DIBV5],
-            marker_id: None,
         },
         ImageCase {
             name: "CF_DIBV5",
@@ -322,7 +304,6 @@ fn image_formats_and_marker_capture_and_restore() {
             display_text: format!("{IMAGE_DISPLAY_PREFIX}Image: 5×4, CF_DIBV5"),
             required_ids: vec![CF_DIBV5],
             readable_ids: vec![CF_DIBV5],
-            marker_id: None,
         },
         ImageCase {
             name: "registered PNG",
@@ -330,7 +311,6 @@ fn image_formats_and_marker_capture_and_restore() {
             display_text: format!("{IMAGE_DISPLAY_PREFIX}Image: 6×5, PNG"),
             required_ids: vec![png_id],
             readable_ids: vec![png_id],
-            marker_id: None,
         },
         ImageCase {
             name: "registered image/png",
@@ -338,7 +318,6 @@ fn image_formats_and_marker_capture_and_restore() {
             display_text: format!("{IMAGE_DISPLAY_PREFIX}Image: 8×3, image/png"),
             required_ids: vec![image_png_id],
             readable_ids: vec![image_png_id],
-            marker_id: None,
         },
         ImageCase {
             name: "registered PNG with CanIncludeInClipboardHistory marker",
@@ -349,7 +328,6 @@ fn image_formats_and_marker_capture_and_restore() {
             display_text: format!("{IMAGE_DISPLAY_PREFIX}Image: 7×2, PNG"),
             required_ids: vec![png_id, marker_id],
             readable_ids: vec![png_id, marker_id],
-            marker_id: Some(marker_id),
         },
         ImageCase {
             name: "registered PNG invalid header label fallback",
@@ -357,7 +335,6 @@ fn image_formats_and_marker_capture_and_restore() {
             display_text: format!("{IMAGE_DISPLAY_PREFIX}Image: PNG"),
             required_ids: vec![png_id],
             readable_ids: vec![png_id],
-            marker_id: None,
         },
     ];
 
@@ -408,34 +385,6 @@ fn image_formats_and_marker_capture_and_restore() {
         );
         assert_bundle_matches_snapshot(case.name, &captured, &snapshot);
 
-        if let Some(marker_id) = case.marker_id {
-            let marker = bundle_representation(case.name, &captured, marker_id, &summary);
-            assert_eq!(
-                marker.label(),
-                fixture::CAN_INCLUDE_IN_HISTORY_MARKER,
-                "{}: marker label differs: {summary}",
-                case.name
-            );
-            assert_eq!(
-                marker.role(),
-                FormatRole::Marker,
-                "{}: marker role differs: {summary}",
-                case.name
-            );
-            assert_eq!(
-                marker.size(),
-                Some(4),
-                "{}: marker size differs: {summary}",
-                case.name
-            );
-            assert_bytes_match(
-                &format!("{}: marker format {marker_id}", case.name),
-                Some(marker_block.as_slice()),
-                marker.bytes().map(|bytes| bytes.as_ref()),
-                &summary,
-            );
-        }
-
         let retained = retained_blocks(&captured);
         write_and_await_accepted(case.name, &mut harness, captured, &snapshot);
         assert_retained_restored(case.name, &harness, &retained);
@@ -447,7 +396,6 @@ struct RichTextCase {
     blocks: Vec<(u32, Vec<u8>)>,
     kind: Kind,
     display_text: String,
-    labeled_ids: Vec<(u32, &'static str)>,
 }
 
 #[test]
@@ -465,14 +413,12 @@ fn rich_text_formats_capture_and_restore() {
             )],
             kind: Kind::RichText,
             display_text: "HTML Format".to_owned(),
-            labeled_ids: vec![(html_id, "HTML Format")],
         },
         RichTextCase {
             name: "Rich Text Format only",
             blocks: vec![(rtf_id, fixture::rtf_block("Rappel rich text"))],
             kind: Kind::RichText,
             display_text: "Rich Text Format".to_owned(),
-            labeled_ids: vec![(rtf_id, "Rich Text Format")],
         },
         RichTextCase {
             name: "Rich Text Format beside plain text",
@@ -485,10 +431,6 @@ fn rich_text_formats_capture_and_restore() {
             ],
             kind: Kind::Text,
             display_text: PLAIN_TEXT.to_owned(),
-            labeled_ids: vec![
-                (rtf_id, "Rich Text Format"),
-                (CF_UNICODETEXT, "CF_UNICODETEXT"),
-            ],
         },
     ];
 
@@ -516,27 +458,6 @@ fn rich_text_formats_capture_and_restore() {
         );
         assert_bundle_matches_snapshot(case.name, &captured, &snapshot);
 
-        for &(format_id, expected_label) in &case.labeled_ids {
-            let representation = bundle_representation(case.name, &captured, format_id, &summary);
-            assert_eq!(
-                representation.label(),
-                expected_label,
-                "{}: label differs for format {format_id}: {summary}",
-                case.name
-            );
-            assert_eq!(
-                representation.role(),
-                FormatRole::Content,
-                "{}: role differs for format {format_id}: {summary}",
-                case.name
-            );
-            assert!(
-                representation.is_retained(),
-                "{}: format {format_id} was not retained: {summary}",
-                case.name
-            );
-        }
-
         let retained = retained_blocks(&captured);
         write_and_await_accepted(case.name, &mut harness, captured, &snapshot);
         assert_retained_restored(case.name, &harness, &retained);
@@ -549,8 +470,8 @@ fn registered_formats_markers_and_context_capture_and_restore() {
     const TEXT: &str = "Rappel registered-format copy";
 
     let mut harness = ShellHarness::start(lock_suite(), SizeBudget::default());
-    let first_custom = harness.fixture().register_format("MixedCaseFirst");
-    let second_custom = harness.fixture().register_format("MixedCaseSecond");
+    let first_custom = fixture::register_format("MixedCaseFirst");
+    let second_custom = fixture::register_format("MixedCaseSecond");
     let exclude_id = fixture::register_named_format(fixture::EXCLUDE_FROM_MONITORING_MARKER);
     let viewer_ignore_id = fixture::register_named_format(fixture::CLIPBOARD_VIEWER_IGNORE_MARKER);
     let history_id = fixture::register_named_format(fixture::CAN_INCLUDE_IN_HISTORY_MARKER);
@@ -578,18 +499,6 @@ fn registered_formats_markers_and_context_capture_and_restore() {
     let captured = harness.await_capture(CASE);
     let snapshot = harness.fixture().snapshot(CASE);
     let summary = snapshot.summary();
-
-    assert_eq!(
-        history_block, expected_history_block,
-        "{CASE}: CanIncludeInClipboardHistory payload must be DWORD 0: {summary}"
-    );
-    for custom in [&first_custom, &second_custom] {
-        assert!(
-            custom.name.contains("MixedCase"),
-            "{CASE}: generated format name {:?} does not preserve mixed case: {summary}",
-            custom.name
-        );
-    }
 
     for (format_id, bytes) in &blocks {
         assert_snapshot_block_bytes(CASE, &snapshot, *format_id, bytes);
@@ -626,67 +535,6 @@ fn registered_formats_markers_and_context_capture_and_restore() {
             "{CASE}: snapshot registered name for format {} differs: {summary}",
             custom.id
         );
-        let representation = bundle_representation(CASE, &captured, custom.id, &summary);
-        assert_eq!(
-            representation.label(),
-            custom.name,
-            "{CASE}: Bundle label for custom format {} differs: {summary}",
-            custom.id
-        );
-        assert_eq!(
-            representation.role(),
-            FormatRole::Content,
-            "{CASE}: role for custom format {} differs: {summary}",
-            custom.id
-        );
-    }
-
-    let locale = bundle_representation(CASE, &captured, CF_LOCALE, &summary);
-    assert_eq!(
-        locale.role(),
-        FormatRole::Context,
-        "{CASE}: CF_LOCALE role differs: {summary}"
-    );
-
-    let markers = [
-        (
-            fixture::EXCLUDE_FROM_MONITORING_MARKER,
-            exclude_id,
-            exclude_block.as_slice(),
-        ),
-        (
-            fixture::CLIPBOARD_VIEWER_IGNORE_MARKER,
-            viewer_ignore_id,
-            viewer_ignore_block.as_slice(),
-        ),
-        (
-            fixture::CAN_INCLUDE_IN_HISTORY_MARKER,
-            history_id,
-            history_block.as_slice(),
-        ),
-    ];
-    for (marker_name, marker_id, marker_bytes) in markers {
-        assert!(
-            !marker_bytes.is_empty(),
-            "{CASE}: marker {marker_name} payload must be non-empty: {summary}"
-        );
-        let marker = bundle_representation(CASE, &captured, marker_id, &summary);
-        assert_eq!(
-            marker.label(),
-            marker_name,
-            "{CASE}: marker label differs for format {marker_id}: {summary}"
-        );
-        assert_eq!(
-            marker.role(),
-            FormatRole::Marker,
-            "{CASE}: marker role differs for format {marker_id}: {summary}"
-        );
-        assert_bytes_match(
-            &format!("{CASE}: marker {marker_name} bytes"),
-            Some(marker_bytes),
-            marker.bytes().map(|bytes| bytes.as_ref()),
-            &summary,
-        );
     }
 
     assert_bundle_matches_snapshot(CASE, &captured, &snapshot);
@@ -710,7 +558,6 @@ struct ViewOnlyCase {
     name: String,
     label: &'static str,
     format_id: u32,
-    role: FormatRole,
     block: Vec<u8>,
 }
 
@@ -722,7 +569,6 @@ fn view_only_marker_and_context_copies() {
             name: format!("{marker_name} marker only"),
             label: marker_name,
             format_id: fixture::register_named_format(marker_name),
-            role: FormatRole::Marker,
             block: fixture::marker_block(marker_name),
         });
     }
@@ -730,7 +576,6 @@ fn view_only_marker_and_context_copies() {
         name: "CF_LOCALE only".to_owned(),
         label: "CF_LOCALE",
         format_id: CF_LOCALE,
-        role: FormatRole::Context,
         block: fixture::cf_locale_block(0x0409),
     });
 
@@ -762,38 +607,7 @@ fn view_only_marker_and_context_copies() {
             !captured.bundle().is_empty(),
             "{name}: Bundle has no representation: {summary}"
         );
-        for representation in captured.bundle().iter() {
-            assert_eq!(
-                representation.role(),
-                case.role,
-                "{name}: representation format {} has role {:?} instead of {:?}: {summary}",
-                representation.format_id(),
-                representation.role(),
-                case.role
-            );
-        }
 
-        let write_result = harness.write(captured);
-        assert!(
-            write_result.is_ok(),
-            "{name}: write call failed: {write_result:?}; {summary}"
-        );
-        let outcome = harness.await_restore_outcome(name);
-        assert_eq!(
-            outcome,
-            RestoreOutcome::Rejected,
-            "{name}: restore outcome differs: {summary}"
-        );
-
-        let after = harness.fixture().snapshot(name);
-        let after_summary = after.summary();
-        assert_eq!(
-            after.sequence, snapshot.sequence,
-            "{name}: rejected write changed clipboard sequence (before: {summary}; after: {after_summary})"
-        );
-        assert_eq!(
-            after.formats, snapshot.formats,
-            "{name}: rejected write changed clipboard formats (before: {summary}; after: {after_summary})"
-        );
+        write_rejected_without_clipboard_change(name, &mut harness, captured, &snapshot);
     }
 }

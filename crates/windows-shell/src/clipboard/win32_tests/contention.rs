@@ -13,7 +13,8 @@ use super::harness::{
 };
 use super::{
     EVENT_DEADLINE, SHUTDOWN_DEADLINE, SuiteGuard, assert_bundle_matches_snapshot,
-    assert_bytes_match, assert_retained_restored, lock_suite, retained_blocks,
+    assert_bytes_match, assert_retained_restored, assert_snapshot_unchanged, lock_suite,
+    retained_blocks,
 };
 
 /// Starts a holder, waits until it owns the clipboard, then queues `content`.
@@ -274,14 +275,7 @@ fn write_open_failure_logs_once_and_recovers_after_release() {
 
     let after = harness.fixture().snapshot(CASE);
     let after_summary = after.summary();
-    assert_eq!(
-        after.sequence, before.sequence,
-        "{CASE}: rejected write changed clipboard sequence (before: {before_summary}; after: {after_summary})",
-    );
-    assert_eq!(
-        after.formats, before.formats,
-        "{CASE}: rejected write changed clipboard formats (before: {before_summary}; after: {after_summary})",
-    );
+    assert_snapshot_unchanged(CASE, &before, &after);
 
     let write_result = harness.write(captured_for_recovery);
     assert!(
