@@ -113,6 +113,11 @@ impl ShellHarness {
         &self.fixture
     }
 
+    /// Replaces the size budget the next capture reads.
+    pub(super) fn set_size_budget(&self, size_budget: SizeBudget) {
+        NativeShell::set_size_budget(&self.shell, size_budget);
+    }
+
     /// Replaces the clipboard content with a case's raw blocks and reports the
     /// case and clipboard state on failure.
     pub(super) fn set_blocks(&self, case: &str, blocks: &[(u32, Vec<u8>)]) {

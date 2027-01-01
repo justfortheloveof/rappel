@@ -18,6 +18,7 @@ mod capture_restore;
 mod fidelity;
 mod fixture;
 mod harness;
+mod limits;
 
 const CF_TEXT: u32 = 1;
 const CF_BITMAP: u32 = 2;

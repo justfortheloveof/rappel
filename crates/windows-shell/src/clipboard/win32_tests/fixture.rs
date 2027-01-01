@@ -27,6 +27,16 @@ const GMEM_INVALID_HANDLE: u32 = 0x8000;
 const GMEM_LOCKCOUNT: u32 = 0x00FF;
 const FIRST_REGISTERED_FORMAT: u32 = 0xC000;
 const FORMAT_NAME_UNITS: usize = 1024;
+const BLOCK_PATTERN_PERIOD: usize = 64;
+const BLOCK_PATTERN_CHUNK: usize = 4096;
+const BRIEF_SUMMARY_EDGE_FORMATS: usize = 3;
+
+/// The smallest Size budget, one MiB.
+pub(super) const MIN_SIZE_BUDGET_BYTES: u64 = 1_048_576;
+/// A block one byte larger than the smallest Size budget.
+pub(super) const LARGE_BLOCK_LEN: usize = MIN_SIZE_BUDGET_BYTES as usize + 1;
+/// A block one byte larger than the Read ceiling.
+pub(super) const OVER_READ_CEILING_LEN: usize = READ_CEILING as usize + 1;
 
 const DROPFILES_HEADER_LEN: usize = 20;
 const DROPFILES_PFILES_OFFSET: usize = 0;
@@ -135,12 +145,15 @@ struct ClipboardBlock(HGLOBAL);
 
 impl ClipboardBlock {
     fn allocate(bytes: &[u8]) -> Result<Self, String> {
-        let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) };
+        Self::allocate_len(bytes.len())
+    }
+
+    fn allocate_len(length: usize) -> Result<Self, String> {
+        let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE, length) };
         if handle.is_null() {
             let error = unsafe { GetLastError() };
             return Err(format!(
-                "GlobalAlloc failed for {} bytes (Win32 error {error})",
-                bytes.len()
+                "GlobalAlloc failed for {length} bytes (Win32 error {error})"
             ));
         }
         Ok(Self(handle))
@@ -167,6 +180,18 @@ impl ClipboardBlock {
                 ptr::copy_nonoverlapping(bytes.as_ptr(), pointer.cast::<u8>(), bytes.len());
             }
         }
+        unlock_global(self.0).map_err(|error| format!("GlobalUnlock failed (Win32 error {error})"))
+    }
+
+    fn fill_pattern(&self, length: usize) -> Result<(), String> {
+        let pointer = unsafe { GlobalLock(self.0) };
+        if pointer.is_null() {
+            let error = unsafe { GetLastError() };
+            return Err(format!(
+                "GlobalLock failed for {length} bytes (Win32 error {error})"
+            ));
+        }
+        write_pattern(pointer.cast::<u8>(), length);
         unlock_global(self.0).map_err(|error| format!("GlobalUnlock failed (Win32 error {error})"))
     }
 }
@@ -240,6 +265,9 @@ impl Drop for ClipboardGdiObject {
 pub(super) enum FixtureItem {
     /// A raw global-memory block for `format_id`.
     Block { format_id: u32, bytes: Vec<u8> },
+    /// A generated pattern block of `length` bytes for `format_id`, filled in
+    /// place without materializing the bytes in a temporary buffer.
+    Pattern { format_id: u32, length: usize },
     /// A real `HBITMAP` set as `CF_BITMAP`.
     Bitmap,
 }
@@ -309,6 +337,9 @@ impl Fixture {
                 match item {
                     FixtureItem::Block { format_id, bytes } => {
                         set_clipboard_block(*format_id, bytes)?;
+                    }
+                    FixtureItem::Pattern { format_id, length } => {
+                        set_clipboard_pattern_block(*format_id, *length)?;
                     }
                     FixtureItem::Bitmap => {
                         set_clipboard_handle(CF_BITMAP, ClipboardGdiObject::bitmap()?)?;
@@ -417,6 +448,28 @@ pub(super) fn register_format(slug: &str) -> RegisteredFormat {
     RegisteredFormat { id, name }
 }
 
+/// A registered format with a distinct payload ready for placement.
+pub(super) struct RegisteredBlock {
+    pub(super) format: RegisteredFormat,
+    pub(super) bytes: Vec<u8>,
+}
+
+/// Registers `count` distinct formats with distinct non-empty payloads in
+/// placement order.
+pub(super) fn distinct_registered_blocks(
+    fixture: &Fixture,
+    slug: &str,
+    count: usize,
+) -> Vec<RegisteredBlock> {
+    (0..count)
+        .map(|index| {
+            let format = fixture.register_format(slug);
+            let bytes = format!("{slug}-payload-{index:03}").into_bytes();
+            RegisteredBlock { format, bytes }
+        })
+        .collect()
+}
+
 /// Registers an exact clipboard format name and returns its format id.
 pub(super) fn register_named_format(name: &str) -> u32 {
     let mut wide: Vec<u16> = name.encode_utf16().collect();
@@ -468,16 +521,67 @@ impl Snapshot {
             if index > 0 {
                 summary.push_str(", ");
             }
-            let bytes_len = format.bytes.as_ref().map(Vec::len);
-            let _ = write!(
-                summary,
-                "{{id=0x{:04X} name={:?} size={:?} lock_count={:?} bytes_len={:?} denied={}}}",
-                format.id, format.name, format.size, format.lock_count, bytes_len, format.denied
-            );
+            push_format_summary(&mut summary, format);
         }
         summary.push(']');
         summary
     }
+
+    /// Formats the sequence, format count and edge formats without listing
+    /// every format of a large snapshot.
+    pub(super) fn brief_summary(&self) -> String {
+        let mut summary = format!(
+            "sequence={:?} format_count={} formats=[",
+            self.sequence,
+            self.formats.len()
+        );
+        let total = self.formats.len();
+        if total <= BRIEF_SUMMARY_EDGE_FORMATS * 2 {
+            for (index, format) in self.formats.iter().enumerate() {
+                if index > 0 {
+                    summary.push_str(", ");
+                }
+                push_format_summary(&mut summary, format);
+            }
+        } else {
+            for (index, format) in self
+                .formats
+                .iter()
+                .take(BRIEF_SUMMARY_EDGE_FORMATS)
+                .enumerate()
+            {
+                if index > 0 {
+                    summary.push_str(", ");
+                }
+                push_format_summary(&mut summary, format);
+            }
+            let omitted = total - BRIEF_SUMMARY_EDGE_FORMATS * 2;
+            let _ = write!(summary, ", ... {omitted} formats omitted ... , ");
+            for (index, format) in self
+                .formats
+                .iter()
+                .skip(total - BRIEF_SUMMARY_EDGE_FORMATS)
+                .enumerate()
+            {
+                if index > 0 {
+                    summary.push_str(", ");
+                }
+                push_format_summary(&mut summary, format);
+            }
+        }
+        summary.push(']');
+        summary
+    }
+}
+
+/// Appends one format's metadata without payload bytes to a snapshot summary.
+fn push_format_summary(summary: &mut String, format: &FormatSnapshot) {
+    let bytes_len = format.bytes.as_ref().map(Vec::len);
+    let _ = write!(
+        summary,
+        "{{id=0x{:04X} name={:?} size={:?} lock_count={:?} bytes_len={:?} denied={}}}",
+        format.id, format.name, format.size, format.lock_count, bytes_len, format.denied
+    );
 }
 
 impl fmt::Debug for Snapshot {
@@ -496,6 +600,51 @@ fn set_clipboard_block(format_id: u32, bytes: &[u8]) -> Result<(), String> {
     store_clipboard_data(format_id, block.handle() as HANDLE)?;
     std::mem::forget(block);
     Ok(())
+}
+
+fn set_clipboard_pattern_block(format_id: u32, length: usize) -> Result<(), String> {
+    if length == 0 {
+        return Err(format!(
+            "pattern block for format {format_id} must be non-empty"
+        ));
+    }
+    let block = ClipboardBlock::allocate_len(length)?;
+    block.fill_pattern(length)?;
+    store_clipboard_data(format_id, block.handle() as HANDLE)?;
+    std::mem::forget(block);
+    Ok(())
+}
+
+/// Writes the repeating fixture pattern into a global block in chunks.
+fn write_pattern(pointer: *mut u8, length: usize) {
+    let mut chunk = [0u8; BLOCK_PATTERN_CHUNK];
+    for (index, byte) in chunk.iter_mut().enumerate() {
+        *byte = pattern_byte(index);
+    }
+    let mut offset = 0;
+    let mut remaining = length;
+    while remaining > 0 {
+        let count = remaining.min(chunk.len());
+        unsafe {
+            ptr::copy_nonoverlapping(chunk.as_ptr(), pointer.add(offset), count);
+        }
+        offset += count;
+        remaining -= count;
+    }
+}
+
+fn pattern_byte(index: usize) -> u8 {
+    ((index % BLOCK_PATTERN_PERIOD) as u8)
+        .wrapping_mul(13)
+        .wrapping_add(7)
+}
+
+/// Whether `bytes` carry the repeating fixture pattern from offset zero.
+pub(super) fn is_pattern_block(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .enumerate()
+        .all(|(index, &byte)| byte == pattern_byte(index))
 }
 
 fn set_clipboard_handle(format_id: u32, object: ClipboardGdiObject) -> Result<(), String> {
