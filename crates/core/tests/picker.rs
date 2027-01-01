@@ -497,63 +497,62 @@ fn accepted_completion_of_an_evicted_entry_reinserts_it_with_acceptance_recency_
     assert_eq!(request.content().display_text(), "alpha");
 }
 
-fn complete_evicted_reinsertion(
-    limit: &str,
+fn capture_beta_and_gamma(picker: &mut Picker) {
+    picker.capture(Capture::new("beta", at(2)));
+    picker.capture(Capture::new("gamma", at(3)));
+    assert_eq!(texts(picker), ["gamma", "beta"]);
+}
+
+fn assert_evicted_reinsertion(
+    case: &str,
     settings: Settings,
-    captured: (&str, RecencyTime),
-    acceptance: RecencyTime,
+    seeded: Capture,
     prepare: impl FnOnce(&mut Picker),
-) -> Picker {
+    expected: (&[&str], &[RecencyTime]),
+) {
     let mut picker = Picker::new(&settings);
-    picker.capture(Capture::new(captured.0, captured.1));
+    picker.capture(seeded);
     let request = picker
         .request_selection()
         .expect("a restorable highlighted entry");
     prepare(&mut picker);
+    let acceptance = expected.1[0];
     let promoted = picker
         .complete_selection(&request, RestoreOutcome::Accepted, acceptance)
         .expect("an accepted completion promotes the evicted entry");
-
     assert_eq!(
         promoted.content().display_text(),
-        captured.0,
-        "{limit} text"
+        expected.0[0],
+        "{case} text"
     );
-    assert_eq!(promoted.recency(), acceptance, "{limit} recency");
-    picker
+    assert_eq!(promoted.recency(), acceptance, "{case} recency");
+    assert_eq!(texts(&picker), expected.0, "{case} texts");
+    assert_eq!(recencies(&picker), expected.1, "{case} recencies");
 }
 
 #[test]
 fn reinsertion_of_an_evicted_entry_enforces_the_count_limit() {
-    let picker = complete_evicted_reinsertion(
+    assert_evicted_reinsertion(
         "count limit",
         settings_with_limits(2, 1_000, 1),
-        ("alpha", at(1)),
-        at(9),
-        |picker| {
-            picker.capture(Capture::new("beta", at(2)));
-            picker.capture(Capture::new("gamma", at(3)));
-            assert_eq!(texts(picker), ["gamma", "beta"]);
-        },
+        Capture::new("alpha", at(1)),
+        capture_beta_and_gamma,
+        (&["alpha", "gamma"], &[at(9), at(3)]),
     );
-    assert_eq!(texts(&picker), ["alpha", "gamma"], "count limit texts");
-    assert_eq!(recencies(&picker), [at(9), at(3)], "count limit recencies");
 }
 
 #[test]
 fn reinsertion_of_an_evicted_entry_enforces_the_byte_limit() {
-    let picker = complete_evicted_reinsertion(
+    assert_evicted_reinsertion(
         "byte limit",
         settings_with_limits(10, 4, 1),
-        ("aaa", at(1)),
-        at(9),
+        Capture::new("aaa", at(1)),
         |picker| {
             picker.capture(Capture::new("bbbb", at(2)));
             assert_eq!(texts(picker), ["bbbb"]);
         },
+        (&["aaa"], &[at(9)]),
     );
-    assert_eq!(texts(&picker), ["aaa"], "byte limit texts");
-    assert_eq!(recencies(&picker), [at(9)], "byte limit recencies");
 }
 
 #[test]
@@ -586,39 +585,31 @@ fn reinsertion_of_an_evicted_entry_preserves_its_full_captured_content() {
 
 #[test]
 fn reinsertion_enforces_limits_changed_while_a_restore_is_pending() {
-    let picker = complete_evicted_reinsertion(
+    assert_evicted_reinsertion(
         "changed limits",
         settings_with_limits(2, 1_000, 1),
-        ("alpha", at(1)),
-        at(9),
+        Capture::new("alpha", at(1)),
         |picker| {
-            picker.capture(Capture::new("beta", at(2)));
-            picker.capture(Capture::new("gamma", at(3)));
-            assert_eq!(texts(picker), ["gamma", "beta"]);
-
+            capture_beta_and_gamma(picker);
             picker.apply_settings(&settings_with_limits(1, 1_000, 1), at(4));
             assert_eq!(texts(picker), ["gamma"]);
         },
+        (&["alpha"], &[at(9)]),
     );
-    assert_eq!(texts(&picker), ["alpha"], "changed limits texts");
-    assert_eq!(recencies(&picker), [at(9)], "changed limits recencies");
 }
 
 #[test]
 fn reinsertion_of_an_evicted_entry_enforces_the_age_limit_at_acceptance() {
-    let acceptance = at(3 * DAY.as_secs());
-    let picker = complete_evicted_reinsertion(
+    assert_evicted_reinsertion(
         "age limit",
         settings_with_limits(10, 1_000, 1),
-        ("alpha", at(0)),
-        acceptance,
+        Capture::new("alpha", at(0)),
         |picker| {
             picker.capture(Capture::new("beta", at(DAY.as_secs())));
             assert_eq!(texts(picker), ["beta"]);
         },
+        (&["alpha"], &[at(3 * DAY.as_secs())]),
     );
-    assert_eq!(texts(&picker), ["alpha"], "age limit texts");
-    assert_eq!(recencies(&picker), [acceptance], "age limit recencies");
 }
 
 #[test]
@@ -1447,7 +1438,8 @@ fn ranges_requested_for_any_rank_match_a_full_walk() {
     picker.set_query("alpha");
     assert_eq!(picker.result_count(), 120);
 
-    let requested = [0, 1, 2, 3, 45, 90]
+    let far_rank = 90;
+    let requested = [0, 1, 2, 3, 45, far_rank]
         .into_iter()
         .map(|rank| {
             let result = picker.result_at(rank).expect("a requested result");
@@ -1468,7 +1460,6 @@ fn ranges_requested_for_any_rank_match_a_full_walk() {
         assert_eq!(ranges, *walked_ranges, "rank {rank}");
     }
 
-    let far_rank = 90;
     let (far_id, far_text, far_ranges) = &walked[far_rank];
     picker.highlight_rank(far_rank);
     let highlighted = picker.highlighted().expect("the highlighted far result");
