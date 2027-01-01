@@ -55,6 +55,7 @@ const GROUP_GAP: f32 = 24.0;
 // The gap between the keybind's label and its field when the field is below.
 const KEYBIND_LABEL_GAP: f32 = 4.0;
 const RESTORE_DEFAULTS_GAP: f32 = 36.0;
+const SHOW_HIDE: [(bool, &str); 2] = [(true, "Show"), (false, "Hide")];
 
 /// A setting label and the help text presented beside its info glyph.
 #[derive(Clone, Copy)]
@@ -145,7 +146,6 @@ pub(crate) enum SettingsEvent {
 pub(crate) struct SettingsView<'a> {
     pub form: &'a mut SettingsForm,
     pub settings: &'a Settings,
-    pub keybind: &'a Keybind,
     pub keybind_registration: KeybindRegistration,
     pub capturing: bool,
     pub right_visible: bool,
@@ -198,7 +198,6 @@ fn setting_groups(ui: &mut egui::Ui, view: SettingsView<'_>, events: &mut Vec<Se
     let SettingsView {
         form,
         settings,
-        keybind,
         keybind_registration,
         capturing,
         right_visible,
@@ -215,6 +214,7 @@ fn setting_groups(ui: &mut egui::Ui, view: SettingsView<'_>, events: &mut Vec<Se
         KeybindFieldPlacement::BesideLabel
     };
 
+    let keybind = &settings.keybind;
     let keybind_rect = keybind_setting(
         ui,
         Rect::from_min_size(origin, Vec2::new(first_width, KEYBIND_FIELD_HEIGHT)),
@@ -363,10 +363,9 @@ fn display_section(
     ui.end_row();
 
     setting_row_label(ui, LEFT_PANE_METADATA);
-    if let Some(visible) = segmented_selector(
+    if let Some(visible) = show_hide(
         ui,
         Id::unique("rappel_settings_metadata"),
-        &[(true, "Show"), (false, "Hide")],
         settings.left_pane_metadata,
     ) {
         events.push(SettingsEvent::Metadata(visible));
@@ -377,21 +376,15 @@ fn display_section(
     ui.end_row();
 
     setting_row_label(ui, RIGHT_PANE_VISIBILITY);
-    if let Some(visible) = segmented_selector(
-        ui,
-        Id::unique("rappel_settings_right_pane"),
-        &[(true, "Show"), (false, "Hide")],
-        right_visible,
-    ) {
+    if let Some(visible) = show_hide(ui, Id::unique("rappel_settings_right_pane"), right_visible) {
         events.push(SettingsEvent::RightPane(visible));
     }
     ui.end_row();
 
     setting_row_label(ui, RIGHT_PANE_FORMAT_INVENTORY);
-    if let Some(visible) = segmented_selector(
+    if let Some(visible) = show_hide(
         ui,
         Id::unique("rappel_settings_right_pane_inventory"),
-        &[(true, "Show"), (false, "Hide")],
         settings.right_pane_inventory,
     ) {
         events.push(SettingsEvent::RightPaneInventory(visible));
@@ -399,10 +392,9 @@ fn display_section(
     ui.end_row();
 
     setting_row_label(ui, RIGHT_PANE_LINE_NUMBERS);
-    if let Some(visible) = segmented_selector(
+    if let Some(visible) = show_hide(
         ui,
         Id::unique("rappel_settings_right_pane_line_numbers"),
-        &[(true, "Show"), (false, "Hide")],
         settings.right_pane_line_numbers,
     ) {
         events.push(SettingsEvent::RightPaneLineNumbers(visible));
@@ -410,10 +402,9 @@ fn display_section(
     ui.end_row();
 
     setting_row_label(ui, WHITE_SPACE_HINTS);
-    if let Some(hints) = segmented_selector(
+    if let Some(hints) = show_hide(
         ui,
         Id::unique("rappel_settings_white_space_hints"),
-        &[(true, "Show"), (false, "Hide")],
         settings.white_space_hints,
     ) {
         events.push(SettingsEvent::WhiteSpaceHints(hints));
@@ -812,6 +803,10 @@ fn label_help_for(field: NumberField) -> LabelHelp {
         NumberField::AgeWindowDays => AGE_WINDOW,
         NumberField::InterfaceScalePercent => INTERFACE_SCALE,
     }
+}
+
+fn show_hide(ui: &mut egui::Ui, id: Id, selected: bool) -> Option<bool> {
+    segmented_selector(ui, id, &SHOW_HIDE, selected)
 }
 
 /// The unified segmented selector for one exclusive choice: exactly the

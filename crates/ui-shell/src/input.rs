@@ -1110,22 +1110,14 @@ mod tests {
 
     #[test]
     fn modifier_keys_alone_do_not_finish_capture() {
-        assert_eq!(
-            keybind_from(EguiKey::AltLeft, EguiModifiers::NONE, false),
-            None
-        );
-        assert_eq!(
-            keybind_from(EguiKey::ShiftRight, EguiModifiers::NONE, false),
-            None
-        );
-        assert_eq!(
-            keybind_from(EguiKey::SuperLeft, EguiModifiers::NONE, false),
-            None
-        );
-        assert_eq!(
-            keybind_from(EguiKey::Escape, EguiModifiers::NONE, false),
-            None
-        );
+        for key in [
+            EguiKey::AltLeft,
+            EguiKey::ShiftRight,
+            EguiKey::SuperLeft,
+            EguiKey::Escape,
+        ] {
+            assert_eq!(keybind_from(key, EguiModifiers::NONE, false), None);
+        }
     }
 
     #[test]

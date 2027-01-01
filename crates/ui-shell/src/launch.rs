@@ -87,11 +87,7 @@ struct SplashState {
 
 enum SplashPlacement {
     Pending,
-    Settled(Option<SplashAnchor>),
-}
-
-struct SplashAnchor {
-    target: egui::Pos2,
+    Settled(Option<egui::Pos2>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,20 +97,7 @@ enum SplashEnd {
     LogoFailed,
 }
 
-impl SplashEnd {
-    fn summons_picker(self) -> bool {
-        matches!(self, Self::Cancelled)
-    }
-}
-
 impl SplashState {
-    fn new() -> Self {
-        Self {
-            started: None,
-            placement: SplashPlacement::Pending,
-        }
-    }
-
     fn placement_pending(&self) -> bool {
         matches!(self.placement, SplashPlacement::Pending)
     }
@@ -213,7 +196,10 @@ impl Launch {
     }
 
     pub(crate) fn begin_splash(&mut self) {
-        self.phase = LaunchPhase::Splash(SplashState::new());
+        self.phase = LaunchPhase::Splash(SplashState {
+            started: None,
+            placement: SplashPlacement::Pending,
+        });
     }
 
     /// True while the first non-cancelled splash pass still has to load the
@@ -332,7 +318,7 @@ impl Launch {
             Some(monitor) => {
                 let target = place_splash_on_cursor_monitor(viewport_units, monitor);
                 (
-                    SplashPlacement::Settled(Some(SplashAnchor { target })),
+                    SplashPlacement::Settled(Some(target)),
                     Some(LaunchEffect::PlaceSplash { position: target }),
                 )
             }
@@ -379,24 +365,13 @@ impl Launch {
         &mut self,
         registration: KeybindRegistration,
     ) -> bool {
-        match registration {
-            KeybindRegistration::Failed => {
-                if matches!(
-                    self.phase,
-                    LaunchPhase::PendingFirstSummon | LaunchPhase::Picker
-                ) {
-                    self.open_settings_on_next_summon = false;
-                    true
-                } else {
-                    self.open_settings_on_next_summon = true;
-                    false
-                }
-            }
-            KeybindRegistration::Registered => {
-                self.open_settings_on_next_summon = false;
-                false
-            }
-        }
+        let failed = matches!(registration, KeybindRegistration::Failed);
+        let immediate = matches!(
+            &self.phase,
+            LaunchPhase::PendingFirstSummon | LaunchPhase::Picker
+        );
+        self.open_settings_on_next_summon = failed && !immediate;
+        failed && immediate
     }
 
     pub(crate) fn consume_open_settings_on_summon(&mut self) -> bool {
@@ -404,13 +379,10 @@ impl Launch {
     }
 
     pub(crate) fn uses_transparent_clear(&self) -> bool {
-        match &self.phase {
-            LaunchPhase::Splash(_) => true,
-            LaunchPhase::Reconciling(Handoff::Waiting { .. }) => true,
-            LaunchPhase::Reconciling(Handoff::Landed { .. })
-            | LaunchPhase::PendingFirstSummon
-            | LaunchPhase::Picker => false,
-        }
+        matches!(
+            &self.phase,
+            LaunchPhase::Splash(_) | LaunchPhase::Reconciling(Handoff::Waiting { .. })
+        )
     }
 
     pub(crate) fn repaint_delay(&self) -> Option<Duration> {
@@ -426,7 +398,7 @@ impl Launch {
             return None;
         };
         match &state.placement {
-            SplashPlacement::Settled(Some(anchor)) => Some(anchor.target),
+            SplashPlacement::Settled(Some(target)) => Some(*target),
             SplashPlacement::Pending | SplashPlacement::Settled(None) => None,
         }
     }
@@ -438,7 +410,7 @@ impl Launch {
     fn finish_splash(&mut self, end: SplashEnd) -> LaunchOutcome {
         self.pending_shadow_restore = true;
         self.phase = LaunchPhase::Reconciling(Handoff::Waiting {
-            summon_requested: end.summons_picker(),
+            summon_requested: matches!(end, SplashEnd::Cancelled),
         });
         LaunchOutcome {
             effects: vec![
@@ -463,7 +435,7 @@ mod tests {
     use super::test_support::{self, Phase};
     use super::{
         HandoffProgress, Launch, LaunchEffect, LaunchInput, LaunchOutcome, LaunchUi, PickerPass,
-        alpha_at, is_expired, repaint_delay,
+        alpha_at, repaint_delay,
     };
 
     fn ms(millis: u64) -> Duration {
@@ -504,13 +476,10 @@ mod tests {
     }
 
     fn waiting_launch(summon_requested: bool) -> Launch {
-        let mut launch = if summon_requested {
-            begun_splash_launch()
-        } else {
-            let mut launch = begun_splash_launch();
+        let mut launch = begun_splash_launch();
+        if !summon_requested {
             test_support::set_splash_started(&mut launch, Instant::now() - ms(2000));
-            launch
-        };
+        }
         let outcome = launch.logic(LaunchInput {
             keybind_pressed: summon_requested,
             ..launch_input()
@@ -579,14 +548,6 @@ mod tests {
         assert_eq!(repaint_delay(ms(1990)), Some(ms(10)));
         assert_eq!(repaint_delay(ms(2000)), None);
         assert_eq!(repaint_delay(ms(2100)), None);
-    }
-
-    #[test]
-    fn expiry_happens_at_the_total_duration() {
-        assert!(!is_expired(ms(0)));
-        assert!(!is_expired(ms(1999)));
-        assert!(is_expired(ms(2000)));
-        assert!(is_expired(ms(2100)));
     }
 
     #[test]
@@ -917,6 +878,15 @@ mod tests {
         }
     }
 
+    fn assert_failed_keybind_opens_settings_once(launch: &mut Launch) {
+        assert!(!launch.report_keybind_registration(KeybindRegistration::Failed));
+        assert!(launch.consume_open_settings_on_summon());
+        assert!(!launch.consume_open_settings_on_summon());
+        assert!(!launch.report_keybind_registration(KeybindRegistration::Failed));
+        assert!(!launch.report_keybind_registration(KeybindRegistration::Registered));
+        assert!(!launch.consume_open_settings_on_summon());
+    }
+
     #[test]
     fn failed_keybind_settings_latch_transitions_across_all_phases() {
         let mut launch = Launch::new();
@@ -932,21 +902,11 @@ mod tests {
         assert!(!launch.consume_open_settings_on_summon());
 
         let mut launch = begun_splash_launch();
-        assert!(!launch.report_keybind_registration(KeybindRegistration::Failed));
-        assert!(launch.consume_open_settings_on_summon());
-        assert!(!launch.consume_open_settings_on_summon());
-        assert!(!launch.report_keybind_registration(KeybindRegistration::Failed));
-        assert!(!launch.report_keybind_registration(KeybindRegistration::Registered));
-        assert!(!launch.consume_open_settings_on_summon());
+        assert_failed_keybind_opens_settings_once(&mut launch);
 
         for summon_requested in [false, true] {
             let mut launch = waiting_launch(summon_requested);
-            assert!(!launch.report_keybind_registration(KeybindRegistration::Failed));
-            assert!(launch.consume_open_settings_on_summon());
-            assert!(!launch.consume_open_settings_on_summon());
-            assert!(!launch.report_keybind_registration(KeybindRegistration::Failed));
-            assert!(!launch.report_keybind_registration(KeybindRegistration::Registered));
-            assert!(!launch.consume_open_settings_on_summon());
+            assert_failed_keybind_opens_settings_once(&mut launch);
         }
 
         for summon_requested in [false, true] {
@@ -962,12 +922,7 @@ mod tests {
                     summon: summon_requested
                 }
             );
-            assert!(!launch.report_keybind_registration(KeybindRegistration::Failed));
-            assert!(launch.consume_open_settings_on_summon());
-            assert!(!launch.consume_open_settings_on_summon());
-            assert!(!launch.report_keybind_registration(KeybindRegistration::Failed));
-            assert!(!launch.report_keybind_registration(KeybindRegistration::Registered));
-            assert!(!launch.consume_open_settings_on_summon());
+            assert_failed_keybind_opens_settings_once(&mut launch);
         }
 
         let mut launch = picker_with_untaken_settings_latch();

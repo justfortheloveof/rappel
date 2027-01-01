@@ -31,7 +31,7 @@ use rappel_core::{
     AppAction, Capture, CapturedContent, CursorMonitor, EntryId, Focus, InterfaceScaleStep,
     KeyContext, Keybind, KeybindChange, KeybindRegistration, Keyboard, Picker, RecencyTime,
     RestoreOutcome, SelectionRequest, SettingChange, Settings, SettingsEffects, SettingsKeeper,
-    WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WindowSize, WorkArea, placement,
+    WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WindowSize, placement,
 };
 
 use crate::format::HighlightedEntry;
@@ -261,20 +261,6 @@ pub struct UiShell {
     launch: Launch,
 }
 
-/// Centers a physical window size in a work area and sends its top-left as
-/// the viewport's `OuterPosition`.
-fn send_placement(
-    ctx: &egui::Context,
-    units: ViewportUnits,
-    work_area: WorkArea,
-    size: rappel_core::Size,
-) -> egui::Pos2 {
-    let top_left = placement(work_area, size);
-    let position = units.outer_position_from_physical(top_left);
-    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(position));
-    position
-}
-
 /// Centers the outer frame in the cursor monitor's work area before the
 /// window is shown and returns the queued top-left. A minimized window reports
 /// no outer rect, so there is nothing to place and the summon shows it where
@@ -289,7 +275,12 @@ fn place_on_cursor_monitor(
         [outer_rect.width(), outer_rect.height()],
         cursor_monitor.scale_factor,
     );
-    Some(send_placement(ctx, units, cursor_monitor.work_area, size))
+    // Centers a physical window size in a work area and sends its top-left as
+    // the viewport's `OuterPosition`.
+    let top_left = placement(cursor_monitor.work_area, size);
+    let position = units.outer_position_from_physical(top_left);
+    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(position));
+    Some(position)
 }
 
 impl UiShell {
@@ -739,19 +730,14 @@ impl UiShell {
         let Some(pending) = self.pending_selection.take() else {
             return;
         };
-        match outcome {
-            RestoreOutcome::Rejected => {}
-            RestoreOutcome::Accepted => {
-                if self
-                    .picker
-                    .complete_selection(&pending.request, outcome, self.now())
-                    .is_some()
-                {
-                    self.query.clear();
-                    if !self.is_hidden() {
-                        self.hide(ctx);
-                    }
-                }
+        if self
+            .picker
+            .complete_selection(&pending.request, outcome, self.now())
+            .is_some()
+        {
+            self.query.clear();
+            if !self.is_hidden() {
+                self.hide(ctx);
             }
         }
     }
@@ -1044,7 +1030,6 @@ impl UiShell {
                         SettingsView {
                             form: &mut self.settings_form,
                             settings: self.keeper.values(),
-                            keybind: &self.keeper.values().keybind,
                             keybind_registration: self.keeper.keybind_registration(),
                             capturing: self.capturing_keybind,
                             right_visible,
