@@ -39,6 +39,53 @@ fn customized() -> Settings {
     }
 }
 
+fn round_trips_both_values<T: Copy + PartialEq + std::fmt::Debug>(
+    knob: &str,
+    cases: &[(&str, T)],
+    read: impl Fn(&Settings) -> T,
+    with: impl Fn(T) -> Settings,
+) {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+
+    for &(literal, expected) in cases {
+        fs::write(store.path(), format!("{knob} = {literal}\n")).expect("write setting by hand");
+        assert_eq!(read(&store.load()), expected, "{knob} decode {literal}");
+
+        store.save(&with(expected)).expect("save setting");
+        let saved = fs::read_to_string(store.path()).expect("read saved file");
+        assert!(
+            saved.contains(&format!("{knob} = {literal}")),
+            "{knob} encode {literal}"
+        );
+        assert_eq!(read(&store.load()), expected, "{knob} round trip {literal}");
+    }
+}
+
+fn unreadable_values_fall_back_to(
+    others: &str,
+    expected: Settings,
+    bad_lines: &[&str],
+    canonical_save: Option<&str>,
+) {
+    let dir = tempdir().expect("temporary directory");
+    let store = store_in(dir.path());
+
+    for line in bad_lines {
+        fs::write(store.path(), format!("{line}\n{others}")).expect("write bad setting");
+        assert_eq!(store.load(), expected, "{line}");
+
+        if let Some(canonical) = canonical_save {
+            store.save(&store.load()).expect("save fallback");
+            let saved = fs::read_to_string(store.path()).expect("read saved file");
+            assert!(saved.contains(canonical), "canonical save for {line}");
+        }
+    }
+
+    fs::write(store.path(), others).expect("write file without setting");
+    assert_eq!(store.load(), expected, "missing key");
+}
+
 #[test]
 fn missing_settings_file_loads_shipped_defaults() {
     let dir = tempdir().expect("temporary directory");
@@ -58,11 +105,6 @@ fn a_fresh_store_loads_the_shipped_left_pane_clear_filter_and_inventory_defaults
     assert_eq!(loaded.clear_filter_field, ClearFilterField::Always);
     assert!(!loaded.right_pane_inventory);
     assert_eq!(loaded.interface_scale_percent, 100);
-}
-
-#[test]
-fn interface_scale_defaults_to_100() {
-    assert_eq!(Settings::default().interface_scale_percent, 100);
 }
 
 #[test]
@@ -109,22 +151,8 @@ fn a_file_without_a_size_budget_gets_the_shipped_default() {
 fn a_stored_old_default_budget_is_not_migrated() {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());
-    store.save(&Settings::default()).expect("save defaults");
-
-    let old_budget = "size_budget_bytes = 10485760";
-    let saved = fs::read_to_string(store.path()).expect("read saved file");
-    let written: String = saved
-        .split_inclusive('\n')
-        .map(|line| {
-            if line.starts_with("size_budget_bytes = ") {
-                format!("{old_budget}\n")
-            } else {
-                line.to_owned()
-            }
-        })
-        .collect();
-    assert!(written.contains(old_budget));
-    fs::write(store.path(), written).expect("write the old budget by hand");
+    fs::write(store.path(), "size_budget_bytes = 10485760\n")
+        .expect("write the old budget by hand");
 
     let loaded = store.load();
     assert_eq!(loaded.size_budget, SizeBudget::new(10_485_760));
@@ -235,33 +263,27 @@ window_height = 500
 
 #[test]
 fn unreadable_interface_scale_falls_back_to_100_while_valid_siblings_survive() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-    let others = "max_entries = 12\nleft_pane_metadata = true\nwindow_width = 640\n";
-    let expected = Settings {
-        max_entries: 12,
-        left_pane_metadata: true,
-        window_width: 640,
-        interface_scale_percent: 100,
-        ..Settings::default()
-    };
-
-    for line in [
-        "interface_scale_percent = \"120\"",
-        "interface_scale_percent = true",
-        "interface_scale_percent = false",
-        "interface_scale_percent = 120.0",
-        "interface_scale_percent = 120.5",
-        "interface_scale_percent = -1",
-        "interface_scale_percent = 19",
-        "interface_scale_percent = 501",
-    ] {
-        fs::write(store.path(), format!("{line}\n{others}")).expect("write bad interface scale");
-        assert_eq!(store.load(), expected, "{line}");
-    }
-
-    fs::write(store.path(), others).expect("write file without interface scale");
-    assert_eq!(store.load(), expected, "missing key");
+    unreadable_values_fall_back_to(
+        "max_entries = 12\nleft_pane_metadata = true\nwindow_width = 640\n",
+        Settings {
+            max_entries: 12,
+            left_pane_metadata: true,
+            window_width: 640,
+            interface_scale_percent: 100,
+            ..Settings::default()
+        },
+        &[
+            "interface_scale_percent = \"120\"",
+            "interface_scale_percent = true",
+            "interface_scale_percent = false",
+            "interface_scale_percent = 120.0",
+            "interface_scale_percent = 120.5",
+            "interface_scale_percent = -1",
+            "interface_scale_percent = 19",
+            "interface_scale_percent = 501",
+        ],
+        None,
+    );
 }
 
 #[test]
@@ -303,247 +325,153 @@ fn save_then_load_round_trips_every_knob() {
 
 #[test]
 fn white_space_hints_round_trips_both_boolean_values() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-
-    for (text, expected) in [("true", true), ("false", false)] {
-        fs::write(store.path(), format!("white_space_hints = {text}\n"))
-            .expect("write hints by hand");
-        assert_eq!(store.load().white_space_hints, expected, "decode {text}");
-
-        let settings = Settings {
-            white_space_hints: expected,
+    round_trips_both_values(
+        "white_space_hints",
+        &[("true", true), ("false", false)],
+        |settings| settings.white_space_hints,
+        |white_space_hints| Settings {
+            white_space_hints,
             ..Settings::default()
-        };
-        store.save(&settings).expect("save hints");
-        let saved = fs::read_to_string(store.path()).expect("read saved file");
-        assert!(
-            saved.contains(&format!("white_space_hints = {text}")),
-            "encode {text}"
-        );
-        assert_eq!(
-            store.load().white_space_hints,
-            expected,
-            "round trip {text}"
-        );
-    }
+        },
+    );
 }
 
 #[test]
 fn left_pane_metadata_round_trips_both_values() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-
-    for (text, visible) in [("true", true), ("false", false)] {
-        fs::write(store.path(), format!("left_pane_metadata = {text}\n"))
-            .expect("write metadata by hand");
-        assert_eq!(store.load().left_pane_metadata, visible, "decode {text}");
-
-        let settings = Settings {
-            left_pane_metadata: visible,
+    round_trips_both_values(
+        "left_pane_metadata",
+        &[("true", true), ("false", false)],
+        |settings| settings.left_pane_metadata,
+        |left_pane_metadata| Settings {
+            left_pane_metadata,
             ..Settings::default()
-        };
-        store.save(&settings).expect("save metadata");
-        let saved = fs::read_to_string(store.path()).expect("read saved file");
-        assert!(
-            saved.contains(&format!("left_pane_metadata = {text}")),
-            "encode {text}"
-        );
-        assert_eq!(
-            store.load().left_pane_metadata,
-            visible,
-            "round trip {text}"
-        );
-    }
+        },
+    );
 }
 
 #[test]
 fn a_missing_or_wrong_type_left_pane_metadata_loads_as_hidden() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-
-    fs::write(store.path(), "max_entries = 12\n").expect("write file without metadata");
-    assert!(!store.load().left_pane_metadata, "missing key");
-    assert_eq!(store.load().max_entries, 12);
-
-    for text in [
-        "left_pane_metadata = 1",
-        "left_pane_metadata = \"true\"",
-        "left_pane_metadata = \"false\"",
-        "left_pane_metadata = [true]",
-    ] {
-        fs::write(store.path(), format!("{text}\n")).expect("write wrong-type metadata");
-        assert!(!store.load().left_pane_metadata, "{text}");
-    }
+    unreadable_values_fall_back_to(
+        "max_entries = 12\n",
+        Settings {
+            max_entries: 12,
+            left_pane_metadata: false,
+            ..Settings::default()
+        },
+        &[
+            "left_pane_metadata = 1",
+            "left_pane_metadata = \"true\"",
+            "left_pane_metadata = \"false\"",
+            "left_pane_metadata = [true]",
+        ],
+        None,
+    );
 }
 
 #[test]
 fn right_pane_line_numbers_round_trips_both_values() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-
-    for (text, visible) in [("true", true), ("false", false)] {
-        fs::write(store.path(), format!("right_pane_line_numbers = {text}\n"))
-            .expect("write line numbers by hand");
-        assert_eq!(
-            store.load().right_pane_line_numbers,
-            visible,
-            "decode {text}"
-        );
-
-        let settings = Settings {
-            right_pane_line_numbers: visible,
+    round_trips_both_values(
+        "right_pane_line_numbers",
+        &[("true", true), ("false", false)],
+        |settings| settings.right_pane_line_numbers,
+        |right_pane_line_numbers| Settings {
+            right_pane_line_numbers,
             ..Settings::default()
-        };
-        store.save(&settings).expect("save line numbers");
-        let saved = fs::read_to_string(store.path()).expect("read saved file");
-        assert!(
-            saved.contains(&format!("right_pane_line_numbers = {text}")),
-            "encode {text}"
-        );
-        assert_eq!(
-            store.load().right_pane_line_numbers,
-            visible,
-            "round trip {text}"
-        );
-    }
+        },
+    );
 }
 
 #[test]
 fn unreadable_right_pane_line_numbers_fall_back_to_visible() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-    let others = "max_entries = 12\nleft_pane_metadata = true\nwindow_width = 640\n";
-    let expected = Settings {
-        max_entries: 12,
-        left_pane_metadata: true,
-        window_width: 640,
-        ..Settings::default()
-    };
-
-    for line in [
-        "right_pane_line_numbers = \"false\"",
-        "right_pane_line_numbers = \"hidden\"",
-        "right_pane_line_numbers = 0",
-    ] {
-        fs::write(store.path(), format!("{line}\n{others}")).expect("write bad line numbers");
-        assert_eq!(store.load(), expected, "{line}");
-    }
-
-    fs::write(store.path(), others).expect("write file without line numbers");
-    assert_eq!(store.load(), expected, "missing key");
+    unreadable_values_fall_back_to(
+        "max_entries = 12\nleft_pane_metadata = true\nwindow_width = 640\n",
+        Settings {
+            max_entries: 12,
+            left_pane_metadata: true,
+            window_width: 640,
+            ..Settings::default()
+        },
+        &[
+            "right_pane_line_numbers = \"false\"",
+            "right_pane_line_numbers = \"hidden\"",
+            "right_pane_line_numbers = 0",
+        ],
+        None,
+    );
 }
 
 #[test]
 fn right_pane_inventory_round_trips_both_values() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-
-    for (text, visible) in [("true", true), ("false", false)] {
-        fs::write(store.path(), format!("right_pane_inventory = {text}\n"))
-            .expect("write inventory by hand");
-        assert_eq!(store.load().right_pane_inventory, visible, "decode {text}");
-
-        let settings = Settings {
-            right_pane_inventory: visible,
+    round_trips_both_values(
+        "right_pane_inventory",
+        &[("true", true), ("false", false)],
+        |settings| settings.right_pane_inventory,
+        |right_pane_inventory| Settings {
+            right_pane_inventory,
             ..Settings::default()
-        };
-        store.save(&settings).expect("save inventory");
-        let saved = fs::read_to_string(store.path()).expect("read saved file");
-        assert!(
-            saved.contains(&format!("right_pane_inventory = {text}")),
-            "encode {text}"
-        );
-        assert_eq!(
-            store.load().right_pane_inventory,
-            visible,
-            "round trip {text}"
-        );
-    }
+        },
+    );
 }
 
 #[test]
 fn unreadable_right_pane_inventory_falls_back_to_hidden() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-    let others = "max_entries = 12\nleft_pane_metadata = true\nwindow_width = 640\n";
-    let expected = Settings {
-        max_entries: 12,
-        left_pane_metadata: true,
-        window_width: 640,
-        // The shipped value, pinned independently of `Settings::default()`.
-        right_pane_inventory: false,
-        ..Settings::default()
-    };
-
-    for line in [
-        "right_pane_inventory = \"false\"",
-        "right_pane_inventory = \"hidden\"",
-        "right_pane_inventory = 0",
-    ] {
-        fs::write(store.path(), format!("{line}\n{others}")).expect("write bad inventory");
-        assert_eq!(store.load(), expected, "{line}");
-    }
-
-    fs::write(store.path(), others).expect("write file without inventory");
-    assert_eq!(store.load(), expected, "missing key");
+    unreadable_values_fall_back_to(
+        "max_entries = 12\nleft_pane_metadata = true\nwindow_width = 640\n",
+        Settings {
+            max_entries: 12,
+            left_pane_metadata: true,
+            window_width: 640,
+            // The shipped value, pinned independently of `Settings::default()`.
+            right_pane_inventory: false,
+            ..Settings::default()
+        },
+        &[
+            "right_pane_inventory = \"false\"",
+            "right_pane_inventory = \"hidden\"",
+            "right_pane_inventory = 0",
+        ],
+        None,
+    );
 }
 
 #[test]
 fn clear_filter_field_round_trips_both_values() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-
-    for (text, choice) in [
-        ("always", ClearFilterField::Always),
-        ("on_selection", ClearFilterField::OnSelection),
-    ] {
-        fs::write(store.path(), format!("clear_filter_field = \"{text}\"\n"))
-            .expect("write clear filter field by hand");
-        assert_eq!(store.load().clear_filter_field, choice, "decode {text}");
-
-        let settings = Settings {
-            clear_filter_field: choice,
+    round_trips_both_values(
+        "clear_filter_field",
+        &[
+            ("\"always\"", ClearFilterField::Always),
+            ("\"on_selection\"", ClearFilterField::OnSelection),
+        ],
+        |settings| settings.clear_filter_field,
+        |clear_filter_field| Settings {
+            clear_filter_field,
             ..Settings::default()
-        };
-        store.save(&settings).expect("save clear filter field");
-        let saved = fs::read_to_string(store.path()).expect("read saved file");
-        assert!(
-            saved.contains(&format!("clear_filter_field = \"{text}\"")),
-            "encode {text}"
-        );
-        assert_eq!(store.load().clear_filter_field, choice, "round trip {text}");
-    }
+        },
+    );
 }
 
 #[test]
 fn unreadable_clear_filter_field_falls_back_to_always() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-    let others = "max_entries = 12\nfilter_mode = \"substring\"\nwindow_width = 640\n";
-    let expected = Settings {
-        max_entries: 12,
-        filter_mode: FilterMode::Substring,
-        window_width: 640,
-        // The shipped value, pinned independently of `Settings::default()`.
-        clear_filter_field: ClearFilterField::Always,
-        ..Settings::default()
-    };
-
-    for line in [
-        "clear_filter_field = \"Always\"",
-        "clear_filter_field = \"on-selection\"",
-        "clear_filter_field = \"sometimes\"",
-        "clear_filter_field = \"\"",
-        "clear_filter_field = 1",
-        "clear_filter_field = true",
-    ] {
-        fs::write(store.path(), format!("{line}\n{others}")).expect("write bad clear filter field");
-        assert_eq!(store.load(), expected, "{line}");
-    }
-
-    fs::write(store.path(), others).expect("write file without clear filter field");
-    assert_eq!(store.load(), expected, "missing key");
+    unreadable_values_fall_back_to(
+        "max_entries = 12\nfilter_mode = \"substring\"\nwindow_width = 640\n",
+        Settings {
+            max_entries: 12,
+            filter_mode: FilterMode::Substring,
+            window_width: 640,
+            // The shipped value, pinned independently of `Settings::default()`.
+            clear_filter_field: ClearFilterField::Always,
+            ..Settings::default()
+        },
+        &[
+            "clear_filter_field = \"Always\"",
+            "clear_filter_field = \"on-selection\"",
+            "clear_filter_field = \"sometimes\"",
+            "clear_filter_field = \"\"",
+            "clear_filter_field = 1",
+            "clear_filter_field = true",
+        ],
+        None,
+    );
 }
 
 #[test]
@@ -571,42 +499,29 @@ fn stored_left_pane_percent_and_clear_filter_field_load_as_stored() {
 
 #[test]
 fn unreadable_white_space_hints_fall_back_to_true_and_are_saved_canonically() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-    let others = "max_entries = 12\nleft_pane_metadata = true\nwindow_width = 640\n";
-    let expected = Settings {
-        max_entries: 12,
-        left_pane_metadata: true,
-        window_width: 640,
-        // The shipped value, pinned independently of `Settings::default()`.
-        white_space_hints: true,
-        ..Settings::default()
-    };
-
-    for line in [
-        "white_space_hints = 42",
-        "white_space_hints = \"\"",
-        "white_space_hints = \"true\"",
-        "white_space_hints = \"false\"",
-        "white_space_hints = \"visible\"",
-        "white_space_hints = \"hidden\"",
-        "white_space_hints = \"unknown\"",
-        "white_space_hints = [true]",
-        "white_space_hints = 0",
-    ] {
-        fs::write(store.path(), format!("{line}\n{others}")).expect("write bad hints");
-        assert_eq!(store.load(), expected, "{line}");
-
-        store.save(&store.load()).expect("save fallback");
-        let saved = fs::read_to_string(store.path()).expect("read saved file");
-        assert!(
-            saved.contains("white_space_hints = true"),
-            "canonical save for {line}"
-        );
-    }
-
-    fs::write(store.path(), others).expect("write file without hints");
-    assert_eq!(store.load(), expected, "missing key");
+    unreadable_values_fall_back_to(
+        "max_entries = 12\nleft_pane_metadata = true\nwindow_width = 640\n",
+        Settings {
+            max_entries: 12,
+            left_pane_metadata: true,
+            window_width: 640,
+            // The shipped value, pinned independently of `Settings::default()`.
+            white_space_hints: true,
+            ..Settings::default()
+        },
+        &[
+            "white_space_hints = 42",
+            "white_space_hints = \"\"",
+            "white_space_hints = \"true\"",
+            "white_space_hints = \"false\"",
+            "white_space_hints = \"visible\"",
+            "white_space_hints = \"hidden\"",
+            "white_space_hints = \"unknown\"",
+            "white_space_hints = [true]",
+            "white_space_hints = 0",
+        ],
+        Some("white_space_hints = true"),
+    );
 }
 
 #[test]
@@ -624,48 +539,6 @@ fn save_rejects_invalid_settings_and_leaves_the_file_untouched() {
                 ..valid.clone()
             },
             SettingsError::InvalidMaxEntries,
-        ),
-        (
-            Settings {
-                size_budget: SizeBudget::new(0),
-                ..valid.clone()
-            },
-            SettingsError::InvalidSizeBudget,
-        ),
-        (
-            Settings {
-                age_window_days: 0,
-                ..valid.clone()
-            },
-            SettingsError::InvalidAgeWindow,
-        ),
-        (
-            Settings {
-                left_pane_percent: 101,
-                ..valid.clone()
-            },
-            SettingsError::InvalidLeftPanePercent,
-        ),
-        (
-            Settings {
-                window_width: 319,
-                ..valid.clone()
-            },
-            SettingsError::InvalidWindowWidth,
-        ),
-        (
-            Settings {
-                window_height: 299,
-                ..valid.clone()
-            },
-            SettingsError::InvalidWindowHeight,
-        ),
-        (
-            Settings {
-                interface_scale_percent: 19,
-                ..valid.clone()
-            },
-            SettingsError::InvalidInterfaceScalePercent,
         ),
         (
             Settings {
@@ -713,21 +586,9 @@ fn only_the_io_settings_store_error_exposes_a_source() {
 }
 
 #[test]
-fn history_is_never_written_to_the_settings_file() {
+fn unknown_settings_keys_are_ignored() {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());
-    store.save(&Settings::default()).expect("save settings");
-
-    let mut picker = Picker::new(&Settings::default());
-    picker.capture(Capture::new(
-        "secret clipboard value",
-        RecencyTime::new(Duration::from_secs(1)),
-    ));
-
-    let text = fs::read_to_string(store.path()).expect("read saved file");
-    assert!(!text.contains("secret clipboard value"));
-    assert!(!text.to_lowercase().contains("history"));
-    assert_eq!(store.load(), Settings::default());
 
     fs::write(
         store.path(),

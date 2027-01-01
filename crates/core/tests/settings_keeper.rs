@@ -25,6 +25,7 @@ fn persisted(store: &SettingsStore) -> Settings {
 }
 
 fn assert_change_applies_live_and_flushes(
+    label: &str,
     change: SettingChange,
     expected: Settings,
 ) -> SettingsEffects {
@@ -33,12 +34,11 @@ fn assert_change_applies_live_and_flushes(
     let mut keeper = SettingsKeeper::load(Some(store.clone()));
 
     let effects = keeper.apply(change).expect("valid change");
-
-    assert_eq!(keeper.values(), &expected);
-    assert!(!store.path().exists());
+    assert_eq!(keeper.values(), &expected, "{label}");
+    assert!(!store.path().exists(), "{label}");
 
     keeper.flush().expect("flush");
-    assert_eq!(persisted(&store), expected);
+    assert_eq!(persisted(&store), expected, "{label}");
     effects
 }
 
@@ -48,27 +48,30 @@ fn assert_bool_setting_round_trips(
     second: SettingChange,
     read: impl Fn(&Settings) -> bool,
 ) {
+    let label = format!("{first:?}");
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());
     let mut keeper = SettingsKeeper::load(Some(store.clone()));
-    assert_eq!(read(keeper.values()), initial);
+    assert_eq!(read(keeper.values()), initial, "{label}");
 
     keeper.apply(first).expect("valid change");
-
-    assert_ne!(read(keeper.values()), initial);
-    assert!(!store.path().exists());
+    assert_ne!(read(keeper.values()), initial, "{label}");
+    assert!(!store.path().exists(), "{label}");
 
     keeper.flush().expect("flush");
     let saved = fs::read(store.path()).expect("read saved file");
-    assert_ne!(read(&persisted(&store)), initial);
+    assert_ne!(read(&persisted(&store)), initial, "{label}");
 
     keeper.apply(second).expect("valid change");
-
-    assert_eq!(read(keeper.values()), initial);
-    assert_eq!(fs::read(store.path()).expect("read unchanged file"), saved);
+    assert_eq!(read(keeper.values()), initial, "{label}");
+    assert_eq!(
+        fs::read(store.path()).expect("read unchanged file"),
+        saved,
+        "{label}"
+    );
 
     keeper.flush().expect("flush");
-    assert_eq!(read(&persisted(&store)), initial);
+    assert_eq!(read(&persisted(&store)), initial, "{label}");
 }
 
 #[test]
@@ -98,230 +101,201 @@ fn a_reported_registration_changes_only_the_registration_state() {
 }
 
 #[test]
-fn a_white_space_hints_change_applies_live_and_flush_saves_it() {
-    assert_bool_setting_round_trips(
-        true,
-        SettingChange::WhiteSpaceHints(false),
-        SettingChange::WhiteSpaceHints(true),
-        |settings| settings.white_space_hints,
-    );
-}
+fn boolean_setting_changes_round_trip_and_flush() {
+    type Case = (bool, SettingChange, SettingChange, fn(&Settings) -> bool);
+    let cases: [Case; 4] = [
+        (
+            true,
+            SettingChange::WhiteSpaceHints(false),
+            SettingChange::WhiteSpaceHints(true),
+            |settings| settings.white_space_hints,
+        ),
+        (
+            false,
+            SettingChange::Metadata(true),
+            SettingChange::Metadata(false),
+            |settings| settings.left_pane_metadata,
+        ),
+        (
+            true,
+            SettingChange::RightPaneLineNumbers(false),
+            SettingChange::RightPaneLineNumbers(true),
+            |settings| settings.right_pane_line_numbers,
+        ),
+        (
+            false,
+            SettingChange::RightPaneInventory(true),
+            SettingChange::RightPaneInventory(false),
+            |settings| settings.right_pane_inventory,
+        ),
+    ];
 
-#[test]
-fn a_left_pane_metadata_change_applies_live_and_flush_saves_it() {
-    assert_bool_setting_round_trips(
-        false,
-        SettingChange::Metadata(true),
-        SettingChange::Metadata(false),
-        |settings| settings.left_pane_metadata,
-    );
-}
-
-#[test]
-fn a_right_pane_line_numbers_change_applies_live_and_flush_saves_it() {
-    assert_bool_setting_round_trips(
-        true,
-        SettingChange::RightPaneLineNumbers(false),
-        SettingChange::RightPaneLineNumbers(true),
-        |settings| settings.right_pane_line_numbers,
-    );
-}
-
-#[test]
-fn a_right_pane_inventory_change_applies_live_and_flush_saves_it() {
-    assert_bool_setting_round_trips(
-        false,
-        SettingChange::RightPaneInventory(true),
-        SettingChange::RightPaneInventory(false),
-        |settings| settings.right_pane_inventory,
-    );
-}
-
-#[test]
-fn a_clear_filter_field_change_applies_live_and_flush_saves_it() {
-    assert_change_applies_live_and_flushes(
-        SettingChange::ClearFilterField(ClearFilterField::OnSelection),
-        Settings {
-            clear_filter_field: ClearFilterField::OnSelection,
-            ..Settings::default()
-        },
-    );
-}
-
-#[test]
-fn a_filter_mode_change_applies_live_and_flush_saves_it() {
-    assert_change_applies_live_and_flushes(
-        SettingChange::FilterMode(FilterMode::Substring),
-        Settings {
-            filter_mode: FilterMode::Substring,
-            ..Settings::default()
-        },
-    );
-}
-
-#[test]
-fn a_left_pane_percent_change_applies_live_and_flush_saves_it() {
-    assert_change_applies_live_and_flushes(
-        SettingChange::LeftPanePercent(50),
-        Settings {
-            left_pane_percent: 50,
-            ..Settings::default()
-        },
-    );
-}
-
-#[test]
-fn a_max_entries_change_applies_live_and_flush_saves_it() {
-    assert_change_applies_live_and_flushes(
-        SettingChange::MaxEntries(5),
-        Settings {
-            max_entries: 5,
-            ..Settings::default()
-        },
-    );
-}
-
-#[test]
-fn a_size_budget_change_applies_live_and_flush_saves_it() {
-    let budget = SizeBudget::new(2 * 1024 * 1024);
-    assert_change_applies_live_and_flushes(
-        SettingChange::SizeBudget(budget),
-        Settings {
-            size_budget: budget,
-            ..Settings::default()
-        },
-    );
-}
-
-#[test]
-fn an_age_window_days_change_applies_live_and_flush_saves_it() {
-    assert_change_applies_live_and_flushes(
-        SettingChange::AgeWindowDays(7),
-        Settings {
-            age_window_days: 7,
-            ..Settings::default()
-        },
-    );
-}
-
-#[test]
-fn an_interface_scale_change_applies_live_and_flush_saves_it() {
-    let effects = assert_change_applies_live_and_flushes(
-        SettingChange::InterfaceScalePercent(130),
-        Settings {
-            interface_scale_percent: 130,
-            ..Settings::default()
-        },
-    );
-
-    assert_eq!(effects.interface_scale_percent, Some(130));
-}
-
-#[test]
-fn an_out_of_range_interface_scale_is_neither_applied_nor_persisted() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-    store.save(&Settings::default()).expect("save defaults");
-    let before = fs::read(store.path()).expect("read saved file");
-    let mut keeper = SettingsKeeper::load(Some(store.clone()));
-
-    for percent in [19, 501] {
-        let outcome = keeper.apply(SettingChange::InterfaceScalePercent(percent));
-
-        assert!(
-            matches!(outcome, Err(SettingsError::InvalidInterfaceScalePercent)),
-            "{percent}%"
-        );
-        assert_eq!(keeper.values(), &Settings::default(), "{percent}%");
-        keeper.flush().expect("flush");
-        assert_eq!(
-            fs::read(store.path()).expect("read unchanged file"),
-            before,
-            "{percent}%"
-        );
+    for (initial, first, second, read) in cases {
+        assert_bool_setting_round_trips(initial, first, second, read);
     }
 }
 
 #[test]
-fn an_out_of_range_value_is_neither_applied_nor_persisted() {
+fn single_setting_changes_apply_live_and_flush() {
+    let budget = SizeBudget::new(2 * 1024 * 1024);
+    let cases = [
+        (
+            "clear filter field",
+            SettingChange::ClearFilterField(ClearFilterField::OnSelection),
+            Settings {
+                clear_filter_field: ClearFilterField::OnSelection,
+                ..Settings::default()
+            },
+        ),
+        (
+            "filter mode",
+            SettingChange::FilterMode(FilterMode::Substring),
+            Settings {
+                filter_mode: FilterMode::Substring,
+                ..Settings::default()
+            },
+        ),
+        (
+            "left pane percent",
+            SettingChange::LeftPanePercent(50),
+            Settings {
+                left_pane_percent: 50,
+                ..Settings::default()
+            },
+        ),
+        (
+            "max entries",
+            SettingChange::MaxEntries(5),
+            Settings {
+                max_entries: 5,
+                ..Settings::default()
+            },
+        ),
+        (
+            "size budget",
+            SettingChange::SizeBudget(budget),
+            Settings {
+                size_budget: budget,
+                ..Settings::default()
+            },
+        ),
+        (
+            "age window days",
+            SettingChange::AgeWindowDays(7),
+            Settings {
+                age_window_days: 7,
+                ..Settings::default()
+            },
+        ),
+        (
+            "interface scale",
+            SettingChange::InterfaceScalePercent(130),
+            Settings {
+                interface_scale_percent: 130,
+                ..Settings::default()
+            },
+        ),
+    ];
+
+    for (label, change, expected) in cases {
+        let scale = match change {
+            SettingChange::InterfaceScalePercent(percent) => Some(percent),
+            _ => None,
+        };
+        let effects = assert_change_applies_live_and_flushes(label, change, expected);
+        assert_eq!(effects.interface_scale_percent, scale, "{label}");
+    }
+}
+
+#[test]
+fn invalid_changes_are_neither_applied_nor_persisted() {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());
     store.save(&Settings::default()).expect("save defaults");
     let before = fs::read(store.path()).expect("read saved file");
     let mut keeper = SettingsKeeper::load(Some(store.clone()));
 
-    let outcome = keeper.apply(SettingChange::WindowSize {
-        width: 499,
-        height: 600,
-    });
+    for (label, change, expected) in [
+        (
+            "interface scale 19%",
+            SettingChange::InterfaceScalePercent(19),
+            SettingsError::InvalidInterfaceScalePercent,
+        ),
+        (
+            "interface scale 501%",
+            SettingChange::InterfaceScalePercent(501),
+            SettingsError::InvalidInterfaceScalePercent,
+        ),
+        (
+            "window width 499",
+            SettingChange::WindowSize {
+                width: 499,
+                height: 600,
+            },
+            SettingsError::InvalidWindowWidth,
+        ),
+        (
+            "size budget 1_073_741_825",
+            SettingChange::SizeBudget(SizeBudget::new(1_073_741_825)),
+            SettingsError::InvalidSizeBudget,
+        ),
+    ] {
+        assert_eq!(keeper.apply(change).unwrap_err(), expected, "{label}");
+        assert_eq!(keeper.values(), &Settings::default(), "{label}");
+        keeper.flush().expect("flush");
+        assert_eq!(
+            fs::read(store.path()).expect("read unchanged file"),
+            before,
+            "{label}"
+        );
+    }
 
-    assert!(matches!(outcome, Err(SettingsError::InvalidWindowWidth)));
+    let clean_dir = tempdir().expect("temporary directory");
+    let clean_store = store_in(clean_dir.path());
+    let mut keeper = SettingsKeeper::load(Some(clean_store.clone()));
+
+    assert_eq!(
+        keeper
+            .apply(SettingChange::WindowSize {
+                width: 499,
+                height: 600,
+            })
+            .unwrap_err(),
+        SettingsError::InvalidWindowWidth
+    );
     assert_eq!(keeper.values(), &Settings::default());
     keeper.flush().expect("flush");
-    assert_eq!(fs::read(store.path()).expect("read unchanged file"), before);
-
-    let outcome = keeper.apply(SettingChange::SizeBudget(SizeBudget::new(1_073_741_825)));
-
-    assert!(matches!(outcome, Err(SettingsError::InvalidSizeBudget)));
-    assert_eq!(keeper.values(), &Settings::default());
-    keeper.flush().expect("flush");
-    assert_eq!(fs::read(store.path()).expect("read unchanged file"), before);
-}
-
-#[test]
-fn an_invalid_change_changes_neither_values_nor_dirty_state() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-    let mut keeper = SettingsKeeper::load(Some(store.clone()));
-
-    let outcome = keeper.apply(SettingChange::WindowSize {
-        width: 499,
-        height: 600,
-    });
-    assert!(matches!(outcome, Err(SettingsError::InvalidWindowWidth)));
-    assert_eq!(keeper.values(), &Settings::default());
-    keeper.flush().expect("flush");
-    assert!(!store.path().exists());
+    assert!(!clean_store.path().exists());
 
     keeper
         .apply(SettingChange::LeftPanePercent(50))
         .expect("valid change");
-    let outcome = keeper.apply(SettingChange::LeftPanePercent(0));
-    assert!(matches!(
-        outcome,
-        Err(SettingsError::InvalidLeftPanePercent)
-    ));
+    assert_eq!(
+        keeper.apply(SettingChange::LeftPanePercent(0)).unwrap_err(),
+        SettingsError::InvalidLeftPanePercent
+    );
     assert_eq!(keeper.values().left_pane_percent, 50);
     assert_eq!(keeper.restore_left_pane_percent(), 50);
     keeper.flush().expect("flush");
-    assert_eq!(store.load().left_pane_percent, 50);
+    assert_eq!(clean_store.load().left_pane_percent, 50);
 }
 
 #[test]
-fn an_unchanged_value_does_not_dirty_a_clean_keeper() {
+fn unchanged_changes_do_not_dirty_a_clean_keeper_and_keep_a_dirty_keeper_dirty() {
     let dir = tempdir().expect("temporary directory");
     let store = store_in(dir.path());
     let mut keeper = SettingsKeeper::load(Some(store.clone()));
 
-    keeper
-        .apply(SettingChange::Metadata(false))
-        .expect("valid change");
-    assert!(!store.path().exists());
-
-    keeper
-        .apply(SettingChange::RightPaneLineNumbers(true))
-        .expect("valid change");
-    assert!(!store.path().exists());
-
-    keeper
-        .apply(SettingChange::RightPaneInventory(false))
-        .expect("valid change");
-    assert!(!store.path().exists());
-
-    keeper
-        .apply(SettingChange::ClearFilterField(ClearFilterField::Always))
-        .expect("valid change");
-    assert!(!store.path().exists());
+    for change in [
+        SettingChange::Metadata(false),
+        SettingChange::RightPaneLineNumbers(true),
+        SettingChange::RightPaneInventory(false),
+        SettingChange::ClearFilterField(ClearFilterField::Always),
+    ] {
+        let label = format!("{change:?}");
+        keeper.apply(change).expect("valid change");
+        assert!(!store.path().exists(), "{label}");
+    }
 
     let effects = keeper
         .apply(SettingChange::InterfaceScalePercent(100))
@@ -331,19 +305,11 @@ fn an_unchanged_value_does_not_dirty_a_clean_keeper() {
 
     keeper.flush().expect("flush");
     assert!(!store.path().exists());
-}
-
-#[test]
-fn an_unchanged_change_keeps_a_dirty_keeper_dirty() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-    let mut keeper = SettingsKeeper::load(Some(store.clone()));
 
     keeper
         .apply(SettingChange::Metadata(true))
         .expect("valid change");
     assert!(!store.path().exists());
-
     keeper
         .apply(SettingChange::Metadata(true))
         .expect("valid change");
@@ -662,46 +628,6 @@ fn restore_defaults_resets_every_knob_and_derived_state() {
 
     assert_eq!(keeper.values(), &Settings::default());
     assert_eq!(keeper.keybind_registration(), KeybindRegistration::Failed);
-    assert_eq!(
-        effects.resize,
-        Some(WindowSize {
-            width: 800,
-            height: 600,
-        })
-    );
-    assert_eq!(
-        effects.rebind,
-        Some(KeybindChange {
-            previous: ctrl_k(),
-            current: Keybind::default(),
-        })
-    );
-    assert_eq!(effects.interface_scale_percent, Some(100));
-    assert!(!store.path().exists());
-
-    keeper.flush().expect("flush");
-    assert_eq!(
-        SettingsKeeper::load(Some(store)).values(),
-        &Settings::default()
-    );
-}
-
-#[test]
-fn restore_defaults_applies_live_and_marks_dirty_only_when_values_change() {
-    let dir = tempdir().expect("temporary directory");
-    let store = store_in(dir.path());
-    let customized = Settings {
-        max_entries: 7,
-        left_pane_percent: 90,
-        window_width: 1000,
-        keybind: ctrl_k(),
-        ..Settings::default()
-    };
-    let mut keeper = SettingsKeeper::new(customized, Some(store.clone()));
-
-    let effects = keeper.restore_defaults();
-
-    assert_eq!(keeper.values(), &Settings::default());
     assert_eq!(
         effects.resize,
         Some(WindowSize {
