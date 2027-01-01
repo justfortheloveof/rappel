@@ -1,10 +1,17 @@
 //! Startup, copy ordering, quiet periods and restart monitoring behavior.
 
-use rappel_core::SizeBudget;
+use std::time::{Duration, Instant};
 
+use rappel_core::SizeBudget;
+use tracing::Level;
+
+use super::super::platform::Win32MonitorPort;
+use super::super::timings::Timings;
 use super::fixture;
-use super::harness::ShellHarness;
-use super::{CF_UNICODETEXT, lock_suite};
+use super::harness::{
+    AdapterHarness, BlockingWriter, RecordedEvent, RecoveringMonitorPort, ShellHarness,
+};
+use super::{CF_UNICODETEXT, EVENT_DEADLINE, SHUTDOWN_DEADLINE, lock_suite};
 
 #[test]
 fn startup_skips_preexisting_content_and_captures_next_copy() {
@@ -62,4 +69,234 @@ fn shutdown_is_prompt_and_idempotent_and_restart_skips_preexisting_content() {
     harness.set_blocks(CASE, &[(CF_UNICODETEXT, fixture::utf16_text_block(NEXT))]);
     harness.await_text_capture(CASE, NEXT, 1);
     harness.assert_quiet(CASE, 1);
+}
+
+#[test]
+fn monitor_loss_recovers_with_a_real_monitor_and_captures_after_recovery() {
+    const CASE: &str = "monitor loss recovers with a real monitor and captures after recovery";
+    const TEXT: &str = "Rappel capture after monitor recovery";
+    const RECOVERED_MESSAGE: &str = "clipboard monitor lost";
+    const MONITOR_THREAD: &str = "rappel-clipboard-monitor";
+
+    let suite = lock_suite();
+    let port = RecoveringMonitorPort::new();
+    let recovering = port.handle();
+    let timings = Timings {
+        monitor_initial_backoff: Duration::from_millis(10),
+        monitor_max_backoff: Duration::from_millis(50),
+        ..Timings::default()
+    };
+    let mut harness = AdapterHarness::start(&suite, timings, port);
+
+    let started = Instant::now();
+    if !recovering.wait_until_recovered(EVENT_DEADLINE) {
+        let elapsed = started.elapsed();
+        let state = harness.state_summary();
+        let recovery = recovering.summary();
+        panic!(
+            "{CASE}: timed out after {:.3}s waiting for monitor recovery (deadline {:.3}s); harness: {state}; recovering monitor: {recovery}",
+            elapsed.as_secs_f64(),
+            EVENT_DEADLINE.as_secs_f64(),
+        );
+    }
+
+    let snapshot = recovering.snapshot();
+    let threads = &snapshot.create_threads;
+    let same_thread = threads
+        .first()
+        .is_some_and(|(first, _)| threads.iter().all(|(thread, _)| thread == first));
+    let named_monitor = threads
+        .iter()
+        .all(|(_, name)| name.as_deref() == Some(MONITOR_THREAD));
+    if snapshot.create_count != 2
+        || threads.len() != 2
+        || !same_thread
+        || !named_monitor
+        || snapshot.injected_errors != 1
+        || snapshot.normal_next_calls < 1
+    {
+        let state = harness.state_summary();
+        let recovery = recovering.summary();
+        panic!(
+            "{CASE}: expected two monitor creations on one thread named {MONITOR_THREAD:?} after one injected error with normal monitor waits; creates: {}, create threads: {:?}, injected errors: {}, normal next calls: {}, stop calls: {}; harness: {state}; recovering monitor: {recovery}",
+            snapshot.create_count,
+            snapshot.create_threads,
+            snapshot.injected_errors,
+            snapshot.normal_next_calls,
+            snapshot.stop_calls,
+        );
+    }
+
+    harness.set_blocks(CASE, &[(CF_UNICODETEXT, fixture::utf16_text_block(TEXT))]);
+    harness.await_text_capture(CASE, TEXT, 1);
+
+    let events = harness.events();
+    let before_shutdown = format!(
+        "before shutdown; harness: {}; recovering monitor: {}",
+        harness.state_summary(),
+        recovering.summary(),
+    );
+    assert_single_error_event(CASE, &events, RECOVERED_MESSAGE, TEXT, &before_shutdown);
+
+    let elapsed = harness.drop_adapter();
+    let state = harness.state_summary();
+    if elapsed >= SHUTDOWN_DEADLINE {
+        let recovery = recovering.summary();
+        panic!(
+            "{CASE}: dropping the adapter took {:.3}s, exceeding the {:.3}s deadline; harness: {state}; recovering monitor: {recovery}",
+            elapsed.as_secs_f64(),
+            SHUTDOWN_DEADLINE.as_secs_f64(),
+        );
+    }
+
+    let events = harness.events();
+    let after_shutdown = format!(
+        "after shutdown; harness: {state}; recovering monitor: {}",
+        recovering.summary(),
+    );
+    assert_single_error_event(CASE, &events, RECOVERED_MESSAGE, TEXT, &after_shutdown);
+
+    let snapshot = recovering.snapshot();
+    if snapshot.stop_calls != 1 {
+        let recovery = recovering.summary();
+        panic!(
+            "{CASE}: expected exactly one monitor stop call after shutdown, got {}; harness: {state}; recovering monitor: {recovery}",
+            snapshot.stop_calls,
+        );
+    }
+}
+
+#[test]
+fn bounded_shutdown_with_real_ports_is_quiet_when_idle_and_reports_a_blocked_owner() {
+    const CASE: &str = "bounded shutdown with real ports";
+    const IDLE_CASE: &str = "bounded shutdown with real ports while idle";
+    const BLOCKED_CASE: &str = "bounded shutdown with real ports while the owner write is blocked";
+    const TEXT: &str = "Rappel payload held during blocked shutdown";
+    const BLOCKED_MESSAGE: &str =
+        "clipboard thread rappel-clipboard-owner did not stop before the shutdown limit";
+
+    let suite = lock_suite();
+    let shutdown_limit = Duration::from_millis(100);
+    let timings = Timings {
+        shutdown_limit,
+        ..Timings::default()
+    };
+    let shutdown_margin = shutdown_limit + Duration::from_secs(1);
+
+    {
+        let mut harness = AdapterHarness::start(&suite, timings, Win32MonitorPort);
+        let elapsed = harness.drop_adapter();
+        let events = harness.events();
+        if !events.is_empty() || elapsed >= shutdown_margin {
+            let state = harness.state_summary();
+            panic!(
+                "{IDLE_CASE}: expected shutdown within {:.3}s with no recorded events, took {:.3}s (limit {:.3}s); harness: {state}; events: [{}]",
+                shutdown_margin.as_secs_f64(),
+                elapsed.as_secs_f64(),
+                shutdown_limit.as_secs_f64(),
+                describe_events(&events),
+            );
+        }
+    }
+
+    let (writer, release) = BlockingWriter::new();
+    let mut harness = AdapterHarness::start_with_writer(&suite, timings, Win32MonitorPort, writer);
+    // Declare the handle after the harness so unwinding releases the gate first.
+    let control = release;
+
+    harness.set_blocks(CASE, &[(CF_UNICODETEXT, fixture::utf16_text_block(TEXT))]);
+    let content = harness.await_text_capture(CASE, TEXT, 1);
+    if let Err(error) = harness.write(content) {
+        let state = harness.state_summary();
+        let control_summary = control.summary();
+        panic!(
+            "{CASE}: could not queue a write; {error}; harness: {state}; blocking writer: {control_summary}",
+        );
+    }
+
+    let started = Instant::now();
+    if !control.wait_until_blocked(EVENT_DEADLINE) {
+        let elapsed = started.elapsed();
+        let state = harness.state_summary();
+        let control_summary = control.summary();
+        panic!(
+            "{BLOCKED_CASE}: timed out after {:.3}s waiting for the owner write to block (deadline {:.3}s); harness: {state}; blocking writer: {control_summary}",
+            elapsed.as_secs_f64(),
+            EVENT_DEADLINE.as_secs_f64(),
+        );
+    }
+
+    let elapsed = harness.drop_adapter();
+    control.release();
+    let started = Instant::now();
+    let finished = control.wait_until_finished(EVENT_DEADLINE);
+    if !finished {
+        let finish_elapsed = started.elapsed();
+        let state = harness.state_summary();
+        let control_summary = control.summary();
+        panic!(
+            "{BLOCKED_CASE}: timed out after {:.3}s waiting for the blocked writer to finish after release (deadline {:.3}s); harness: {state}; blocking writer: {control_summary}",
+            finish_elapsed.as_secs_f64(),
+            EVENT_DEADLINE.as_secs_f64(),
+        );
+    }
+
+    if elapsed < shutdown_limit || elapsed >= shutdown_margin {
+        let state = harness.state_summary();
+        let control_summary = control.summary();
+        panic!(
+            "{BLOCKED_CASE}: expected adapter shutdown to wait at least the {:.3}s shutdown limit and return within {:.3}s, took {:.3}s; harness: {state}; blocking writer: {control_summary}",
+            shutdown_limit.as_secs_f64(),
+            shutdown_margin.as_secs_f64(),
+            elapsed.as_secs_f64(),
+        );
+    }
+
+    let events = harness.events();
+    let context = format!(
+        "after blocked shutdown; harness: {}; blocking writer: {}",
+        harness.state_summary(),
+        control.summary(),
+    );
+    assert_single_error_event(BLOCKED_CASE, &events, BLOCKED_MESSAGE, TEXT, &context);
+}
+
+fn assert_single_error_event(
+    case: &str,
+    events: &[RecordedEvent],
+    expected_message: &str,
+    payload: &str,
+    context: &str,
+) {
+    let content_leaked = events.iter().any(|event| {
+        event.message.contains(payload)
+            || event
+                .fields
+                .iter()
+                .any(|(name, value)| name.contains(payload) || value.contains(payload))
+    });
+    if events.len() != 1
+        || events[0].level != Level::ERROR
+        || events[0].message != expected_message
+        || !events[0].fields.is_empty()
+        || content_leaked
+    {
+        panic!(
+            "{case}: expected exactly one content-free ERROR event with message {expected_message:?}; {context}; events: [{}]",
+            describe_events(events),
+        );
+    }
+}
+
+fn describe_events(events: &[RecordedEvent]) -> String {
+    events
+        .iter()
+        .map(|event| {
+            format!(
+                "level={:?} message={:?} fields={:?}",
+                event.level, event.message, event.fields,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
