@@ -43,33 +43,25 @@ impl TrayAdapter {
     /// Takes a left-button-up click, ignoring press, double-click, right- and
     /// middle-click, scroll and drag events.
     pub(crate) fn try_take_click(&self) -> bool {
-        while let Ok(event) = TrayIconEvent::receiver().try_recv() {
-            match event {
+        // The event type is non-exhaustive: every other event is ignored.
+        TrayIconEvent::receiver().try_iter().any(|event| {
+            matches!(
+                event,
                 TrayIconEvent::Click {
-                    button,
-                    button_state,
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
                     ..
-                } if button == MouseButton::Left && button_state == MouseButtonState::Up => {
-                    return true;
                 }
-                // The event type is non-exhaustive: every other event is
-                // ignored.
-                _ => {}
-            }
-        }
-        false
+            )
+        })
     }
 
     /// Takes the Quit item's selection, ignoring every other menu id.
     pub(crate) fn try_take_quit(&self) -> bool {
-        while let Ok(event) = MenuEvent::receiver().try_recv() {
-            match event.id() {
-                id if *id == QUIT_ID => return true,
-                // The menu's ids are open: every other id is ignored.
-                _ => {}
-            }
-        }
-        false
+        // The menu's ids are open: every other id is ignored.
+        MenuEvent::receiver()
+            .try_iter()
+            .any(|event| event.id() == QUIT_ID)
     }
 }
 

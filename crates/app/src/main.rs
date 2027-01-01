@@ -78,6 +78,15 @@ fn win32_hwnd(handle: RawWindowHandle) -> Option<isize> {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn window_hwnd(window: &winit::window::Window) -> Option<isize> {
+    window
+        .window_handle()
+        .ok()
+        .map(|handle| handle.as_raw())
+        .and_then(win32_hwnd)
+}
+
 /// Sets up the splash root once the OS window exists: drop the undecorated
 /// shadow, re-apply the DWM per-pixel alpha opt-in, disable DWM transitions
 /// for the root window, and cloak the window from composition until the first
@@ -93,24 +102,15 @@ fn configure_splash_window(
     disable_undecorated_shadow();
     let hwnd = handle.ok().and_then(win32_hwnd)?;
     if let Err(code) = enable_transparent_background(hwnd) {
-        tracing::error!(
-            "could not enable transparent window background: HRESULT 0x{:08X}",
-            code as u32
-        );
+        log_hresult_failure("could not enable transparent window background", code);
     }
     if let Err(code) = disable_window_transitions(hwnd) {
-        tracing::error!(
-            "could not disable window transitions: HRESULT 0x{:08X}",
-            code as u32
-        );
+        log_hresult_failure("could not disable window transitions", code);
     }
     match cloak_for_first_frame(hwnd) {
         Ok(()) => Some(hwnd),
         Err(code) => {
-            tracing::error!(
-                "could not cloak splash window: HRESULT 0x{:08X}",
-                code as u32
-            );
+            log_hresult_failure("could not cloak splash window", code);
             None
         }
     }
@@ -207,9 +207,6 @@ fn cloak_should_reveal(
     target: Option<egui::Pos2>,
     outer_rect: Option<egui::Rect>,
 ) -> bool {
-    if logic_passes <= 1 {
-        return false;
-    }
     let Some(target) = target else {
         return true;
     };
@@ -225,7 +222,7 @@ fn placement_landed(observed: egui::Pos2, target: egui::Pos2) -> bool {
 
 #[cfg(any(target_os = "windows", test))]
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn log_uncloak_failure(message: &str, code: i32) {
+fn log_hresult_failure(message: &str, code: i32) {
     tracing::error!("{message}: HRESULT 0x{:08X}", code as u32);
 }
 
@@ -239,11 +236,6 @@ fn cancel_picker_cloak(pending: &mut Option<CloakedRoot>) -> Option<isize> {
     } else {
         None
     }
-}
-
-#[cfg(any(target_os = "windows", test))]
-fn should_arm_picker_cloak(root_visible: Option<bool>) -> bool {
-    root_visible == Some(false)
 }
 
 /// The Windows summon focus: waits until the root window reports visible, then
@@ -274,7 +266,7 @@ impl PendingFocus {
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(target_os = "windows")]
 const TRANSPARENT_CLEAR_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
 
 /// The opaque picker clear: the panel fill's RGB with full alpha.
@@ -470,24 +462,16 @@ impl<S: NativeShell> App<S> {
             tracing::error!("could not arm picker window cloak: root window unavailable");
             return;
         };
-        if !should_arm_picker_cloak(window.is_visible()) {
+        if window.is_visible() != Some(false) {
             return;
         }
         self.cancel_pending_cloak();
-        let hwnd = window
-            .window_handle()
-            .ok()
-            .map(|handle| handle.as_raw())
-            .and_then(win32_hwnd);
-        let Some(hwnd) = hwnd else {
+        let Some(hwnd) = window_hwnd(&window) else {
             tracing::error!("could not arm picker window cloak: missing Win32 HWND");
             return;
         };
         if let Err(code) = rappel_windows_shell::cloak_window(hwnd) {
-            tracing::error!(
-                "could not cloak picker window: HRESULT 0x{:08X}",
-                code as u32
-            );
+            log_hresult_failure("could not cloak picker window", code);
             return;
         }
         self.pending_cloak = Some(CloakedRoot::new(hwnd, CloakPurpose::Picker));
@@ -500,7 +484,7 @@ impl<S: NativeShell> App<S> {
             return;
         };
         if let Err(code) = rappel_windows_shell::uncloak_window(cloak.hwnd) {
-            log_uncloak_failure("could not cancel pending window cloak", code);
+            log_hresult_failure("could not cancel pending window cloak", code);
         }
     }
 
@@ -509,7 +493,7 @@ impl<S: NativeShell> App<S> {
         if let Some(hwnd) = cancel_picker_cloak(&mut self.pending_cloak)
             && let Err(code) = rappel_windows_shell::uncloak_window(hwnd)
         {
-            log_uncloak_failure("could not cancel picker window cloak", code);
+            log_hresult_failure("could not cancel picker window cloak", code);
         }
     }
 
@@ -521,20 +505,12 @@ impl<S: NativeShell> App<S> {
         if !self.pending_focus.take_attempt(window.is_visible()) {
             return;
         }
-        let hwnd = window
-            .window_handle()
-            .ok()
-            .map(|handle| handle.as_raw())
-            .and_then(win32_hwnd);
-        let Some(hwnd) = hwnd else {
+        let Some(hwnd) = window_hwnd(window) else {
             tracing::error!("could not focus summoned window: missing Win32 HWND");
             return;
         };
         if let Err(code) = rappel_windows_shell::focus_window(hwnd) {
-            tracing::error!(
-                "could not focus summoned window: HRESULT 0x{:08X}",
-                code as u32
-            );
+            log_hresult_failure("could not focus summoned window", code);
         }
     }
 
@@ -558,7 +534,7 @@ impl<S: NativeShell> App<S> {
                     CloakPurpose::Splash => "could not reveal splash window",
                     CloakPurpose::Picker => "could not reveal picker window",
                 };
-                log_uncloak_failure(message, code);
+                log_hresult_failure(message, code);
                 if state.record_uncloak_failure() {
                     self.pending_cloak = None;
                 }
