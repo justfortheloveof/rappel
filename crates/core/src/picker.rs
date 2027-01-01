@@ -71,10 +71,6 @@ pub struct SelectionRequest {
 }
 
 impl SelectionRequest {
-    fn new(id: EntryId, content: CapturedContent) -> Self {
-        Self { id, content }
-    }
-
     pub const fn id(&self) -> EntryId {
         self.id
     }
@@ -149,10 +145,10 @@ impl Picker {
     pub fn apply_settings(&mut self, settings: &Settings, now: RecencyTime) {
         let limits = HistoryLimits::from(settings);
         if limits != self.history.limits() {
-            self.change_history(|history| {
-                history.set_limits(limits);
-                history.open_window(now);
-            });
+            let followed = self.highlighted_entry_id();
+            self.history.set_limits(limits);
+            self.history.open_window(now);
+            self.refilter_following(followed);
         }
         if settings.filter_mode != self.filter.mode() {
             self.filter.set_mode(settings.filter_mode);
@@ -201,10 +197,10 @@ impl Picker {
         if !entry.is_restorable() {
             return None;
         }
-        Some(SelectionRequest::new(
-            self.id_at(index),
-            entry.content().clone(),
-        ))
+        Some(SelectionRequest {
+            id: self.id_at(index),
+            content: entry.content().clone(),
+        })
     }
 
     /// Completes a Selection request with the Restore outcome at `now`.
@@ -263,15 +259,6 @@ impl Picker {
     /// The result at `rank` in display order, or `None` past the last result.
     pub fn result_at(&self, rank: usize) -> Option<PickerResult<'_>> {
         self.filter.result_at(rank).map(|view| self.result_of(view))
-    }
-
-    /// Applies a History change and refilters, keeping the Highlighted entry
-    /// on its Entry when that Entry is still a result.
-    fn change_history<T>(&mut self, change: impl FnOnce(&mut History) -> T) -> T {
-        let followed = self.highlighted_entry_id();
-        let outcome = change(&mut self.history);
-        self.refilter_following(followed);
-        outcome
     }
 
     /// Refilters and keeps the highlight on `followed` at its new rank, or on

@@ -105,6 +105,10 @@ impl PreparedEntry {
     /// keeps a single index space: byte offsets into the text results show.
     fn new(id: EntryId, text: &str) -> Self {
         let haystack = text.replace("\r\n", "\n");
+        debug_assert!(
+            haystack.len() <= u32::MAX as usize,
+            "grapheme offsets must fit u32"
+        );
         let ascii = haystack.is_ascii();
         let byte_spans = ascii && !haystack.as_bytes().windows(2).any(|pair| pair == b"\r\n");
         Self {
@@ -113,24 +117,6 @@ impl PreparedEntry {
             ascii,
             byte_spans,
         }
-    }
-
-    /// The CRLF-normalised Display text.
-    fn text(&self) -> &str {
-        &self.haystack
-    }
-
-    /// The CRLF-normalised Display text as bytes.
-    fn bytes(&self) -> &[u8] {
-        self.haystack.as_bytes()
-    }
-
-    fn is_ascii(&self) -> bool {
-        self.ascii
-    }
-
-    fn byte_spans(&self) -> bool {
-        self.byte_spans
     }
 }
 
@@ -166,10 +152,6 @@ struct Scratch {
 impl Scratch {
     /// Fills the grapheme representatives and their byte offsets.
     fn fill_graphemes(&mut self, display: &str) {
-        debug_assert!(
-            display.len() <= u32::MAX as usize,
-            "grapheme offsets must fit u32"
-        );
         self.chars.clear();
         self.offsets.clear();
         for (start, grapheme) in display.grapheme_indices(true) {
@@ -182,10 +164,6 @@ impl Scratch {
 
     /// Fills only the grapheme byte offsets, for substring positions.
     fn fill_offsets(&mut self, display: &str) {
-        debug_assert!(
-            display.len() <= u32::MAX as usize,
-            "grapheme offsets must fit u32"
-        );
         self.offsets.clear();
         for (start, _) in display.grapheme_indices(true) {
             self.offsets.push(start as u32);
@@ -209,11 +187,6 @@ struct MaskedAscii<'a> {
 
 impl<'a> MaskedAscii<'a> {
     fn new(bytes: &'a mut Vec<u8>, restore: &'a mut Vec<(usize, u8)>, sentinel: u8) -> Self {
-        // Positions are handed to the matcher as bytes, so a sentinel outside
-        // ASCII would break the byte-to-ordinal correspondence the ranges rely
-        // on. Release builds assert it too, because the failure would be silent.
-        assert!(sentinel.is_ascii(), "the ASCII mask must stay ASCII");
-        restore.clear();
         Self {
             bytes,
             restore,
@@ -228,10 +201,8 @@ impl<'a> MaskedAscii<'a> {
     fn mask(&mut self, ordinals: &[u32]) {
         for &ordinal in ordinals {
             let index = ordinal as usize;
-            if index < self.bytes.len() {
-                self.restore.push((index, self.bytes[index]));
-                self.bytes[index] = self.sentinel;
-            }
+            self.restore.push((index, self.bytes[index]));
+            self.bytes[index] = self.sentinel;
         }
     }
 }
@@ -249,48 +220,34 @@ impl Drop for MaskedAscii<'_> {
 
 /// How to turn a grapheme ordinal into the byte span it covers.
 ///
-/// ASCII text has one byte per grapheme, so it only needs its length; other
+/// ASCII text has one byte per grapheme, so the ordinal is the byte span; other
 /// text needs the grapheme byte offsets.
 #[derive(Clone, Copy)]
 enum OffsetTable<'a> {
-    Ascii(usize),
+    Ascii,
     Unicode(&'a [u32]),
 }
 
 impl OffsetTable<'_> {
-    fn span(self, ordinal: usize) -> Option<MatchRange> {
+    fn span(self, ordinal: usize) -> MatchRange {
         match self {
-            Self::Ascii(len) => {
-                if ordinal < len {
-                    Some(MatchRange {
-                        start: ordinal,
-                        end: ordinal + 1,
-                    })
-                } else {
-                    None
-                }
-            }
-            Self::Unicode(offsets) => {
-                let start = *offsets.get(ordinal)? as usize;
-                let end = *offsets.get(ordinal + 1)? as usize;
-                Some(MatchRange { start, end })
-            }
+            Self::Ascii => MatchRange {
+                start: ordinal,
+                end: ordinal + 1,
+            },
+            Self::Unicode(offsets) => MatchRange {
+                start: offsets[ordinal] as usize,
+                end: offsets[ordinal + 1] as usize,
+            },
         }
     }
 }
 
 /// One literal fuzzy needle, whatever spaces and backslashes the query holds.
 fn fuzzy_pattern(query: &str) -> Pattern {
-    let mut pattern = Pattern::new(
-        query,
-        CaseMatching::Ignore,
-        Normalization::Never,
-        AtomKind::Fuzzy,
-    );
     // Pattern::new splits on ASCII spaces and treats backslashes as space
-    // escapes. The query is one literal needle, so keep exactly one unescaped
-    // atom, reusing the Vec Pattern::new allocated for atoms.
-    pattern.atoms.clear();
+    // escapes. The query is one literal needle, so build one unescaped atom.
+    let mut pattern = Pattern::default();
     pattern.atoms.push(Atom::new(
         query,
         CaseMatching::Ignore,
@@ -343,11 +300,11 @@ impl MatchState {
     /// Refreshes the cached fuzzy pattern when `query` differs from the text it
     /// was parsed from.
     fn refresh_pattern(&mut self, query: &str) {
-        let stale = match self.fuzzy.as_ref() {
-            Some((cached, _)) => cached != query,
-            None => true,
-        };
-        if stale {
+        if self
+            .fuzzy
+            .as_ref()
+            .is_none_or(|(cached, _)| cached != query)
+        {
             self.fuzzy = Some((query.to_owned(), fuzzy_pattern(query)));
         }
     }
@@ -525,9 +482,6 @@ impl Filter {
         let Some(current) = self.highlight else {
             return;
         };
-        if self.results.is_empty() {
-            return;
-        }
         let last = self.results.len() - 1;
         self.highlight = Some(match navigation {
             Navigation::Previous => current.saturating_sub(1),
@@ -564,7 +518,7 @@ impl Filter {
     fn view(&self, result: &ResultEntry) -> ResultView<'_> {
         ResultView {
             entry_index: result.entry_index,
-            display_text: self.prepared[result.entry_index].text(),
+            display_text: &self.prepared[result.entry_index].haystack,
             ranges: self.ranges_of(result),
         }
     }
@@ -601,7 +555,7 @@ impl Filter {
     /// The byte ranges one Entry's fuzzy matches cover.
     fn fuzzy_ranges(&self, state: &mut MatchState, entry_index: usize) -> Vec<MatchRange> {
         let prepared = &self.prepared[entry_index];
-        let passes = position_passes(prepared.bytes().len());
+        let passes = position_passes(prepared.haystack.len());
         let ascii_sentinel = Self::ascii_sentinel(&self.query);
         let unicode_sentinel = Self::unicode_sentinel(&self.query);
         state.refresh_pattern(&self.query);
@@ -613,7 +567,7 @@ impl Filter {
             ..
         } = state;
         let pattern = &fuzzy.as_ref().expect("the pattern was just refreshed").1;
-        match (prepared.byte_spans(), ascii_sentinel) {
+        match (prepared.byte_spans, ascii_sentinel) {
             (true, Some(sentinel)) => Self::fuzzy_positions_ascii(
                 scratch, matcher, indices, pattern, prepared, sentinel, passes,
             ),
@@ -639,22 +593,26 @@ impl Filter {
             return Vec::new();
         }
         let prepared = &self.prepared[entry_index];
-        if !prepared.byte_spans() {
-            if collect_substring_unicode(scratch, needle, prepared.text(), MAX_MATCHES_PER_ENTRY)
+        if !prepared.byte_spans {
+            if collect_substring_unicode(scratch, needle, &prepared.haystack, MAX_MATCHES_PER_ENTRY)
                 == 0
             {
                 return Vec::new();
             }
-            scratch.fill_offsets(prepared.text());
+            scratch.fill_offsets(&prepared.haystack);
             let table = OffsetTable::Unicode(&scratch.offsets);
             Self::ranges_from_ordinals(table, &mut scratch.ordinals)
         } else if needle.iter().all(|&query_char| query_char.is_ascii()) {
-            if collect_substring_ascii(scratch, needle, prepared.bytes(), MAX_MATCHES_PER_ENTRY)
-                == 0
+            if collect_substring_ascii(
+                scratch,
+                needle,
+                prepared.haystack.as_bytes(),
+                MAX_MATCHES_PER_ENTRY,
+            ) == 0
             {
                 return Vec::new();
             }
-            let table = OffsetTable::Ascii(prepared.bytes().len());
+            let table = OffsetTable::Ascii;
             Self::ranges_from_ordinals(table, &mut scratch.ordinals)
         } else {
             // A folded needle with a non-ASCII char can never match an ASCII
@@ -670,9 +628,7 @@ impl Filter {
         ordinals.dedup();
         let mut ranges: Vec<MatchRange> = Vec::with_capacity(ordinals.len());
         for &ordinal in ordinals.iter() {
-            let Some(range) = table.span(ordinal) else {
-                continue;
-            };
+            let range = table.span(ordinal);
             if let Some(last) = ranges.last_mut()
                 && last.end == range.start
             {
@@ -750,11 +706,11 @@ impl Filter {
         // Ranking uses the unchanged whole-haystack score. A later position pass
         // only produces ranges; its score is deliberately ignored.
         for (index, prepared) in self.prepared.iter().enumerate() {
-            let haystack = if prepared.is_ascii() {
+            let haystack = if prepared.ascii {
                 // ASCII text needs no copy: score the stored bytes directly.
-                Utf32Str::Ascii(prepared.bytes())
+                Utf32Str::Ascii(prepared.haystack.as_bytes())
             } else {
-                Utf32Str::new(prepared.text(), &mut scratch.chars)
+                Utf32Str::new(&prepared.haystack, &mut scratch.chars)
             };
             if let Some(score) = pattern.score(haystack, &mut *matcher) {
                 self.ranked.push((index, score));
@@ -793,7 +749,11 @@ impl Filter {
             // One pass cannot repeat a position, so the stored text is scanned
             // as it is, with no copy and no masking.
             let matched = pattern
-                .indices(Utf32Str::Ascii(prepared.bytes()), matcher, indices)
+                .indices(
+                    Utf32Str::Ascii(prepared.haystack.as_bytes()),
+                    matcher,
+                    indices,
+                )
                 .is_some();
             if matched {
                 scratch
@@ -802,7 +762,9 @@ impl Filter {
             }
         } else {
             scratch.ascii_copy.clear();
-            scratch.ascii_copy.extend_from_slice(prepared.bytes());
+            scratch
+                .ascii_copy
+                .extend_from_slice(prepared.haystack.as_bytes());
             let mut guard =
                 MaskedAscii::new(&mut scratch.ascii_copy, &mut scratch.masked, sentinel);
             for _ in 0..passes {
@@ -820,10 +782,8 @@ impl Filter {
                     .extend(indices.iter().map(|&index| index as usize));
                 guard.mask(indices);
             }
-            // Restore the copy before any range is mapped or handed out.
-            drop(guard);
         }
-        let table = OffsetTable::Ascii(prepared.bytes().len());
+        let table = OffsetTable::Ascii;
         Self::ranges_from_ordinals(table, &mut scratch.ordinals)
     }
 
@@ -838,7 +798,7 @@ impl Filter {
         sentinel: char,
         passes: usize,
     ) -> Vec<MatchRange> {
-        scratch.fill_graphemes(prepared.text());
+        scratch.fill_graphemes(&prepared.haystack);
         scratch.ordinals.clear();
         for _ in 0..passes {
             indices.clear();
@@ -850,10 +810,7 @@ impl Filter {
                 break;
             }
             for &index in &*indices {
-                let ordinal = index as usize;
-                if ordinal < scratch.chars.len() {
-                    scratch.chars[ordinal] = sentinel;
-                }
+                scratch.chars[index as usize] = sentinel;
             }
             scratch
                 .ordinals
@@ -878,10 +835,10 @@ impl Filter {
         // Entry, so those Entries need no scan at all.
         let needle_is_ascii = needle.iter().all(|&query_char| query_char.is_ascii());
         for (index, prepared) in self.prepared.iter().enumerate() {
-            let contains = if !prepared.byte_spans() {
-                collect_substring_unicode(scratch, needle, prepared.text(), 1) > 0
+            let contains = if !prepared.byte_spans {
+                collect_substring_unicode(scratch, needle, &prepared.haystack, 1) > 0
             } else if needle_is_ascii {
-                collect_substring_ascii(scratch, needle, prepared.bytes(), 1) > 0
+                collect_substring_ascii(scratch, needle, prepared.haystack.as_bytes(), 1) > 0
             } else {
                 false
             };

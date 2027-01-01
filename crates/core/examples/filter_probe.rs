@@ -278,7 +278,6 @@ fn probe_one_huge_prose_entry() {
 }
 
 /// Scenario (c): a full default History of 1000 unique ~10 KiB Entries.
-/// Scenario (c): a full default History of 1000 unique ~10 KiB Entries.
 ///
 /// Returns the Picker so scenario (d) can reuse the same History.
 fn probe_many_small_entries() -> Picker {

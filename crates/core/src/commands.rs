@@ -86,15 +86,6 @@ pub enum Focus {
     Gear,
 }
 
-impl Focus {
-    fn other(self) -> Self {
-        match self {
-            Self::Filter => Self::Gear,
-            Self::Gear => Self::Filter,
-        }
-    }
-}
-
 /// State the key mapping cannot know on its own.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct KeyContext {
@@ -103,15 +94,14 @@ pub struct KeyContext {
 }
 
 /// Owns keyboard focus and classifies keys against the current context.
+#[derive(Default)]
 pub struct Keyboard {
     focus: Focus,
 }
 
 impl Keyboard {
     pub fn new() -> Self {
-        Self {
-            focus: Focus::default(),
-        }
+        Self::default()
     }
 
     pub fn focus(&self) -> Focus {
@@ -134,7 +124,10 @@ impl Keyboard {
     }
 
     fn toggle_focus(&mut self) {
-        self.focus = self.focus.other();
+        self.focus = match self.focus {
+            Focus::Filter => Focus::Gear,
+            Focus::Gear => Focus::Filter,
+        };
     }
 
     fn handle_filter(&mut self, key: Key, modifiers: Modifiers, context: KeyContext) -> KeyCommand {
@@ -174,12 +167,6 @@ impl Keyboard {
         }
         self.focus = Focus::Filter;
         self.handle_filter(key, modifiers, context)
-    }
-}
-
-impl Default for Keyboard {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

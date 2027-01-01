@@ -269,25 +269,13 @@ impl FingerprintBuilder {
     fn fold_unread(&mut self, format_id: u32, reference: ComponentReference, size: Option<u64>) {
         let format_id_bytes = format_id.to_le_bytes();
         let present = [u8::from(size.is_some())];
-        match size {
-            Some(size) => {
-                let size_bytes = size.to_le_bytes();
-                self.fold_component(
-                    format_id,
-                    reference,
-                    UNREAD_BLOCK_TAG,
-                    &[&format_id_bytes, &present, &size_bytes],
-                );
-            }
-            None => {
-                self.fold_component(
-                    format_id,
-                    reference,
-                    UNREAD_BLOCK_TAG,
-                    &[&format_id_bytes, &present],
-                );
-            }
-        }
+        let size_bytes = size.unwrap_or_default().to_le_bytes();
+        let parts: &[&[u8]] = if size.is_some() {
+            &[&format_id_bytes, &present, &size_bytes]
+        } else {
+            &[&format_id_bytes, &present]
+        };
+        self.fold_component(format_id, reference, UNREAD_BLOCK_TAG, parts);
     }
 
     /// The identity folded from every component added so far.

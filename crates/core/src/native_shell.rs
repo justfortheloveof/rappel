@@ -113,42 +113,28 @@ mod tests {
     }
 
     #[test]
-    fn shell_error_display_renders_monitor_detail() {
-        assert_eq!(
-            ShellError::Monitor("no watcher".to_string()).to_string(),
-            "clipboard monitor: no watcher"
-        );
-    }
-
-    #[test]
-    fn shell_error_display_renders_write_detail() {
-        assert_eq!(
-            ShellError::Write("owner stopped".to_string()).to_string(),
-            "clipboard write: owner stopped"
-        );
-    }
-
-    #[test]
-    fn shell_error_display_renders_ipc_detail() {
-        assert_eq!(
-            ShellError::Ipc("malformed reply".to_string()).to_string(),
-            "compositor ipc: malformed reply"
-        );
-    }
-
-    #[test]
-    fn shell_error_display_renders_keybind_detail() {
-        assert_eq!(
-            ShellError::Keybind("timed out".to_string()).to_string(),
-            "global keybind: timed out"
-        );
-    }
-
-    #[test]
-    fn shell_error_display_renders_stopped() {
-        assert_eq!(
-            ShellError::Stopped.to_string(),
-            "clipboard adapter is not running"
-        );
+    fn shell_error_display_renders_each_variant() {
+        let cases = [
+            (
+                ShellError::Monitor("no watcher".to_string()),
+                "clipboard monitor: no watcher",
+            ),
+            (
+                ShellError::Write("owner stopped".to_string()),
+                "clipboard write: owner stopped",
+            ),
+            (
+                ShellError::Ipc("malformed reply".to_string()),
+                "compositor ipc: malformed reply",
+            ),
+            (
+                ShellError::Keybind("timed out".to_string()),
+                "global keybind: timed out",
+            ),
+            (ShellError::Stopped, "clipboard adapter is not running"),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.to_string(), expected);
+        }
     }
 }
