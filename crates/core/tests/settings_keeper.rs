@@ -1,16 +1,14 @@
 use std::fs;
-use std::path::Path;
 
+mod common;
+
+use common::store_in;
 use rappel_core::{
     ClearFilterField, FilterMode, Keybind, KeybindChange, KeybindKey, KeybindModifiers,
     KeybindRegistration, SettingChange, Settings, SettingsEffects, SettingsError, SettingsKeeper,
     SettingsStore, SettingsStoreError, SizeBudget, WindowSize,
 };
 use tempfile::tempdir;
-
-fn store_in(dir: &Path) -> SettingsStore {
-    SettingsStore::at(dir.join("settings.toml"))
-}
 
 fn ctrl_k() -> Keybind {
     Keybind::new(

@@ -2,6 +2,9 @@ use std::hint::black_box;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod common;
+
+use common::{at, fingerprint_of};
 use rappel_core::{
     Bundle, Capture, CapturedContent, ClearFilterField, ContentFingerprint, Entry, EntryId,
     FilterMode, FormatRole, Kind, MatchRange, Navigation, Picker, Promotion, RecencyTime,
@@ -10,32 +13,6 @@ use rappel_core::{
 
 /// The Display text of the marker-only fixture below.
 const VIEW_ONLY_TEXT: &str = "CanIncludeInClipboardHistory";
-
-/// The fingerprint a capture of `bundle` carries, folded from its components in
-/// any order.
-fn fingerprint_of(bundle: &Bundle) -> ContentFingerprint {
-    let mut builder = ContentFingerprint::builder();
-    for representation in bundle.iter() {
-        match (
-            representation.bytes(),
-            representation.is_process_local_reference(),
-        ) {
-            (Some(bytes), true) => {
-                builder.block_reference(representation.format_id(), bytes);
-            }
-            (Some(bytes), false) => {
-                builder.block(representation.format_id(), bytes);
-            }
-            (None, true) => {
-                builder.unread_reference(representation.format_id(), representation.size());
-            }
-            (None, false) => {
-                builder.unread(representation.format_id(), representation.size());
-            }
-        }
-    }
-    builder.finish()
-}
 
 /// The fingerprint folding one ordinary read block.
 fn read_block_fingerprint(format_id: u32, bytes: &[u8]) -> ContentFingerprint {
@@ -80,10 +57,6 @@ fn view_only_content() -> CapturedContent {
     )]);
     let fingerprint = fingerprint_of(&bundle);
     CapturedContent::new(VIEW_ONLY_TEXT, Kind::Other, bundle, None, fingerprint)
-}
-
-fn at(seconds: u64) -> RecencyTime {
-    RecencyTime::new(Duration::from_secs(seconds))
 }
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);

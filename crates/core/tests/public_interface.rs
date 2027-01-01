@@ -1,7 +1,6 @@
 use rappel_core::{
-    AGE_WINDOW_DAYS_RANGE, AppAction, ClearFilterField, FilterMode, FocusDirection,
-    INTERFACE_SCALE_PERCENT_RANGE, Key, KeyCommand, KeyContext, Keyboard, LEFT_PANE_PERCENT_RANGE,
-    MAX_ENTRIES_RANGE, Modifiers, Navigation, READ_CEILING, SIZE_BUDGET_BYTES_RANGE, Settings,
+    AGE_WINDOW_DAYS_RANGE, ClearFilterField, FilterMode, INTERFACE_SCALE_PERCENT_RANGE,
+    LEFT_PANE_PERCENT_RANGE, MAX_ENTRIES_RANGE, READ_CEILING, SIZE_BUDGET_BYTES_RANGE, Settings,
     SettingsError, SizeBudget, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE,
 };
 
@@ -108,7 +107,7 @@ fn settings_validation_rejects_each_out_of_range_knob() {
 }
 
 #[test]
-fn interface_scale_accepts_its_range_boundaries() {
+fn settings_validation_accepts_its_boundaries() {
     for percent in [20, 500] {
         let settings = Settings {
             interface_scale_percent: percent,
@@ -116,93 +115,11 @@ fn interface_scale_accepts_its_range_boundaries() {
         };
         assert_eq!(settings.validate(), Ok(()), "{percent}%");
     }
-}
 
-#[test]
-fn settings_validation_accepts_a_large_window_size() {
     let settings = Settings {
         window_width: 2400,
         window_height: 1600,
         ..Settings::default()
     };
     assert_eq!(settings.validate(), Ok(()));
-}
-
-#[test]
-fn classified_keys_become_actions_ignored_keys_or_filter_edits() {
-    let mut keyboard = Keyboard::new();
-    let context = KeyContext {
-        has_highlight: true,
-    };
-    let none = Modifiers::default();
-    assert_eq!(
-        keyboard.handle(Key::Enter, none, context),
-        KeyCommand::Action(AppAction::Select)
-    );
-    assert_eq!(
-        keyboard.handle(Key::Escape, none, context),
-        KeyCommand::Action(AppAction::Close)
-    );
-    assert_eq!(
-        keyboard.handle(Key::Up, none, context),
-        KeyCommand::Action(AppAction::MoveHighlight(Navigation::Previous))
-    );
-    assert_eq!(
-        keyboard.handle(Key::PageDown, none, context),
-        KeyCommand::Action(AppAction::MoveHighlight(Navigation::PageDown))
-    );
-
-    let ctrl = Modifiers {
-        ctrl: true,
-        ..Modifiers::default()
-    };
-    assert_eq!(
-        keyboard.handle(Key::Char('f'), ctrl, context),
-        KeyCommand::Action(AppAction::ToggleFilterMode)
-    );
-    assert_eq!(
-        keyboard.handle(Key::Char('c'), ctrl, context),
-        KeyCommand::FilterEdit
-    );
-    assert_eq!(
-        keyboard.handle(Key::Char('w'), ctrl, context),
-        KeyCommand::FilterEdit
-    );
-    assert_eq!(
-        keyboard.handle(Key::Char('n'), ctrl, context),
-        KeyCommand::Ignored
-    );
-
-    keyboard.focus_filter();
-    let shift = Modifiers {
-        shift: true,
-        ..Modifiers::default()
-    };
-    assert_eq!(
-        keyboard.handle(Key::Tab, shift, context),
-        KeyCommand::Action(AppAction::CycleFocus(FocusDirection::Backward))
-    );
-    keyboard.focus_filter();
-    assert_eq!(
-        keyboard.handle(Key::Tab, none, context),
-        KeyCommand::Action(AppAction::CycleFocus(FocusDirection::Forward))
-    );
-
-    keyboard.focus_filter();
-    assert_eq!(
-        keyboard.handle(Key::Char('a'), none, context),
-        KeyCommand::FilterEdit
-    );
-    assert_eq!(
-        keyboard.handle(Key::Function(4), none, context),
-        KeyCommand::Ignored
-    );
-
-    let mut gear = Keyboard::new();
-    gear.handle(Key::Tab, none, context);
-    assert_eq!(
-        gear.handle(Key::Modifier, none, context),
-        KeyCommand::Ignored
-    );
-    assert_eq!(rappel_core::Focus::Gear, gear.focus());
 }

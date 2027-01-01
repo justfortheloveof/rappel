@@ -1,19 +1,17 @@
 use std::error::Error as _;
 use std::fs;
 use std::io;
-use std::path::Path;
 use std::time::Duration;
 
+mod common;
+
+use common::store_in;
 use rappel_core::{
     Capture, ClearFilterField, FilterMode, InterfaceScaleStep, Keybind, KeybindKey,
     KeybindModifiers, Picker, RecencyTime, Settings, SettingsError, SettingsStore,
     SettingsStoreError, SizeBudget,
 };
 use tempfile::tempdir;
-
-fn store_in(dir: &Path) -> SettingsStore {
-    SettingsStore::at(dir.join("settings.toml"))
-}
 
 fn customized() -> Settings {
     Settings {

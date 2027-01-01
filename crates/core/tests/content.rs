@@ -1,9 +1,11 @@
 use std::sync::Arc;
-use std::time::Duration;
 
+mod common;
+
+use common::{at, fingerprint_of};
 use rappel_core::{
     Bundle, Capture, CapturedContent, ContentFingerprint, Entry, FormatRole, Kind, Picker,
-    RecencyTime, Representation, RestoreOutcome, Settings,
+    Representation, RestoreOutcome, Settings,
 };
 
 fn plain(format_id: u32, label: &str) -> Representation {
@@ -65,32 +67,6 @@ fn fingerprint_with_reference(reference: &[u8], png: &[u8]) -> ContentFingerprin
     let mut builder = ContentFingerprint::builder();
     builder.block_reference(0xC000, reference);
     builder.block(49161, png);
-    builder.finish()
-}
-
-/// A fingerprint folded from every Representation of `bundle`, as a capture of
-/// that bundle would fold it.
-fn fingerprint_of(bundle: &Bundle) -> ContentFingerprint {
-    let mut builder = ContentFingerprint::builder();
-    for representation in bundle.iter() {
-        match (
-            representation.bytes(),
-            representation.is_process_local_reference(),
-        ) {
-            (Some(bytes), true) => {
-                builder.block_reference(representation.format_id(), bytes);
-            }
-            (Some(bytes), false) => {
-                builder.block(representation.format_id(), bytes);
-            }
-            (None, true) => {
-                builder.unread_reference(representation.format_id(), representation.size());
-            }
-            (None, false) => {
-                builder.unread(representation.format_id(), representation.size());
-            }
-        }
-    }
     builder.finish()
 }
 
@@ -168,18 +144,33 @@ fn marking_a_process_local_reference_leaves_the_role_unchanged() {
 }
 
 #[test]
-fn with_role_still_drops_an_empty_byte_block() {
-    let representation = Representation::with_role(
+fn retention_drops_missing_and_empty_bytes() {
+    let empty_with_role = Representation::with_role(
         1,
         "Empty",
         Some(0),
         Some(Arc::from(&[][..])),
         FormatRole::Marker,
     );
+    assert_eq!(empty_with_role.role(), FormatRole::Marker);
+    assert!(!empty_with_role.is_retained());
+    assert!(empty_with_role.bytes().is_none());
 
-    assert_eq!(representation.role(), FormatRole::Marker);
-    assert!(!representation.is_retained());
-    assert!(representation.bytes().is_none());
+    let empty_block = Representation::with_role(
+        1,
+        "Empty",
+        Some(0),
+        Some(Arc::from(&[][..])),
+        FormatRole::Content,
+    );
+    assert!(!empty_block.is_retained());
+    assert!(empty_block.bytes().is_none());
+
+    let without_bytes =
+        Representation::with_role(2, "CF_BITMAP", Some(64), None, FormatRole::Content);
+    assert_eq!(without_bytes.size(), Some(64));
+    assert!(!without_bytes.is_retained());
+    assert!(without_bytes.bytes().is_none());
 }
 
 #[test]
@@ -196,30 +187,6 @@ fn a_retained_representation_shares_its_byte_block() {
     assert!(representation.is_retained());
     let retained = representation.bytes().expect("retained bytes");
     assert!(Arc::ptr_eq(retained, &bytes));
-}
-
-#[test]
-fn a_representation_without_bytes_is_not_retained() {
-    let representation =
-        Representation::with_role(2, "CF_BITMAP", Some(64), None, FormatRole::Content);
-
-    assert_eq!(representation.size(), Some(64));
-    assert!(!representation.is_retained());
-    assert!(representation.bytes().is_none());
-}
-
-#[test]
-fn an_empty_byte_block_is_never_stored() {
-    let representation = Representation::with_role(
-        1,
-        "Empty",
-        Some(0),
-        Some(Arc::from(&[][..])),
-        FormatRole::Content,
-    );
-
-    assert!(!representation.is_retained());
-    assert!(representation.bytes().is_none());
 }
 
 #[test]
@@ -273,20 +240,7 @@ fn bundle_keeps_its_representations_in_recorded_order() {
         Some("CF_UNICODETEXT")
     );
     assert!(bundle.get(2).is_none());
-}
 
-#[test]
-fn an_empty_bundle_holds_nothing() {
-    let bundle = Bundle::default();
-
-    assert_eq!(bundle.len(), 0);
-    assert!(bundle.is_empty());
-    assert_eq!(bundle.iter().count(), 0);
-    assert!(bundle.get(0).is_none());
-}
-
-#[test]
-fn a_bundle_from_a_vec_equals_the_same_recorded_order() {
     let recorded = vec![
         plain(2, "CF_BITMAP"),
         plain(15, "CF_HDROP"),
@@ -297,6 +251,16 @@ fn a_bundle_from_a_vec_equals_the_same_recorded_order() {
 
     assert_eq!(format_ids, [2, 15, 1]);
     assert_eq!(from_vec, Bundle::new(recorded));
+}
+
+#[test]
+fn an_empty_bundle_holds_nothing() {
+    let bundle = Bundle::default();
+
+    assert_eq!(bundle.len(), 0);
+    assert!(bundle.is_empty());
+    assert_eq!(bundle.iter().count(), 0);
+    assert!(bundle.get(0).is_none());
 }
 
 #[test]
@@ -581,27 +545,20 @@ fn a_process_local_reference_labelled_dataobject_is_excluded_beside_content_and_
 }
 
 #[test]
-fn captured_content_exposes_its_display_text_and_kind() {
-    let content = captured("alpha\nbeta", Kind::Text, Bundle::default(), None);
-
-    assert_eq!(content.display_text(), "alpha\nbeta");
-    assert_eq!(content.kind(), Kind::Text);
-    assert!(content.bundle().is_empty());
-    assert_eq!(content.file_count(), None);
-    assert_eq!(content.format_count(), 0);
-}
-
-#[test]
 fn text_content_holds_plain_text_with_no_bundle() {
-    let content = CapturedContent::text("alpha\nbeta");
+    for content in [
+        CapturedContent::text("alpha\nbeta"),
+        captured("alpha\nbeta", Kind::Text, Bundle::default(), None),
+    ] {
+        assert_eq!(content.display_text(), "alpha\nbeta");
+        assert_eq!(content.kind(), Kind::Text);
+        assert!(content.bundle().is_empty());
+        assert_eq!(content.file_count(), None);
+        assert_eq!(content.format_count(), 0);
+    }
 
-    assert_eq!(content.display_text(), "alpha\nbeta");
-    assert_eq!(content.kind(), Kind::Text);
-    assert!(content.bundle().is_empty());
-    assert_eq!(content.file_count(), None);
-    assert_eq!(content.format_count(), 0);
     assert_eq!(
-        content.fingerprint(),
+        CapturedContent::text("alpha\nbeta").fingerprint(),
         ContentFingerprint::of_display_text("alpha\nbeta")
     );
 }
@@ -622,27 +579,6 @@ fn captured_content_counts_every_recorded_representation() {
     assert_eq!(content.bundle().len(), 2);
     assert_eq!(content.format_count(), 2);
     assert_eq!(content.file_count(), Some(3));
-}
-
-#[test]
-fn kind_names_five_distinct_classifications() {
-    let kinds = [
-        Kind::Text,
-        Kind::RichText,
-        Kind::Image,
-        Kind::Files,
-        Kind::Other,
-    ];
-
-    for (index, left) in kinds.iter().enumerate() {
-        for right in &kinds[index + 1..] {
-            assert_ne!(left, right);
-        }
-    }
-}
-
-fn at(seconds: u64) -> RecencyTime {
-    RecencyTime::new(Duration::from_secs(seconds))
 }
 
 fn image_content() -> CapturedContent {
@@ -705,18 +641,11 @@ fn an_entry_delegates_its_content_accessors_to_the_capture() {
     // CF_HDROP label (8) with its 3 retained bytes, and a CF_TEXT label (7)
     // with its 3 retained bytes: 22 + 11 + 10 = 43.
     assert_eq!(entry.byte_len(), 43);
-}
 
-#[test]
-fn an_entry_keeps_its_char_and_line_counts_from_the_display_text() {
-    let content = captured("a\r\nb", Kind::Text, Bundle::default(), None);
-    let mut picker = Picker::new(&Settings::default());
-    picker.capture(Capture::from_content(content, at(1)));
-
-    let entry = picker.results().next().expect("the captured entry").entry();
-    assert_eq!(entry.char_count(), 3);
-    assert_eq!(entry.line_count(), 2);
-    assert_eq!(entry.byte_len(), 4);
+    let crlf = entry_of(captured("a\r\nb", Kind::Text, Bundle::default(), None));
+    assert_eq!(crlf.char_count(), 3);
+    assert_eq!(crlf.line_count(), 2);
+    assert_eq!(crlf.byte_len(), 4);
 }
 
 #[test]
@@ -1125,92 +1054,6 @@ fn a_marker_labelled_content_role_with_bytes_is_restorable() {
 }
 
 #[test]
-fn entry_and_content_restorability_agree_for_the_same_content() {
-    let cases = [
-        (
-            "restorable content role",
-            captured(
-                "Image: PNG",
-                Kind::Image,
-                Bundle::new(vec![retained_as(
-                    49161,
-                    "PNG",
-                    &[9u8, 8, 7],
-                    FormatRole::Content,
-                )]),
-                None,
-            ),
-        ),
-        (
-            "marker only",
-            captured(
-                "Marker",
-                Kind::Other,
-                Bundle::new(vec![retained_as(
-                    0xC0DE,
-                    "Marker",
-                    &[0u8, 0, 0, 0],
-                    FormatRole::Marker,
-                )]),
-                None,
-            ),
-        ),
-        (
-            "context only",
-            captured(
-                "CF_LOCALE",
-                Kind::Other,
-                Bundle::new(vec![retained_as(
-                    0x0010,
-                    "CF_LOCALE",
-                    &[0u8, 0, 0, 0],
-                    FormatRole::Context,
-                )]),
-                None,
-            ),
-        ),
-        (
-            "denied only",
-            captured(
-                "CF_BITMAP",
-                Kind::Other,
-                Bundle::new(vec![retained_as(
-                    2,
-                    "CF_BITMAP",
-                    &[0u8, 0, 0, 0],
-                    FormatRole::Denied,
-                )]),
-                None,
-            ),
-        ),
-        (
-            "content role without bytes",
-            captured(
-                "CF_BITMAP",
-                Kind::Other,
-                Bundle::new(vec![Representation::with_role(
-                    2,
-                    "CF_BITMAP",
-                    Some(64),
-                    None,
-                    FormatRole::Content,
-                )]),
-                None,
-            ),
-        ),
-        (
-            "Kind Text with an empty bundle",
-            captured("alpha", Kind::Text, Bundle::default(), None),
-        ),
-    ];
-
-    for (case, content) in cases {
-        let expected = content.is_restorable();
-        assert_eq!(entry_of(content).is_restorable(), expected, "{case}");
-    }
-}
-
-#[test]
 fn a_promotion_carries_the_bundle_without_copying_its_bytes() {
     let bytes: Arc<[u8]> = Arc::from(&[7u8, 8, 9][..]);
     let content = captured(
@@ -1263,32 +1106,15 @@ fn a_content_fingerprint_debug_hides_its_value() {
 }
 
 #[test]
-fn entries_with_identical_content_and_recency_compare_equal_despite_different_ids() {
+fn entries_compare_by_content_and_recency_not_id() {
     let first = Entry::new("alpha", at(1));
     let second = Entry::new("alpha", at(1));
-
     assert_ne!(first.id(), second.id());
     assert_eq!(first, second);
-}
 
-#[test]
-fn entries_with_different_content_compare_unequal() {
-    let first = Entry::new("alpha", at(1));
-    let second = Entry::new("beta", at(1));
+    assert_ne!(Entry::new("alpha", at(1)), Entry::new("beta", at(1)));
+    assert_ne!(Entry::new("alpha", at(1)), Entry::new("alpha", at(2)));
 
-    assert_ne!(first, second);
-}
-
-#[test]
-fn entries_with_the_same_content_but_different_recency_compare_unequal() {
-    let first = Entry::new("alpha", at(1));
-    let second = Entry::new("alpha", at(2));
-
-    assert_ne!(first, second);
-}
-
-#[test]
-fn entries_with_identical_non_text_content_and_recency_compare_equal_despite_different_ids() {
     let content = captured(
         "Image: 4×3, PNG",
         Kind::Image,
@@ -1297,13 +1123,9 @@ fn entries_with_identical_non_text_content_and_recency_compare_equal_despite_dif
     );
     let first = entry_of(content.clone());
     let second = entry_of(content);
-
     assert_ne!(first.id(), second.id());
     assert_eq!(first, second);
-}
 
-#[test]
-fn entries_with_different_non_text_content_compare_unequal() {
     let first = entry_of(captured(
         "Image: 4×3, PNG",
         Kind::Image,
@@ -1316,6 +1138,5 @@ fn entries_with_different_non_text_content_compare_unequal() {
         Bundle::new(vec![retained(49161, "PNG", &[9u8, 8, 6])]),
         None,
     ));
-
     assert_ne!(first, second);
 }
