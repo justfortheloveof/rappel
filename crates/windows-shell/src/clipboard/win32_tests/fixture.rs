@@ -29,6 +29,32 @@ const DROPFILES_HEADER_LEN: usize = 20;
 const DROPFILES_PFILES_OFFSET: usize = 0;
 const DROPFILES_FWIDE_OFFSET: usize = 16;
 
+const BITMAPINFOHEADER_SIZE: u32 = 40;
+const BITMAPV5HEADER_SIZE: u32 = 124;
+const BI_RGB: u32 = 0;
+const BI_BITFIELDS: u32 = 3;
+const LCS_SRGB: u32 = 0x7352_4742;
+const LCS_GM_IMAGES: u32 = 4;
+const DIB_24BPP: u16 = 24;
+const DIB_32BPP: u16 = 32;
+const DIB_PLANES: u16 = 1;
+const DIB_PIXELS_PER_METER: i32 = 2835;
+const BITMAPV5_RED_MASK: u32 = 0x00FF_0000;
+const BITMAPV5_GREEN_MASK: u32 = 0x0000_FF00;
+const BITMAPV5_BLUE_MASK: u32 = 0x0000_00FF;
+const BITMAPV5_ALPHA_MASK: u32 = 0xFF00_0000;
+
+const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+const PNG_IHDR_LENGTH: u32 = 13;
+const PNG_BIT_DEPTH: u8 = 8;
+const PNG_COLOR_TYPE_RGBA: u8 = 6;
+const PNG_COMPRESSION: u8 = 0;
+const PNG_FILTER: u8 = 0;
+const PNG_INTERLACE: u8 = 0;
+
+const HTML_START_FRAGMENT: &str = "<!--StartFragment-->";
+const HTML_END_FRAGMENT: &str = "<!--EndFragment-->";
+
 const CF_BITMAP: u32 = 2;
 const CF_METAFILEPICT: u32 = 3;
 const CF_PALETTE: u32 = 9;
@@ -144,7 +170,6 @@ impl Fixture {
     }
 
     /// Replaces the clipboard content with the given raw blocks.
-    #[allow(dead_code)]
     pub(super) fn set_blocks(&self, blocks: &[(u32, Vec<u8>)]) -> Result<(), String> {
         let slices: Vec<(u32, &[u8])> = blocks
             .iter()
@@ -228,7 +253,11 @@ impl Drop for Fixture {
 #[allow(dead_code)]
 pub(super) fn register_format(slug: &str) -> u32 {
     let index = NEXT_FORMAT_INDEX.fetch_add(1, Ordering::Relaxed);
-    let name = format!("rappel.test.{slug}.{index}");
+    register_named_format(&format!("rappel.test.{slug}.{index}"))
+}
+
+/// Registers an exact clipboard format name and returns its format id.
+pub(super) fn register_named_format(name: &str) -> u32 {
     let mut wide: Vec<u16> = name.encode_utf16().collect();
     wide.push(0);
     let format_id = unsafe { RegisterClipboardFormatW(wide.as_ptr()) };
@@ -745,4 +774,191 @@ fn dropfiles_header(encoding: DropFilesEncoding) -> Vec<u8> {
     header[DROPFILES_FWIDE_OFFSET..DROPFILES_FWIDE_OFFSET + 4]
         .copy_from_slice(&encoding.f_wide().to_le_bytes());
     header
+}
+
+/// Builds a bottom-up 24-bit `CF_DIB` block with a 40-byte `BITMAPINFOHEADER`.
+pub(super) fn dib_bottom_up(width: u32, height: u32) -> Vec<u8> {
+    let height = i32::try_from(height).expect("DIB height must fit in i32");
+    dib_24bpp(width, height)
+}
+
+/// Builds a top-down 24-bit `CF_DIB` block with a negative height.
+pub(super) fn dib_top_down(width: u32, height: u32) -> Vec<u8> {
+    let height = i32::try_from(height).expect("DIB height must fit in i32");
+    dib_24bpp(width, -height)
+}
+
+fn dib_24bpp(width: u32, signed_height: i32) -> Vec<u8> {
+    let width_i32 = i32::try_from(width).expect("DIB width must fit in i32");
+    let row_length = (usize::try_from(width).expect("DIB width must fit in usize") * 3)
+        .checked_add(3)
+        .expect("DIB row length overflow")
+        & !3;
+    let height = usize::try_from(signed_height.unsigned_abs()).expect("DIB height fits");
+    let pixel_length = row_length
+        .checked_mul(height)
+        .expect("DIB pixel length overflow");
+    let size_image = u32::try_from(pixel_length).expect("DIB pixel data must fit in u32");
+
+    let mut block = Vec::with_capacity(BITMAPINFOHEADER_SIZE as usize + pixel_length);
+    block.extend_from_slice(&BITMAPINFOHEADER_SIZE.to_le_bytes());
+    block.extend_from_slice(&width_i32.to_le_bytes());
+    block.extend_from_slice(&signed_height.to_le_bytes());
+    block.extend_from_slice(&DIB_PLANES.to_le_bytes());
+    block.extend_from_slice(&DIB_24BPP.to_le_bytes());
+    block.extend_from_slice(&BI_RGB.to_le_bytes());
+    block.extend_from_slice(&size_image.to_le_bytes());
+    block.extend_from_slice(&DIB_PIXELS_PER_METER.to_le_bytes());
+    block.extend_from_slice(&DIB_PIXELS_PER_METER.to_le_bytes());
+    block.extend_from_slice(&0u32.to_le_bytes());
+    block.extend_from_slice(&0u32.to_le_bytes());
+    block.extend(pixel_pattern(pixel_length));
+    block
+}
+
+/// Builds a bottom-up 32-bit `CF_DIBV5` block with a 124-byte `BITMAPV5HEADER`,
+/// `BI_BITFIELDS` standard BGRA masks and an sRGB color space.
+pub(super) fn dibv5(width: u32, height: u32) -> Vec<u8> {
+    let width_i32 = i32::try_from(width).expect("DIB width must fit in i32");
+    let height_i32 = i32::try_from(height).expect("DIB height must fit in i32");
+    let pixel_length = usize::try_from(width)
+        .expect("DIB width must fit in usize")
+        .checked_mul(usize::try_from(height).expect("DIB height must fit in usize"))
+        .and_then(|pixels| pixels.checked_mul(4))
+        .expect("DIBV5 pixel length overflow");
+    let size_image = u32::try_from(pixel_length).expect("DIBV5 pixel data must fit in u32");
+
+    let mut block = Vec::with_capacity(BITMAPV5HEADER_SIZE as usize + pixel_length);
+    block.extend_from_slice(&BITMAPV5HEADER_SIZE.to_le_bytes());
+    block.extend_from_slice(&width_i32.to_le_bytes());
+    block.extend_from_slice(&height_i32.to_le_bytes());
+    block.extend_from_slice(&DIB_PLANES.to_le_bytes());
+    block.extend_from_slice(&DIB_32BPP.to_le_bytes());
+    block.extend_from_slice(&BI_BITFIELDS.to_le_bytes());
+    block.extend_from_slice(&size_image.to_le_bytes());
+    block.extend_from_slice(&DIB_PIXELS_PER_METER.to_le_bytes());
+    block.extend_from_slice(&DIB_PIXELS_PER_METER.to_le_bytes());
+    block.extend_from_slice(&0u32.to_le_bytes());
+    block.extend_from_slice(&0u32.to_le_bytes());
+    block.extend_from_slice(&BITMAPV5_RED_MASK.to_le_bytes());
+    block.extend_from_slice(&BITMAPV5_GREEN_MASK.to_le_bytes());
+    block.extend_from_slice(&BITMAPV5_BLUE_MASK.to_le_bytes());
+    block.extend_from_slice(&BITMAPV5_ALPHA_MASK.to_le_bytes());
+    block.extend_from_slice(&LCS_SRGB.to_le_bytes());
+    block.extend_from_slice(&[0u8; 36]);
+    block.extend_from_slice(&0u32.to_le_bytes());
+    block.extend_from_slice(&0u32.to_le_bytes());
+    block.extend_from_slice(&0u32.to_le_bytes());
+    block.extend_from_slice(&LCS_GM_IMAGES.to_le_bytes());
+    block.extend_from_slice(&0u32.to_le_bytes());
+    block.extend_from_slice(&0u32.to_le_bytes());
+    block.extend_from_slice(&0u32.to_le_bytes());
+    debug_assert_eq!(block.len(), BITMAPV5HEADER_SIZE as usize);
+    block.extend(pixel_pattern(pixel_length));
+    block
+}
+
+fn pixel_pattern(length: usize) -> Vec<u8> {
+    (0..length)
+        .map(|index| (index as u8).wrapping_mul(13).wrapping_add(7))
+        .collect()
+}
+
+/// Builds a PNG signature followed by a valid `IHDR` chunk for `width` by
+/// `height`.
+pub(super) fn png_block(width: u32, height: u32) -> Vec<u8> {
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[
+        PNG_BIT_DEPTH,
+        PNG_COLOR_TYPE_RGBA,
+        PNG_COMPRESSION,
+        PNG_FILTER,
+        PNG_INTERLACE,
+    ]);
+    let mut chunk = Vec::with_capacity(4 + ihdr.len());
+    chunk.extend_from_slice(b"IHDR");
+    chunk.extend_from_slice(&ihdr);
+
+    let mut block = Vec::with_capacity(PNG_SIGNATURE.len() + 8 + chunk.len() + 4);
+    block.extend_from_slice(&PNG_SIGNATURE);
+    block.extend_from_slice(&PNG_IHDR_LENGTH.to_be_bytes());
+    block.extend_from_slice(&chunk);
+    block.extend_from_slice(&png_crc32(&chunk).to_be_bytes());
+    block
+}
+
+fn png_crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = 0u32.wrapping_sub(crc & 1);
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Builds a NUL-terminated UTF-16LE clipboard text block.
+pub(super) fn utf16_text_block(text: &str) -> Vec<u8> {
+    let mut block = Vec::with_capacity(text.len() * 2 + 2);
+    for unit in text.encode_utf16() {
+        block.extend_from_slice(&unit.to_le_bytes());
+    }
+    block.extend_from_slice(&0u16.to_le_bytes());
+    block
+}
+
+/// Builds an `HTML Format` block with a computed ASCII header and fragment.
+pub(super) fn html_format_block(fragment: &str) -> Vec<u8> {
+    let html =
+        format!("<html><body>{HTML_START_FRAGMENT}{fragment}{HTML_END_FRAGMENT}</body></html>");
+    let fragment_start = html
+        .find(HTML_START_FRAGMENT)
+        .map(|offset| offset + HTML_START_FRAGMENT.len())
+        .expect("generated HTML contains the fragment start");
+    let fragment_end = html
+        .find(HTML_END_FRAGMENT)
+        .expect("generated HTML contains the fragment end");
+    let header_length = format!(
+        "Version:0.9\r\nStartHTML:{:010}\r\nEndHTML:{:010}\r\nStartFragment:{:010}\r\nEndFragment:{:010}\r\n",
+        0, 0, 0, 0
+    )
+    .len();
+    let start_html = header_length;
+    let end_html = header_length + html.len();
+    let start_fragment = header_length + fragment_start;
+    let end_fragment = header_length + fragment_end;
+    let header = format!(
+        "Version:0.9\r\nStartHTML:{start_html:010}\r\nEndHTML:{end_html:010}\r\nStartFragment:{start_fragment:010}\r\nEndFragment:{end_fragment:010}\r\n"
+    );
+    debug_assert_eq!(header.len(), header_length);
+
+    let mut block = Vec::with_capacity(header.len() + html.len());
+    block.extend_from_slice(header.as_bytes());
+    block.extend_from_slice(html.as_bytes());
+    block
+}
+
+/// Builds a minimal balanced RTF block carrying an ASCII text body.
+pub(super) fn rtf_block(text: &str) -> Vec<u8> {
+    let mut block = String::from(r"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}\fs24 ");
+    for character in text.chars() {
+        match character {
+            '\\' | '{' | '}' => {
+                block.push('\\');
+                block.push(character);
+            }
+            _ => block.push(character),
+        }
+    }
+    block.push_str(r"\par}");
+    block.into_bytes()
+}
+
+/// Builds a four-byte little-endian DWORD zero marker payload.
+pub(super) fn dword_zero_block() -> Vec<u8> {
+    0u32.to_le_bytes().to_vec()
 }
