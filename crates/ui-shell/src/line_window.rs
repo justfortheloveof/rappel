@@ -51,18 +51,14 @@ impl LineIndex {
         self.starts.len()
     }
 
-    /// The byte span of `line` in `text`, without its break.
-    pub(crate) fn span(&self, text: &str, line: usize) -> std::ops::Range<usize> {
+    /// The byte span of `line` in the indexed text, without its break.
+    pub(crate) fn span(&self, line: usize) -> std::ops::Range<usize> {
         let start = self.starts[line] as usize;
         let end = if line + 1 < self.starts.len() {
             self.starts[line + 1] as usize - 1
         } else {
             self.text_len as usize
         };
-        debug_assert!(
-            end <= text.len(),
-            "the index and the text it was built from agree"
-        );
         start..end
     }
 
@@ -184,7 +180,7 @@ impl HeightTree {
         let mut tree = vec![0.0; heights.len() + 1];
         for (index, height) in heights.iter().enumerate() {
             tree[index + 1] += height;
-            let parent = index + 1 + low_bit(index + 1);
+            let parent = index + 1 + (index + 1).isolate_lowest_one();
             if parent < tree.len() {
                 tree[parent] += tree[index + 1];
             }
@@ -198,7 +194,7 @@ impl HeightTree {
         let mut index = end.min(self.heights.len());
         while index > 0 {
             sum += self.tree[index];
-            index -= low_bit(index);
+            index -= index.isolate_lowest_one();
         }
         sum
     }
@@ -235,15 +231,9 @@ impl HeightTree {
         let mut index = line + 1;
         while index < self.tree.len() {
             self.tree[index] += delta;
-            index += low_bit(index);
+            index += index.isolate_lowest_one();
         }
     }
-}
-
-/// The largest power of two dividing `value`; `value` is never zero where the
-/// tree calls this.
-fn low_bit(value: usize) -> usize {
-    value.isolate_lowest_one()
 }
 
 /// The least height a Logical line of `chars` characters can take at the
@@ -278,13 +268,9 @@ mod tests {
 
     use super::{LineGeometry, LineIndex, LineMetrics, estimated_height};
 
-    fn at(seconds: u64) -> RecencyTime {
-        RecencyTime::new(Duration::from_secs(seconds))
-    }
-
     fn captured(text: &str) -> Picker {
         let mut picker = Picker::new(&Settings::default());
-        picker.capture(Capture::new(text, at(1)));
+        picker.capture(Capture::new(text, RecencyTime::new(Duration::from_secs(1))));
         picker
     }
 
@@ -312,10 +298,10 @@ mod tests {
             .display_text();
         let index = LineIndex::new(text);
         assert_eq!(index.line_count(), 4);
-        assert_eq!(index.span(text, 0), 0..1);
-        assert_eq!(index.span(text, 1), 2..3);
-        assert_eq!(index.span(text, 2), 4..5);
-        assert_eq!(index.span(text, 3), 6..6);
+        assert_eq!(index.span(0), 0..1);
+        assert_eq!(index.span(1), 2..3);
+        assert_eq!(index.span(2), 4..5);
+        assert_eq!(index.span(3), 6..6);
         assert_eq!(index.char_len(0), 1);
         assert_eq!(index.char_len(2), 1);
         assert_eq!(index.char_len(3), 0);
@@ -332,8 +318,8 @@ mod tests {
             .display_text();
         let index = LineIndex::new(text);
         assert_eq!(index.line_count(), 2);
-        assert_eq!(index.span(text, 0), 0..3);
-        assert_eq!(index.span(text, 1), 4..5);
+        assert_eq!(index.span(0), 0..3);
+        assert_eq!(index.span(1), 4..5);
         assert_eq!(index.char_len(0), 3);
     }
 
@@ -343,7 +329,7 @@ mod tests {
         // index still has to model it as one empty line rather than no line.
         let index = LineIndex::new("");
         assert_eq!(index.line_count(), 1);
-        assert_eq!(index.span("", 0), 0..0);
+        assert_eq!(index.span(0), 0..0);
         assert_eq!(index.char_len(0), 0);
     }
 

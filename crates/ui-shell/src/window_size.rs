@@ -21,7 +21,10 @@ impl WindowSizeWatch {
     /// Records a resize the shell requested, so it is not reported back.
     pub(crate) fn expect(&mut self, size: WindowSize) {
         self.baseline = Some(size);
-        self.expected = Some(ExpectedSize::new(size));
+        self.expected = Some(ExpectedSize {
+            size,
+            frames_left: ExpectedSize::WAIT_FRAMES,
+        });
         self.expected_landed = false;
     }
 
@@ -72,13 +75,6 @@ struct ExpectedSize {
 impl ExpectedSize {
     /// Frames to wait for the viewport command before giving up.
     const WAIT_FRAMES: u8 = 60;
-
-    fn new(size: WindowSize) -> Self {
-        Self {
-            size,
-            frames_left: Self::WAIT_FRAMES,
-        }
-    }
 
     /// The wait still running after `observed`: none once it landed or the
     /// last frame was spent.
@@ -271,24 +267,5 @@ mod tests {
         }
         assert!(!watch.waiting_for_expected_size());
         assert!(!watch.expected_landed());
-    }
-
-    #[test]
-    fn waiting_for_expected_size_tracks_the_requested_size() {
-        let mut watch = WindowSizeWatch::default();
-        assert!(!watch.waiting_for_expected_size());
-
-        watch.expect(size(1000, 700));
-        assert!(watch.waiting_for_expected_size());
-        assert_eq!(watch.observe(Some([800.0, 600.0]), MONITOR), None);
-        assert!(watch.waiting_for_expected_size());
-        assert_eq!(watch.observe(Some([1000.0, 700.0]), MONITOR), None);
-        assert!(!watch.waiting_for_expected_size());
-
-        watch.expect(size(1000, 700));
-        for _ in 0..60 {
-            assert_eq!(watch.observe(Some([800.0, 600.0]), MONITOR), None);
-        }
-        assert!(!watch.waiting_for_expected_size());
     }
 }

@@ -75,15 +75,6 @@ fn map_image_error(error: ImageError) -> UnavailableReason {
     }
 }
 
-fn decode_png(
-    bytes: &[u8],
-    limits: image::Limits,
-) -> Result<image::DynamicImage, UnavailableReason> {
-    let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
-    reader.limits(limits);
-    reader.decode().map_err(map_image_error)
-}
-
 fn decode_dib(
     bytes: &[u8],
     limits: image::Limits,
@@ -121,7 +112,12 @@ pub(crate) fn decode_candidate(
 
     let image_limits = image_limits(limits);
     let decoded = match candidate.encoding {
-        ImageEncoding::Png => decode_png(candidate.bytes, image_limits),
+        ImageEncoding::Png => {
+            let mut reader =
+                ImageReader::with_format(Cursor::new(candidate.bytes), ImageFormat::Png);
+            reader.limits(image_limits);
+            reader.decode().map_err(map_image_error)
+        }
         ImageEncoding::Dib => decode_dib(candidate.bytes, image_limits, limits.max_decoded_bytes),
     }?;
     let rgba = decoded.into_rgba8();
@@ -334,9 +330,6 @@ pub(crate) fn image_candidates(entry: &Entry) -> Vec<ImageCandidate<'_>> {
                 return None;
             }
             let bytes: &[u8] = representation.bytes()?;
-            if bytes.is_empty() {
-                return None;
-            }
             let encoding = sniff(bytes)?;
             Some(ImageCandidate {
                 representation_index,
@@ -358,7 +351,7 @@ mod tests {
     use eframe::egui;
     use image::{ExtendedColorType, ImageEncoder};
     use rappel_core::{
-        Bundle, Capture, CapturedContent, ContentFingerprint, FormatRole, Kind, Picker,
+        Bundle, Capture, CapturedContent, ContentFingerprint, Entry, FormatRole, Kind, Picker,
         RecencyTime, Representation, Settings,
     };
 
@@ -400,6 +393,13 @@ mod tests {
 
     fn image_picker(display: &str, reps: Vec<Representation>) -> Picker {
         entry_picker(Kind::Image, display, reps)
+    }
+
+    fn entry_of(picker: &Picker) -> &Entry {
+        picker
+            .highlighted()
+            .expect("a captured entry is highlighted")
+            .entry()
     }
 
     fn png_stub() -> Vec<u8> {
@@ -525,10 +525,7 @@ mod tests {
                 &format!("non-image-{index}"),
                 vec![content("PNG", &png), content("DIB", &dib)],
             );
-            let entry = picker
-                .highlighted()
-                .expect("a captured entry is highlighted")
-                .entry();
+            let entry = entry_of(&picker);
             assert!(
                 image_candidates(entry).is_empty(),
                 "kind {kind:?} must not yield image candidates"
@@ -536,10 +533,7 @@ mod tests {
         }
 
         let picker = image_picker("image", vec![content("PNG", &png), content("DIB", &dib)]);
-        let entry = picker
-            .highlighted()
-            .expect("a captured entry is highlighted")
-            .entry();
+        let entry = entry_of(&picker);
         assert_eq!(image_candidates(entry).len(), 2);
     }
 
@@ -556,10 +550,7 @@ mod tests {
             content("local", &png).with_process_local_reference(),
         ];
         let picker = image_picker("scan", reps);
-        let entry = picker
-            .highlighted()
-            .expect("a captured entry is highlighted")
-            .entry();
+        let entry = entry_of(&picker);
         let candidates = image_candidates(entry);
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].representation_index, 0);
@@ -579,10 +570,7 @@ mod tests {
                 content("PNG", text),
             ],
         );
-        let entry = picker
-            .highlighted()
-            .expect("a captured entry is highlighted")
-            .entry();
+        let entry = entry_of(&picker);
         let candidates = image_candidates(entry);
         assert_eq!(candidates.len(), 2);
         assert_eq!(candidates[0].representation_index, 0);
@@ -607,10 +595,7 @@ mod tests {
                 content("png-b", &png),
             ],
         );
-        let entry = picker
-            .highlighted()
-            .expect("a captured entry is highlighted")
-            .entry();
+        let entry = entry_of(&picker);
         let candidates = image_candidates(entry);
         let summary: Vec<_> = candidates
             .iter()
@@ -645,10 +630,7 @@ mod tests {
                 content("v5", &dib124),
             ],
         );
-        let entry = picker
-            .highlighted()
-            .expect("a captured entry is highlighted")
-            .entry();
+        let entry = entry_of(&picker);
         let candidates = image_candidates(entry);
         assert_eq!(candidates.len(), 3);
         for (candidate, expected_index) in candidates.iter().zip([3usize, 5, 1]) {
@@ -676,10 +658,7 @@ mod tests {
                 content("short-dib", short_dib),
             ],
         );
-        let entry = picker
-            .highlighted()
-            .expect("a captured entry is highlighted")
-            .entry();
+        let entry = entry_of(&picker);
         assert!(image_candidates(entry).is_empty());
     }
 
@@ -1046,10 +1025,7 @@ mod tests {
     #[test]
     fn sync_decodes_once_per_entry_across_frames() {
         let picker = image_picker("once", vec![content("PNG", &png_stub())]);
-        let entry = picker
-            .highlighted()
-            .expect("a captured entry is highlighted")
-            .entry();
+        let entry = entry_of(&picker);
         let (mut preview, state) = preview_with([]);
         let ctx = egui::Context::default();
 
@@ -1086,6 +1062,7 @@ mod tests {
         }
 
         preview.clear();
+        assert!(preview.display().is_none());
         preview.sync(Some(entry), &ctx);
         assert_eq!(called_indices(&state), [0, 0]);
         assert_eq!(
@@ -1102,10 +1079,7 @@ mod tests {
         let ctx = egui::Context::default();
 
         let all_limit_rejected = two_candidate_picker("limit-rejected");
-        let entry = all_limit_rejected
-            .highlighted()
-            .expect("a captured entry is highlighted")
-            .entry();
+        let entry = entry_of(&all_limit_rejected);
         let (mut preview, state) = preview_with([
             (0, UnavailableReason::LimitRejected),
             (1, UnavailableReason::LimitRejected),
@@ -1131,10 +1105,7 @@ mod tests {
         assert_eq!(called_indices(&state), [0, 1]);
 
         let mixed = two_candidate_picker("mixed");
-        let entry = mixed
-            .highlighted()
-            .expect("a captured entry is highlighted")
-            .entry();
+        let entry = entry_of(&mixed);
         let (mut preview, state) = preview_with([
             (0, UnavailableReason::LimitRejected),
             (1, UnavailableReason::DecodeFailed),
@@ -1156,10 +1127,7 @@ mod tests {
         );
 
         let fallback = two_candidate_picker("fallback");
-        let entry = fallback
-            .highlighted()
-            .expect("a captured entry is highlighted")
-            .entry();
+        let entry = entry_of(&fallback);
         let (mut preview, state) = preview_with([(0, UnavailableReason::LimitRejected)]);
         preview.sync(Some(entry), &ctx);
         assert!(matches!(preview.display(), Some(PreviewDisplay::Image(_))));
@@ -1179,14 +1147,8 @@ mod tests {
     fn sync_clears_slot_on_none_or_entry_change() {
         let first_picker = image_picker("first", vec![content("PNG", &png_stub())]);
         let second_picker = image_picker("second", vec![content("PNG", &png_stub())]);
-        let first = first_picker
-            .highlighted()
-            .expect("a captured entry is highlighted")
-            .entry();
-        let second = second_picker
-            .highlighted()
-            .expect("a captured entry is highlighted")
-            .entry();
+        let first = entry_of(&first_picker);
+        let second = entry_of(&second_picker);
         let (mut preview, state) = preview_with([]);
         let ctx = egui::Context::default();
 
@@ -1212,32 +1174,9 @@ mod tests {
     }
 
     #[test]
-    fn clear_drops_outcome_and_return_redecodes() {
-        let picker = image_picker("clear", vec![content("PNG", &png_stub())]);
-        let entry = picker
-            .highlighted()
-            .expect("a captured entry is highlighted")
-            .entry();
-        let (mut preview, state) = preview_with([]);
-        let ctx = egui::Context::default();
-
-        preview.sync(Some(entry), &ctx);
-        assert!(matches!(preview.display(), Some(PreviewDisplay::Image(_))));
-        preview.clear();
-        assert!(preview.display().is_none());
-
-        preview.sync(Some(entry), &ctx);
-        assert!(matches!(preview.display(), Some(PreviewDisplay::Image(_))));
-        assert_eq!(called_indices(&state), [0, 0]);
-    }
-
-    #[test]
     fn cached_failure_is_not_retried_without_clear() {
         let picker = image_picker("cached-failure", vec![content("PNG", &png_stub())]);
-        let entry = picker
-            .highlighted()
-            .expect("a captured entry is highlighted")
-            .entry();
+        let entry = entry_of(&picker);
         let (mut preview, state) = preview_with([(0, UnavailableReason::DecodeFailed)]);
         let ctx = egui::Context::default();
 
@@ -1258,10 +1197,7 @@ mod tests {
     #[test]
     fn no_candidates_leave_slot_empty_without_calling_decoder() {
         let picker = image_picker("no-candidates", vec![content("Text", b"ordinary text")]);
-        let entry = picker
-            .highlighted()
-            .expect("a captured entry is highlighted")
-            .entry();
+        let entry = entry_of(&picker);
         let (mut preview, state) = preview_with([]);
         let ctx = egui::Context::default();
 
@@ -1281,10 +1217,7 @@ mod tests {
 
         let weak: Weak<[u8]> = {
             let picker = image_picker("retained-bytes", vec![content("PNG", &png)]);
-            let entry = picker
-                .highlighted()
-                .expect("a captured entry is highlighted")
-                .entry();
+            let entry = entry_of(&picker);
             let bytes = entry
                 .bundle()
                 .get(0)
@@ -1340,10 +1273,7 @@ mod tests {
                         .map(|bytes| content("candidate", bytes))
                         .collect(),
                 );
-                let entry = picker
-                    .highlighted()
-                    .expect("a captured entry is highlighted")
-                    .entry();
+                let entry = entry_of(&picker);
                 let weaks: Vec<Weak<[u8]>> = (0..candidates.len())
                     .map(|index| {
                         let bytes = entry

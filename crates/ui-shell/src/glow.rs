@@ -6,35 +6,9 @@ use eframe::egui::{Color32, Rect, Shape, Stroke, StrokeKind, epaint::RectShape};
 /// selectors and input fields.
 pub(crate) const CORNER_RADIUS: f32 = 3.0;
 
-/// One inner-glow layer of the Highlight aura.
-#[derive(Clone, Copy)]
-struct GlowLayer {
-    /// The stroke width drawn inside the glowing rectangle.
-    width: f32,
-    /// The layer's tone alpha, out of 255.
-    alpha: u8,
-}
-
-/// The inner glow's stacked inside strokes. Wider layers come first so
-/// overlapping strokes build alpha nearest the border.
-const INNER_GLOW: [GlowLayer; 4] = [
-    GlowLayer {
-        width: 4.75,
-        alpha: 7,
-    },
-    GlowLayer {
-        width: 3.4,
-        alpha: 10,
-    },
-    GlowLayer {
-        width: 2.25,
-        alpha: 15,
-    },
-    GlowLayer {
-        width: 1.6,
-        alpha: 19,
-    },
-];
+/// The inner glow's stacked inside strokes, widest first so overlapping strokes
+/// build alpha nearest the border, as `(width, alpha)`.
+const INNER_GLOW: [(f32, u8); 4] = [(4.75, 7), (3.4, 10), (2.25, 15), (1.6, 19)];
 
 /// The outer glow around `rect`. Its interior is cleared to `under`, so the
 /// glow stays outside.
@@ -50,14 +24,11 @@ pub(crate) fn halo(rect: Rect, color: Color32, blur_width: f32, under: Color32) 
 /// The glow along the inside of `rect`'s edge, with every layer's alpha scaled
 /// by `strength`.
 pub(crate) fn inner_glow(rect: Rect, tone: Color32, strength: f32) -> [Shape; 4] {
-    INNER_GLOW.map(|layer| {
+    INNER_GLOW.map(|(width, alpha)| {
         Shape::rect_stroke(
             rect,
             CORNER_RADIUS,
-            Stroke::new(
-                layer.width,
-                tone_at(tone, f32::from(layer.alpha) * strength),
-            ),
+            Stroke::new(width, tone_at(tone, f32::from(alpha) * strength)),
             StrokeKind::Inside,
         )
     })

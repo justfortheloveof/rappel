@@ -64,27 +64,22 @@ pub(crate) struct HighlightColors {
     pub ink: Color32,
 }
 
-/// The ink a Restorable highlighted row keeps over the accent wash: pure
-/// white in the dark theme and black in the light theme, decoupled from the
-/// app's widget visuals because the style freezes those to the inactive ink
-/// for the scroll bar.
-const RESTORABLE_INK_DARK: Color32 = Color32::WHITE;
-const RESTORABLE_INK_LIGHT: Color32 = Color32::BLACK;
-
 /// The highlighted row's colours: the accent for a Restorable entry, the
 /// theme neutral for a View-only one.
 ///
 /// The band is the chosen tone at the accent wash's alpha in both cases,
 /// so it stays translucent and its text legible in both themes; only the
 /// bar is solid. A Restorable row takes pure white ink in the dark theme and
-/// black ink in the light theme, while a View-only row keeps the normal ink.
+/// black ink in the light theme, decoupled from the app's widget visuals
+/// because the style freezes those to the inactive ink for the scroll bar,
+/// while a View-only row keeps the normal ink.
 pub(crate) fn highlight_colors(visuals: &egui::Visuals, restorable: bool) -> HighlightColors {
     let widgets = &visuals.widgets;
     let (tone, ink) = if restorable {
         let ink = if visuals.dark_mode {
-            RESTORABLE_INK_DARK
+            Color32::WHITE
         } else {
-            RESTORABLE_INK_LIGHT
+            Color32::BLACK
         };
         (ACCENT, ink)
     } else {
@@ -95,7 +90,7 @@ pub(crate) fn highlight_colors(visuals: &egui::Visuals, restorable: bool) -> Hig
     };
     HighlightColors {
         tone,
-        band: wash(tone),
+        band: tone_at(tone, f32::from(ACCENT_ALPHA)),
         ink,
     }
 }
@@ -106,12 +101,6 @@ pub(crate) fn highlight_colors(visuals: &egui::Visuals, restorable: bool) -> Hig
 fn highlight_painter(ui: &egui::Ui, row_rect: Rect) -> egui::Painter {
     let clip = Rect::from_x_y_ranges(row_rect.x_range(), ui.clip_rect().y_range());
     ui.painter().with_clip_rect(clip)
-}
-
-/// `tone` at the accent wash's alpha: the translucency every Highlight band
-/// keeps, whichever tone it takes.
-fn wash(tone: Color32) -> Color32 {
-    tone_at(tone, f32::from(ACCENT_ALPHA))
 }
 
 /// A widget-only intent; core policy is applied by the shell.
@@ -776,7 +765,7 @@ impl InventoryColumns {
     /// below one space's advance, so a label that does not fit wraps instead
     /// of crossing into the size column.
     fn measure(ui: &egui::Ui, rows: &[InventoryRow], available_width: f32, font: &FontId) -> Self {
-        let gap = space_advance(ui, font);
+        let gap = ui.painter().fonts_mut(|fonts| fonts.glyph_width(font, ' '));
         let size = widest_unwrapped(ui, font, rows.iter().map(|row| row.size.as_str()));
         let state = widest_unwrapped(ui, font, rows.iter().map(|row| row.state.as_str()));
         let cap = (available_width - size - state - 2.0 * gap).max(gap);
@@ -795,11 +784,6 @@ fn quiet_face(ui: &egui::Ui) -> (FontId, Color32) {
         TextStyle::Body.resolve(ui.style()).family,
     );
     (font, ui.visuals().weak_text_color())
-}
-
-/// One space's advance in `font`: the separator between inventory columns.
-fn space_advance(ui: &egui::Ui, font: &FontId) -> f32 {
-    ui.painter().fonts_mut(|fonts| fonts.glyph_width(font, ' '))
 }
 
 /// The widest of `texts` laid out on one line in `font`, with no wrapping, so
@@ -941,18 +925,13 @@ fn quiet_text(text: String, ui: &egui::Ui) -> RichText {
 struct SegmentStyle {
     bold: bool,
     color: Color32,
-    chip: Option<Color32>,
 }
 
 /// The ink one segment takes. Only boldness matters: a hint never changed a
 /// segment's style, so both panes' prepared segments share this one decision.
 fn style_for_bold(bold: bool, foreground: Color32) -> SegmentStyle {
-    let (color, chip) = if bold {
-        (MATCH_INK, Some(MATCH_CHIP))
-    } else {
-        (foreground, None)
-    };
-    SegmentStyle { bold, color, chip }
+    let color = if bold { MATCH_INK } else { foreground };
+    SegmentStyle { bold, color }
 }
 
 /// Shared content styling: matches are green chips, plain text keeps the
@@ -983,9 +962,9 @@ fn append_styled_text(
     }
     let first_section = job.sections.len();
     rich.append_to(job, egui_style, FontSelection::Default, Align::TOP);
-    if let Some(chip) = style.chip {
+    if style.bold {
         for section in &mut job.sections[first_section..] {
-            section.format.background = chip;
+            section.format.background = MATCH_CHIP;
             // The chip hugs the Match's cells: egui grows a section's
             // background by this much on every side of the glyph cells, and
             // its default is 1.0. Any growth bleeds into the rows above and
@@ -1115,7 +1094,6 @@ mod tests {
             SegmentStyle {
                 bold: false,
                 color: Color32::WHITE,
-                chip: None,
             }
         );
     }

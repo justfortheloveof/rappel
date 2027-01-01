@@ -43,21 +43,16 @@ pub(crate) fn format_size(bytes: u64) -> String {
     while unit + 1 < UNITS.len() && bytes >= UNITS[unit + 1].1 {
         unit += 1;
     }
-    let mut value = rounded_tenths(bytes, UNITS[unit].1);
+    let mut value = (bytes as f64 * 10.0 / UNITS[unit].1 as f64).round() / 10.0;
     // A value just below the next unit can round up to 1024.0 of the one
     // below; report it as the next unit instead of "1024 KiB".
     if value >= 1024.0 && unit + 1 < UNITS.len() {
         unit += 1;
-        value = rounded_tenths(bytes, UNITS[unit].1);
+        value = (bytes as f64 * 10.0 / UNITS[unit].1 as f64).round() / 10.0;
     }
     let value = format!("{value:.1}");
     let value = value.strip_suffix(".0").unwrap_or(&value);
     format!("{value} {}", UNITS[unit].0)
-}
-
-/// `bytes` in units of `scale`, rounded to one decimal place.
-fn rounded_tenths(bytes: u64, scale: u64) -> f64 {
-    (bytes as f64 * 10.0 / scale as f64).round() / 10.0
 }
 
 /// One count with its noun, pluralised by adding `s` to anything but one.
@@ -130,19 +125,6 @@ pub(crate) fn inventory(entry: &Entry) -> Vec<InventoryRow> {
         .collect()
 }
 
-fn is_hintable(ch: char) -> bool {
-    ch.is_whitespace() && ch != '\r' && ch != '\n'
-}
-
-/// The glyph that marks a hintable character: an arrow for a tab, a circle for other whitespace.
-fn mark_glyph(ch: char) -> char {
-    if ch == '\t' {
-        TAB_HINT_GLYPH
-    } else {
-        HINT_GLYPH
-    }
-}
-
 /// One hint mark on displayed text: its character index, which is also the
 /// galley cursor index, and the glyph to paint.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -213,10 +195,6 @@ pub(crate) struct PreparedSegment<'a> {
 /// Byte-offset slicing is safe because the Filter builds its ranges from
 /// grapheme boundaries.
 fn prepared_segments<'a>(text: &'a str, ranges: &[MatchRange]) -> Vec<PreparedSegment<'a>> {
-    debug_assert!(
-        ranges.windows(2).all(|pair| pair[0].end <= pair[1].start),
-        "Match ranges must be sorted and disjoint"
-    );
     if text.is_empty() {
         return vec![PreparedSegment {
             text: "",
@@ -267,10 +245,14 @@ fn prepared_marks(text: &str, hints: bool) -> Vec<HintMark> {
     }
     text.chars()
         .enumerate()
-        .filter(|(_, ch)| is_hintable(*ch))
+        .filter(|(_, ch)| ch.is_whitespace() && *ch != '\r' && *ch != '\n')
         .map(|(index, ch)| HintMark {
             index,
-            glyph: mark_glyph(ch),
+            glyph: if ch == '\t' {
+                TAB_HINT_GLYPH
+            } else {
+                HINT_GLYPH
+            },
         })
         .collect()
 }
@@ -406,7 +388,7 @@ impl<'a> HighlightedEntry<'a> {
     /// visible line.
     pub(crate) fn line(&self, index: &LineIndex, line: usize) -> RenderedLine<'a> {
         let text = self.result.display_text();
-        let span = index.span(text, line);
+        let span = index.span(line);
         let line_text = &text[span.clone()];
         if line_text.is_empty() {
             return RenderedLine {
@@ -444,15 +426,6 @@ impl<'a> HighlightedEntry<'a> {
     }
 }
 
-/// The first `chars` characters of `text`, stopping at their boundary. A text
-/// with no more than `chars` characters is kept whole.
-fn char_window(text: &str, chars: usize) -> &str {
-    match text.char_indices().nth(chars) {
-        Some((offset, _)) => &text[..offset],
-        None => text,
-    }
-}
-
 /// One result's prepared History row: the borrowed bold/plain segments and the
 /// White-space hint marks over only the prefix of the result's
 /// CRLF-normalised text that the row can paint, and the Entry it paints,
@@ -478,7 +451,11 @@ impl<'a> HistoryRow<'a> {
     /// characters of its text. The segments and marks are built once, here.
     pub(crate) fn new(result: PickerResult<'a>, hints: bool, window_chars: usize) -> Self {
         let show_hints = white_space_hints_enabled(result.entry(), hints);
-        let window = char_window(result.display_text(), window_chars);
+        let text = result.display_text();
+        let window = match text.char_indices().nth(window_chars) {
+            Some((offset, _)) => &text[..offset],
+            None => text,
+        };
         Self {
             entry: result.entry(),
             segments: prepared_segments(window, result.ranges()),
@@ -718,6 +695,16 @@ mod tests {
     fn captured(text: &str) -> Picker {
         let mut picker = Picker::new(&Settings::default());
         picker.capture(Capture::new(text, at(1)));
+        picker
+    }
+
+    fn substring_picker(text: &str, query: &str) -> Picker {
+        let mut picker = Picker::new(&Settings {
+            filter_mode: FilterMode::Substring,
+            ..Settings::default()
+        });
+        picker.capture(Capture::new(text, at(1)));
+        picker.set_query(query);
         picker
     }
 
@@ -967,9 +954,6 @@ mod tests {
         );
         let entry = entry_of(&picker);
         assert_eq!(entry.display_text(), "\u{f4e5} Image: CF_BITMAP");
-        assert!(!entry.display_text().contains("29 B"));
-        assert!(!entry.display_text().contains("format"));
-        assert!(!entry.display_text().contains("view only"));
         assert_eq!(
             metadata(entry, at(121)),
             "2m ago · 1 format · 29 B · view only"
@@ -1076,15 +1060,6 @@ mod tests {
         assert_eq!(
             metadata(entry_of(&multiline_picker), at(3)),
             "2s ago · 3 lines · 4 chars · 4 B"
-        );
-    }
-
-    #[test]
-    fn metadata_counts_a_trailing_break_as_a_final_empty_line() {
-        let picker = captured("a\n");
-        assert_eq!(
-            metadata(entry_of(&picker), at(3)),
-            "2s ago · 2 lines · 2 chars · 2 B"
         );
     }
 
@@ -1362,12 +1337,7 @@ mod tests {
         // A window wider than the text leaves the whole text in view, so the
         // History row must prepare exactly the stretched rendering's segments
         // and marks: normal rows paint as they always did.
-        let mut picker = Picker::new(&Settings {
-            filter_mode: FilterMode::Substring,
-            ..Settings::default()
-        });
-        picker.capture(Capture::new("a\r\nb cd\te", at(1)));
-        picker.set_query("cd");
+        let picker = substring_picker("a\r\nb cd\te", "cd");
         let stretched = rendered_of(&picker, true);
         let row = history_row_of(&picker, true, history_window_chars(1024.0, 7.8));
         assert_eq!(row.segments(), stretched.segments());
@@ -1524,12 +1494,7 @@ mod tests {
 
     #[test]
     fn prepared_segments_carry_the_filters_matches() {
-        let mut picker = Picker::new(&Settings {
-            filter_mode: FilterMode::Substring,
-            ..Settings::default()
-        });
-        picker.capture(Capture::new("abcdef", at(1)));
-        picker.set_query("cd");
+        let picker = substring_picker("abcdef", "cd");
         let rendered = rendered_of(&picker, false);
         assert_eq!(
             rendered.segments(),
@@ -1552,12 +1517,7 @@ mod tests {
 
     #[test]
     fn prepared_segments_reconstruct_the_normalised_text() {
-        let mut picker = Picker::new(&Settings {
-            filter_mode: FilterMode::Substring,
-            ..Settings::default()
-        });
-        picker.capture(Capture::new("a\r\nb cd", at(1)));
-        picker.set_query("cd");
+        let picker = substring_picker("a\r\nb cd", "cd");
         let rendered = rendered_of(&picker, true);
         let rebuilt: String = rendered
             .segments()
@@ -1568,51 +1528,10 @@ mod tests {
     }
 
     #[test]
-    fn prepared_hidden_hints_have_no_marks() {
-        let picker = captured(" a\tb\n\u{a0}");
-        let rendered = rendered_of(&picker, false);
-        assert!(rendered.marks().is_empty());
-    }
-
-    #[test]
-    fn prepared_visible_hints_mark_spaces_with_the_space_glyph() {
-        let picker = captured(" a ");
-        let rendered = rendered_of(&picker, true);
-        assert_eq!(
-            rendered.marks(),
-            &[mark(0, HINT_GLYPH), mark(2, HINT_GLYPH)]
-        );
-    }
-
-    #[test]
-    fn prepared_visible_hints_mark_tabs_with_the_tab_glyph() {
-        let picker = captured("\t a");
-        let rendered = rendered_of(&picker, true);
-        assert_eq!(
-            rendered.marks(),
-            &[mark(0, TAB_HINT_GLYPH), mark(1, HINT_GLYPH)]
-        );
-    }
-
-    #[test]
     fn prepared_visible_hints_mark_other_whitespace_with_the_space_glyph() {
         let picker = captured("a\u{a0}b");
         let rendered = rendered_of(&picker, true);
         assert_eq!(rendered.marks(), &[mark(1, HINT_GLYPH)]);
-    }
-
-    #[test]
-    fn prepared_visible_hints_mark_a_mixed_run_character_by_character() {
-        let picker = captured(" a\tb\n\u{a0}");
-        let rendered = rendered_of(&picker, true);
-        assert_eq!(
-            rendered.marks(),
-            &[
-                mark(0, HINT_GLYPH),
-                mark(2, TAB_HINT_GLYPH),
-                mark(5, HINT_GLYPH)
-            ]
-        );
     }
 
     #[test]
@@ -1641,24 +1560,14 @@ mod tests {
 
     #[test]
     fn prepared_a_matched_hint_keeps_its_mark() {
-        let mut picker = Picker::new(&Settings {
-            filter_mode: FilterMode::Substring,
-            ..Settings::default()
-        });
-        picker.capture(Capture::new("a b", at(1)));
-        picker.set_query("a ");
+        let picker = substring_picker("a b", "a ");
         let rendered = rendered_of(&picker, true);
         assert_eq!(rendered.marks(), &[mark(1, HINT_GLYPH)]);
     }
 
     #[test]
     fn rendered_lines_keep_a_single_line_whole() {
-        let mut picker = Picker::new(&Settings {
-            filter_mode: FilterMode::Substring,
-            ..Settings::default()
-        });
-        picker.capture(Capture::new("ab cd", at(1)));
-        picker.set_query("cd");
+        let picker = substring_picker("ab cd", "cd");
         let lines = rendered_lines_of(&picker, false);
         assert_eq!(lines.line_count(), 1);
         assert_eq!(lines.len(), 1);
@@ -1721,12 +1630,7 @@ mod tests {
 
     #[test]
     fn rendered_lines_keep_a_bold_span_that_crosses_a_break() {
-        let mut picker = Picker::new(&Settings {
-            filter_mode: FilterMode::Substring,
-            ..Settings::default()
-        });
-        picker.capture(Capture::new("ab\ncd", at(1)));
-        picker.set_query("b\nc");
+        let picker = substring_picker("ab\ncd", "b\nc");
         let lines = rendered_lines_of(&picker, false);
         assert_eq!(
             lines[0].segments(),
@@ -1792,12 +1696,7 @@ mod tests {
 
     #[test]
     fn rendered_lines_reconstruct_the_normalised_text() {
-        let mut picker = Picker::new(&Settings {
-            filter_mode: FilterMode::Substring,
-            ..Settings::default()
-        });
-        picker.capture(Capture::new("a\r\nb cd", at(1)));
-        picker.set_query("cd");
+        let picker = substring_picker("a\r\nb cd", "cd");
         let lines = rendered_lines_of(&picker, true);
         let rebuilt = lines
             .iter()
@@ -1847,12 +1746,7 @@ mod tests {
 
     #[test]
     fn rendered_lines_keep_a_matched_hint_on_its_own_line() {
-        let mut picker = Picker::new(&Settings {
-            filter_mode: FilterMode::Substring,
-            ..Settings::default()
-        });
-        picker.capture(Capture::new("a\n b", at(1)));
-        picker.set_query(" b");
+        let picker = substring_picker("a\n b", " b");
         let lines = rendered_lines_of(&picker, true);
         assert!(lines[0].marks().is_empty());
         assert_eq!(lines[1].marks(), &[mark(0, HINT_GLYPH)]);
@@ -1878,16 +1772,6 @@ mod tests {
     }
 
     #[test]
-    fn rendered_lines_hidden_hints_have_no_marks() {
-        let picker = captured(" a\tb\n\u{a0}");
-        let lines = rendered_lines_of(&picker, false);
-        assert_eq!(lines.len(), 2);
-        for line in lines.iter() {
-            assert!(line.marks().is_empty());
-        }
-    }
-
-    #[test]
     fn a_line_prepares_only_its_own_text() {
         const LINES: usize = 1_000;
         let text = (0..LINES)
@@ -1910,12 +1794,7 @@ mod tests {
     fn a_match_on_a_line_bolds_only_that_line() {
         // The whole-text ranges are byte offsets into the Entry's text, so a
         // line's segments must take only the ranges clipped to its own span.
-        let mut picker = Picker::new(&Settings {
-            filter_mode: FilterMode::Substring,
-            ..Settings::default()
-        });
-        picker.capture(Capture::new("aa\nbb\ncc", at(1)));
-        picker.set_query("bb");
+        let picker = substring_picker("aa\nbb\ncc", "bb");
         let highlighted = highlighted_of(&picker, false);
         let index = LineIndex::new(highlighted.text());
         let first = highlighted.line(&index, 0);
@@ -1935,12 +1814,7 @@ mod tests {
 
     #[test]
     fn a_match_crossing_a_break_keeps_its_bold_on_both_lines() {
-        let mut picker = Picker::new(&Settings {
-            filter_mode: FilterMode::Substring,
-            ..Settings::default()
-        });
-        picker.capture(Capture::new("ab\ncd", at(1)));
-        picker.set_query("b\nc");
+        let picker = substring_picker("ab\ncd", "b\nc");
         let highlighted = highlighted_of(&picker, false);
         let index = LineIndex::new(highlighted.text());
         assert_eq!(

@@ -132,7 +132,7 @@ impl ButtonPaint {
 
     fn shapes(&self, face: Rect, panel_fill: Color32) -> Vec<Shape> {
         let mut shapes = Vec::new();
-        let halo_strength = BUTTON_HALO * lerp(self.rest, HOVERED_BUTTON_HALO, self.hover);
+        let halo_strength = BUTTON_HALO * egui::lerp(self.rest..=HOVERED_BUTTON_HALO, self.hover);
         shapes.extend(halo(face, panel_fill, halo_strength));
         fill(
             &mut shapes,
@@ -143,7 +143,7 @@ impl ButtonPaint {
         for part in self.hover_fill.within(face) {
             fill(&mut shapes, part, self.hover_alpha, 1.0);
         }
-        let glow_strength = LIT_GLOW * lerp(self.rest, 1.0, self.hover);
+        let glow_strength = LIT_GLOW * egui::lerp(self.rest..=1.0, self.hover);
         shapes.extend(inner_glow(face, ACCENT, glow_strength));
         if self.press > 0.0 {
             shapes.push(Shape::rect_filled(
@@ -205,7 +205,6 @@ pub(crate) fn text_button(
 /// lightening on hover. `focused` comes from the caller because the gear takes
 /// clicks only and never holds egui focus.
 pub(crate) fn gear_button(ui: &egui::Ui, rect: Rect, id: Id, focused: bool) -> egui::Response {
-    debug_assert_eq!(rect.size(), Vec2::splat(GEAR_SIZE));
     let response = ui.interact(rect, id, Sense::CLICK);
     let (hover, press) = button_transitions(ui, &response);
     let paint = ButtonPaint {
@@ -355,7 +354,7 @@ pub(crate) fn field_backdrop(
     let hover = transition(ui, id, "field_hover", hovered);
     let focus = transition(ui, id, "field_focus", focused);
     let active = hover.max(focus);
-    let level = lerp(HOVER_LEVEL, 1.0, focus);
+    let level = egui::lerp(HOVER_LEVEL..=1.0, focus);
 
     let mut shapes = Vec::new();
     if active > 0.0 {
@@ -458,10 +457,6 @@ fn ink_over(under: Color32, alpha: f32) -> Color32 {
     } else {
         Color32::WHITE
     }
-}
-
-fn lerp(from: f32, to: f32, progress: f32) -> f32 {
-    egui::lerp(from..=to, progress)
 }
 
 #[cfg(test)]

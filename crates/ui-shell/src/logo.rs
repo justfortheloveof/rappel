@@ -73,7 +73,6 @@ enum TextureState {
 
 /// The canonical Logo asset, its logical size and fitted-canvas rasterization.
 pub struct Logo {
-    svg: &'static [u8],
     loader: LogoLoader,
     texture: TextureState,
 }
@@ -81,7 +80,6 @@ pub struct Logo {
 impl Logo {
     pub(crate) fn new() -> Self {
         Self {
-            svg: LOGO_SVG,
             loader: Box::new(load_image),
             texture: TextureState::NotLoaded,
         }
@@ -92,7 +90,6 @@ impl Logo {
         loader: impl Fn(u32, u32) -> Result<egui::ColorImage, LogoError> + 'static,
     ) -> Self {
         Self {
-            svg: LOGO_SVG,
             loader: Box::new(loader),
             texture: TextureState::NotLoaded,
         }
@@ -164,7 +161,7 @@ impl Logo {
         canvas_height: u32,
     ) -> Result<FittedLogo, LogoError> {
         let [fitted_width, fitted_height] = fitted_dimensions(canvas_width, canvas_height)?;
-        let image = load_image_from_svg(self.svg, fitted_width, fitted_height)?;
+        let image = load_image_from_svg(LOGO_SVG, fitted_width, fitted_height)?;
         let offset_x = (canvas_width - fitted_width) / 2;
         let offset_y = (canvas_height - fitted_height) / 2;
         let canvas_width_usize = canvas_width as usize;
@@ -236,6 +233,18 @@ mod tests {
             [width as usize, height as usize],
             egui::Color32::WHITE,
         ))
+    }
+
+    fn recording_logo() -> (Logo, Rc<RefCell<Vec<[u32; 2]>>>) {
+        let requested = Rc::new(RefCell::new(Vec::new()));
+        let logo = Logo::with_loader({
+            let requested = Rc::clone(&requested);
+            move |width, height| {
+                requested.borrow_mut().push([width, height]);
+                solid_image(width, height)
+            }
+        });
+        (logo, requested)
     }
 
     fn painted_logo(
@@ -343,14 +352,7 @@ mod tests {
             (2.0, [700, 368]),
         ] {
             let ctx = egui::Context::default();
-            let requested = Rc::new(RefCell::new(Vec::new()));
-            let mut logo = Logo::with_loader({
-                let requested = Rc::clone(&requested);
-                move |width, height| {
-                    requested.borrow_mut().push([width, height]);
-                    solid_image(width, height)
-                }
-            });
+            let (mut logo, requested) = recording_logo();
             logo.ensure_texture(&ctx, Logo::logical_size(), scale)
                 .expect("texture should load");
             assert_eq!(
@@ -372,14 +374,7 @@ mod tests {
             (2.0, [213, 112]),
         ] {
             let ctx = egui::Context::default();
-            let requested = Rc::new(RefCell::new(Vec::new()));
-            let mut logo = Logo::with_loader({
-                let requested = Rc::clone(&requested);
-                move |width, height| {
-                    requested.borrow_mut().push([width, height]);
-                    solid_image(width, height)
-                }
-            });
+            let (mut logo, requested) = recording_logo();
             logo.ensure_texture(&ctx, logical_size, scale)
                 .expect("texture should load");
             assert_eq!(
@@ -399,14 +394,7 @@ mod tests {
             ([350.0, 4.0], 0.001, [1, 1]),
         ] {
             let ctx = egui::Context::default();
-            let requested = Rc::new(RefCell::new(Vec::new()));
-            let mut logo = Logo::with_loader({
-                let requested = Rc::clone(&requested);
-                move |width, height| {
-                    requested.borrow_mut().push([width, height]);
-                    solid_image(width, height)
-                }
-            });
+            let (mut logo, requested) = recording_logo();
             logo.ensure_texture(&ctx, logical_size, scale)
                 .expect("texture should load");
             assert_eq!(
@@ -420,14 +408,7 @@ mod tests {
     #[test]
     fn cached_texture_is_reused_for_the_same_physical_size_and_rebuilt_for_a_changed_one() {
         let ctx = egui::Context::default();
-        let requested = Rc::new(RefCell::new(Vec::new()));
-        let mut logo = Logo::with_loader({
-            let requested = Rc::clone(&requested);
-            move |width, height| {
-                requested.borrow_mut().push([width, height]);
-                solid_image(width, height)
-            }
-        });
+        let (mut logo, requested) = recording_logo();
         let rect = egui::Rect::from_min_size(egui::Pos2::new(10.0, 20.0), egui::vec2(107.0, 56.0));
 
         logo.ensure_texture(&ctx, Logo::logical_size(), 1.0)

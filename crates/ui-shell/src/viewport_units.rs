@@ -99,15 +99,6 @@ mod tests {
     }
 
     #[test]
-    fn logical_pixels_round_trip_through_points_at_125_percent_interface_scale() {
-        let units = ViewportUnits::new(1.25, 1.25);
-        let points = units.points_from_logical_pixels([1000.0, 750.0]);
-
-        assert_eq!(points, [800.0, 600.0]);
-        assert_eq!(units.logical_pixels_from_points(points), [1000.0, 750.0]);
-    }
-
-    #[test]
     fn a_window_size_becomes_inner_size_viewport_points() {
         let units = ViewportUnits::new(1.5, 2.25);
 

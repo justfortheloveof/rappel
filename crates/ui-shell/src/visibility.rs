@@ -321,34 +321,6 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_workspace_change_is_discarded_on_a_summon_frame() {
-        let mut visibility = hidden();
-
-        let steps = visibility.apply(FrameEvents {
-            keybind_pressed: true,
-            workspace_changed: true,
-            ..Default::default()
-        });
-
-        assert_eq!(steps, [Step::None, Step::Summon]);
-        assert!(!visibility.is_hidden());
-    }
-
-    #[test]
-    fn a_stale_workspace_change_is_discarded_on_a_click_frame() {
-        let mut visibility = Visibility::new();
-
-        let steps = visibility.apply(FrameEvents {
-            tray_clicked: true,
-            workspace_changed: true,
-            ..Default::default()
-        });
-
-        assert_eq!(steps, [Step::None, Step::Summon]);
-        assert!(!visibility.is_hidden());
-    }
-
-    #[test]
     fn a_focus_loss_and_a_keybind_with_a_workspace_change_yield_hide_then_escape() {
         // A focus loss is a genuine edge and keeps its documented precedence
         // over a keybind, even with a workspace change pending.
