@@ -466,7 +466,7 @@ fn an_image_entry_without_candidates_paints_no_preview_and_no_extra_gap() {
 }
 
 #[test]
-fn a_view_only_image_entry_keeps_its_metadata_inventory_and_explanation_without_a_preview() {
+fn a_view_only_image_entry_marks_its_metadata_view_only_without_a_preview() {
     const DISPLAY: &str = "Image: CF_BITMAP";
     let content = image_content(DISPLAY, vec![unretained_representation("CF_BITMAP")]);
     let (mut shell, calls) =
