@@ -72,13 +72,13 @@ pub(crate) fn toggle_special_command() -> String {
 /// JSON output form. The reply is a JSON array of monitor objects, each
 /// carrying a `specialWorkspace` object that answers whether the dedicated
 /// special workspace is open.
-pub(crate) const MONITORS_QUERY: &'static str = "j/monitors";
+pub(crate) const MONITORS_QUERY: &str = "j/monitors";
 
 /// The query that reads every client window as JSON; the `j/` prefix asks
 /// for the JSON output form. The reply is a JSON array of client objects,
 /// each carrying a `pid` and a `workspace` object whose `name` answers
 /// which workspace the window sits on.
-pub(crate) const CLIENTS_QUERY: &'static str = "j/clients";
+pub(crate) const CLIENTS_QUERY: &str = "j/clients";
 
 /// Judges a `j/monitors` reply: whether the dedicated special workspace is
 /// open. The reply is parsed with the JSON parser: the top level is an array
@@ -147,13 +147,13 @@ pub(crate) fn app_window_workspace_is_special(reply: &str, pid: u32) -> Option<b
 
 /// The query that reads the currently active workspace as JSON; the `j/`
 /// prefix asks for the JSON output form.
-pub(crate) const ACTIVE_WORKSPACE_QUERY: &'static str = "j/activeworkspace";
+pub(crate) const ACTIVE_WORKSPACE_QUERY: &str = "j/activeworkspace";
 
 /// The query that reads the currently active window as JSON; the `j/` prefix
 /// asks for the JSON output form. Its `pid` answers "is the app's window the
 /// active window": the confirmation compares the pid against this process's,
 /// the same window identity the move commands select with.
-pub(crate) const ACTIVE_WINDOW_QUERY: &'static str = "j/activewindow";
+pub(crate) const ACTIVE_WINDOW_QUERY: &str = "j/activewindow";
 
 /// The summon move: a `hl.dsp.window.move` dispatch back onto the active
 /// workspace, given as a bare integer id. No `follow` key is sent — follow
