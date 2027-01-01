@@ -421,6 +421,11 @@ fn retained_blocks(captured: &CapturedContent) -> Vec<(u32, Vec<u8>)> {
 /// Asserts every retained block reads back verbatim after a restore.
 fn assert_retained_restored(case: &str, harness: &ShellHarness, retained: &[(u32, Vec<u8>)]) {
     let snapshot = harness.fixture().snapshot(case);
+    assert_retained_restored_in(case, &snapshot, retained);
+}
+
+/// Asserts every retained block reads back verbatim in a restored snapshot.
+fn assert_retained_restored_in(case: &str, snapshot: &Snapshot, retained: &[(u32, Vec<u8>)]) {
     let summary = snapshot.summary();
     for (format_id, expected) in retained {
         let actual = snapshot
@@ -442,4 +447,21 @@ fn assert_retained_restored(case: &str, harness: &ShellHarness, retained: &[(u32
             expected.len()
         );
     }
+}
+
+/// Asserts retained formats appear in the restored snapshot in recorded order.
+fn assert_retained_restore_order(case: &str, snapshot: &Snapshot, retained: &[(u32, Vec<u8>)]) {
+    let expected: Vec<u32> = retained.iter().map(|(format_id, _)| *format_id).collect();
+    let actual: Vec<u32> = snapshot
+        .formats
+        .iter()
+        .map(|format| format.id)
+        .filter(|format_id| expected.contains(format_id))
+        .collect();
+    assert_eq!(
+        actual,
+        expected,
+        "{case}: restored retained formats are out of order: {}",
+        snapshot.summary()
+    );
 }

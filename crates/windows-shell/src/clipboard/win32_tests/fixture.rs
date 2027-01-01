@@ -67,7 +67,16 @@ const CF_DSPENHMETAFILE: u32 = 0x008E;
 const CF_GDIOBJFIRST: u32 = 0x0300;
 const CF_GDIOBJLAST: u32 = 0x03FF;
 
-#[allow(dead_code)]
+/// The registered name of the marker that excludes content from monitor
+/// processing.
+pub(super) const EXCLUDE_FROM_MONITORING_MARKER: &str =
+    "ExcludeClipboardContentFromMonitorProcessing";
+/// The registered name of the marker that asks clipboard viewers to ignore the
+/// content.
+pub(super) const CLIPBOARD_VIEWER_IGNORE_MARKER: &str = "Clipboard Viewer Ignore";
+/// The registered name of the marker that controls clipboard history inclusion.
+pub(super) const CAN_INCLUDE_IN_HISTORY_MARKER: &str = "CanIncludeInClipboardHistory";
+
 static NEXT_FORMAT_INDEX: AtomicU32 = AtomicU32::new(1);
 
 /// A clipboard open that is always closed when the guard drops.
@@ -237,9 +246,8 @@ impl Fixture {
         Snapshot { sequence, formats }
     }
 
-    /// Registers a unique test format name and returns its format id.
-    #[allow(dead_code)]
-    pub(super) fn register_format(&self, slug: &str) -> u32 {
+    /// Registers a unique test format name and returns its id and exact name.
+    pub(super) fn register_format(&self, slug: &str) -> RegisteredFormat {
         register_format(slug)
     }
 }
@@ -250,11 +258,19 @@ impl Drop for Fixture {
     }
 }
 
-/// Registers a unique test format name and returns its format id.
-#[allow(dead_code)]
-pub(super) fn register_format(slug: &str) -> u32 {
+/// A registered clipboard format's id and exact registered name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RegisteredFormat {
+    pub(super) id: u32,
+    pub(super) name: String,
+}
+
+/// Registers a unique test format name and returns its id and exact name.
+pub(super) fn register_format(slug: &str) -> RegisteredFormat {
     let index = NEXT_FORMAT_INDEX.fetch_add(1, Ordering::Relaxed);
-    register_named_format(&format!("rappel.test.{slug}.{index}"))
+    let name = format!("rappel.test.{slug}.{index}");
+    let id = register_named_format(&name);
+    RegisteredFormat { id, name }
 }
 
 /// Registers an exact clipboard format name and returns its format id.
@@ -959,7 +975,26 @@ pub(super) fn rtf_block(text: &str) -> Vec<u8> {
     block.into_bytes()
 }
 
-/// Builds a four-byte little-endian DWORD zero marker payload.
-pub(super) fn dword_zero_block() -> Vec<u8> {
-    0u32.to_le_bytes().to_vec()
+/// Builds a four-byte little-endian DWORD block.
+pub(super) fn dword_block(value: u32) -> Vec<u8> {
+    value.to_le_bytes().to_vec()
+}
+
+/// Builds a four-byte little-endian LCID block for `CF_LOCALE`.
+pub(super) fn cf_locale_block(lcid: u32) -> Vec<u8> {
+    dword_block(lcid)
+}
+
+/// Builds a non-empty payload for a sensitivity marker's registered name.
+pub(super) fn marker_block(name: &str) -> Vec<u8> {
+    if name.eq_ignore_ascii_case(EXCLUDE_FROM_MONITORING_MARKER) {
+        return b"exclude clipboard monitor processing".to_vec();
+    }
+    if name.eq_ignore_ascii_case(CLIPBOARD_VIEWER_IGNORE_MARKER) {
+        return b"clipboard viewer ignore".to_vec();
+    }
+    if name.eq_ignore_ascii_case(CAN_INCLUDE_IN_HISTORY_MARKER) {
+        return dword_block(0);
+    }
+    panic!("unknown sensitivity marker format {name:?}");
 }
