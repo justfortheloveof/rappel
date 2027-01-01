@@ -1033,7 +1033,6 @@ impl ClipboardMonitorPort for TriggerMonitorPort {
 }
 
 /// Shared trigger control for a [`TriggerMonitorPort`].
-#[derive(Clone)]
 pub(super) struct TriggerMonitorHandle {
     shared: Arc<TriggerMonitorShared>,
 }

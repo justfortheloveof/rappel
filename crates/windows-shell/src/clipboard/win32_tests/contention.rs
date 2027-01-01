@@ -11,15 +11,16 @@ use super::{EVENT_DEADLINE, SHUTDOWN_DEADLINE, lock_suite};
 
 #[test]
 fn read_contention_retries_and_captures_after_release() {
-    const CASE: &str = "R-CN1 read contention retries and captures after release";
+    const CASE: &str = "read contention retries and captures after release";
     const TEXT: &str = "Rappel clipboard text behind read contention";
+    const HOLD: Duration = Duration::from_secs(1);
 
     let suite = lock_suite();
     let (port, trigger) = TriggerMonitorPort::new();
     let mut harness = AdapterHarness::start(CASE, &suite, Timings::default(), port);
     harness.set_blocks(CASE, &fixture::sequence_stable_text_blocks(TEXT));
 
-    let holder = fixture::ContentionHolder::start(Duration::from_secs(1));
+    let holder = fixture::ContentionHolder::start(HOLD);
     let hold_started = Instant::now();
     if let Err(error) = holder.wait_until_holding(EVENT_DEADLINE) {
         let elapsed = hold_started.elapsed();
@@ -38,7 +39,7 @@ fn read_contention_retries_and_captures_after_release() {
     harness.assert_quiet(CASE, 0);
     harness.await_text_capture(CASE, TEXT, 1);
     let elapsed = triggered.elapsed();
-    let minimum = Duration::from_millis(500);
+    let minimum = HOLD - Duration::from_millis(250);
     if elapsed < minimum || elapsed >= EVENT_DEADLINE {
         let state = harness.state_summary();
         let holder_summary = holder.summary();
@@ -77,10 +78,11 @@ fn read_contention_retries_and_captures_after_release() {
 
 #[test]
 fn read_contention_exhaustion_logs_once_and_recovers_after_release() {
-    const CASE: &str = "R-CN2 read contention exhaustion logs once and recovers after release";
+    const CASE: &str = "read contention exhaustion logs once and recovers after release";
     const HELD_TEXT: &str = "Rappel clipboard text held during contention";
     const NEW_TEXT: &str = "Rappel clipboard text captured after contention";
     const UNREADABLE_MESSAGE: &str = "clipboard copy could not be read";
+    const HOLD: Duration = Duration::from_secs(3);
 
     let suite = lock_suite();
     let timings = Timings {
@@ -95,7 +97,7 @@ fn read_contention_exhaustion_logs_once_and_recovers_after_release() {
     let mut harness = AdapterHarness::start(CASE, &suite, timings, port);
     harness.set_blocks(CASE, &fixture::sequence_stable_text_blocks(HELD_TEXT));
 
-    let holder = fixture::ContentionHolder::start(Duration::from_secs(10));
+    let holder = fixture::ContentionHolder::start(HOLD);
     let hold_started = Instant::now();
     if let Err(error) = holder.wait_until_holding(EVENT_DEADLINE) {
         let elapsed = hold_started.elapsed();
@@ -111,25 +113,26 @@ fn read_contention_exhaustion_logs_once_and_recovers_after_release() {
 
     let triggered = Instant::now();
     trigger.trigger_changed();
-    let events = harness.await_events(CASE, "the unreadable-copy log", |events| {
+    harness.await_events(CASE, "the unreadable-copy log", |events| {
         events
             .iter()
             .any(|event| event.message == UNREADABLE_MESSAGE)
     });
     let elapsed = triggered.elapsed();
-    let context = format!(
-        "after {:.3}s from the trigger; harness: {}; holder: {}; trigger monitor: {}",
-        elapsed.as_secs_f64(),
-        harness.state_summary(),
-        holder.summary(),
-        trigger.summary(),
-    );
-    assert_single_error_event(CASE, &events, UNREADABLE_MESSAGE, HELD_TEXT, &context);
 
     harness.assert_quiet(CASE, 0);
 
     let holder_before_release = holder.summary();
     drop(holder);
+    let events = harness.events();
+    let context = format!(
+        "after {:.3}s from the trigger; harness: {}; holder: {}; trigger monitor: {}",
+        elapsed.as_secs_f64(),
+        harness.state_summary(),
+        holder_before_release,
+        trigger.summary(),
+    );
+    assert_single_error_event(CASE, &events, UNREADABLE_MESSAGE, HELD_TEXT, &context);
 
     harness.set_blocks(CASE, &fixture::sequence_stable_text_blocks(NEW_TEXT));
     trigger.trigger_changed();

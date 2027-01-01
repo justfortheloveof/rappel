@@ -32,6 +32,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     UnregisterClassW, WNDCLASSEXW,
 };
 
+use super::super::clock::wait_until;
 use super::{CF_LOCALE, CF_OEMTEXT, CF_TEXT, CF_UNICODETEXT};
 
 const GMEM_INVALID_HANDLE: u32 = 0x8000;
@@ -287,28 +288,30 @@ pub(super) struct ContentionHolder {
 }
 
 impl ContentionHolder {
-    /// Spawns the holder thread, which owns the clipboard for up to `hold`.
-    pub(super) fn start(hold: Duration) -> Self {
+    /// Spawns the holder thread, which owns the clipboard for up to
+    /// `hold_duration`.
+    pub(super) fn start(hold_duration: Duration) -> Self {
         let shared: SharedContention =
             Arc::new((Mutex::new(ContentionState::default()), Condvar::new()));
         let thread_shared = Arc::clone(&shared);
         match thread::Builder::new()
             .name(CONTENTION_HOLDER_THREAD_NAME.to_owned())
-            .spawn(move || run_contention_holder(&thread_shared, hold))
+            .spawn(move || run_contention_holder(&thread_shared, hold_duration))
         {
             Ok(handle) => Self {
                 shared,
                 handle: Some(handle),
             },
             Err(error) => {
-                let (lock, condvar) = &*shared;
-                let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                state.error = Some(format!(
-                    "could not spawn the clipboard contention holder thread: {error}"
-                ));
-                state.finished = true;
+                let (_, condvar) = &*shared;
+                {
+                    let mut state = lock_contention(&shared);
+                    state.error = Some(format!(
+                        "could not spawn the clipboard contention holder thread: {error}"
+                    ));
+                    state.finished = true;
+                }
                 condvar.notify_all();
-                drop(state);
                 Self {
                     shared,
                     handle: None,
@@ -319,53 +322,41 @@ impl ContentionHolder {
 
     /// Waits up to `timeout` for the holder to open and hold the clipboard.
     pub(super) fn wait_until_holding(&self, timeout: Duration) -> Result<(), String> {
-        let (lock, condvar) = &*self.shared;
-        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let deadline = Instant::now().checked_add(timeout);
-        loop {
-            if state.holding {
-                return Ok(());
-            }
-            if let Some(error) = &state.error {
-                return Err(format!(
-                    "clipboard contention holder failed: {error}; {}",
-                    contention_summary(&state)
-                ));
-            }
-            if state.finished {
-                return Err(format!(
-                    "clipboard contention holder finished before holding the clipboard; {}",
-                    contention_summary(&state)
-                ));
-            }
-            state = match deadline {
-                Some(deadline) => {
-                    let now = Instant::now();
-                    if now >= deadline {
-                        return Err(format!(
-                            "timed out after {:.3}s waiting for the clipboard contention holder; {}",
-                            timeout.as_secs_f64(),
-                            contention_summary(&state)
-                        ));
-                    }
-                    let remaining = deadline.saturating_duration_since(now);
-                    let (new_state, _) = condvar
-                        .wait_timeout(state, remaining)
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    new_state
-                }
-                None => condvar
-                    .wait(state)
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
-            };
+        let (_, condvar) = &*self.shared;
+        let deadline = Instant::now() + timeout;
+        let state = wait_until(
+            condvar,
+            lock_contention(&self.shared),
+            deadline,
+            Instant::now,
+            |state| state.holding || state.error.is_some() || state.finished,
+        );
+        if state.holding {
+            return Ok(());
         }
+        if let Some(error) = &state.error {
+            return Err(format!(
+                "clipboard contention holder failed: {error}; {}",
+                contention_summary(&state)
+            ));
+        }
+        if state.finished {
+            return Err(format!(
+                "clipboard contention holder finished before holding the clipboard; {}",
+                contention_summary(&state)
+            ));
+        }
+        Err(format!(
+            "timed out after {:.3}s waiting for the clipboard contention holder; {}",
+            timeout.as_secs_f64(),
+            contention_summary(&state)
+        ))
     }
 
     /// Tells the holder to close the clipboard and finish.
     pub(super) fn release(&self) {
-        let (lock, condvar) = &*self.shared;
-        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.released = true;
+        let (_, condvar) = &*self.shared;
+        lock_contention(&self.shared).released = true;
         condvar.notify_all();
     }
 
@@ -376,25 +367,16 @@ impl ContentionHolder {
     }
 
     fn wait_for_finish(&self, timeout: Duration) -> bool {
-        let (lock, condvar) = &*self.shared;
-        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(deadline) = Instant::now().checked_add(timeout) else {
-            return state.finished;
-        };
-        loop {
-            if state.finished {
-                return true;
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                return false;
-            }
-            let remaining = deadline.saturating_duration_since(now);
-            let (new_state, _) = condvar
-                .wait_timeout(state, remaining)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state = new_state;
-        }
+        let (_, condvar) = &*self.shared;
+        let deadline = Instant::now() + timeout;
+        wait_until(
+            condvar,
+            lock_contention(&self.shared),
+            deadline,
+            Instant::now,
+            |state| state.finished,
+        )
+        .finished
     }
 }
 
@@ -412,19 +394,21 @@ impl Drop for ContentionHolder {
     }
 }
 
-fn run_contention_holder(shared: &SharedContention, hold: Duration) {
-    let result = hold_clipboard(shared, hold);
-    let (lock, condvar) = &**shared;
-    let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Err(error) = result {
-        state.error = Some(error);
+fn run_contention_holder(shared: &SharedContention, hold_duration: Duration) {
+    let result = hold_clipboard(shared, hold_duration);
+    let (_, condvar) = &**shared;
+    {
+        let mut state = lock_contention(shared);
+        if let Err(error) = result {
+            state.error = Some(error);
+        }
+        state.holding = false;
+        state.finished = true;
     }
-    state.holding = false;
-    state.finished = true;
     condvar.notify_all();
 }
 
-fn hold_clipboard(shared: &SharedContention, hold: Duration) -> Result<(), String> {
+fn hold_clipboard(shared: &SharedContention, hold_duration: Duration) -> Result<(), String> {
     let window = FixtureWindow::create().map_err(|error| {
         format!("clipboard contention holder could not create its owner window: {error}")
     })?;
@@ -438,31 +422,18 @@ fn hold_clipboard(shared: &SharedContention, hold: Duration) -> Result<(), Strin
         }
     };
     {
-        let (lock, condvar) = &**shared;
-        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (_, condvar) = &**shared;
+        let mut state = lock_contention(shared);
         state.holding = true;
         condvar.notify_all();
-        let deadline = Instant::now().checked_add(hold);
-        loop {
-            if state.released {
-                break;
-            }
-            let Some(deadline) = deadline else {
-                state = condvar
-                    .wait(state)
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                continue;
-            };
-            let now = Instant::now();
-            if now >= deadline {
-                break;
-            }
-            let remaining = deadline.saturating_duration_since(now);
-            let (new_state, _) = condvar
-                .wait_timeout(state, remaining)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state = new_state;
-        }
+        let deadline = Instant::now() + hold_duration;
+        drop(wait_until(
+            condvar,
+            state,
+            deadline,
+            Instant::now,
+            |state| state.released,
+        ));
     }
     drop(guard);
     drop(window);
