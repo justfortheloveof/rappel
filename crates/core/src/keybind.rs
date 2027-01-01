@@ -27,7 +27,7 @@ macro_rules! keybind_keys {
 
         impl KeybindKey {
             /// Every key in the set, in a stable order.
-            pub const ALL: [KeybindKey; { keybind_keys!(@count $($variant),+) }] = [
+            pub const ALL: [KeybindKey; 112] = [
                 $(Self::$variant,)+
             ];
 
@@ -43,12 +43,6 @@ macro_rules! keybind_keys {
                 Self::ALL.iter().find(|key| key.text() == name).copied()
             }
         }
-    };
-    (@count $($variant:ident),+) => {
-        <[()]>::len(&[$(keybind_keys!(@unit $variant)),+])
-    };
-    (@unit $variant:ident) => {
-        ()
     };
 }
 
