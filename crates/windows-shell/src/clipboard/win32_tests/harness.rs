@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use rappel_core::{
     CapturedContent, Kind, NativeShell, RestoreOutcome, ShellError, SizeBudget, WakeSignal,
 };
+use tracing::Level;
 
 use crate::WindowsShell;
 
@@ -89,13 +90,42 @@ pub(super) struct RecordedEvent {
     pub(super) fields: Vec<(String, String)>,
 }
 
+struct EventLog {
+    events: Mutex<Vec<RecordedEvent>>,
+    changed: Condvar,
+}
+
+impl EventLog {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            events: Mutex::new(Vec::new()),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<RecordedEvent>> {
+        self.events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn push(&self, event: RecordedEvent) {
+        self.lock().push(event);
+        self.changed.notify_all();
+    }
+
+    fn snapshot(&self) -> Vec<RecordedEvent> {
+        self.lock().clone()
+    }
+}
+
 struct RecordingSubscriber {
-    events: Arc<Mutex<Vec<RecordedEvent>>>,
+    events: Arc<EventLog>,
 }
 
 impl RecordingSubscriber {
-    fn new() -> (Self, Arc<Mutex<Vec<RecordedEvent>>>) {
-        let events = Arc::new(Mutex::new(Vec::new()));
+    fn new() -> (Self, Arc<EventLog>) {
+        let events = EventLog::new();
         (
             Self {
                 events: Arc::clone(&events),
@@ -158,14 +188,11 @@ impl tracing::Subscriber for RecordingSubscriber {
             fields: Vec::new(),
         };
         event.record(&mut visitor);
-        self.events
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(RecordedEvent {
-                level,
-                message: visitor.message,
-                fields: visitor.fields,
-            });
+        self.events.push(RecordedEvent {
+            level,
+            message: visitor.message,
+            fields: visitor.fields,
+        });
     }
 
     fn enter(&self, _span: &tracing::span::Id) {}
@@ -563,7 +590,7 @@ where
 {
     core: HarnessCore<ClipboardAdapter<M>>,
     dispatch: tracing::Dispatch,
-    events: Arc<Mutex<Vec<RecordedEvent>>>,
+    events: Arc<EventLog>,
     _suite: &'a SuiteGuard,
 }
 
@@ -694,10 +721,36 @@ where
     }
 
     pub(super) fn events(&self) -> Vec<RecordedEvent> {
-        self.events
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        self.events.snapshot()
+    }
+
+    pub(super) fn await_events(
+        &self,
+        row: &str,
+        condition: &str,
+        ready: impl Fn(&[RecordedEvent]) -> bool,
+    ) -> Vec<RecordedEvent> {
+        let started = Instant::now();
+        let deadline = started + EVENT_DEADLINE;
+        let events = wait_until(
+            &self.events.changed,
+            self.events.lock(),
+            deadline,
+            Instant::now,
+            |events| ready(events),
+        )
+        .clone();
+        if !ready(&events) {
+            let elapsed = started.elapsed();
+            let state = self.state_summary();
+            panic!(
+                "{row}: timed out after {:.3}s waiting for {condition} (deadline {:.3}s); {state}; events: [{}]",
+                elapsed.as_secs_f64(),
+                EVENT_DEADLINE.as_secs_f64(),
+                describe_events(&events, None),
+            );
+        }
+        events
     }
 
     pub(super) fn state_summary(&self) -> String {
@@ -920,6 +973,131 @@ impl MonitorStop for RecoveringMonitorStop {
             self.shared.notify_all();
         }
         MonitorStop::stop(self.inner);
+    }
+}
+
+struct TriggerMonitorShared {
+    state: Mutex<TriggerMonitorState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct TriggerMonitorState {
+    queued: usize,
+    stopped: bool,
+    delivered: usize,
+    waits: usize,
+    stop_calls: usize,
+}
+
+impl TriggerMonitorShared {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(TriggerMonitorState::default()),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, TriggerMonitorState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// Deterministic monitor port driven by a [`TriggerMonitorHandle`].
+pub(super) struct TriggerMonitorPort {
+    shared: Arc<TriggerMonitorShared>,
+}
+
+impl TriggerMonitorPort {
+    pub(super) fn new() -> (Self, TriggerMonitorHandle) {
+        let shared = TriggerMonitorShared::new();
+        (
+            Self {
+                shared: Arc::clone(&shared),
+            },
+            TriggerMonitorHandle { shared },
+        )
+    }
+}
+
+impl ClipboardMonitorPort for TriggerMonitorPort {
+    type Monitor = TriggerMonitor;
+
+    fn create(&mut self) -> Result<TriggerMonitor, String> {
+        Ok(TriggerMonitor {
+            shared: Arc::clone(&self.shared),
+        })
+    }
+}
+
+/// Shared trigger control for a [`TriggerMonitorPort`].
+#[derive(Clone)]
+pub(super) struct TriggerMonitorHandle {
+    shared: Arc<TriggerMonitorShared>,
+}
+
+impl TriggerMonitorHandle {
+    pub(super) fn trigger_changed(&self) {
+        let mut state = self.shared.lock();
+        state.queued = state.queued.saturating_add(1);
+        self.shared.changed.notify_all();
+    }
+
+    pub(super) fn summary(&self) -> String {
+        let state = self.shared.lock();
+        format!(
+            "trigger monitor queued: {}, stopped: {}, delivered: {}, waits: {}, stop calls: {}",
+            state.queued, state.stopped, state.delivered, state.waits, state.stop_calls,
+        )
+    }
+}
+
+pub(crate) struct TriggerMonitor {
+    shared: Arc<TriggerMonitorShared>,
+}
+
+impl ClipboardMonitor for TriggerMonitor {
+    type Stop = TriggerMonitorStop;
+
+    fn stop_handle(&self) -> TriggerMonitorStop {
+        TriggerMonitorStop {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    fn next(&mut self) -> Result<MonitorSignal, String> {
+        let mut state = self.shared.lock();
+        state.waits += 1;
+        loop {
+            if state.stopped {
+                return Ok(MonitorSignal::Stopped);
+            }
+            if state.queued > 0 {
+                state.queued -= 1;
+                state.delivered += 1;
+                return Ok(MonitorSignal::Changed);
+            }
+            state = self
+                .shared
+                .changed
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+}
+
+pub(crate) struct TriggerMonitorStop {
+    shared: Arc<TriggerMonitorShared>,
+}
+
+impl MonitorStop for TriggerMonitorStop {
+    fn stop(self) {
+        let mut state = self.shared.lock();
+        state.stop_calls += 1;
+        state.stopped = true;
+        self.shared.changed.notify_all();
     }
 }
 
@@ -1172,4 +1350,56 @@ impl Drop for ShellHarness {
     fn drop(&mut self) {
         let _ = panic::catch_unwind(AssertUnwindSafe(|| self.shutdown()));
     }
+}
+
+pub(super) fn assert_single_error_event(
+    case: &str,
+    events: &[RecordedEvent],
+    expected_message: &str,
+    payload: &str,
+    context: &str,
+) {
+    let content_leaked = events.iter().any(|event| {
+        event.message.contains(payload)
+            || event
+                .fields
+                .iter()
+                .any(|(name, value)| name.contains(payload) || value.contains(payload))
+    });
+    if events.len() != 1
+        || events[0].level != Level::ERROR
+        || events[0].message != expected_message
+        || !events[0].fields.is_empty()
+        || content_leaked
+    {
+        panic!(
+            "{case}: expected exactly one content-free ERROR event with message {expected_message:?}; {context}; events: [{}]",
+            describe_events(events, Some(expected_message)),
+        );
+    }
+}
+
+pub(super) fn describe_events(events: &[RecordedEvent], expected_message: Option<&str>) -> String {
+    events
+        .iter()
+        .map(|event| describe_event(event, expected_message))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+pub(super) fn describe_event(event: &RecordedEvent, expected_message: Option<&str>) -> String {
+    let message = match expected_message {
+        Some(expected) if event.message == expected => format!("message={expected:?}"),
+        _ => format!(
+            "message=unexpected message ({} chars)",
+            event.message.chars().count()
+        ),
+    };
+    let fields = event
+        .fields
+        .iter()
+        .map(|(name, value)| format!("{name}={} chars", value.chars().count()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("level={:?} {message} fields=[{fields}]", event.level)
 }

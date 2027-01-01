@@ -15,6 +15,7 @@ use fixture::{FormatSnapshot, Snapshot};
 use harness::ShellHarness;
 
 mod capture_restore;
+mod contention;
 mod echo;
 mod fidelity;
 mod fixture;

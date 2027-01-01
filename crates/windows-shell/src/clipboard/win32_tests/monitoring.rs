@@ -3,13 +3,13 @@
 use std::time::{Duration, Instant};
 
 use rappel_core::SizeBudget;
-use tracing::Level;
 
 use super::super::platform::Win32MonitorPort;
 use super::super::timings::Timings;
 use super::fixture;
 use super::harness::{
-    AdapterHarness, BlockingWriter, RecordedEvent, RecoveringMonitorPort, ShellHarness,
+    AdapterHarness, BlockingWriter, RecoveringMonitorPort, ShellHarness, assert_single_error_event,
+    describe_events,
 };
 use super::{CF_UNICODETEXT, EVENT_DEADLINE, SHUTDOWN_DEADLINE, lock_suite};
 
@@ -260,56 +260,4 @@ fn bounded_shutdown_with_real_ports_is_quiet_when_idle_and_reports_a_blocked_own
         control.summary(),
     );
     assert_single_error_event(BLOCKED_CASE, &events, BLOCKED_MESSAGE, TEXT, &context);
-}
-
-fn assert_single_error_event(
-    case: &str,
-    events: &[RecordedEvent],
-    expected_message: &str,
-    payload: &str,
-    context: &str,
-) {
-    let content_leaked = events.iter().any(|event| {
-        event.message.contains(payload)
-            || event
-                .fields
-                .iter()
-                .any(|(name, value)| name.contains(payload) || value.contains(payload))
-    });
-    if events.len() != 1
-        || events[0].level != Level::ERROR
-        || events[0].message != expected_message
-        || !events[0].fields.is_empty()
-        || content_leaked
-    {
-        panic!(
-            "{case}: expected exactly one content-free ERROR event with message {expected_message:?}; {context}; events: [{}]",
-            describe_events(events, Some(expected_message)),
-        );
-    }
-}
-
-fn describe_events(events: &[RecordedEvent], expected_message: Option<&str>) -> String {
-    events
-        .iter()
-        .map(|event| describe_event(event, expected_message))
-        .collect::<Vec<_>>()
-        .join("; ")
-}
-
-fn describe_event(event: &RecordedEvent, expected_message: Option<&str>) -> String {
-    let message = match expected_message {
-        Some(expected) if event.message == expected => format!("message={expected:?}"),
-        _ => format!(
-            "message=unexpected message ({} chars)",
-            event.message.chars().count()
-        ),
-    };
-    let fields = event
-        .fields
-        .iter()
-        .map(|(name, value)| format!("{name}={} chars", value.chars().count()))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("level={:?} {message} fields=[{fields}]", event.level)
 }
