@@ -1,9 +1,10 @@
 //! End-to-end tests against the real Windows clipboard.
 //!
 //! These tests require an interactive Windows desktop with a working clipboard
-//! and monitor. They run serially through a process-wide lock and replace the
-//! current clipboard content without saving or restoring it. Waits are bounded,
-//! and cleanup runs on both success and unwind.
+//! and monitor. They run serially through a process-wide lock held by each test
+//! harness and replace the current clipboard content without saving or
+//! restoring it. Waits are bounded, and cleanup runs on both success and
+//! unwind.
 
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -23,7 +24,7 @@ pub(super) const QUIET_PERIOD: Duration = Duration::from_millis(250);
 
 static SUITE_LOCK: Mutex<()> = Mutex::new(());
 
-/// Holds the suite-wide clipboard lock until it drops.
+/// Holds the process-wide clipboard lock until it drops.
 struct SuiteGuard {
     _guard: MutexGuard<'static, ()>,
 }

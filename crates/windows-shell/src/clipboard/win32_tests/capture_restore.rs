@@ -1,4 +1,4 @@
-//! Unicode text capture and restore row.
+//! Unicode text capture and restore.
 
 use rappel_core::{FormatRole, Kind, RestoreOutcome, SizeBudget};
 
@@ -7,22 +7,37 @@ use super::harness::ShellHarness;
 use super::lock_suite;
 
 const CF_TEXT: u32 = 1;
+const CF_BITMAP: u32 = 2;
+const CF_METAFILEPICT: u32 = 3;
 const CF_OEMTEXT: u32 = 7;
+const CF_DIB: u32 = 8;
+const CF_PALETTE: u32 = 9;
 const CF_UNICODETEXT: u32 = 13;
+const CF_ENHMETAFILE: u32 = 14;
+const CF_HDROP: u32 = 15;
 const CF_LOCALE: u32 = 16;
+const CF_DIBV5: u32 = 17;
+const CF_OWNERDISPLAY: u32 = 0x0080;
+const CF_DSPTEXT: u32 = 0x0081;
+const CF_DSPBITMAP: u32 = 0x0082;
+const CF_DSPMETAFILEPICT: u32 = 0x0083;
+const CF_DSPENHMETAFILE: u32 = 0x008E;
+const CF_GDIOBJFIRST: u32 = 0x0300;
+const CF_GDIOBJLAST: u32 = 0x03FF;
 
+const CASE: &str = "unicode text round trip";
 const TEXT: &str = "Rappel café 😀 text";
 
 #[test]
-fn r_cr1_unicode_text_round_trip() {
-    let _suite = lock_suite();
-    let mut harness = ShellHarness::start(SizeBudget::default());
+fn unicode_text_round_trip() {
+    let mut harness = ShellHarness::start(lock_suite(), SizeBudget::default());
 
     let mut units: Vec<u16> = TEXT.encode_utf16().collect();
     units.extend([0, 0, 0]);
     let bytes: Vec<u8> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
 
     harness.fixture().set_block(CF_UNICODETEXT, &bytes);
+    let captured = harness.await_capture(CASE);
     let snapshot = harness.fixture().snapshot();
 
     let original = snapshot
@@ -31,41 +46,39 @@ fn r_cr1_unicode_text_round_trip() {
         .find(|format| format.id == CF_UNICODETEXT)
         .unwrap_or_else(|| {
             panic!(
-                "R-CR1: snapshot does not contain CF_UNICODETEXT: {}",
+                "{CASE}: snapshot does not contain CF_UNICODETEXT: {}",
                 snapshot.summary()
             )
         });
     assert_eq!(
         original.bytes.as_deref(),
         Some(bytes.as_slice()),
-        "R-CR1: snapshot CF_UNICODETEXT bytes differ: {}",
+        "{CASE}: snapshot CF_UNICODETEXT bytes differ: {}",
         snapshot.summary()
     );
-
-    let captured = harness.await_capture("R-CR1");
 
     assert_eq!(
         captured.kind(),
         Kind::Text,
-        "R-CR1: capture kind differs: {}",
+        "{CASE}: capture kind differs: {}",
         snapshot.summary()
     );
     assert_eq!(
         captured.display_text(),
         TEXT,
-        "R-CR1: display text differs: {}",
+        "{CASE}: display text differs: {}",
         snapshot.summary()
     );
 
     assert!(
         snapshot.formats.len() <= 256,
-        "R-CR1: snapshot has more than 256 formats: {}",
+        "{CASE}: snapshot has more than 256 formats: {}",
         snapshot.summary()
     );
     assert_eq!(
         captured.bundle().len(),
         snapshot.formats.len(),
-        "R-CR1: bundle length differs from snapshot: {}",
+        "{CASE}: bundle length differs from snapshot: {}",
         snapshot.summary()
     );
 
@@ -73,7 +86,7 @@ fn r_cr1_unicode_text_round_trip() {
         captured.bundle().iter().zip(&snapshot.formats).enumerate()
     {
         let context = format!(
-            "R-CR1: representation {index} format {} disagrees with snapshot: {}",
+            "{CASE}: representation {index} format {} disagrees with snapshot: {}",
             representation.format_id(),
             snapshot.summary()
         );
@@ -96,14 +109,14 @@ fn r_cr1_unicode_text_round_trip() {
         if expected_role != FormatRole::Denied {
             assert!(
                 format.size.is_some(),
-                "R-CR1: snapshot format {} has no size: {}",
+                "{CASE}: snapshot format {} has no size: {}",
                 format.id,
                 snapshot.summary()
             );
             if format.bytes.as_ref().is_some_and(|bytes| !bytes.is_empty()) {
                 assert!(
                     representation.is_retained(),
-                    "R-CR1: small non-empty format {} was not retained: {}",
+                    "{CASE}: small non-empty format {} was not retained: {}",
                     format.id,
                     snapshot.summary()
                 );
@@ -114,15 +127,15 @@ fn r_cr1_unicode_text_round_trip() {
     let write_result = harness.write(captured);
     assert!(
         write_result.is_ok(),
-        "R-CR1: write failed: {write_result:?}; {}",
+        "{CASE}: write failed: {write_result:?}; {}",
         snapshot.summary()
     );
 
-    let outcome = harness.await_restore_outcome("R-CR1");
+    let outcome = harness.await_restore_outcome(CASE);
     assert_eq!(
         outcome,
         RestoreOutcome::Accepted,
-        "R-CR1: restore outcome differs: {}",
+        "{CASE}: restore outcome differs: {}",
         snapshot.summary()
     );
 
@@ -130,7 +143,7 @@ fn r_cr1_unicode_text_round_trip() {
     assert_eq!(
         restored.as_deref(),
         Some(bytes.as_slice()),
-        "R-CR1: restored CF_UNICODETEXT bytes differ: {}",
+        "{CASE}: restored CF_UNICODETEXT bytes differ: {}",
         snapshot.summary()
     );
 }
@@ -141,21 +154,21 @@ fn expected_label(format: &FormatSnapshot) -> String {
     }
     match format.id {
         CF_TEXT => "CF_TEXT".to_owned(),
-        2 => "CF_BITMAP".to_owned(),
-        3 => "CF_METAFILEPICT".to_owned(),
+        CF_BITMAP => "CF_BITMAP".to_owned(),
+        CF_METAFILEPICT => "CF_METAFILEPICT".to_owned(),
         CF_OEMTEXT => "CF_OEMTEXT".to_owned(),
-        8 => "CF_DIB".to_owned(),
-        9 => "CF_PALETTE".to_owned(),
+        CF_DIB => "CF_DIB".to_owned(),
+        CF_PALETTE => "CF_PALETTE".to_owned(),
         CF_UNICODETEXT => "CF_UNICODETEXT".to_owned(),
-        14 => "CF_ENHMETAFILE".to_owned(),
-        15 => "CF_HDROP".to_owned(),
+        CF_ENHMETAFILE => "CF_ENHMETAFILE".to_owned(),
+        CF_HDROP => "CF_HDROP".to_owned(),
         CF_LOCALE => "CF_LOCALE".to_owned(),
-        17 => "CF_DIBV5".to_owned(),
-        0x0080 => "CF_OWNERDISPLAY".to_owned(),
-        0x0081 => "CF_DSPTEXT".to_owned(),
-        0x0082 => "CF_DSPBITMAP".to_owned(),
-        0x0083 => "CF_DSPMETAFILEPICT".to_owned(),
-        0x008E => "CF_DSPENHMETAFILE".to_owned(),
+        CF_DIBV5 => "CF_DIBV5".to_owned(),
+        CF_OWNERDISPLAY => "CF_OWNERDISPLAY".to_owned(),
+        CF_DSPTEXT => "CF_DSPTEXT".to_owned(),
+        CF_DSPBITMAP => "CF_DSPBITMAP".to_owned(),
+        CF_DSPMETAFILEPICT => "CF_DSPMETAFILEPICT".to_owned(),
+        CF_DSPENHMETAFILE => "CF_DSPENHMETAFILE".to_owned(),
         id => format!("Format 0x{id:04X}"),
     }
 }
@@ -176,8 +189,16 @@ fn expected_role(format: &FormatSnapshot) -> FormatRole {
 fn is_denied_format(id: u32) -> bool {
     matches!(
         id,
-        2 | 3 | 9 | 14 | 0x0080 | 0x0081 | 0x0082 | 0x0083 | 0x008E
-    ) || (0x0300..=0x03FF).contains(&id)
+        CF_BITMAP
+            | CF_METAFILEPICT
+            | CF_PALETTE
+            | CF_ENHMETAFILE
+            | CF_OWNERDISPLAY
+            | CF_DSPTEXT
+            | CF_DSPBITMAP
+            | CF_DSPMETAFILEPICT
+            | CF_DSPENHMETAFILE
+    ) || (CF_GDIOBJFIRST..=CF_GDIOBJLAST).contains(&id)
 }
 
 fn is_marker_name(name: &str) -> bool {

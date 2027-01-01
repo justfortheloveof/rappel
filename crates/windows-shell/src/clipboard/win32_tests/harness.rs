@@ -12,7 +12,7 @@ use rappel_core::{
 use crate::WindowsShell;
 
 use super::fixture::Fixture;
-use super::{EVENT_DEADLINE, TimeoutReport};
+use super::{EVENT_DEADLINE, SuiteGuard, TimeoutReport};
 
 /// A signal counter that wakes bounded waits without losing notifications.
 pub(super) struct WakeHandle {
@@ -78,18 +78,21 @@ impl WakeHandle {
     }
 }
 
-/// One started shell, its fixture and the queues already drained from it.
+/// One started shell, its fixture, the queues already drained from it and the
+/// suite lock held until the harness drops.
 pub(super) struct ShellHarness {
     shell: WindowsShell,
     wake: WakeHandle,
     fixture: Fixture,
     pending_captures: VecDeque<CapturedContent>,
     pending_outcomes: VecDeque<RestoreOutcome>,
+    _suite: SuiteGuard,
 }
 
 impl ShellHarness {
-    /// Clears the clipboard, then starts the real Windows shell.
-    pub(super) fn start(size_budget: SizeBudget) -> Self {
+    /// Clears the clipboard, then starts the real Windows shell while holding
+    /// the suite lock.
+    pub(super) fn start(suite: SuiteGuard, size_budget: SizeBudget) -> Self {
         let fixture = Fixture::new();
         let mut shell = WindowsShell::new();
         let wake = WakeHandle::new();
@@ -102,16 +105,12 @@ impl ShellHarness {
             fixture,
             pending_captures: VecDeque::new(),
             pending_outcomes: VecDeque::new(),
+            _suite: suite,
         }
     }
 
     pub(super) fn fixture(&self) -> &Fixture {
         &self.fixture
-    }
-
-    #[allow(dead_code)]
-    pub(super) fn fixture_mut(&mut self) -> &mut Fixture {
-        &mut self.fixture
     }
 
     /// Queues a write through the public shell interface.

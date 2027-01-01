@@ -211,12 +211,6 @@ impl Fixture {
     }
 }
 
-impl Default for Fixture {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = self.try_clear();
