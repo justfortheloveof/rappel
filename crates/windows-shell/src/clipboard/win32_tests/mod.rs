@@ -19,6 +19,7 @@ mod fidelity;
 mod fixture;
 mod harness;
 mod limits;
+mod monitoring;
 
 const CF_TEXT: u32 = 1;
 const CF_BITMAP: u32 = 2;
@@ -42,10 +43,8 @@ const CF_GDIOBJLAST: u32 = 0x03FF;
 /// Bound for waits on a start, capture or restore event.
 pub(super) const EVENT_DEADLINE: Duration = Duration::from_secs(5);
 /// Bound for checking the default shutdown limit.
-#[allow(dead_code)]
 pub(super) const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(3);
 /// Quiet window for asserting that no extra event arrives.
-#[allow(dead_code)]
 pub(super) const QUIET_PERIOD: Duration = Duration::from_millis(250);
 
 static SUITE_LOCK: Mutex<()> = Mutex::new(());
