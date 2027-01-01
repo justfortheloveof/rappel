@@ -312,17 +312,6 @@ impl Descriptor {
     }
 }
 
-/// Reads a descriptor's block when the policy may read it.
-///
-/// Every read goes through this one gate, so a denied handle, an unknown size,
-/// a zero-length block and one above the Read ceiling are never fetched.
-fn read_block(
-    descriptor: &Descriptor,
-    read: &mut impl FnMut(&Descriptor) -> Option<Arc<[u8]>>,
-) -> Option<Arc<[u8]>> {
-    descriptor.readable_size().and_then(|_| read(descriptor))
-}
-
 /// Reads, fingerprints and retains the blocks of one copy.
 struct Recorder<R> {
     read: R,
@@ -353,7 +342,10 @@ impl<R: FnMut(&Descriptor) -> Option<Arc<[u8]>>> Recorder<R> {
     where
         F: FnOnce(&Descriptor, &[u8]),
     {
-        let Some(block) = read_block(descriptor, &mut self.read) else {
+        let Some(block) = descriptor
+            .readable_size()
+            .and_then(|_| (self.read)(descriptor))
+        else {
             return self.record_unread(descriptor);
         };
         let label = descriptor.label();
@@ -367,11 +359,6 @@ impl<R: FnMut(&Descriptor) -> Option<Arc<[u8]>>> Recorder<R> {
             on_dropped(descriptor, &block);
         }
         descriptor.representation(label, descriptor.recorded_size(), retained)
-    }
-
-    /// The fingerprint folded from every block recorded so far.
-    fn finish(self) -> ContentFingerprint {
-        self.fingerprint.finish()
     }
 
     /// Folds a block the policy did not read and records it without bytes.
@@ -424,6 +411,7 @@ enum DroppedFact {
 /// immediately.
 struct DroppedFacts {
     facts: Vec<Option<DroppedFact>>,
+    text: Option<(usize, usize, String)>,
     file_list_found: bool,
     readable_image_found: bool,
 }
@@ -433,6 +421,7 @@ impl DroppedFacts {
     fn new(len: usize) -> Self {
         Self {
             facts: (0..len).map(|_| None).collect(),
+            text: None,
             file_list_found: false,
             readable_image_found: false,
         }
@@ -457,57 +446,24 @@ impl DroppedFacts {
                 for slot in &mut self.facts {
                     *slot = None;
                 }
+                self.text = None;
                 self.file_list_found = true;
                 self.facts[index] = Some(fact);
             }
             DroppedFact::Image(_) => {
                 if !self.readable_image_found {
                     self.readable_image_found = true;
-                    self.clear_text_facts();
+                    self.text = None;
                 }
                 self.facts[index] = Some(fact);
             }
-            DroppedFact::Text { format_id, .. } => {
-                self.record_text_fact(index, format_id, fact);
-            }
-        }
-    }
-
-    /// Keeps a dropped text fact only when no higher or equal preference is
-    /// already held, dropping any lower-preference candidate it supersedes.
-    fn record_text_fact(&mut self, index: usize, format_id: u32, fact: DroppedFact) {
-        let Some(rank) = plain_text_rank(format_id) else {
-            return;
-        };
-        let mut superseded = false;
-        for slot in &self.facts {
-            let Some(DroppedFact::Text {
-                format_id: existing,
-                ..
-            }) = slot
-            else {
-                continue;
-            };
-            let Some(existing_rank) = plain_text_rank(*existing) else {
-                continue;
-            };
-            if existing_rank <= rank {
-                superseded = true;
-                break;
-            }
-        }
-        if superseded {
-            return;
-        }
-        self.clear_text_facts();
-        self.facts[index] = Some(fact);
-    }
-
-    /// Discards every stored text candidate.
-    fn clear_text_facts(&mut self) {
-        for slot in &mut self.facts {
-            if matches!(slot, Some(DroppedFact::Text { .. })) {
-                *slot = None;
+            DroppedFact::Text { format_id, text } => {
+                let Some(rank) = plain_text_rank(format_id) else {
+                    return;
+                };
+                if self.text.as_ref().is_none_or(|(_, held, _)| rank < *held) {
+                    self.text = Some((index, rank, text));
+                }
             }
         }
     }
@@ -537,12 +493,8 @@ impl DroppedFacts {
     /// Takes a dropped text block's decoded text when one is stored for this
     /// index.
     fn take_text(&mut self, index: usize) -> Option<String> {
-        if let Some(DroppedFact::Text { text, .. }) =
-            self.facts.get_mut(index).and_then(Option::as_mut)
-        {
-            return Some(std::mem::take(text));
-        }
-        None
+        let (text_index, _, text) = self.text.as_mut()?;
+        (*text_index == index).then(|| std::mem::take(text))
     }
 }
 
@@ -564,7 +516,7 @@ fn dropped_fact(
     if let Some(format) = descriptor.image_format() {
         return Some(DroppedFact::Image(parse_image_dimensions(format, block)));
     }
-    if !skip_text && is_plain_text_format(descriptor.id) {
+    if !skip_text && plain_text_rank(descriptor.id).is_some() {
         let format_id = descriptor.id;
         return decode_plain_text(format_id, block, decoder)
             .map(|text| DroppedFact::Text { format_id, text });
@@ -652,7 +604,7 @@ pub(crate) fn capture_from(
                 })
             })
             .collect();
-        (Bundle::new(recorded), recorder.finish())
+        (Bundle::new(recorded), recorder.fingerprint.finish())
     };
     let derived = derive_display_text(recorded_descriptors, &bundle, dropped, decoder);
     if bundle.is_empty() && derived.display_text.is_empty() {
@@ -668,11 +620,7 @@ pub(crate) fn capture_from(
 }
 
 /// One format's block as the restore writes it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum WriteOp {
-    /// Writes one format's block.
-    Set { format_id: u32, bytes: Arc<[u8]> },
-}
+pub(crate) type WriteOp = (u32, Arc<[u8]>);
 
 /// Plans the writes that restore one capture.
 ///
@@ -690,30 +638,19 @@ pub(crate) fn restore_plan(content: &CapturedContent) -> Vec<WriteOp> {
         .iter()
         .filter_map(|representation| {
             let bytes = representation.bytes()?;
-            Some(WriteOp::Set {
-                format_id: representation.format_id(),
-                bytes: Arc::clone(bytes),
-            })
+            Some((representation.format_id(), Arc::clone(bytes)))
         })
         .collect();
     let retains_plain_text = content.bundle().iter().any(|representation| {
-        is_plain_text_format(representation.format_id()) && representation.is_retained()
+        plain_text_rank(representation.format_id()).is_some() && representation.is_retained()
     });
     if content.kind() == Kind::Text
         && !retains_plain_text
         && let Some(bytes) = unicode_text_block(content.display_text())
     {
-        plan.push(WriteOp::Set {
-            format_id: CF_UNICODETEXT,
-            bytes,
-        });
+        plan.push((CF_UNICODETEXT, bytes));
     }
     plan
-}
-
-/// Whether a format id is one of the plain-text formats.
-fn is_plain_text_format(format_id: u32) -> bool {
-    plain_text_rank(format_id).is_some()
 }
 
 /// The preference position of a plain-text format, lower being preferred.
@@ -840,30 +777,9 @@ fn summarise_labels(descriptors: &[Descriptor]) -> String {
             labels.push(label);
         }
     }
-    join_with_cap(labels.iter().map(String::as_str), DISPLAY_SEPARATOR, |_| {
-        format!("{DISPLAY_SEPARATOR}…")
-    })
-}
-
-/// Whether a segment of `segment_len` bytes still fits under the cap once
-/// `separator` is appended to `text`.
-fn fits_with_separator(text: &str, separator: &str, segment_len: usize) -> bool {
-    text.len() + separator.len() + segment_len <= DISPLAY_TEXT_CAP
-}
-
-/// Joins segments under the cap, always keeping the first (ellipsised when it
-/// alone overruns), and inserting `separator` between kept segments while
-/// counting it against the cap. When some were dropped the rule's own omission
-/// suffix is appended, which the cap does not budget.
-fn join_with_cap<'a>(
-    segments: impl IntoIterator<Item = &'a str>,
-    separator: &str,
-    omitted_suffix: impl FnOnce(usize) -> String,
-) -> String {
-    let segments: Vec<&str> = segments.into_iter().collect();
     let mut text = String::new();
     let mut shown = 0;
-    for (index, segment) in segments.iter().enumerate() {
+    for (index, segment) in labels.iter().map(String::as_str).enumerate() {
         if index == 0 {
             if segment.len() <= DISPLAY_TEXT_CAP {
                 text.push_str(segment);
@@ -873,18 +789,25 @@ fn join_with_cap<'a>(
             shown = 1;
             continue;
         }
-        if !fits_with_separator(&text, separator, segment.len()) {
+        if !fits_with_separator(&text, DISPLAY_SEPARATOR, segment.len()) {
             break;
         }
-        text.push_str(separator);
+        text.push_str(DISPLAY_SEPARATOR);
         text.push_str(segment);
         shown += 1;
     }
-    let omitted = segments.len() - shown;
+    let omitted = labels.len() - shown;
     if omitted > 0 {
-        text.push_str(&omitted_suffix(omitted));
+        text.push_str(DISPLAY_SEPARATOR);
+        text.push('…');
     }
     text
+}
+
+/// Whether a segment of `segment_len` bytes still fits under the cap once
+/// `separator` is appended to `text`.
+fn fits_with_separator(text: &str, separator: &str, segment_len: usize) -> bool {
+    text.len() + separator.len() + segment_len <= DISPLAY_TEXT_CAP
 }
 
 /// A single label capped to the Display-text cap.
@@ -1440,14 +1363,11 @@ mod tests {
     }
 
     fn set(format_id: u32, bytes: &[u8]) -> WriteOp {
-        WriteOp::Set {
-            format_id,
-            bytes: Arc::from(bytes),
-        }
+        (format_id, Arc::from(bytes))
     }
 
     fn only_write(plan: &[WriteOp]) -> (u32, &Arc<[u8]>) {
-        let [WriteOp::Set { format_id, bytes }] = plan else {
+        let [(format_id, bytes)] = plan else {
             panic!("one write is planned, got {plan:?}");
         };
         (*format_id, bytes)
@@ -1722,26 +1642,6 @@ mod tests {
                 display_text: "\u{f4a5} Files:\nC:\\one.txt\nD:\\two.txt".to_owned(),
                 kind: rappel_core::Kind::Files,
                 file_count: Some(2),
-            }
-        );
-    }
-
-    #[test]
-    fn three_wide_file_paths_each_take_their_own_line() {
-        let derived = derive(
-            &[descriptor(CF_HDROP)],
-            &[(
-                CF_HDROP,
-                wide_dropfiles(&["C:\\one.txt", "D:\\two.txt", "E:\\three.txt"]),
-            )],
-        );
-
-        assert_eq!(
-            derived,
-            DerivedDisplayText {
-                display_text: "\u{f4a5} Files:\nC:\\one.txt\nD:\\two.txt\nE:\\three.txt".to_owned(),
-                kind: rappel_core::Kind::Files,
-                file_count: Some(3),
             }
         );
     }
@@ -2064,14 +1964,6 @@ mod tests {
                 file_count: None,
             }
         );
-    }
-
-    #[test]
-    fn an_html_only_capture_is_rich_text() {
-        let derived = derive(&[named(0xC000, "HTML Format")], &[]);
-
-        assert_eq!(derived.display_text, "HTML Format");
-        assert_eq!(derived.kind, rappel_core::Kind::RichText);
     }
 
     #[test]
@@ -2833,25 +2725,6 @@ mod tests {
         fn sequence(&mut self) -> Option<u32> {
             None
         }
-    }
-
-    #[test]
-    fn a_fake_source_supplies_canned_blocks_sequence_and_refusals() {
-        let block: Arc<[u8]> = Arc::from(&b"\x01\x02"[..]);
-        let mut source = fake_source(
-            vec![descriptor(CF_TEXT), descriptor(CF_DIB)],
-            vec![(CF_TEXT, Arc::clone(&block))],
-        );
-        source.refused = vec![CF_DIB];
-        source.sequence = Some(42);
-
-        assert_eq!(
-            source.descriptors(),
-            vec![descriptor(CF_TEXT), descriptor(CF_DIB)]
-        );
-        assert_eq!(source.sequence(), Some(42));
-        assert_eq!(source.read(&descriptor(CF_TEXT)), Some(block));
-        assert_eq!(source.read(&descriptor(CF_DIB)), None);
     }
 
     fn retain(

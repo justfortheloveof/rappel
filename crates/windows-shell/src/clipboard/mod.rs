@@ -102,3 +102,38 @@ impl Clipboard {
         self.adapter.take();
     }
 }
+
+#[cfg(test)]
+mod test_support {
+    use std::sync::Arc;
+
+    use rappel_core::{
+        Bundle, CapturedContent, ContentFingerprint, FormatRole, Kind, Representation,
+    };
+
+    pub(crate) fn captured(representations: Vec<Representation>) -> CapturedContent {
+        CapturedContent::new(
+            "display",
+            Kind::Other,
+            Bundle::new(representations),
+            None,
+            ContentFingerprint::of_display_text("display"),
+        )
+    }
+
+    pub(crate) fn content(formats: &[(u32, Option<&[u8]>)]) -> CapturedContent {
+        let representations = formats
+            .iter()
+            .map(|(id, bytes)| {
+                Representation::with_role(
+                    *id,
+                    format!("format-{id}"),
+                    bytes.map(|bytes| bytes.len() as u64),
+                    bytes.map(Arc::from),
+                    FormatRole::Content,
+                )
+            })
+            .collect();
+        captured(representations)
+    }
+}

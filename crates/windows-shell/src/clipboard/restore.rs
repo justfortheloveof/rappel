@@ -79,7 +79,7 @@ pub(crate) fn execute(
     guard: &mut EchoGuard,
     clipboard: &mut impl ClipboardWrite,
 ) -> RestoreReport {
-    let plan = restore_plan(content);
+    let plan: Vec<WriteOp> = restore_plan(content);
     if plan.is_empty() {
         return RestoreReport::new(RestoreOutcome::Rejected, Vec::new());
     }
@@ -100,7 +100,7 @@ pub(crate) fn execute(
     }
 
     let mut written: Vec<(u32, &[u8])> = Vec::new();
-    for WriteOp::Set { format_id, bytes } in &plan {
+    for (format_id, bytes) in &plan {
         if session.clipboard.set(*format_id, bytes.as_ref()) {
             written.push((*format_id, bytes.as_ref()));
         } else {
@@ -158,6 +158,7 @@ mod tests {
     };
 
     use super::super::echo::Verdict;
+    use super::super::test_support::content;
     use super::*;
 
     /// Plain text, the format a Kind Text write always offers.
@@ -263,29 +264,6 @@ mod tests {
             format_id,
             bytes: bytes.to_vec(),
         }
-    }
-
-    /// A Kind Other capture whose formats all carry the Content role.
-    fn content(formats: &[(u32, Option<&[u8]>)]) -> CapturedContent {
-        let representations = formats
-            .iter()
-            .map(|(id, bytes)| {
-                Representation::with_role(
-                    *id,
-                    format!("format-{id}"),
-                    bytes.map(|bytes| bytes.len() as u64),
-                    bytes.map(Arc::from),
-                    FormatRole::Content,
-                )
-            })
-            .collect();
-        CapturedContent::new(
-            "display",
-            Kind::Other,
-            Bundle::new(representations),
-            None,
-            ContentFingerprint::of_display_text("display"),
-        )
     }
 
     /// A capture whose only retained format is a sensitivity marker.

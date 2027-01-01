@@ -107,7 +107,6 @@ impl Mailbox {
     }
 
     /// Blocks until the owner has work or must stop.
-    #[cfg(any(target_os = "windows", test))]
     pub(crate) fn next(&self) -> Work {
         let mut state = lock(&self.shared);
         loop {
@@ -192,9 +191,6 @@ fn has_ready(state: &State) -> bool {
 /// Takes the highest-priority ready work, clearing the pending flag as it
 /// hands a change to the owner.
 fn take_ready(state: &mut State) -> Option<Work> {
-    if !has_ready(state) {
-        return None;
-    }
     if state.stopped || !state.owner_alive {
         return Some(Work::Stop);
     }

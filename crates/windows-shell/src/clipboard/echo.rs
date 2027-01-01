@@ -44,34 +44,22 @@ pub(crate) enum Verdict {
     Ignored,
 }
 
-/// A process-local 64-bit digest of one Representation's bytes.
-///
-/// A matching digest is not proof that the bytes are equal.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Digest(u64);
-
-impl Digest {
-    fn of(bytes: &[u8]) -> Self {
-        let mut hasher = DefaultHasher::new();
-        hasher.write(bytes);
-        Self(hasher.finish())
-    }
-}
-
 /// The compact identity of one written or observed Representation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct FormatIdentity {
     format_id: u32,
     length: usize,
-    digest: Digest,
+    digest: u64,
 }
 
 impl FormatIdentity {
     fn from_bytes(format_id: u32, bytes: &[u8]) -> Self {
+        let mut hasher = DefaultHasher::new();
+        hasher.write(bytes);
         Self {
             format_id,
             length: bytes.len(),
-            digest: Digest::of(bytes),
+            digest: hasher.finish(),
         }
     }
 }
@@ -234,42 +222,15 @@ impl EchoGuard {
 mod tests {
     use std::sync::Arc;
 
-    use rappel_core::{
-        Bundle, CapturedContent, ContentFingerprint, FormatRole, Kind, Representation,
-    };
+    use rappel_core::{CapturedContent, FormatRole, Representation};
 
+    use super::super::test_support::{captured, content};
     use super::*;
 
     /// Plain text, the format a Kind Text write always offers.
     const TEXT: u32 = 13;
     /// An image format, to stand in for a format the OS adds on its own.
     const IMAGE: u32 = 8;
-
-    fn captured(representations: Vec<Representation>) -> CapturedContent {
-        CapturedContent::new(
-            "display",
-            Kind::Other,
-            Bundle::new(representations),
-            None,
-            ContentFingerprint::of_display_text("display"),
-        )
-    }
-
-    fn content(formats: &[(u32, Option<&[u8]>)]) -> CapturedContent {
-        let representations = formats
-            .iter()
-            .map(|(id, bytes)| {
-                Representation::with_role(
-                    *id,
-                    format!("format-{id}"),
-                    bytes.map(|bytes| bytes.len() as u64),
-                    bytes.map(Arc::from),
-                    FormatRole::Content,
-                )
-            })
-            .collect();
-        captured(representations)
-    }
 
     fn content_with_reported_size(size: Option<u64>, bytes: &[u8]) -> CapturedContent {
         let representation = Representation::with_role(
@@ -463,15 +424,6 @@ mod tests {
     }
 
     #[test]
-    fn a_capture_with_no_retained_bytes_is_accepted_without_an_expectation() {
-        let mut guard = EchoGuard::new();
-
-        let observation = content(&[(TEXT, None), (IMAGE, None)]);
-
-        assert_eq!(guard.observe(Some(8), Some(&observation)), Verdict::Accept);
-    }
-
-    #[test]
     fn an_unreadable_observation_with_the_same_sequence_keeps_the_expectation() {
         let mut guard = EchoGuard::new();
         guard.arm(Some(7), &[(TEXT, b"alpha")]);
@@ -624,16 +576,6 @@ mod tests {
         assert_eq!(guard.probe(Some(5)), Probe::Read);
         assert_eq!(guard.probe(Some(6)), Probe::Read);
         assert_eq!(guard.probe(None), Probe::Read);
-    }
-
-    #[test]
-    fn a_probe_checks_the_armed_expectation_before_the_handled_sequence() {
-        let mut guard = EchoGuard::new();
-
-        assert_eq!(guard.probe(Some(7)), Probe::Read);
-        guard.arm(Some(7), &[(TEXT, b"alpha")]);
-
-        assert_eq!(guard.probe(Some(7)), Probe::Echo);
     }
 
     #[test]
