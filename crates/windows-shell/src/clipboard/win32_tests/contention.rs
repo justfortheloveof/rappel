@@ -1,8 +1,8 @@
-//! Clipboard read contention: retry after release and logging on exhaustion.
+//! Clipboard contention: reads and writes after release, exhaustion and open failures.
 
 use std::time::{Duration, Instant};
 
-use rappel_core::{RestoreOutcome, SizeBudget};
+use rappel_core::{CapturedContent, RestoreOutcome, SizeBudget};
 
 use super::super::timings::Timings;
 use super::fixture;
@@ -10,8 +10,35 @@ use super::harness::{
     AdapterHarness, ShellHarness, TriggerMonitorPort, assert_single_error_event, describe_events,
 };
 use super::{
-    EVENT_DEADLINE, SHUTDOWN_DEADLINE, assert_retained_restored_in, lock_suite, retained_blocks,
+    EVENT_DEADLINE, SHUTDOWN_DEADLINE, assert_retained_restored, lock_suite, retained_blocks,
 };
+
+/// Starts a holder, waits until it owns the clipboard, then queues `content`.
+fn write_while_holding(
+    case: &str,
+    harness: &ShellHarness,
+    hold: Duration,
+    content: CapturedContent,
+) -> fixture::ContentionHolder {
+    let holder = fixture::ContentionHolder::start(hold);
+    let started = Instant::now();
+    if let Err(error) = holder.wait_until_holding(EVENT_DEADLINE) {
+        let elapsed = started.elapsed();
+        let state = harness.state_summary();
+        let holder_summary = holder.summary();
+        panic!(
+            "{case}: failed after {:.3}s waiting for the clipboard contention holder to hold (deadline {:.3}s): {error}; harness: {state}; holder: {holder_summary}",
+            elapsed.as_secs_f64(),
+            EVENT_DEADLINE.as_secs_f64(),
+        );
+    }
+    if let Err(error) = harness.write(content) {
+        let state = harness.state_summary();
+        let holder_summary = holder.summary();
+        panic!("{case}: write call failed: {error:?}; harness: {state}; holder: {holder_summary}");
+    }
+    holder
+}
 
 #[test]
 fn read_contention_retries_and_captures_after_release() {
@@ -178,32 +205,12 @@ fn write_contention_restore_succeeds_after_release() {
     const TEXT: &str = "Rappel clipboard text behind write contention";
     const HOLD: Duration = Duration::from_millis(50);
 
-    let suite = lock_suite();
-    let mut harness = ShellHarness::start(suite, SizeBudget::default());
+    let mut harness = ShellHarness::start(lock_suite(), SizeBudget::default());
     harness.set_blocks(CASE, &fixture::sequence_stable_text_blocks(TEXT));
     let captured = harness.await_text_capture(CASE, TEXT, 1);
     let retained = retained_blocks(&captured);
 
-    let holder = fixture::ContentionHolder::start(HOLD);
-    let hold_started = Instant::now();
-    if let Err(error) = holder.wait_until_holding(EVENT_DEADLINE) {
-        let elapsed = hold_started.elapsed();
-        let state = harness.state_summary();
-        let holder_summary = holder.summary();
-        panic!(
-            "{CASE}: failed after {:.3}s waiting for the clipboard contention holder to hold (deadline {:.3}s): {error}; harness: {state}; holder: {holder_summary}",
-            elapsed.as_secs_f64(),
-            EVENT_DEADLINE.as_secs_f64(),
-        );
-    }
-
-    let write_result = harness.write(captured);
-    assert!(
-        write_result.is_ok(),
-        "{CASE}: write call failed: {write_result:?}; harness: {}; holder: {}",
-        harness.state_summary(),
-        holder.summary(),
-    );
+    let holder = write_while_holding(CASE, &harness, HOLD, captured);
 
     let restore_started = Instant::now();
     let outcome = harness.await_restore_outcome(CASE);
@@ -221,8 +228,7 @@ fn write_contention_restore_succeeds_after_release() {
 
     drop(holder);
 
-    let restored = harness.fixture().snapshot(CASE);
-    assert_retained_restored_in(CASE, &restored, &retained);
+    assert_retained_restored(CASE, &harness, &retained);
 }
 
 #[test]
@@ -235,30 +241,11 @@ fn write_open_failure_logs_once_and_recovers_after_release() {
     let mut harness = ShellHarness::start(lock_suite(), SizeBudget::default());
     harness.set_blocks(CASE, &fixture::sequence_stable_text_blocks(TEXT));
     let captured = harness.await_text_capture(CASE, TEXT, 1);
-    let content = captured.clone();
+    let captured_for_recovery = captured.clone();
     let before = harness.fixture().snapshot(CASE);
     let before_summary = before.summary();
 
-    let holder = fixture::ContentionHolder::start(HOLD);
-    let hold_started = Instant::now();
-    if let Err(error) = holder.wait_until_holding(EVENT_DEADLINE) {
-        let elapsed = hold_started.elapsed();
-        let state = harness.state_summary();
-        let holder_summary = holder.summary();
-        panic!(
-            "{CASE}: failed after {:.3}s waiting for the clipboard contention holder to hold (deadline {:.3}s): {error}; harness: {state}; holder: {holder_summary}",
-            elapsed.as_secs_f64(),
-            EVENT_DEADLINE.as_secs_f64(),
-        );
-    }
-
-    let write_result = harness.write(captured);
-    assert!(
-        write_result.is_ok(),
-        "{CASE}: write call failed: {write_result:?}; harness: {}; holder: {}",
-        harness.state_summary(),
-        holder.summary(),
-    );
+    let holder = write_while_holding(CASE, &harness, HOLD, captured);
 
     let restore_started = Instant::now();
     let outcome = harness.await_restore_outcome(CASE);
@@ -293,7 +280,7 @@ fn write_open_failure_logs_once_and_recovers_after_release() {
         "{CASE}: rejected write changed clipboard formats (before: {before_summary}; after: {after_summary})",
     );
 
-    let write_result = harness.write(content);
+    let write_result = harness.write(captured_for_recovery);
     assert!(
         write_result.is_ok(),
         "{CASE}: recovery write call failed: {write_result:?}; harness: {}; clipboard before: {before_summary}; clipboard after rejected write: {after_summary}",
