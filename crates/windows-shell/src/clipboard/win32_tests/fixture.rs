@@ -1269,7 +1269,9 @@ pub(super) fn cf_locale_block(lcid: u32) -> Vec<u8> {
     dword_block(lcid)
 }
 
-pub(super) fn stable_text_blocks(text: &str) -> Vec<(u32, Vec<u8>)> {
+/// Builds the full text bundle with its locale context block; closing this mix
+/// does not advance the clipboard sequence.
+pub(super) fn sequence_stable_text_blocks(text: &str) -> Vec<(u32, Vec<u8>)> {
     let mut legacy = text.as_bytes().to_vec();
     legacy.push(0);
     vec![

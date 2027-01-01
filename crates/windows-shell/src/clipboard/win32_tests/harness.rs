@@ -279,9 +279,11 @@ impl<S: CaptureFeed> HarnessCore<S> {
         if wakes != expected_wakes || kind != Kind::Text || display_text != expected_text {
             let state = self.state_summary();
             panic!(
-                "{row}: expected {condition} with exactly {expected_wakes} wake(s), Kind::Text and display text {expected_text:?} after {:.3}s (deadline {:.3}s); observed wakes: {wakes}, kind: {kind:?}, display text: {display_text:?}; {state}",
+                "{row}: expected {condition} with exactly {expected_wakes} wake(s), Kind::Text and {} display text bytes after {:.3}s (deadline {:.3}s); observed wakes: {wakes}, kind: {kind:?}, display text {} bytes; {state}",
+                expected_text.len(),
                 started.elapsed().as_secs_f64(),
                 EVENT_DEADLINE.as_secs_f64(),
+                display_text.len(),
             );
         }
         capture
@@ -495,10 +497,9 @@ impl ShellHarness {
         row: &str,
         expected_text: &str,
         expected_wakes: u64,
-    ) {
-        let _ = self
-            .core
-            .await_text_capture(row, expected_text, expected_wakes);
+    ) -> CapturedContent {
+        self.core
+            .await_text_capture(row, expected_text, expected_wakes)
     }
 
     /// Waits for the clipboard wake count and asserts it is exactly

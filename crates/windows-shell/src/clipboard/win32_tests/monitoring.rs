@@ -128,7 +128,7 @@ fn monitor_loss_recovers_with_a_real_monitor_and_captures_after_recovery() {
         );
     }
 
-    harness.set_blocks(CASE, &fixture::stable_text_blocks(TEXT));
+    harness.set_blocks(CASE, &fixture::sequence_stable_text_blocks(TEXT));
     harness.await_text_capture(CASE, TEXT, 1);
 
     let events = harness.events();
@@ -205,7 +205,7 @@ fn bounded_shutdown_with_real_ports_is_quiet_when_idle_and_reports_a_blocked_own
         AdapterHarness::start_with_writer(CASE, &suite, timings, Win32MonitorPort, writer);
     let _gate_release_guard = control.clone();
 
-    harness.set_blocks(CASE, &fixture::stable_text_blocks(TEXT));
+    harness.set_blocks(CASE, &fixture::sequence_stable_text_blocks(TEXT));
     let content = harness.await_text_capture(CASE, TEXT, 1);
     if let Err(error) = harness.write(content) {
         let state = harness.state_summary();
