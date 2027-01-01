@@ -11,9 +11,7 @@ use super::fixture;
 use super::harness::{
     AdapterHarness, BlockingWriter, RecordedEvent, RecoveringMonitorPort, ShellHarness,
 };
-use super::{
-    CF_LOCALE, CF_OEMTEXT, CF_TEXT, CF_UNICODETEXT, EVENT_DEADLINE, SHUTDOWN_DEADLINE, lock_suite,
-};
+use super::{CF_UNICODETEXT, EVENT_DEADLINE, SHUTDOWN_DEADLINE, lock_suite};
 
 #[test]
 fn startup_skips_preexisting_content_and_captures_next_copy() {
@@ -130,7 +128,7 @@ fn monitor_loss_recovers_with_a_real_monitor_and_captures_after_recovery() {
         );
     }
 
-    harness.set_blocks(CASE, &stable_text_blocks(TEXT));
+    harness.set_blocks(CASE, &fixture::stable_text_blocks(TEXT));
     harness.await_text_capture(CASE, TEXT, 1);
 
     let events = harness.events();
@@ -207,7 +205,7 @@ fn bounded_shutdown_with_real_ports_is_quiet_when_idle_and_reports_a_blocked_own
         AdapterHarness::start_with_writer(CASE, &suite, timings, Win32MonitorPort, writer);
     let _gate_release_guard = control.clone();
 
-    harness.set_blocks(CASE, &stable_text_blocks(TEXT));
+    harness.set_blocks(CASE, &fixture::stable_text_blocks(TEXT));
     let content = harness.await_text_capture(CASE, TEXT, 1);
     if let Err(error) = harness.write(content) {
         let state = harness.state_summary();
@@ -314,15 +312,4 @@ fn describe_event(event: &RecordedEvent, expected_message: Option<&str>) -> Stri
         .collect::<Vec<_>>()
         .join(", ");
     format!("level={:?} {message} fields=[{fields}]", event.level)
-}
-
-fn stable_text_blocks(text: &str) -> Vec<(u32, Vec<u8>)> {
-    let mut legacy = text.as_bytes().to_vec();
-    legacy.push(0);
-    vec![
-        (CF_UNICODETEXT, fixture::utf16_text_block(text)),
-        (CF_TEXT, legacy.clone()),
-        (CF_OEMTEXT, legacy),
-        (CF_LOCALE, fixture::cf_locale_block(0x0409)),
-    ]
 }

@@ -287,6 +287,23 @@ impl<S: CaptureFeed> HarnessCore<S> {
         capture
     }
 
+    fn await_wakes(&mut self, row: &str, expected_wakes: u64) {
+        let started = Instant::now();
+        let condition = format!("at least {expected_wakes} clipboard wake(s)");
+        let wakes = self.wait_bounded(row, &condition, |harness| {
+            let wakes = harness.wake.count();
+            (wakes >= expected_wakes).then_some(wakes)
+        });
+        if wakes != expected_wakes {
+            let state = self.state_summary();
+            panic!(
+                "{row}: expected exactly {expected_wakes} wake(s) after {:.3}s (deadline {:.3}s); observed wakes: {wakes}; {state}",
+                started.elapsed().as_secs_f64(),
+                EVENT_DEADLINE.as_secs_f64(),
+            );
+        }
+    }
+
     fn assert_quiet(&mut self, row: &str, expected_wakes: u64) {
         let started = Instant::now();
         self.drain_queues();
@@ -482,6 +499,12 @@ impl ShellHarness {
         let _ = self
             .core
             .await_text_capture(row, expected_text, expected_wakes);
+    }
+
+    /// Waits for the clipboard wake count and asserts it is exactly
+    /// `expected_wakes`.
+    pub(super) fn await_wakes(&mut self, row: &str, expected_wakes: u64) {
+        self.core.await_wakes(row, expected_wakes);
     }
 
     /// Asserts no capture, restore outcome or wake arrives during the quiet

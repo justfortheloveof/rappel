@@ -23,6 +23,8 @@ use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalFlags, GlobalLock, GlobalSize, GlobalUnlock,
 };
 
+use super::{CF_LOCALE, CF_OEMTEXT, CF_TEXT, CF_UNICODETEXT};
+
 const GMEM_INVALID_HANDLE: u32 = 0x8000;
 const GMEM_LOCKCOUNT: u32 = 0x00FF;
 const FIRST_REGISTERED_FORMAT: u32 = 0xC000;
@@ -1265,6 +1267,17 @@ pub(super) fn dword_block(value: u32) -> Vec<u8> {
 /// Builds a four-byte little-endian LCID block for `CF_LOCALE`.
 pub(super) fn cf_locale_block(lcid: u32) -> Vec<u8> {
     dword_block(lcid)
+}
+
+pub(super) fn stable_text_blocks(text: &str) -> Vec<(u32, Vec<u8>)> {
+    let mut legacy = text.as_bytes().to_vec();
+    legacy.push(0);
+    vec![
+        (CF_UNICODETEXT, utf16_text_block(text)),
+        (CF_TEXT, legacy.clone()),
+        (CF_OEMTEXT, legacy),
+        (CF_LOCALE, cf_locale_block(0x0409)),
+    ]
 }
 
 /// Builds a non-empty payload for a sensitivity marker's registered name.
