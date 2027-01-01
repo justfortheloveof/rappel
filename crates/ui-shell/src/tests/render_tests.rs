@@ -2511,7 +2511,7 @@ const RIGHT_PANE_VISIBILITY_ROW: SegmentedRow = SegmentedRow {
     default_active: "Show",
 };
 
-const RIGHT_PANE_FORMAT_INVENTORY_ROW: SegmentedRow = SegmentedRow {
+const FORMAT_INVENTORY_ROW: SegmentedRow = SegmentedRow {
     label: "Right-Pane Format Inventory",
     choices: SHOW_HIDE_CHOICES,
     choice_widths: [CHOICE_WIDTH, CHOICE_WIDTH],
@@ -2519,7 +2519,7 @@ const RIGHT_PANE_FORMAT_INVENTORY_ROW: SegmentedRow = SegmentedRow {
     default_active: "Hide",
 };
 
-const RIGHT_PANE_LINE_NUMBERS_ROW: SegmentedRow = SegmentedRow {
+const LINE_NUMBERS_ROW: SegmentedRow = SegmentedRow {
     label: "Right-Pane Line Numbers",
     choices: SHOW_HIDE_CHOICES,
     choice_widths: [CHOICE_WIDTH, CHOICE_WIDTH],
@@ -2556,7 +2556,7 @@ const CLEAR_FILTER_FIELD_ROW: SegmentedRow = SegmentedRow {
 const SEGMENTED_ROWS: [SegmentedRow; 6] = [
     WHITE_SPACE_HINTS_ROW,
     RIGHT_PANE_VISIBILITY_ROW,
-    RIGHT_PANE_LINE_NUMBERS_ROW,
+    LINE_NUMBERS_ROW,
     LEFT_PANE_METADATA_ROW,
     FILTER_MODE_ROW,
     CLEAR_FILTER_FIELD_ROW,
@@ -2756,7 +2756,7 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
     // One context for the whole workflow: egui hit-tests a frame's clicks
     // against the widgets the previous frame painted.
     let (mut shell, ctx, frame) = settled_settings_frame();
-    let frame = click_segmented_choice(&mut shell, &ctx, &frame, WHITE_SPACE_HINTS_ROW, "Hide");
+    let frame = click_segment(&mut shell, &ctx, &frame, WHITE_SPACE_HINTS_ROW, "Hide");
     assert!(
         !shell.settings().white_space_hints,
         "a click on Hide did not store false"
@@ -2764,7 +2764,7 @@ fn a_click_on_the_white_space_hints_row_moves_the_accent_fill_to_the_clicked_cho
     assert_segmented_choice_fill(&frame, WHITE_SPACE_HINTS_ROW, "Hide");
 
     // A click back on Show restores the shipped setting and its chip.
-    let frame = click_segmented_choice(&mut shell, &ctx, &frame, WHITE_SPACE_HINTS_ROW, "Show");
+    let frame = click_segment(&mut shell, &ctx, &frame, WHITE_SPACE_HINTS_ROW, "Show");
     assert!(
         shell.settings().white_space_hints,
         "a click on Show did not restore true"
@@ -3086,7 +3086,7 @@ fn choice_cells(container: &PaintedRect) -> (Rect, Rect) {
 
 /// Clicks `choice` on `row` in the prior `frame`, settles the repaint, and
 /// returns it.
-fn click_segmented_choice(
+fn click_segment(
     shell: &mut UiShell,
     ctx: &eframe::egui::Context,
     frame: &PaintedFrame,
@@ -3107,14 +3107,14 @@ fn clicks_on_the_entry_metadata_row_pick_show_and_hide() {
     // One context for the whole workflow: egui hit-tests a frame's clicks
     // against the widgets the previous frame painted.
     let (mut shell, ctx, frame) = settled_settings_frame();
-    let frame = click_segmented_choice(&mut shell, &ctx, &frame, LEFT_PANE_METADATA_ROW, "Show");
+    let frame = click_segment(&mut shell, &ctx, &frame, LEFT_PANE_METADATA_ROW, "Show");
     assert!(
         shell.settings().left_pane_metadata,
         "a click on Show did not store true"
     );
     assert_metadata_answer(&frame, true);
 
-    let frame = click_segmented_choice(&mut shell, &ctx, &frame, LEFT_PANE_METADATA_ROW, "Hide");
+    let frame = click_segment(&mut shell, &ctx, &frame, LEFT_PANE_METADATA_ROW, "Hide");
     assert!(
         !shell.settings().left_pane_metadata,
         "a click on Hide did not store false"
@@ -3137,25 +3137,13 @@ fn clicks_on_the_right_pane_rows_pick_show_and_hide() {
     );
 
     // Right-Pane Line Numbers: Show is the shipped choice, so Hide turns it off.
-    let frame = click_segmented_choice(
-        &mut shell,
-        &ctx,
-        &frame,
-        RIGHT_PANE_LINE_NUMBERS_ROW,
-        "Hide",
-    );
+    let frame = click_segment(&mut shell, &ctx, &frame, LINE_NUMBERS_ROW, "Hide");
     assert!(
         !shell.settings().right_pane_line_numbers,
         "a click on Hide did not store false"
     );
 
-    let frame = click_segmented_choice(
-        &mut shell,
-        &ctx,
-        &frame,
-        RIGHT_PANE_LINE_NUMBERS_ROW,
-        "Show",
-    );
+    let frame = click_segment(&mut shell, &ctx, &frame, LINE_NUMBERS_ROW, "Show");
     assert!(
         shell.settings().right_pane_line_numbers,
         "a click on Show did not store true"
@@ -3163,14 +3151,14 @@ fn clicks_on_the_right_pane_rows_pick_show_and_hide() {
 
     // Right-Pane Visibility: Show is the shipped choice; the hidden choice
     // stores the 100 percent that leaves the right pane no width.
-    let frame = click_segmented_choice(&mut shell, &ctx, &frame, RIGHT_PANE_VISIBILITY_ROW, "Hide");
+    let frame = click_segment(&mut shell, &ctx, &frame, RIGHT_PANE_VISIBILITY_ROW, "Hide");
     assert_eq!(
         shell.settings().left_pane_percent,
         100,
         "a click on Hide did not hide the right pane"
     );
 
-    let frame = click_segmented_choice(&mut shell, &ctx, &frame, RIGHT_PANE_VISIBILITY_ROW, "Show");
+    let frame = click_segment(&mut shell, &ctx, &frame, RIGHT_PANE_VISIBILITY_ROW, "Show");
     assert_eq!(
         shell.settings().left_pane_percent,
         shown_percent,
@@ -3179,25 +3167,13 @@ fn clicks_on_the_right_pane_rows_pick_show_and_hide() {
 
     // Right-Pane Format Inventory: Hide is the shipped choice, so Show turns
     // it on and Hide turns it off again.
-    let frame = click_segmented_choice(
-        &mut shell,
-        &ctx,
-        &frame,
-        RIGHT_PANE_FORMAT_INVENTORY_ROW,
-        "Show",
-    );
+    let frame = click_segment(&mut shell, &ctx, &frame, FORMAT_INVENTORY_ROW, "Show");
     assert!(
         shell.settings().right_pane_inventory,
         "a click on Show did not store true"
     );
 
-    click_segmented_choice(
-        &mut shell,
-        &ctx,
-        &frame,
-        RIGHT_PANE_FORMAT_INVENTORY_ROW,
-        "Hide",
-    );
+    click_segment(&mut shell, &ctx, &frame, FORMAT_INVENTORY_ROW, "Hide");
     assert!(
         !shell.settings().right_pane_inventory,
         "a click on Hide did not store false"
