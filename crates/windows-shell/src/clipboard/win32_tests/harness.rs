@@ -113,6 +113,15 @@ impl ShellHarness {
         &self.fixture
     }
 
+    /// Replaces the clipboard content with a case's raw blocks and reports the
+    /// case and clipboard state on failure.
+    pub(super) fn set_blocks(&self, case: &str, blocks: &[(u32, Vec<u8>)]) {
+        if let Err(error) = self.fixture.set_blocks(blocks) {
+            let clipboard = self.clipboard_summary();
+            panic!("{case}: could not set clipboard blocks: {error}; clipboard: {clipboard}");
+        }
+    }
+
     /// Queues a write through the public shell interface.
     pub(super) fn write(&self, content: CapturedContent) -> Result<(), ShellError> {
         NativeShell::write(&self.shell, content)
@@ -190,7 +199,9 @@ impl ShellHarness {
     /// Reads a clipboard summary for diagnostics without panicking on a busy or
     /// failed fixture snapshot.
     fn clipboard_summary(&self) -> String {
-        match panic::catch_unwind(AssertUnwindSafe(|| self.fixture.snapshot().summary())) {
+        match panic::catch_unwind(AssertUnwindSafe(|| {
+            self.fixture.snapshot("clipboard summary").summary()
+        })) {
             Ok(summary) => summary,
             Err(_) => "clipboard snapshot unavailable".to_owned(),
         }

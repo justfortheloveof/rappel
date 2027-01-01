@@ -219,9 +219,10 @@ impl Fixture {
     }
 
     /// Opens the clipboard and records every enumerated format in order.
-    pub(super) fn snapshot(&self) -> Snapshot {
-        let _guard = ClipboardGuard::open()
-            .unwrap_or_else(|error| panic!("could not open clipboard for snapshot: {error}"));
+    pub(super) fn snapshot(&self, context: &str) -> Snapshot {
+        let _guard = ClipboardGuard::open().unwrap_or_else(|error| {
+            panic!("{context}: could not open clipboard for snapshot: {error}")
+        });
         let sequence = self.sequence();
         let mut formats = Vec::new();
         let mut current = 0;

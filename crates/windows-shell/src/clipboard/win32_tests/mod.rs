@@ -9,7 +9,7 @@
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use rappel_core::{CapturedContent, FormatRole, RestoreOutcome};
+use rappel_core::{CapturedContent, FormatRole, Representation, RestoreOutcome};
 
 use fixture::{FormatSnapshot, Snapshot};
 use harness::ShellHarness;
@@ -298,6 +298,20 @@ fn assert_bundle_matches_snapshot(case: &str, captured: &CapturedContent, snapsh
     }
 }
 
+/// Finds one representation in a captured Bundle or reports its absence.
+fn bundle_representation<'a>(
+    case: &str,
+    captured: &'a CapturedContent,
+    format_id: u32,
+    summary: &str,
+) -> &'a Representation {
+    captured
+        .bundle()
+        .iter()
+        .find(|representation| representation.format_id() == format_id)
+        .unwrap_or_else(|| panic!("{case}: bundle is missing format {format_id}: {summary}"))
+}
+
 /// One format's expected block bytes and snapshot for a single-block check.
 struct BlockCheck<'a> {
     case: &'a str,
@@ -312,16 +326,7 @@ fn assert_representation_block(captured: &CapturedContent, check: &BlockCheck<'_
     let format_id = check.format_id;
     let snapshot = check.snapshot;
     let summary = snapshot.summary();
-    let representation = captured
-        .bundle()
-        .iter()
-        .find(|representation| representation.format_id() == format_id)
-        .unwrap_or_else(|| {
-            panic!(
-                "{}: bundle does not contain format {format_id}: {summary}",
-                check.case
-            )
-        });
+    let representation = bundle_representation(check.case, captured, format_id, &summary);
     assert_eq!(
         representation.label(),
         check.label,
@@ -415,7 +420,7 @@ fn retained_blocks(captured: &CapturedContent) -> Vec<(u32, Vec<u8>)> {
 
 /// Asserts every retained block reads back verbatim after a restore.
 fn assert_retained_restored(case: &str, harness: &ShellHarness, retained: &[(u32, Vec<u8>)]) {
-    let snapshot = harness.fixture().snapshot();
+    let snapshot = harness.fixture().snapshot(case);
     let summary = snapshot.summary();
     for (format_id, expected) in retained {
         let actual = snapshot

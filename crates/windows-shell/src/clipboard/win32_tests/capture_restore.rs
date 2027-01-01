@@ -7,8 +7,8 @@ use super::harness::ShellHarness;
 use super::{
     BlockCheck, CF_BITMAP, CF_DIB, CF_DIBV5, CF_HDROP, CF_OEMTEXT, CF_TEXT, CF_UNICODETEXT,
     assert_bundle_matches_snapshot, assert_bytes_match, assert_representation_block,
-    assert_restores_block, assert_retained_restored, assert_snapshot_block_bytes, lock_suite,
-    retained_blocks, snapshot_format, write_and_await_accepted,
+    assert_restores_block, assert_retained_restored, assert_snapshot_block_bytes,
+    bundle_representation, lock_suite, retained_blocks, snapshot_format, write_and_await_accepted,
 };
 
 const CASE: &str = "unicode text round trip";
@@ -27,7 +27,7 @@ fn unicode_text_round_trip() {
 
     harness.fixture().set_block(CF_UNICODETEXT, &bytes);
     let captured = harness.await_capture(CASE);
-    let snapshot = harness.fixture().snapshot();
+    let snapshot = harness.fixture().snapshot(CASE);
 
     assert_snapshot_block_bytes(CASE, &snapshot, CF_UNICODETEXT, &bytes);
 
@@ -77,7 +77,7 @@ fn legacy_ansi_and_oem_text_round_trip() {
         let mut harness = ShellHarness::start(lock_suite(), SizeBudget::default());
         harness.fixture().set_block(format_id, &bytes);
         let captured = harness.await_capture(case);
-        let snapshot = harness.fixture().snapshot();
+        let snapshot = harness.fixture().snapshot(case);
 
         assert_eq!(
             captured.kind(),
@@ -109,7 +109,7 @@ fn hdrop_files_capture_and_restore() {
         let mut harness = ShellHarness::start(lock_suite(), SizeBudget::default());
         harness.fixture().set_block(CF_HDROP, &case.block);
         let captured = harness.await_capture(case.name);
-        let snapshot = harness.fixture().snapshot();
+        let snapshot = harness.fixture().snapshot(case.name);
 
         assert_eq!(
             captured.kind(),
@@ -326,14 +326,9 @@ fn image_formats_and_marker_capture_and_restore() {
 
     for case in cases {
         let mut harness = ShellHarness::start(lock_suite(), SizeBudget::default());
-        harness
-            .fixture()
-            .set_blocks(&case.blocks)
-            .unwrap_or_else(|error| {
-                panic!("{}: could not set clipboard blocks: {error}", case.name)
-            });
+        harness.set_blocks(case.name, &case.blocks);
         let captured = harness.await_capture(case.name);
-        let snapshot = harness.fixture().snapshot();
+        let snapshot = harness.fixture().snapshot(case.name);
         let summary = snapshot.summary();
 
         for (format_id, bytes) in &case.blocks {
@@ -349,16 +344,7 @@ fn image_formats_and_marker_capture_and_restore() {
                 "{}: snapshot format {format_id} has no readable bytes: {summary}",
                 case.name
             );
-            let representation = captured
-                .bundle()
-                .iter()
-                .find(|representation| representation.format_id() == *format_id)
-                .unwrap_or_else(|| {
-                    panic!(
-                        "{}: bundle is missing format {format_id}: {summary}",
-                        case.name
-                    )
-                });
+            let representation = bundle_representation(case.name, &captured, *format_id, &summary);
             assert!(
                 representation.is_retained(),
                 "{}: format {format_id} was not retained: {summary}",
@@ -386,16 +372,7 @@ fn image_formats_and_marker_capture_and_restore() {
         assert_bundle_matches_snapshot(case.name, &captured, &snapshot);
 
         if let Some(marker_id) = case.marker_id {
-            let marker = captured
-                .bundle()
-                .iter()
-                .find(|representation| representation.format_id() == marker_id)
-                .unwrap_or_else(|| {
-                    panic!(
-                        "{}: bundle is missing marker format {marker_id}: {summary}",
-                        case.name
-                    )
-                });
+            let marker = bundle_representation(case.name, &captured, marker_id, &summary);
             assert_eq!(
                 marker.label(),
                 "CanIncludeInClipboardHistory",
@@ -480,14 +457,9 @@ fn rich_text_formats_capture_and_restore() {
 
     for case in cases {
         let mut harness = ShellHarness::start(lock_suite(), SizeBudget::default());
-        harness
-            .fixture()
-            .set_blocks(&case.blocks)
-            .unwrap_or_else(|error| {
-                panic!("{}: could not set clipboard blocks: {error}", case.name)
-            });
+        harness.set_blocks(case.name, &case.blocks);
         let captured = harness.await_capture(case.name);
-        let snapshot = harness.fixture().snapshot();
+        let snapshot = harness.fixture().snapshot(case.name);
         let summary = snapshot.summary();
 
         for (format_id, bytes) in &case.blocks {
@@ -508,16 +480,7 @@ fn rich_text_formats_capture_and_restore() {
         assert_bundle_matches_snapshot(case.name, &captured, &snapshot);
 
         for &(format_id, expected_label) in &case.labeled_ids {
-            let representation = captured
-                .bundle()
-                .iter()
-                .find(|representation| representation.format_id() == format_id)
-                .unwrap_or_else(|| {
-                    panic!(
-                        "{}: bundle is missing format {format_id}: {summary}",
-                        case.name
-                    )
-                });
+            let representation = bundle_representation(case.name, &captured, format_id, &summary);
             assert_eq!(
                 representation.label(),
                 expected_label,
