@@ -768,6 +768,47 @@ mod tests {
             .collect()
     }
 
+    fn assert_deferred_cancel_failure(
+        name: &str,
+        (fake, mut root): (FakeWindowPort, RootWindow<FakeWindowPort>),
+        message: &str,
+        hwnd: WindowHandle,
+    ) {
+        let dir = TempDir::new(name);
+        let (file, subscriber) = diagnostics_writer(&dir);
+        fake.set_visibility(Some(true));
+        assert_eq!(
+            root.visibility_command(VisibilityCommand::Hide)
+                .repaint_after,
+            None
+        );
+        assert!(fake.calls().is_empty());
+
+        fake.set_visibility(Some(false));
+        fake.fail_next(WindowOp::Uncloak, E_FAIL);
+        tracing::subscriber::with_default(subscriber, || {
+            assert_eq!(
+                root.logic_pass(logic_input(None, None, WindowExposure::Shown))
+                    .repaint_after,
+                None
+            );
+        });
+        assert_eq!(fake.calls(), vec![WindowCall::Uncloak(hwnd)]);
+        let errors = error_lines(&file);
+        assert_eq!(errors.len(), 1, "{name}: {errors:?}");
+        assert!(
+            errors[0].contains(&format!("{message}: HRESULT 0x80004005")),
+            "{name}: {errors:?}"
+        );
+
+        assert_eq!(
+            root.logic_pass(logic_input(None, None, WindowExposure::Shown))
+                .repaint_after,
+            None
+        );
+        assert_eq!(fake.calls(), vec![WindowCall::Uncloak(hwnd)]);
+    }
+
     #[test]
     fn startup_orders_shadow_transparency_transitions_and_cloak() {
         let (fake, mut root) = started_root(Some(true), Some(ROOT_HWND));
@@ -1730,9 +1771,6 @@ mod tests {
         assert_eq!(effects.repaint_after, None);
         assert!(fake.calls().is_empty());
 
-        // Focus is still armed by Summon's first step; the visible, unknown,
-        // and hidden checks below confirm the deferred cancel is not resolved
-        // early.
         fake.set_visibility(Some(true));
         assert_eq!(
             root.logic_pass(logic_input(None, None, WindowExposure::Shown))
@@ -1837,47 +1875,6 @@ mod tests {
             None
         );
         assert_eq!(fake.calls(), vec![WindowCall::Uncloak(ROOT_HWND)]);
-    }
-
-    fn assert_deferred_cancel_failure(
-        name: &str,
-        (fake, mut root): (FakeWindowPort, RootWindow<FakeWindowPort>),
-        message: &str,
-        hwnd: WindowHandle,
-    ) {
-        let dir = TempDir::new(name);
-        let (file, subscriber) = diagnostics_writer(&dir);
-        fake.set_visibility(Some(true));
-        assert_eq!(
-            root.visibility_command(VisibilityCommand::Hide)
-                .repaint_after,
-            None
-        );
-        assert!(fake.calls().is_empty());
-
-        fake.set_visibility(Some(false));
-        fake.fail_next(WindowOp::Uncloak, E_FAIL);
-        tracing::subscriber::with_default(subscriber, || {
-            assert_eq!(
-                root.logic_pass(logic_input(None, None, WindowExposure::Shown))
-                    .repaint_after,
-                None
-            );
-        });
-        assert_eq!(fake.calls(), vec![WindowCall::Uncloak(hwnd)]);
-        let errors = error_lines(&file);
-        assert_eq!(errors.len(), 1, "{name}: {errors:?}");
-        assert!(
-            errors[0].contains(&format!("{message}: HRESULT 0x80004005")),
-            "{name}: {errors:?}"
-        );
-
-        assert_eq!(
-            root.logic_pass(logic_input(None, None, WindowExposure::Shown))
-                .repaint_after,
-            None
-        );
-        assert_eq!(fake.calls(), vec![WindowCall::Uncloak(hwnd)]);
     }
 
     #[test]

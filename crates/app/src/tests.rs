@@ -147,6 +147,45 @@ fn settled_app() -> (eframe::egui::Context, App<FakeShell>, AppFrame) {
     (ctx, app, initial)
 }
 
+fn hidden_app_with_port(ctx: &eframe::egui::Context) -> (App<FakeShell>, FakeWindowPort) {
+    let fake_port = FakeWindowPort::new();
+    let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
+    app.root_window = RootWindow::new(fake_port.clone());
+    let _ = run_app_frame(&mut app, ctx, Vec::new());
+    let _ = run_app_frame(&mut app, ctx, vec![Event::WindowFocused(false)]);
+    assert!(app.shell.is_hidden());
+    (app, fake_port)
+}
+
+fn summon_pending_picker_cloak(
+    app: &mut App<FakeShell>,
+    ctx: &eframe::egui::Context,
+    fake_port: &FakeWindowPort,
+    hwnd: WindowHandle,
+) {
+    fake_port.set_visibility(Some(false));
+    fake_port.set_hwnd(Some(hwnd));
+    fake_port.clear_calls();
+    app.native.set_keybind_pressed(true);
+    let _ = run_app_frame(app, ctx, Vec::new());
+    assert_eq!(fake_port.calls(), vec![WindowCall::Cloak(hwnd)]);
+    assert!(!app.shell.is_hidden());
+}
+
+fn hide_while_root_reports_visible(
+    app: &mut App<FakeShell>,
+    ctx: &eframe::egui::Context,
+    fake_port: &FakeWindowPort,
+) -> AppFrame {
+    fake_port.set_visibility(Some(true));
+    fake_port.clear_calls();
+    let hidden = run_app_frame(app, ctx, vec![Event::WindowFocused(false)]);
+    assert!(app.shell.is_hidden());
+    assert!(visibility_commands(&hidden).contains(&false));
+    assert!(fake_port.calls().is_empty(), "{:?}", fake_port.calls());
+    hidden
+}
+
 fn find_app_text<'a>(texts: &'a [PaintedText], content: &str) -> &'a PaintedText {
     texts
         .iter()
@@ -443,20 +482,25 @@ fn frame_logic_restores_picker_shadow_before_shell_logic_and_schedules_logic_and
     let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
     app.root_window = RootWindow::new(fake_port.clone());
     fake_port.clear_calls();
+    fake_port.set_visibility(Some(true));
 
     app.shell.begin_splash_launch();
     app.native.set_keybind_pressed(true);
     let _ = run_app_frame(&mut app, &ctx, Vec::new());
     assert!(app.shell.splash_repaint_delay().is_none());
-    assert_eq!(fake_port.calls(), vec![WindowCall::Uncloak(hwnd)]);
+    assert!(fake_port.calls().is_empty());
 
     fake_port.clear_calls();
+    fake_port.set_visibility(Some(false));
     repaints.lock().unwrap().clear();
     let _ = run_app_frame(&mut app, &ctx, Vec::new());
 
     assert_eq!(
         fake_port.calls(),
-        vec![WindowCall::SetUndecoratedShadow(true)]
+        vec![
+            WindowCall::SetUndecoratedShadow(true),
+            WindowCall::Uncloak(hwnd),
+        ]
     );
     let delays: Vec<Duration> = repaints
         .lock()
@@ -780,40 +824,11 @@ fn a_size_budget_change_reaches_the_port_once() {
 #[test]
 fn hiding_a_pending_picker_cloak_through_the_frame_loop_defers_the_uncloak() {
     let (ctx, _repaints) = app_test_context();
-    let fake_port = FakeWindowPort::new();
+    let (mut app, fake_port) = hidden_app_with_port(&ctx);
     let hwnd = WindowHandle::from_raw(0x1234);
-    let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
-    app.root_window = RootWindow::new(fake_port.clone());
-    let _ = run_app_frame(&mut app, &ctx, Vec::new());
-    let _ = run_app_frame(&mut app, &ctx, vec![Event::WindowFocused(false)]);
-    assert!(app.shell.is_hidden());
+    summon_pending_picker_cloak(&mut app, &ctx, &fake_port, hwnd);
 
-    fake_port.set_visibility(Some(false));
-    fake_port.set_hwnd(Some(hwnd));
-    fake_port.clear_calls();
-    app.native.set_keybind_pressed(true);
-    let _ = run_app_frame(&mut app, &ctx, Vec::new());
-    assert_eq!(fake_port.calls(), vec![WindowCall::Cloak(hwnd)]);
-    assert!(!app.shell.is_hidden());
-
-    fake_port.set_visibility(Some(true));
-    fake_port.clear_calls();
-    let hidden = run_app_frame(&mut app, &ctx, vec![Event::WindowFocused(false)]);
-    assert!(app.shell.is_hidden());
-    assert!(visibility_commands(&hidden).contains(&false));
-    let hide_calls = fake_port.calls();
-    assert!(
-        !hide_calls
-            .iter()
-            .any(|call| matches!(call, WindowCall::Focus(_) | WindowCall::Uncloak(_))),
-        "{hide_calls:?}"
-    );
-    assert!(
-        hide_calls
-            .iter()
-            .all(|call| matches!(call, WindowCall::SetUndecoratedShadow(true))),
-        "{hide_calls:?}"
-    );
+    hide_while_root_reports_visible(&mut app, &ctx, &fake_port);
 
     fake_port.set_visibility(Some(false));
     fake_port.clear_calls();
@@ -827,33 +842,12 @@ fn hiding_a_pending_picker_cloak_through_the_frame_loop_defers_the_uncloak() {
 #[test]
 fn a_fresh_summon_resolves_a_deferred_cancel_before_recloaking_through_the_frame_loop() {
     let (ctx, repaints) = app_test_context();
-    let fake_port = FakeWindowPort::new();
+    let (mut app, fake_port) = hidden_app_with_port(&ctx);
     let old_hwnd = WindowHandle::from_raw(0x1234);
     let new_hwnd = WindowHandle::from_raw(0x5678);
-    let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
-    app.root_window = RootWindow::new(fake_port.clone());
-    let _ = run_app_frame(&mut app, &ctx, Vec::new());
-    let _ = run_app_frame(&mut app, &ctx, vec![Event::WindowFocused(false)]);
-    assert!(app.shell.is_hidden());
+    summon_pending_picker_cloak(&mut app, &ctx, &fake_port, old_hwnd);
 
-    fake_port.set_visibility(Some(false));
-    fake_port.set_hwnd(Some(old_hwnd));
-    fake_port.clear_calls();
-    app.native.set_keybind_pressed(true);
-    let _ = run_app_frame(&mut app, &ctx, Vec::new());
-    assert_eq!(fake_port.calls(), vec![WindowCall::Cloak(old_hwnd)]);
-
-    fake_port.set_visibility(Some(true));
-    fake_port.clear_calls();
-    let _ = run_app_frame(&mut app, &ctx, vec![Event::WindowFocused(false)]);
-    assert!(app.shell.is_hidden());
-    let hide_calls = fake_port.calls();
-    assert!(
-        !hide_calls
-            .iter()
-            .any(|call| matches!(call, WindowCall::Focus(_) | WindowCall::Uncloak(_))),
-        "{hide_calls:?}"
-    );
+    hide_while_root_reports_visible(&mut app, &ctx, &fake_port);
 
     fake_port.set_visibility(Some(false));
     fake_port.set_hwnd(Some(new_hwnd));
