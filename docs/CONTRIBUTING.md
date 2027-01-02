@@ -48,8 +48,8 @@ Rappel is a Cargo workspace; dependencies point inward from adapters to policy.
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `crates/core`          | Platform-independent policy: content model, history, filtering, picker state, keyboard mapping, settings, restore outcomes, and the native shell port |
 | `crates/ui-shell`      | egui/eframe widgets and rendering; translates UI events into core state and owns no OS handles                                                        |
-| `crates/windows-shell` | Windows clipboard monitor and owner, format capture and restore, and global hotkey                                                                    |
-| `crates/linux-shell`   | Linux/Wayland/Hyprland adapter: clipboard monitor, visibility and global keybind                                                                      |
+| `crates/windows-shell` | Windows clipboard monitor and owner, format capture and restore, and global hotkey, and single-instance guard                                         |
+| `crates/linux-shell`   | Linux/Wayland/Hyprland adapter: clipboard monitor, visibility and global keybind, and single-instance guard                                           |
 | `crates/app`           | Composition root (`rappel` binary): wires the native shell, UI, tray, settings paths, and diagnostics                                                 |
 
 ## Guidelines

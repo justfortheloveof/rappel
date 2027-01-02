@@ -103,7 +103,6 @@ Launch the executable and copy something. Rappel shows a brief splash on launch,
 - Only copies made while Rappel is running are captured, the existing clipboard is not imported at startup.
 - One entry can exceed the total size budget, Rappel keeps the most recent copy as a one-entry floor rather than discarding it.
 - Restore is best effort per format: if one retained format cannot be written, the remaining formats are still attempted.
-- Running a second instance creates a second tray icon and is not prevented.
 
 ## License
 
