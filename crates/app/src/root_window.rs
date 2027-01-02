@@ -48,22 +48,16 @@ use raw_window_handle::RawWindowHandle;
 use winit::platform::windows::WindowExtWindows as _;
 
 #[cfg(any(target_os = "windows", test))]
-fn win32_hwnd(handle: RawWindowHandle) -> Option<isize> {
-    match handle {
-        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
-        _ => None,
-    }
-}
-
-#[cfg(any(target_os = "windows", test))]
 fn resolve_hwnd(
     window_present: bool,
     handle: Result<RawWindowHandle, raw_window_handle::HandleError>,
 ) -> Option<WindowHandle> {
-    if !window_present {
-        return None;
+    match (window_present, handle.ok()) {
+        (true, Some(RawWindowHandle::Win32(handle))) => {
+            Some(WindowHandle::from_raw(handle.hwnd.get()))
+        }
+        _ => None,
     }
-    handle.ok().and_then(win32_hwnd).map(WindowHandle::from_raw)
 }
 
 /// Production window port wrapping the stored winit root window and its
@@ -379,15 +373,12 @@ impl<P: WindowPort> RootWindow<P> {
         match command {
             VisibilityCommand::Summon => {
                 self.pending_focus.arm();
-                match self.port.visibility() {
-                    None => {
-                        tracing::error!(
-                            "could not arm picker window cloak: root window unavailable"
-                        );
-                        return RootWindowEffects::default();
-                    }
-                    Some(false) => {}
-                    Some(true) => return RootWindowEffects::default(),
+                let Some(visible) = self.port.visibility() else {
+                    tracing::error!("could not arm picker window cloak: root window unavailable");
+                    return RootWindowEffects::default();
+                };
+                if visible {
+                    return RootWindowEffects::default();
                 }
                 self.resolve_deferred_cancel();
                 self.cancel_pending_cloak();
@@ -2054,7 +2045,7 @@ mod tests {
     }
 
     #[test]
-    fn win32_hwnd_resolves_only_a_present_window_with_a_win32_handle() {
+    fn resolve_hwnd_requires_a_present_window_and_a_win32_handle() {
         use std::num::NonZeroIsize;
         use std::ptr::NonNull;
 

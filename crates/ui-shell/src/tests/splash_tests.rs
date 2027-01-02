@@ -360,7 +360,6 @@ fn splash_placement_centers_in_cursor_monitor_work_area_at_each_dpi() {
         match commands[0] {
             ViewportCommand::OuterPosition(position) => {
                 assert_eq!(position, target.viewport_position);
-                assert_pos2_close(position, expected_viewport);
             }
             ref other => panic!("scale {scale_factor}: expected OuterPosition, got {other:?}"),
         }

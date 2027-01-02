@@ -176,14 +176,13 @@ fn hide_while_root_reports_visible(
     app: &mut App<FakeShell>,
     ctx: &eframe::egui::Context,
     fake_port: &FakeWindowPort,
-) -> AppFrame {
+) {
     fake_port.set_visibility(Some(true));
     fake_port.clear_calls();
     let hidden = run_app_frame(app, ctx, vec![Event::WindowFocused(false)]);
     assert!(app.shell.is_hidden());
     assert!(visibility_commands(&hidden).contains(&false));
     assert!(fake_port.calls().is_empty(), "{:?}", fake_port.calls());
-    hidden
 }
 
 fn find_app_text<'a>(texts: &'a [PaintedText], content: &str) -> &'a PaintedText {
