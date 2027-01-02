@@ -38,7 +38,7 @@ pub fn from_user_directories() -> Option<DataPaths> {
 
 /// Settings live under the config-local root; diagnostics live under the
 /// state root when one exists and otherwise under the local-data root.
-fn resolve(
+pub(crate) fn resolve(
     config_local_root: &Path,
     data_local_root: &Path,
     state_root: Option<&Path>,
