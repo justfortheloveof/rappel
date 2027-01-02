@@ -202,6 +202,15 @@ impl<S: NativeShell> App<S> {
         self.flush_size_budget();
     }
 
+    #[cfg(any(target_os = "windows", test))]
+    fn window_exposure(&self) -> WindowExposure {
+        if self.shell.is_hidden() {
+            WindowExposure::Hidden
+        } else {
+            WindowExposure::Shown
+        }
+    }
+
     fn frame_logic(&mut self, ctx: &egui::Context) {
         #[cfg(any(target_os = "windows", test))]
         self.root_window
@@ -253,16 +262,11 @@ impl<S: NativeShell> App<S> {
         );
         #[cfg(any(target_os = "windows", test))]
         {
-            let exposure = if self.shell.is_hidden() {
-                WindowExposure::Hidden
-            } else {
-                WindowExposure::Shown
-            };
             let effects = self.root_window.logic_pass(LogicPassInput {
                 splash_target: self.shell.splash_placement_target(),
                 picker_target: self.shell.picker_placement_target(),
                 splash_repaint_delay: self.shell.splash_repaint_delay(),
-                exposure,
+                exposure: self.window_exposure(),
                 pixels_per_point: ctx.pixels_per_point(),
             });
             if let Some(delay) = effects.repaint_after {
@@ -276,14 +280,9 @@ impl<S: NativeShell> App<S> {
         self.shell.ui(ui);
         #[cfg(any(target_os = "windows", test))]
         {
-            let exposure = if self.shell.is_hidden() {
-                WindowExposure::Hidden
-            } else {
-                WindowExposure::Shown
-            };
             let effects = self.root_window.ui_pass(UiPassInput {
                 splash_repaint_delay: self.shell.splash_repaint_delay(),
-                exposure,
+                exposure: self.window_exposure(),
             });
             if let Some(delay) = effects.repaint_after {
                 ui.ctx().request_repaint_after(delay);

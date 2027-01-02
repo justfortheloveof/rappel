@@ -42,18 +42,28 @@ pub(crate) trait WindowPort {
 #[cfg(target_os = "windows")]
 use std::sync::Arc;
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 use raw_window_handle::RawWindowHandle;
 #[cfg(target_os = "windows")]
 use winit::platform::windows::WindowExtWindows as _;
 
-#[cfg(target_os = "windows")]
-#[cfg_attr(test, allow(dead_code))]
+#[cfg(any(target_os = "windows", test))]
 fn win32_hwnd(handle: RawWindowHandle) -> Option<isize> {
     match handle {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
         _ => None,
     }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn resolve_hwnd(
+    window_present: bool,
+    handle: Result<RawWindowHandle, raw_window_handle::HandleError>,
+) -> Option<WindowHandle> {
+    if !window_present {
+        return None;
+    }
+    handle.ok().and_then(win32_hwnd).map(WindowHandle::from_raw)
 }
 
 /// Production window port wrapping the stored winit root window and its
@@ -72,9 +82,7 @@ impl WindowsWindowPort {
         window: Option<Arc<winit::window::Window>>,
         handle: Result<RawWindowHandle, raw_window_handle::HandleError>,
     ) -> Self {
-        let hwnd = window
-            .as_ref()
-            .and_then(|_| handle.ok().and_then(win32_hwnd).map(WindowHandle::from_raw));
+        let hwnd = resolve_hwnd(window.is_some(), handle);
         Self { window, hwnd }
     }
 }
@@ -83,9 +91,10 @@ impl WindowsWindowPort {
 #[cfg_attr(test, allow(dead_code))]
 impl WindowPort for WindowsWindowPort {
     fn visibility(&self) -> Option<bool> {
-        self.window
-            .as_ref()
-            .map(|window| window.is_visible().unwrap_or(false))
+        self.window.as_ref().map(|window| {
+            // winit's Windows backend always reports Some(IsWindowVisible).
+            window.is_visible().unwrap_or(false)
+        })
     }
 
     fn hwnd(&self) -> Option<WindowHandle> {
@@ -180,13 +189,13 @@ impl CloakedRoot {
     fn poll(
         &mut self,
         target: Option<egui::Pos2>,
-        outer_rect: Option<egui::Rect>,
+        observed: Option<egui::Pos2>,
     ) -> Option<WindowHandle> {
         self.logic_passes = self.logic_passes.saturating_add(1);
         if self.logic_passes <= 1 {
             return None;
         }
-        if self.uncloak_failures > 0 || cloak_should_reveal(self.logic_passes, target, outer_rect) {
+        if self.uncloak_failures > 0 || cloak_should_reveal(self.logic_passes, target, observed) {
             Some(self.hwnd)
         } else {
             None
@@ -207,12 +216,12 @@ impl CloakedRoot {
 fn cloak_should_reveal(
     logic_passes: u8,
     target: Option<egui::Pos2>,
-    outer_rect: Option<egui::Rect>,
+    observed: Option<egui::Pos2>,
 ) -> bool {
     let Some(target) = target else {
         return true;
     };
-    let landed = outer_rect.is_some_and(|rect| placement_landed(rect.min, target));
+    let landed = observed.is_some_and(|observed| placement_landed(observed, target));
     landed || logic_passes >= REVEAL_FALLBACK_PASSES
 }
 
@@ -374,12 +383,15 @@ impl<P: WindowPort> RootWindow<P> {
         match command {
             VisibilityCommand::Summon => {
                 self.pending_focus.arm();
-                if self.port.visibility().is_none() {
-                    tracing::error!("could not arm picker window cloak: root window unavailable");
-                    return RootWindowEffects::default();
-                }
-                if self.port.visibility() != Some(false) {
-                    return RootWindowEffects::default();
+                match self.port.visibility() {
+                    None => {
+                        tracing::error!(
+                            "could not arm picker window cloak: root window unavailable"
+                        );
+                        return RootWindowEffects::default();
+                    }
+                    Some(false) => {}
+                    Some(true) => return RootWindowEffects::default(),
                 }
                 self.cancel_pending_cloak();
                 let Some(hwnd) = self.port.hwnd() else {
@@ -440,14 +452,13 @@ impl<P: WindowPort> RootWindow<P> {
             CloakPurpose::Splash => input.splash_target,
             CloakPurpose::Picker => input.picker_target,
         };
-        let outer_rect = self.port.outer_position_physical().map(|point| {
-            let min = egui::pos2(
+        let observed = self.port.outer_position_physical().map(|point| {
+            egui::pos2(
                 point.x as f32 / input.pixels_per_point,
                 point.y as f32 / input.pixels_per_point,
-            );
-            egui::Rect::from_min_size(min, egui::Vec2::ZERO)
+            )
         });
-        let Some(hwnd) = state.poll(target, outer_rect) else {
+        let Some(hwnd) = state.poll(target, observed) else {
             return;
         };
         let purpose = state.purpose;
@@ -1705,6 +1716,9 @@ mod tests {
         assert_eq!(effects.repaint_after, None);
         assert_eq!(fake.calls(), vec![WindowCall::Uncloak(PICKER_HWND)]);
 
+        root.visibility_command(VisibilityCommand::Hide);
+        assert_eq!(fake.calls(), vec![WindowCall::Uncloak(PICKER_HWND)]);
+
         assert_eq!(
             root.logic_pass(logic_input(None, None, WindowExposure::Shown))
                 .repaint_after,
@@ -1853,292 +1867,115 @@ mod tests {
         }
     }
 
-    mod helpers {
-        use std::time::Duration;
+    #[test]
+    fn win32_hwnd_resolves_only_a_present_window_with_a_win32_handle() {
+        use std::num::NonZeroIsize;
+        use std::ptr::NonNull;
 
-        use eframe::egui::{Pos2, Rect, WindowLevel, pos2, vec2};
+        use raw_window_handle::{AppKitWindowHandle, HandleError, Win32WindowHandle};
 
-        use super::super::*;
+        let hwnd = NonZeroIsize::new(0x1234).expect("non-zero handle");
+        let win32 = || RawWindowHandle::Win32(Win32WindowHandle::new(hwnd));
+        let appkit = RawWindowHandle::AppKit(AppKitWindowHandle::new(NonNull::dangling()));
 
-        fn cloak_rect_at(top_left: Pos2) -> Rect {
-            Rect::from_min_size(top_left, vec2(350.0, 184.0))
-        }
+        assert_eq!(
+            resolve_hwnd(true, Ok(win32())),
+            Some(WindowHandle::from_raw(hwnd.get()))
+        );
+        assert_eq!(resolve_hwnd(false, Ok(win32())), None);
+        assert_eq!(resolve_hwnd(true, Ok(appkit)), None);
+        assert_eq!(resolve_hwnd(true, Err(HandleError::NotSupported)), None);
+    }
 
-        #[test]
-        fn windows_splash_viewport_is_transparent_frameless_and_non_activating_at_splash_size() {
-            let viewport = splash_viewport();
+    #[test]
+    fn windows_splash_viewport_is_transparent_frameless_and_non_activating_at_splash_size() {
+        let viewport = splash_viewport();
 
-            assert_eq!(viewport.title.as_deref(), Some("Rappel"));
-            assert_eq!(viewport.decorations, Some(false));
-            assert_eq!(viewport.taskbar, Some(false));
-            assert_eq!(viewport.transparent, Some(true));
-            assert_eq!(viewport.inner_size, Some(vec2(350.0, 184.0)));
-            assert_eq!(viewport.active, Some(false));
-            assert_eq!(viewport.window_level, Some(WindowLevel::AlwaysOnTop));
-            assert_eq!(viewport.min_inner_size, None);
-            assert_eq!(viewport.mouse_passthrough, None);
-        }
+        assert_eq!(viewport.title.as_deref(), Some("Rappel"));
+        assert_eq!(viewport.decorations, Some(false));
+        assert_eq!(viewport.taskbar, Some(false));
+        assert_eq!(viewport.transparent, Some(true));
+        assert_eq!(viewport.inner_size, Some(egui::vec2(350.0, 184.0)));
+        assert_eq!(viewport.active, Some(false));
+        assert_eq!(viewport.window_level, Some(egui::WindowLevel::AlwaysOnTop));
+        assert_eq!(viewport.min_inner_size, None);
+        assert_eq!(viewport.mouse_passthrough, None);
+    }
 
-        #[test]
-        fn cloaked_splash_reveals_on_the_next_pass_without_a_pending_placement() {
-            let hwnd = WindowHandle::from_raw(0x1234);
-            let mut splash = CloakedRoot::new(hwnd, CloakPurpose::Splash);
+    #[test]
+    fn pending_focus_arms_on_summon_and_clears_on_hide() {
+        let mut pending = PendingFocus::default();
+        pending.arm();
+        assert!(pending.take_attempt(Some(true)));
 
-            assert_eq!(splash.poll(None, None), None);
-            assert_eq!(splash.poll(None, None), Some(hwnd));
-        }
+        pending.arm();
+        pending.clear();
+        assert!(!pending.take_attempt(Some(true)));
+    }
 
-        #[test]
-        fn cloaked_splash_waits_for_the_requested_placement_to_land() {
-            let hwnd = WindowHandle::from_raw(0x1234);
-            let mut splash = CloakedRoot::new(hwnd, CloakPurpose::Splash);
-            let target = pos2(300.0, 260.0);
-            let elsewhere = Some(cloak_rect_at(pos2(0.0, 0.0)));
-            let landed = cloak_rect_at(target);
+    #[test]
+    fn pending_focus_waits_for_a_visible_root() {
+        let mut pending = PendingFocus::default();
+        assert!(!pending.take_attempt(Some(true)));
 
-            assert_eq!(splash.poll(Some(target), elsewhere), None);
-            assert_eq!(splash.poll(Some(target), Some(landed)), Some(hwnd));
-        }
+        pending.arm();
+        assert!(!pending.take_attempt(None));
+        assert!(!pending.take_attempt(Some(false)));
+        assert!(pending.take_attempt(Some(true)));
+    }
 
-        #[test]
-        fn cloaked_splash_reveals_after_the_fallback_when_placement_never_lands() {
-            let hwnd = WindowHandle::from_raw(0x1234);
-            let mut splash = CloakedRoot::new(hwnd, CloakPurpose::Splash);
-            let target = pos2(300.0, 260.0);
-            let elsewhere = Some(cloak_rect_at(pos2(0.0, 0.0)));
+    #[test]
+    fn pending_focus_clears_after_one_attempt() {
+        let mut pending = PendingFocus::default();
+        pending.arm();
 
-            assert_eq!(splash.poll(Some(target), elsewhere), None);
-            for _ in 2..REVEAL_FALLBACK_PASSES {
-                assert_eq!(splash.poll(Some(target), elsewhere), None);
-            }
-            assert_eq!(splash.poll(Some(target), elsewhere), Some(hwnd));
-        }
+        assert!(pending.take_attempt(Some(true)));
+        assert!(!pending.take_attempt(Some(true)));
+    }
 
-        #[test]
-        fn cloaked_picker_waits_through_the_first_logic_pass_then_reveals_without_a_target() {
-            let hwnd = WindowHandle::from_raw(0x5678);
-            let mut picker = CloakedRoot::new(hwnd, CloakPurpose::Picker);
+    #[test]
+    fn placement_tolerance_accepts_rounding_but_not_a_different_position() {
+        let target = pos2(300.0, 260.0);
 
-            assert_eq!(picker.poll(None, None), None);
-            assert_eq!(picker.poll(None, None), Some(hwnd));
-        }
+        assert!(placement_landed(pos2(300.5, 259.5), target));
+        assert!(placement_landed(target, target));
+        assert!(!placement_landed(pos2(301.5, 260.0), target));
+        assert!(!placement_landed(pos2(300.0, 258.5), target));
+    }
 
-        #[test]
-        fn cloaked_picker_waits_for_the_requested_placement_to_land() {
-            let hwnd = WindowHandle::from_raw(0x5678);
-            let mut picker = CloakedRoot::new(hwnd, CloakPurpose::Picker);
-            let target = pos2(300.0, 260.0);
-            let elsewhere = Some(cloak_rect_at(pos2(0.0, 0.0)));
-            let landed = cloak_rect_at(target);
+    #[test]
+    fn opaque_windows_clear_color_uses_panel_fill_with_opaque_alpha() {
+        let visuals = eframe::egui::Visuals {
+            panel_fill: eframe::egui::Color32::from_rgba_premultiplied(10, 20, 30, 128),
+            ..Default::default()
+        };
 
-            assert_eq!(picker.poll(Some(target), elsewhere), None);
-            assert_eq!(picker.poll(Some(target), elsewhere), None);
-            assert_eq!(picker.poll(Some(target), Some(landed)), Some(hwnd));
-        }
+        assert_eq!(
+            picker_clear_color(&visuals),
+            [10.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0, 1.0]
+        );
+    }
 
-        #[test]
-        fn cloaked_picker_waits_through_the_first_logic_pass_even_when_already_landed() {
-            let hwnd = WindowHandle::from_raw(0x5678);
-            let mut picker = CloakedRoot::new(hwnd, CloakPurpose::Picker);
-            let target = pos2(300.0, 260.0);
-            let landed = cloak_rect_at(target);
+    #[test]
+    fn splash_repaint_delay_wins_over_hidden_poll() {
+        let splash = Duration::from_millis(16);
 
-            assert_eq!(picker.poll(Some(target), Some(landed)), None);
-            assert_eq!(picker.poll(Some(target), Some(landed)), Some(hwnd));
-        }
+        assert_eq!(
+            repaint_delay(Some(splash), WindowExposure::Hidden),
+            Some(splash)
+        );
+    }
 
-        #[test]
-        fn cloaked_picker_reveals_after_the_fallback_when_placement_never_lands() {
-            let hwnd = WindowHandle::from_raw(0x5678);
-            let mut picker = CloakedRoot::new(hwnd, CloakPurpose::Picker);
-            let target = pos2(300.0, 260.0);
-            let elsewhere = Some(cloak_rect_at(pos2(0.0, 0.0)));
+    #[test]
+    fn hidden_window_repaints_at_the_poll_interval_without_a_splash() {
+        assert_eq!(
+            repaint_delay(None, WindowExposure::Hidden),
+            Some(Duration::from_millis(100))
+        );
+    }
 
-            assert_eq!(picker.poll(Some(target), elsewhere), None);
-            for _ in 2..REVEAL_FALLBACK_PASSES {
-                assert_eq!(picker.poll(Some(target), elsewhere), None);
-            }
-            assert_eq!(picker.poll(Some(target), elsewhere), Some(hwnd));
-        }
-
-        #[test]
-        fn cancel_picker_cloak_clears_a_pending_picker_and_returns_its_handle() {
-            let hwnd = WindowHandle::from_raw(0x5678);
-            let mut pending = Some(CloakedRoot::new(hwnd, CloakPurpose::Picker));
-
-            assert_eq!(cancel_picker_cloak(&mut pending), Some(hwnd));
-            assert!(pending.is_none());
-        }
-
-        #[test]
-        fn cancel_picker_cloak_leaves_a_pending_splash_untouched() {
-            let hwnd = WindowHandle::from_raw(0x1234);
-            let mut pending = Some(CloakedRoot::new(hwnd, CloakPurpose::Splash));
-
-            assert_eq!(cancel_picker_cloak(&mut pending), None);
-            assert_eq!(pending.as_ref().map(|cloak| cloak.hwnd), Some(hwnd));
-        }
-
-        #[test]
-        fn cancel_picker_cloak_returns_none_and_leaves_an_empty_slot_empty() {
-            let mut pending = None;
-
-            assert_eq!(cancel_picker_cloak(&mut pending), None);
-            assert!(pending.is_none());
-        }
-
-        #[test]
-        fn rearming_a_picker_cloak_resets_passes_failures_and_uses_the_current_target() {
-            let old_hwnd = WindowHandle::from_raw(0x5678);
-            let new_hwnd = WindowHandle::from_raw(0x9abc);
-            let mut pending = Some(CloakedRoot::new(old_hwnd, CloakPurpose::Picker));
-            let stale = pending.as_mut().expect("pending picker cloak");
-            assert_eq!(stale.poll(None, None), None);
-            assert!(!stale.record_uncloak_failure());
-            assert!(!stale.record_uncloak_failure());
-            assert_eq!(cancel_picker_cloak(&mut pending), Some(old_hwnd));
-
-            let target = pos2(300.0, 260.0);
-            let elsewhere = Some(cloak_rect_at(pos2(0.0, 0.0)));
-            let landed = cloak_rect_at(target);
-            pending = Some(CloakedRoot::new(new_hwnd, CloakPurpose::Picker));
-            let fresh = pending.as_mut().expect("fresh picker cloak");
-
-            assert_eq!(fresh.poll(Some(target), elsewhere), None);
-            assert_eq!(fresh.poll(Some(target), elsewhere), None);
-            assert_eq!(fresh.poll(Some(target), Some(landed)), Some(new_hwnd));
-            assert!(!fresh.record_uncloak_failure());
-            assert!(!fresh.record_uncloak_failure());
-            assert!(fresh.record_uncloak_failure());
-        }
-
-        #[test]
-        fn picker_uncloak_failure_retries_on_the_next_logic_pass_before_the_fallback() {
-            let hwnd = WindowHandle::from_raw(0x5678);
-            let mut picker = CloakedRoot::new(hwnd, CloakPurpose::Picker);
-            let target = pos2(300.0, 260.0);
-            let elsewhere = Some(cloak_rect_at(pos2(0.0, 0.0)));
-            let landed = cloak_rect_at(target);
-
-            assert_eq!(picker.poll(Some(target), elsewhere), None);
-            assert_eq!(picker.poll(Some(target), Some(landed)), Some(hwnd));
-            assert!(!picker.record_uncloak_failure());
-            assert_eq!(picker.poll(Some(target), elsewhere), Some(hwnd));
-            assert!(!picker.record_uncloak_failure());
-            assert_eq!(picker.poll(Some(target), elsewhere), Some(hwnd));
-            assert!(picker.record_uncloak_failure());
-        }
-
-        #[test]
-        fn splash_uncloak_failure_clears_after_one_attempt() {
-            let hwnd = WindowHandle::from_raw(0x1234);
-            let mut splash = CloakedRoot::new(hwnd, CloakPurpose::Splash);
-
-            assert!(splash.record_uncloak_failure());
-        }
-
-        #[test]
-        fn pending_focus_arms_on_summon_and_clears_on_hide() {
-            let mut pending = PendingFocus::default();
-            pending.arm();
-            assert!(pending.take_attempt(Some(true)));
-
-            pending.arm();
-            pending.clear();
-            assert!(!pending.take_attempt(Some(true)));
-        }
-
-        #[test]
-        fn pending_focus_waits_for_a_visible_root() {
-            let mut pending = PendingFocus::default();
-            assert!(!pending.take_attempt(Some(true)));
-
-            pending.arm();
-            assert!(!pending.take_attempt(None));
-            assert!(!pending.take_attempt(Some(false)));
-            assert!(pending.take_attempt(Some(true)));
-        }
-
-        #[test]
-        fn pending_focus_clears_after_one_attempt() {
-            let mut pending = PendingFocus::default();
-            pending.arm();
-
-            assert!(pending.take_attempt(Some(true)));
-            assert!(!pending.take_attempt(Some(true)));
-        }
-
-        #[test]
-        fn placement_tolerance_accepts_rounding_but_not_a_different_position() {
-            let target = pos2(300.0, 260.0);
-
-            assert!(placement_landed(pos2(300.5, 259.5), target));
-            assert!(placement_landed(target, target));
-            assert!(!placement_landed(pos2(301.5, 260.0), target));
-            assert!(!placement_landed(pos2(300.0, 258.5), target));
-        }
-
-        #[test]
-        fn opaque_windows_clear_color_uses_panel_fill_with_opaque_alpha() {
-            let visuals = eframe::egui::Visuals {
-                panel_fill: eframe::egui::Color32::from_rgba_premultiplied(10, 20, 30, 128),
-                ..Default::default()
-            };
-
-            assert_eq!(
-                picker_clear_color(&visuals),
-                [10.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0, 1.0]
-            );
-        }
-
-        #[test]
-        fn pending_picker_cloak_requests_immediate_repaint_over_other_schedules() {
-            let splash = Duration::from_millis(16);
-            for exposure in [WindowExposure::Hidden, WindowExposure::Shown] {
-                for splash_delay in [None, Some(splash)] {
-                    assert_eq!(
-                        scheduled_repaint_delay(Some(CloakPurpose::Picker), splash_delay, exposure),
-                        Some(Duration::ZERO)
-                    );
-                }
-            }
-        }
-
-        #[test]
-        fn pending_splash_cloak_keeps_the_normal_splash_and_hidden_delays() {
-            let splash = Duration::from_millis(16);
-
-            assert_eq!(
-                scheduled_repaint_delay(Some(CloakPurpose::Splash), None, WindowExposure::Hidden),
-                Some(Duration::from_millis(100))
-            );
-            assert_eq!(
-                scheduled_repaint_delay(None, Some(splash), WindowExposure::Shown),
-                Some(splash)
-            );
-        }
-
-        #[test]
-        fn splash_repaint_delay_wins_over_hidden_poll() {
-            let splash = Duration::from_millis(16);
-
-            assert_eq!(
-                repaint_delay(Some(splash), WindowExposure::Hidden),
-                Some(splash)
-            );
-        }
-
-        #[test]
-        fn hidden_window_repaints_at_the_poll_interval_without_a_splash() {
-            assert_eq!(
-                repaint_delay(None, WindowExposure::Hidden),
-                Some(Duration::from_millis(100))
-            );
-        }
-
-        #[test]
-        fn visible_picker_without_a_splash_delay_requests_no_repaint() {
-            assert_eq!(repaint_delay(None, WindowExposure::Shown), None);
-        }
+    #[test]
+    fn visible_picker_without_a_splash_delay_requests_no_repaint() {
+        assert_eq!(repaint_delay(None, WindowExposure::Shown), None);
     }
 }

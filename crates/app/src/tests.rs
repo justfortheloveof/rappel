@@ -445,7 +445,6 @@ fn frame_logic_restores_picker_shadow_before_shell_logic_and_schedules_logic_and
     fake_port.clear_calls();
 
     app.shell.begin_splash_launch();
-    let _ = run_app_frame(&mut app, &ctx, Vec::new());
     app.native.set_keybind_pressed(true);
     let _ = run_app_frame(&mut app, &ctx, Vec::new());
     assert!(app.shell.splash_repaint_delay().is_none());
@@ -454,19 +453,12 @@ fn frame_logic_restores_picker_shadow_before_shell_logic_and_schedules_logic_and
     repaints.lock().unwrap().clear();
     let _ = run_app_frame(&mut app, &ctx, Vec::new());
 
-    let calls = fake_port.calls();
     assert_eq!(
-        calls.first(),
-        Some(&WindowCall::SetUndecoratedShadow(true)),
-        "{calls:?}"
-    );
-    assert_eq!(
-        calls
-            .iter()
-            .filter(|call| **call == WindowCall::SetUndecoratedShadow(true))
-            .count(),
-        1,
-        "{calls:?}"
+        fake_port.calls(),
+        vec![
+            WindowCall::SetUndecoratedShadow(true),
+            WindowCall::Uncloak(hwnd),
+        ]
     );
     let delays: Vec<Duration> = repaints
         .lock()
