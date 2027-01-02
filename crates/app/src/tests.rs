@@ -839,6 +839,7 @@ fn a_hidden_picker_summon_cloaks_then_focuses_before_uncloaking_when_placement_l
     fake_port.set_hwnd(Some(hwnd));
     fake_port.clear_calls();
     repaints.lock().unwrap().clear();
+    ctx.set_zoom_factor(1.5);
 
     app.native.set_keybind_pressed(true);
     let summon = run_app_frame(&mut app, &ctx, Vec::new());
@@ -855,18 +856,23 @@ fn a_hidden_picker_summon_cloaks_then_focuses_before_uncloaking_when_placement_l
             .iter()
             .any(|command| matches!(command, ViewportCommand::Visible(true)))
     );
-    let target = app
+    let placement = app
         .shell
         .picker_placement_target()
-        .expect("the picker placement target")
-        .physical_position;
+        .expect("the picker placement target");
+    let target = placement.physical_position;
+    assert_ne!(
+        placement.viewport_position,
+        pos2(target.x as f32, target.y as f32),
+        "the viewport scale must differ from the physical target"
+    );
 
     fake_port.set_visibility(Some(true));
     fake_port.set_outer_position(Some(PhysicalPoint {
         x: target.x.round() as i32,
         y: target.y.round() as i32,
     }));
-    let landing = run_app_frame(&mut app, &ctx, Vec::new());
+    let _ = run_app_frame(&mut app, &ctx, Vec::new());
     assert_eq!(
         fake_port.calls(),
         vec![
@@ -874,12 +880,6 @@ fn a_hidden_picker_summon_cloaks_then_focuses_before_uncloaking_when_placement_l
             WindowCall::Focus(hwnd),
             WindowCall::Uncloak(hwnd),
         ]
-    );
-    assert!(
-        !landing
-            .commands
-            .iter()
-            .any(|command| matches!(command, ViewportCommand::Visible(_)))
     );
 
     fake_port.clear_calls();

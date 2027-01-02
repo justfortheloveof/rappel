@@ -749,7 +749,7 @@ mod tests {
         }
     }
 
-    fn target(x: f64, y: f64) -> rappel_core::Point {
+    fn point(x: f64, y: f64) -> rappel_core::Point {
         rappel_core::Point { x, y }
     }
 
@@ -1063,7 +1063,7 @@ mod tests {
     #[test]
     fn cloaked_splash_waits_for_the_requested_placement_to_land() {
         let (fake, mut root) = splash_root();
-        let target = target(300.0, 260.0);
+        let target = point(300.0, 260.0);
         fake.set_outer_position(Some(physical(0, 0)));
 
         assert_eq!(
@@ -1090,7 +1090,7 @@ mod tests {
     #[test]
     fn cloaked_splash_reveals_after_the_fallback_when_placement_never_lands() {
         let (fake, mut root) = splash_root();
-        let target = target(300.0, 260.0);
+        let target = point(300.0, 260.0);
         fake.set_outer_position(Some(physical(0, 0)));
 
         for _ in 1..REVEAL_FALLBACK_PASSES {
@@ -1132,7 +1132,7 @@ mod tests {
     #[test]
     fn cloaked_picker_waits_for_the_requested_placement_to_land() {
         let (fake, mut root) = picker_root();
-        let target = target(300.0, 260.0);
+        let target = point(300.0, 260.0);
         fake.set_outer_position(Some(physical(0, 0)));
 
         assert_eq!(
@@ -1159,7 +1159,7 @@ mod tests {
     #[test]
     fn cloaked_picker_waits_through_the_first_logic_pass_even_when_already_landed() {
         let (fake, mut root) = picker_root();
-        let target = target(300.0, 260.0);
+        let target = point(300.0, 260.0);
         fake.set_outer_position(Some(physical(300, 260)));
 
         assert_eq!(
@@ -1180,7 +1180,7 @@ mod tests {
     #[test]
     fn cloaked_picker_reveals_after_the_fallback_when_placement_never_lands() {
         let (fake, mut root) = picker_root();
-        let target = target(300.0, 260.0);
+        let target = point(300.0, 260.0);
         fake.set_outer_position(Some(physical(0, 0)));
 
         for _ in 1..REVEAL_FALLBACK_PASSES {
@@ -1211,7 +1211,7 @@ mod tests {
         tracing::subscriber::with_default(subscriber, || {
             let mut root = RootWindow::new(fake.clone());
             fake.clear_calls();
-            let target = target(300.0, 260.0);
+            let target = point(300.0, 260.0);
 
             for _ in 1..REVEAL_FALLBACK_PASSES {
                 assert_eq!(
@@ -1274,7 +1274,7 @@ mod tests {
     #[test]
     fn picker_uncloak_failure_retries_on_the_next_logic_pass_before_the_fallback() {
         let (fake, mut root) = picker_root();
-        let target = target(300.0, 260.0);
+        let target = point(300.0, 260.0);
         fake.set_outer_position(Some(physical(300, 260)));
         fake.fail_next(WindowOp::Uncloak, E_FAIL);
         let dir = TempDir::new("picker-uncloak-retry");
@@ -1331,7 +1331,7 @@ mod tests {
     #[test]
     fn picker_uncloak_failure_clears_after_three_attempts() {
         let (fake, mut root) = picker_root();
-        let target = target(300.0, 260.0);
+        let target = point(300.0, 260.0);
         fake.set_outer_position(Some(physical(300, 260)));
         for _ in 0..3 {
             fake.fail_next(WindowOp::Uncloak, E_FAIL);
@@ -1431,7 +1431,7 @@ mod tests {
         );
         assert_eq!(fake.calls(), vec![WindowCall::Cloak(ROOT_HWND)]);
 
-        let target = target(300.0, 260.0);
+        let target = point(300.0, 260.0);
         fake.set_visibility(Some(true));
         fake.set_outer_position(Some(physical(0, 0)));
         let effects = root.logic_pass(logic_input(None, Some(target), WindowExposure::Shown));
@@ -1465,7 +1465,7 @@ mod tests {
         fake.set_visibility(Some(true));
         fake.set_hwnd(Some(ROOT_HWND));
         fake.set_outer_position(Some(physical(0, 0)));
-        let target = target(0.0, 0.0);
+        let target = point(0.0, 0.0);
         let effects = root.logic_pass(logic_input(None, Some(target), WindowExposure::Shown));
         assert_eq!(effects.repaint_after, None);
         assert_eq!(fake.calls(), vec![WindowCall::Focus(ROOT_HWND)]);
@@ -1538,8 +1538,8 @@ mod tests {
                 .repaint_after,
             Some(Duration::ZERO)
         );
-        let old_target = target(300.0, 260.0);
-        let new_target = target(400.0, 300.0);
+        let old_target = point(300.0, 260.0);
+        let new_target = point(400.0, 300.0);
         fake.set_outer_position(Some(physical(300, 260)));
         fake.fail_next(WindowOp::Uncloak, E_FAIL);
         fake.fail_next(WindowOp::Uncloak, E_FAIL);
@@ -1639,7 +1639,7 @@ mod tests {
     #[test]
     fn focus_failure_logs_one_error_and_clears_without_retry() {
         let (fake, mut root) = picker_root();
-        let target = target(300.0, 260.0);
+        let target = point(300.0, 260.0);
         fake.set_outer_position(Some(physical(0, 0)));
         fake.set_visibility(Some(true));
         fake.fail_next(WindowOp::Focus, E_FAIL);
@@ -1671,7 +1671,7 @@ mod tests {
     #[test]
     fn focus_with_missing_hwnd_logs_one_error_and_clears() {
         let (fake, mut root) = picker_root();
-        let target = target(300.0, 260.0);
+        let target = point(300.0, 260.0);
         fake.set_outer_position(Some(physical(0, 0)));
         fake.set_visibility(Some(true));
         fake.set_hwnd(None);
@@ -1705,7 +1705,7 @@ mod tests {
     #[test]
     fn logic_pass_focuses_before_polling_and_revealing_a_cloak() {
         let (fake, mut root) = picker_root();
-        let target = target(300.0, 260.0);
+        let target = point(300.0, 260.0);
         fake.set_outer_position(Some(physical(300, 260)));
 
         assert_eq!(
@@ -1910,7 +1910,7 @@ mod tests {
             ]
         );
 
-        let target = target(300.0, 260.0);
+        let target = point(300.0, 260.0);
         fake.set_visibility(Some(true));
         fake.set_outer_position(Some(physical(0, 0)));
         assert_eq!(
@@ -1950,7 +1950,7 @@ mod tests {
                     Some(Duration::ZERO)
                 );
 
-                let mut logic = logic_input(None, Some(target(0.0, 0.0)), exposure);
+                let mut logic = logic_input(None, Some(point(0.0, 0.0)), exposure);
                 logic.splash_repaint_delay = splash_delay;
                 assert_eq!(root.logic_pass(logic).repaint_after, Some(Duration::ZERO));
                 assert_eq!(
@@ -1989,7 +1989,7 @@ mod tests {
             );
             assert!(fake.calls().is_empty());
 
-            let mut logic = logic_input(None, Some(target(0.0, 0.0)), exposure);
+            let mut logic = logic_input(None, Some(point(0.0, 0.0)), exposure);
             logic.splash_repaint_delay = splash_delay;
             assert_eq!(root.logic_pass(logic).repaint_after, expected);
             assert_eq!(
@@ -2121,32 +2121,32 @@ mod tests {
 
     #[test]
     fn placement_tolerance_accepts_rounding_but_not_a_different_position() {
-        let fractional = target(300.5, 259.5);
+        let fractional = point(300.5, 259.5);
 
         assert!(placement_landed(physical(300, 260), fractional));
         assert!(placement_landed(physical(301, 260), fractional));
         assert!(placement_landed(physical(300, 259), fractional));
-        assert!(placement_landed(physical(300, 260), target(300.0, 260.0)));
-        assert!(placement_landed(physical(301, 260), target(300.0, 260.0)));
-        assert!(!placement_landed(physical(301, 260), target(299.5, 260.0)));
-        assert!(!placement_landed(physical(302, 260), target(300.5, 259.5)));
-        assert!(!placement_landed(physical(300, 258), target(300.5, 259.5)));
+        assert!(placement_landed(physical(300, 260), point(300.0, 260.0)));
+        assert!(placement_landed(physical(301, 260), point(300.0, 260.0)));
+        assert!(!placement_landed(physical(301, 260), point(299.5, 260.0)));
+        assert!(!placement_landed(physical(302, 260), point(300.5, 259.5)));
+        assert!(!placement_landed(physical(300, 258), point(300.5, 259.5)));
 
         assert!(placement_landed(
             physical(-300, -260),
-            target(-300.5, -259.5)
+            point(-300.5, -259.5)
         ));
         assert!(placement_landed(
             physical(-301, -260),
-            target(-300.5, -259.5)
+            point(-300.5, -259.5)
         ));
         assert!(!placement_landed(
             physical(-301, -260),
-            target(-299.5, -260.0)
+            point(-299.5, -260.0)
         ));
         assert!(!placement_landed(
             physical(-300, -258),
-            target(-300.0, -259.5)
+            point(-300.0, -259.5)
         ));
     }
 
@@ -2155,16 +2155,17 @@ mod tests {
         use rappel_core::{Size, WorkArea, placement};
 
         let work_area = WorkArea {
-            left: 0.0,
+            left: -1920.0,
             top: 0.0,
-            right: 1920.0,
-            bottom: 1032.0,
+            right: 0.0,
+            bottom: 1080.0,
         };
+        let monitor_scale = 1.5;
         let target = placement(
             work_area,
             Size {
-                width: 703.0,
-                height: 373.0,
+                width: 703.0 * monitor_scale,
+                height: 373.0 * monitor_scale,
             },
         );
         let rounded = physical(target.x.round() as i32, target.y.round() as i32);
@@ -2189,18 +2190,14 @@ mod tests {
         let (fake, mut root) = picker_root();
         let offset = physical(rounded.x - 2, rounded.y);
         fake.set_outer_position(Some(offset));
-        assert_eq!(
-            root.logic_pass(logic_input(None, Some(target), WindowExposure::Shown))
-                .repaint_after,
-            Some(Duration::ZERO)
-        );
-        assert!(fake.calls().is_empty());
-        assert_eq!(
-            root.logic_pass(logic_input(None, Some(target), WindowExposure::Shown))
-                .repaint_after,
-            Some(Duration::ZERO)
-        );
-        assert!(fake.calls().is_empty());
+        for _ in 0..2 {
+            assert_eq!(
+                root.logic_pass(logic_input(None, Some(target), WindowExposure::Shown))
+                    .repaint_after,
+                Some(Duration::ZERO)
+            );
+            assert!(fake.calls().is_empty());
+        }
     }
 
     #[test]
