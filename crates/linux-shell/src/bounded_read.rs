@@ -208,7 +208,9 @@ mod tests {
 
     use rappel_core::READ_CEILING;
 
-    use super::{ReadSource, Readiness, read_bounded, read_bounded_with_limits};
+    use super::{
+        READ_CEILING_BYTES, ReadSource, Readiness, read_bounded, read_bounded_with_limits,
+    };
 
     struct BytesSource {
         data: Vec<u8>,
@@ -531,7 +533,8 @@ mod tests {
         let ceiling = READ_CEILING as usize;
         let mut exact = FillingSource { remaining: ceiling };
 
-        let payload = read_bounded(&mut exact, &stopping)
+        let timeout = Duration::from_secs(60);
+        let payload = read_bounded_with_limits(&mut exact, READ_CEILING_BYTES, timeout, &stopping)
             .expect("a payload exactly at the shared ceiling must be accepted");
         assert_eq!(payload.len(), ceiling);
         assert!(payload.capacity() <= ceiling);
@@ -541,7 +544,10 @@ mod tests {
         let mut above = FillingSource {
             remaining: ceiling + 1,
         };
-        assert_eq!(read_bounded(&mut above, &stopping), None);
+        assert_eq!(
+            read_bounded_with_limits(&mut above, READ_CEILING_BYTES, timeout, &stopping),
+            None
+        );
         assert_eq!(above.remaining, 0);
     }
 
