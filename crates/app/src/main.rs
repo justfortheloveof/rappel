@@ -6,8 +6,6 @@
 )]
 
 use std::sync::Arc;
-#[cfg(any(target_os = "windows", test))]
-use std::time::Duration;
 
 use eframe::egui;
 use rappel_core::{
@@ -19,12 +17,8 @@ use rappel_core::{WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE};
 use rappel_ui_shell::{FrameEvents, UiShell, VisibilityCommand};
 #[cfg(target_os = "windows")]
 use rappel_windows_shell::show_fatal_notice;
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", not(test)))]
 use raw_window_handle::HasWindowHandle;
-#[cfg(any(target_os = "windows", test))]
-use raw_window_handle::RawWindowHandle;
-#[cfg(target_os = "windows")]
-use winit::platform::windows::WindowExtWindows as _;
 
 #[cfg(target_os = "windows")]
 mod tray;
@@ -36,6 +30,16 @@ mod startup;
 mod diagnostics_fixture;
 #[cfg(test)]
 mod fake_shell;
+#[cfg(any(target_os = "windows", test))]
+mod root_window;
+
+#[cfg(all(target_os = "windows", not(test)))]
+type AppWindowPort = root_window::WindowsWindowPort;
+#[cfg(test)]
+type AppWindowPort = root_window::FakeWindowPort;
+
+#[cfg(any(target_os = "windows", test))]
+use root_window::{LogicPassInput, RootWindow, UiPassInput, WindowExposure};
 
 #[cfg(target_os = "linux")]
 type PlatformShell = rappel_linux_shell::LinuxShell;
@@ -46,9 +50,6 @@ type PlatformShell = rappel_windows_shell::WindowsShell;
 #[cfg(target_os = "linux")]
 fn show_fatal_notice(_text: &str) {}
 
-#[cfg(any(target_os = "windows", test))]
-const SPLASH_SIZE: [f32; 2] = rappel_ui_shell::Logo::logical_size();
-
 /// The window is frameless on every platform: no OS title bar, move or resize.
 /// The taskbar flag applies at window creation only; a later change recreates
 /// the window.
@@ -57,259 +58,6 @@ fn base_viewport() -> egui::ViewportBuilder {
         .with_title("Rappel")
         .with_decorations(false)
         .with_taskbar(false)
-}
-
-/// The Windows root starts as the transparent, non-activating splash viewport
-/// and is reconfigured in place once hidden, never recreated.
-#[cfg(any(target_os = "windows", test))]
-fn splash_viewport() -> egui::ViewportBuilder {
-    base_viewport()
-        .with_transparent(true)
-        .with_inner_size(SPLASH_SIZE)
-        .with_active(false)
-        .with_window_level(egui::WindowLevel::AlwaysOnTop)
-}
-
-#[cfg(any(target_os = "windows", test))]
-fn win32_hwnd(handle: RawWindowHandle) -> Option<isize> {
-    match handle {
-        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
-        _ => None,
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn window_hwnd(window: &winit::window::Window) -> Option<isize> {
-    window
-        .window_handle()
-        .ok()
-        .map(|handle| handle.as_raw())
-        .and_then(win32_hwnd)
-}
-
-/// Sets up the splash root once the OS window exists: drop the undecorated
-/// shadow, re-apply the DWM per-pixel alpha opt-in, disable DWM transitions
-/// for the root window, and cloak the window from composition until the first
-/// presented frame and placement are ready.
-#[cfg(any(target_os = "windows", test))]
-fn configure_splash_window(
-    handle: Result<RawWindowHandle, raw_window_handle::HandleError>,
-    disable_undecorated_shadow: impl FnOnce(),
-    enable_transparent_background: impl FnOnce(isize) -> Result<(), i32>,
-    disable_window_transitions: impl FnOnce(isize) -> Result<(), i32>,
-    cloak_for_first_frame: impl FnOnce(isize) -> Result<(), i32>,
-) -> Option<isize> {
-    disable_undecorated_shadow();
-    let hwnd = handle.ok().and_then(win32_hwnd)?;
-    if let Err(code) = enable_transparent_background(hwnd) {
-        log_hresult_failure("could not enable transparent window background", code);
-    }
-    if let Err(code) = disable_window_transitions(hwnd) {
-        log_hresult_failure("could not disable window transitions", code);
-    }
-    match cloak_for_first_frame(hwnd) {
-        Ok(()) => Some(hwnd),
-        Err(code) => {
-            log_hresult_failure("could not cloak splash window", code);
-            None
-        }
-    }
-}
-
-#[cfg(any(target_os = "windows", test))]
-fn restore_picker_shadow_once<W>(
-    requested: bool,
-    window: Option<&W>,
-    enable_undecorated_shadow: impl FnOnce(&W),
-) {
-    if !requested {
-        return;
-    }
-    let Some(window) = window else {
-        tracing::error!("could not restore picker window shadow: root window unavailable");
-        return;
-    };
-    enable_undecorated_shadow(window);
-}
-
-#[cfg(any(target_os = "windows", test))]
-const REVEAL_FALLBACK_PASSES: u8 = 6;
-
-#[cfg(any(target_os = "windows", test))]
-const PLACEMENT_TOLERANCE_POINTS: f32 = 1.0;
-
-#[cfg(any(target_os = "windows", test))]
-const PICKER_UNCLOAK_MAX_ATTEMPTS: u8 = 3;
-
-#[cfg(any(target_os = "windows", test))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CloakPurpose {
-    Splash,
-    Picker,
-}
-
-/// The root window's cloak until its frame is presented and, when a placement
-/// is pending, its placement has landed.
-#[cfg(any(target_os = "windows", test))]
-#[derive(Debug)]
-struct CloakedRoot {
-    hwnd: isize,
-    purpose: CloakPurpose,
-    logic_passes: u8,
-    uncloak_failures: u8,
-}
-
-#[cfg(any(target_os = "windows", test))]
-impl CloakedRoot {
-    fn new(hwnd: isize, purpose: CloakPurpose) -> Self {
-        Self {
-            hwnd,
-            purpose,
-            logic_passes: 0,
-            uncloak_failures: 0,
-        }
-    }
-
-    /// Advances one logic pass. Returns the handle to reveal once the first
-    /// frame has been painted and the requested placement has landed, when no
-    /// placement remains to wait for, after the fallback wait, or on the next
-    /// pass after a failed uncloak attempt.
-    fn poll(
-        &mut self,
-        target: Option<egui::Pos2>,
-        outer_rect: Option<egui::Rect>,
-    ) -> Option<isize> {
-        self.logic_passes = self.logic_passes.saturating_add(1);
-        if self.logic_passes <= 1 {
-            return None;
-        }
-        if self.uncloak_failures > 0 || cloak_should_reveal(self.logic_passes, target, outer_rect) {
-            Some(self.hwnd)
-        } else {
-            None
-        }
-    }
-
-    /// Records a failed reveal attempt and reports whether the pending state
-    /// must now be cleared.
-    fn record_uncloak_failure(&mut self) -> bool {
-        self.uncloak_failures = self.uncloak_failures.saturating_add(1);
-        match self.purpose {
-            CloakPurpose::Splash => true,
-            CloakPurpose::Picker => self.uncloak_failures >= PICKER_UNCLOAK_MAX_ATTEMPTS,
-        }
-    }
-}
-
-#[cfg(any(target_os = "windows", test))]
-fn cloak_should_reveal(
-    logic_passes: u8,
-    target: Option<egui::Pos2>,
-    outer_rect: Option<egui::Rect>,
-) -> bool {
-    let Some(target) = target else {
-        return true;
-    };
-    let landed = outer_rect.is_some_and(|rect| placement_landed(rect.min, target));
-    landed || logic_passes >= REVEAL_FALLBACK_PASSES
-}
-
-#[cfg(any(target_os = "windows", test))]
-fn placement_landed(observed: egui::Pos2, target: egui::Pos2) -> bool {
-    (observed.x - target.x).abs() <= PLACEMENT_TOLERANCE_POINTS
-        && (observed.y - target.y).abs() <= PLACEMENT_TOLERANCE_POINTS
-}
-
-#[cfg(any(target_os = "windows", test))]
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn log_hresult_failure(message: &str, code: i32) {
-    tracing::error!("{message}: HRESULT 0x{:08X}", code as u32);
-}
-
-#[cfg(any(target_os = "windows", test))]
-fn cancel_picker_cloak(pending: &mut Option<CloakedRoot>) -> Option<isize> {
-    if pending
-        .as_ref()
-        .is_some_and(|cloak| cloak.purpose == CloakPurpose::Picker)
-    {
-        pending.take().map(|cloak| cloak.hwnd)
-    } else {
-        None
-    }
-}
-
-/// The Windows summon focus: waits until the root window reports visible, then
-/// makes exactly one native focus attempt.
-#[cfg(any(target_os = "windows", test))]
-#[derive(Debug, Default)]
-struct PendingFocus {
-    armed: bool,
-}
-
-#[cfg(any(target_os = "windows", test))]
-impl PendingFocus {
-    fn arm(&mut self) {
-        self.armed = true;
-    }
-
-    fn clear(&mut self) {
-        self.armed = false;
-    }
-
-    fn take_attempt(&mut self, root_visible: Option<bool>) -> bool {
-        if self.armed && root_visible == Some(true) {
-            self.armed = false;
-            true
-        } else {
-            false
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
-const TRANSPARENT_CLEAR_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
-
-/// The opaque picker clear: the panel fill's RGB with full alpha.
-#[cfg(any(target_os = "windows", test))]
-fn picker_clear_color(visuals: &egui::Visuals) -> [f32; 4] {
-    let [red, green, blue, _alpha] = visuals.panel_fill.to_normalized_gamma_f32();
-    [red, green, blue, 1.0]
-}
-
-#[cfg(any(target_os = "windows", test))]
-const HIDDEN_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
-
-#[cfg(any(target_os = "windows", test))]
-#[derive(Clone, Copy)]
-enum WindowExposure {
-    Shown,
-    Hidden,
-}
-
-/// The next Windows frame delay: an active splash timeline wins; otherwise a
-/// hidden window keeps polling at the throttled rate so the global keybind is
-/// still polled.
-#[cfg(any(target_os = "windows", test))]
-fn repaint_delay(splash: Option<Duration>, exposure: WindowExposure) -> Option<Duration> {
-    splash.or(match exposure {
-        WindowExposure::Hidden => Some(HIDDEN_REPAINT_INTERVAL),
-        WindowExposure::Shown => None,
-    })
-}
-
-/// The next Windows frame delay with a pending cloak: a pending picker cloak
-/// keeps requesting immediate repaints until revealed or cancelled, while
-/// other pending cloaks use the normal splash and hidden schedule.
-#[cfg(any(target_os = "windows", test))]
-fn scheduled_repaint_delay(
-    pending_purpose: Option<CloakPurpose>,
-    splash: Option<Duration>,
-    exposure: WindowExposure,
-) -> Option<Duration> {
-    if pending_purpose == Some(CloakPurpose::Picker) {
-        return Some(Duration::ZERO);
-    }
-    repaint_delay(splash, exposure)
 }
 
 /// The OS window-deactivation edge, read from this frame's events rather than
@@ -332,15 +80,12 @@ struct App<S: NativeShell> {
     // The icon is presence-only: dropping the adapter removes it on exit.
     #[cfg(target_os = "windows")]
     tray: Option<tray::TrayAdapter>,
-    #[cfg(target_os = "windows")]
-    pending_cloak: Option<CloakedRoot>,
-    #[cfg(target_os = "windows")]
-    pending_focus: PendingFocus,
-    #[cfg(target_os = "windows")]
-    root_window: Option<Arc<winit::window::Window>>,
+    #[cfg(any(target_os = "windows", test))]
+    root_window: RootWindow<AppWindowPort>,
 }
 
 impl<S: NativeShell> App<S> {
+    #[cfg(not(all(target_os = "windows", not(test))))]
     fn new(shell: UiShell, native: S) -> App<S> {
         App {
             applied_size_budget: shell.settings().size_budget,
@@ -349,12 +94,20 @@ impl<S: NativeShell> App<S> {
             queued_restore_outcomes: Vec::new(),
             #[cfg(target_os = "windows")]
             tray: None,
-            #[cfg(target_os = "windows")]
-            pending_cloak: None,
-            #[cfg(target_os = "windows")]
-            pending_focus: PendingFocus::default(),
-            #[cfg(target_os = "windows")]
-            root_window: None,
+            #[cfg(any(target_os = "windows", test))]
+            root_window: RootWindow::new(root_window::FakeWindowPort::new()),
+        }
+    }
+
+    #[cfg(all(target_os = "windows", not(test)))]
+    fn new(shell: UiShell, native: S, root_window: RootWindow<AppWindowPort>) -> App<S> {
+        App {
+            applied_size_budget: shell.settings().size_budget,
+            shell,
+            native,
+            queued_restore_outcomes: Vec::new(),
+            tray: None,
+            root_window,
         }
     }
 
@@ -393,25 +146,26 @@ impl<S: NativeShell> App<S> {
     /// Hands the visibility the executed steps left to the shell.
     fn flush_visibility(&mut self, ctx: &egui::Context) {
         while let Some(command) = self.shell.take_pending_visibility() {
-            match command {
-                VisibilityCommand::Summon => {
-                    #[cfg(target_os = "windows")]
-                    {
-                        self.pending_focus.arm();
-                        self.arm_picker_cloak(ctx);
-                    }
-                    #[cfg(not(target_os = "windows"))]
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    self.native.summon();
-                }
-                VisibilityCommand::Hide => {
-                    #[cfg(target_os = "windows")]
-                    {
-                        self.pending_focus.clear();
-                        self.cancel_picker_cloak_for_hide();
-                    }
-                    self.native.hide();
-                }
+            self.apply_visibility_command(ctx, command);
+        }
+    }
+
+    fn apply_visibility_command(&mut self, ctx: &egui::Context, command: VisibilityCommand) {
+        #[cfg(any(target_os = "windows", test))]
+        {
+            let effects = self.root_window.visibility_command(command);
+            if let Some(delay) = effects.repaint_after {
+                ctx.request_repaint_after(delay);
+            }
+        }
+        match command {
+            VisibilityCommand::Summon => {
+                #[cfg(not(target_os = "windows"))]
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.native.summon();
+            }
+            VisibilityCommand::Hide => {
+                self.native.hide();
             }
         }
     }
@@ -448,122 +202,10 @@ impl<S: NativeShell> App<S> {
         self.flush_size_budget();
     }
 
-    #[cfg(target_os = "windows")]
-    fn restore_picker_shadow(&mut self) {
-        let requested = self.shell.take_pending_shadow_restore();
-        restore_picker_shadow_once(requested, self.root_window.as_deref(), |window| {
-            window.set_undecorated_shadow(true)
-        });
-    }
-
-    #[cfg(target_os = "windows")]
-    fn arm_picker_cloak(&mut self, ctx: &egui::Context) {
-        let Some(window) = self.root_window.clone() else {
-            tracing::error!("could not arm picker window cloak: root window unavailable");
-            return;
-        };
-        if window.is_visible() != Some(false) {
-            return;
-        }
-        self.cancel_pending_cloak();
-        let Some(hwnd) = window_hwnd(&window) else {
-            tracing::error!("could not arm picker window cloak: missing Win32 HWND");
-            return;
-        };
-        if let Err(code) = rappel_windows_shell::cloak_window(hwnd) {
-            log_hresult_failure("could not cloak picker window", code);
-            return;
-        }
-        self.pending_cloak = Some(CloakedRoot::new(hwnd, CloakPurpose::Picker));
-        ctx.request_repaint_after(Duration::ZERO);
-    }
-
-    #[cfg(target_os = "windows")]
-    fn cancel_pending_cloak(&mut self) {
-        let Some(cloak) = self.pending_cloak.take() else {
-            return;
-        };
-        if let Err(code) = rappel_windows_shell::uncloak_window(cloak.hwnd) {
-            log_hresult_failure("could not cancel pending window cloak", code);
-        }
-    }
-
-    #[cfg(target_os = "windows")]
-    fn cancel_picker_cloak_for_hide(&mut self) {
-        if let Some(hwnd) = cancel_picker_cloak(&mut self.pending_cloak)
-            && let Err(code) = rappel_windows_shell::uncloak_window(hwnd)
-        {
-            log_hresult_failure("could not cancel picker window cloak", code);
-        }
-    }
-
-    #[cfg(target_os = "windows")]
-    fn attempt_pending_focus(&mut self) {
-        let Some(window) = self.root_window.as_deref() else {
-            return;
-        };
-        if !self.pending_focus.take_attempt(window.is_visible()) {
-            return;
-        }
-        let Some(hwnd) = window_hwnd(window) else {
-            tracing::error!("could not focus summoned window: missing Win32 HWND");
-            return;
-        };
-        if let Err(code) = rappel_windows_shell::focus_window(hwnd) {
-            log_hresult_failure("could not focus summoned window", code);
-        }
-    }
-
-    #[cfg(target_os = "windows")]
-    fn poll_pending_cloak(&mut self, ctx: &egui::Context) {
-        let Some(state) = self.pending_cloak.as_mut() else {
-            return;
-        };
-        let target = match state.purpose {
-            CloakPurpose::Splash => self.shell.splash_placement_target(),
-            CloakPurpose::Picker => self.shell.picker_placement_target(),
-        };
-        let outer_rect = ctx.input(|input| input.viewport().outer_rect);
-        let Some(hwnd) = state.poll(target, outer_rect) else {
-            return;
-        };
-        match rappel_windows_shell::uncloak_window(hwnd) {
-            Ok(()) => self.pending_cloak = None,
-            Err(code) => {
-                let message = match state.purpose {
-                    CloakPurpose::Splash => "could not reveal splash window",
-                    CloakPurpose::Picker => "could not reveal picker window",
-                };
-                log_hresult_failure(message, code);
-                if state.record_uncloak_failure() {
-                    self.pending_cloak = None;
-                }
-            }
-        }
-    }
-
-    /// Schedules the next Windows frame: a pending picker cloak asks for
-    /// immediate repaints, the splash timeline drives its fades and deadline,
-    /// and a hidden window keeps polling so the global keybind is still
-    /// checked.
-    #[cfg(target_os = "windows")]
-    fn schedule_repaint(&self, ctx: &egui::Context) {
-        let exposure = if self.shell.is_hidden() {
-            WindowExposure::Hidden
-        } else {
-            WindowExposure::Shown
-        };
-        let pending_purpose = self.pending_cloak.as_ref().map(|cloak| cloak.purpose);
-        if let Some(delay) =
-            scheduled_repaint_delay(pending_purpose, self.shell.splash_repaint_delay(), exposure)
-        {
-            ctx.request_repaint_after(delay);
-        }
-    }
-
     fn frame_logic(&mut self, ctx: &egui::Context) {
-        #[cfg(target_os = "windows")]
-        self.restore_picker_shadow();
+        #[cfg(any(target_os = "windows", test))]
+        self.root_window
+            .restore_picker_shadow(self.shell.take_pending_shadow_restore());
         let restore_outcomes = self.take_restore_outcomes();
         // Both shells hand over the whole capture they observed.
         let mut captures: Vec<CapturedContent> = Vec::new();
@@ -609,19 +251,44 @@ impl<S: NativeShell> App<S> {
                 quit_requested: false,
             },
         );
-        #[cfg(target_os = "windows")]
-        self.attempt_pending_focus();
-        #[cfg(target_os = "windows")]
-        self.poll_pending_cloak(ctx);
-        #[cfg(target_os = "windows")]
-        self.schedule_repaint(ctx);
+        #[cfg(any(target_os = "windows", test))]
+        {
+            let exposure = if self.shell.is_hidden() {
+                WindowExposure::Hidden
+            } else {
+                WindowExposure::Shown
+            };
+            let effects = self.root_window.logic_pass(LogicPassInput {
+                splash_target: self.shell.splash_placement_target(),
+                picker_target: self.shell.picker_placement_target(),
+                splash_repaint_delay: self.shell.splash_repaint_delay(),
+                exposure,
+                pixels_per_point: ctx.pixels_per_point(),
+            });
+            if let Some(delay) = effects.repaint_after {
+                ctx.request_repaint_after(delay);
+            }
+        }
         self.flush_shell_commands(ctx);
     }
 
     fn frame_ui(&mut self, ui: &mut egui::Ui) {
         self.shell.ui(ui);
-        #[cfg(target_os = "windows")]
-        self.schedule_repaint(ui.ctx());
+        #[cfg(any(target_os = "windows", test))]
+        {
+            let exposure = if self.shell.is_hidden() {
+                WindowExposure::Hidden
+            } else {
+                WindowExposure::Shown
+            };
+            let effects = self.root_window.ui_pass(UiPassInput {
+                splash_repaint_delay: self.shell.splash_repaint_delay(),
+                exposure,
+            });
+            if let Some(delay) = effects.repaint_after {
+                ui.ctx().request_repaint_after(delay);
+            }
+        }
         self.flush_shell_commands(ui.ctx());
     }
 
@@ -632,13 +299,10 @@ impl<S: NativeShell> App<S> {
 }
 
 impl<S: NativeShell> eframe::App for App<S> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", test))]
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        if self.shell.uses_transparent_clear() {
-            TRANSPARENT_CLEAR_COLOR
-        } else {
-            picker_clear_color(visuals)
-        }
+        self.root_window
+            .clear_color(self.shell.uses_transparent_clear(), visuals)
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -654,7 +318,11 @@ impl<S: NativeShell> eframe::App for App<S> {
     }
 }
 
-fn build_app<S: NativeShell>(mut native: S, keeper: SettingsKeeper, ctx: &egui::Context) -> App<S> {
+fn build_app_parts<S: NativeShell>(
+    mut native: S,
+    keeper: SettingsKeeper,
+    ctx: &egui::Context,
+) -> (UiShell, S) {
     let wake_ctx = ctx.clone();
     let wake: WakeSignal = Arc::new(move || wake_ctx.request_repaint());
     let size_budget = keeper.values().size_budget;
@@ -671,6 +339,23 @@ fn build_app<S: NativeShell>(mut native: S, keeper: SettingsKeeper, ctx: &egui::
         shell.begin_splash_launch();
         shell
     };
+    (shell, native)
+}
+
+#[cfg(all(target_os = "windows", not(test)))]
+fn build_app<S: NativeShell>(
+    native: S,
+    keeper: SettingsKeeper,
+    ctx: &egui::Context,
+    root_window: RootWindow<AppWindowPort>,
+) -> App<S> {
+    let (shell, native) = build_app_parts(native, keeper, ctx);
+    App::new(shell, native, root_window)
+}
+
+#[cfg(not(all(target_os = "windows", not(test))))]
+fn build_app<S: NativeShell>(native: S, keeper: SettingsKeeper, ctx: &egui::Context) -> App<S> {
+    let (shell, native) = build_app_parts(native, keeper, ctx);
     App::new(shell, native)
 }
 
@@ -704,7 +389,7 @@ fn run_app(paths: Option<&paths::DataPaths>) -> eframe::Result {
             ])
     };
     #[cfg(target_os = "windows")]
-    let viewport = splash_viewport();
+    let viewport = root_window::splash_viewport();
     let options = eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Glow,
@@ -716,27 +401,18 @@ fn run_app(paths: Option<&paths::DataPaths>) -> eframe::Result {
         "Rappel",
         options,
         Box::new(move |cc| {
-            #[cfg(target_os = "windows")]
-            let (cloaked_hwnd, root_window) = {
-                let window = cc.winit_window();
-                let root_window = window.cloned();
-                let cloaked_hwnd = configure_splash_window(
-                    cc.window_handle().map(|handle| handle.as_raw()),
-                    || {
-                        if let Some(window) = window {
-                            window.set_undecorated_shadow(false);
-                        }
-                    },
-                    rappel_windows_shell::enable_transparent_background,
-                    rappel_windows_shell::disable_window_transitions,
-                    rappel_windows_shell::cloak_window,
-                );
-                (cloaked_hwnd, root_window)
-            };
+            #[cfg(all(target_os = "windows", not(test)))]
+            let root_window = RootWindow::new(root_window::WindowsWindowPort::new(
+                cc.winit_window().cloned(),
+                cc.window_handle().map(|handle| handle.as_raw()),
+            ));
             rappel_ui_shell::install_fonts(&cc.egui_ctx);
             rappel_ui_shell::install_style(&cc.egui_ctx);
             rappel_ui_shell::install_input_options(&cc.egui_ctx);
 
+            #[cfg(all(target_os = "windows", not(test)))]
+            let app = build_app(PlatformShell::new(), keeper, &cc.egui_ctx, root_window);
+            #[cfg(not(all(target_os = "windows", not(test))))]
             let app = build_app(PlatformShell::new(), keeper, &cc.egui_ctx);
 
             #[cfg(target_os = "windows")]
@@ -749,9 +425,6 @@ fn run_app(paths: Option<&paths::DataPaths>) -> eframe::Result {
                         None
                     }
                 };
-                app.pending_cloak =
-                    cloaked_hwnd.map(|hwnd| CloakedRoot::new(hwnd, CloakPurpose::Splash));
-                app.root_window = root_window;
                 app
             };
 

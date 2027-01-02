@@ -2,458 +2,10 @@ use std::fs;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use eframe::egui::{Event, WindowLevel, pos2, vec2};
-use raw_window_handle::{AppKitWindowHandle, HandleError, RawWindowHandle, Win32WindowHandle};
+use eframe::egui::{Event, pos2, vec2};
 
 use super::diagnostics_fixture::{TempDir, diagnostics_writer};
-use super::{
-    CloakPurpose, CloakedRoot, PendingFocus, REVEAL_FALLBACK_PASSES, WindowExposure,
-    cancel_picker_cloak, configure_splash_window, focus_lost, picker_clear_color, placement_landed,
-    repaint_delay, restore_picker_shadow_once, scheduled_repaint_delay, splash_viewport,
-};
-
-fn cloak_rect_at(top_left: Pos2) -> Rect {
-    Rect::from_min_size(top_left, vec2(350.0, 184.0))
-}
-
-#[test]
-fn windows_splash_viewport_is_transparent_frameless_and_non_activating_at_splash_size() {
-    let viewport = splash_viewport();
-
-    assert_eq!(viewport.title.as_deref(), Some("Rappel"));
-    assert_eq!(viewport.decorations, Some(false));
-    assert_eq!(viewport.taskbar, Some(false));
-    assert_eq!(viewport.transparent, Some(true));
-    assert_eq!(viewport.inner_size, Some(vec2(350.0, 184.0)));
-    assert_eq!(viewport.active, Some(false));
-    assert_eq!(viewport.window_level, Some(WindowLevel::AlwaysOnTop));
-    assert_eq!(viewport.min_inner_size, None);
-    assert_eq!(viewport.mouse_passthrough, None);
-}
-
-#[test]
-fn splash_window_setup_orders_shadow_transparency_transitions_and_cloak() {
-    use std::cell::RefCell;
-    use std::num::NonZeroIsize;
-
-    let hwnd = NonZeroIsize::new(0x1234).expect("non-zero handle");
-    let events = RefCell::new(Vec::new());
-
-    let cloaked = configure_splash_window(
-        Ok(RawWindowHandle::Win32(Win32WindowHandle::new(hwnd))),
-        || events.borrow_mut().push("shadow"),
-        |received| {
-            events.borrow_mut().push(if received == hwnd.get() {
-                "transparency"
-            } else {
-                "unexpected handle"
-            });
-            Ok(())
-        },
-        |received| {
-            events.borrow_mut().push(if received == hwnd.get() {
-                "disable transitions"
-            } else {
-                "unexpected handle"
-            });
-            Ok(())
-        },
-        |received| {
-            events.borrow_mut().push(if received == hwnd.get() {
-                "cloak"
-            } else {
-                "unexpected handle"
-            });
-            Ok(())
-        },
-    );
-
-    assert_eq!(
-        *events.borrow(),
-        ["shadow", "transparency", "disable transitions", "cloak"]
-    );
-    assert_eq!(cloaked, Some(hwnd.get()));
-}
-
-#[test]
-fn splash_window_setup_returns_no_handle_when_cloaking_fails() {
-    use std::num::NonZeroIsize;
-
-    let hwnd = NonZeroIsize::new(0x1234).expect("non-zero handle");
-    let cloaked = configure_splash_window(
-        Ok(RawWindowHandle::Win32(Win32WindowHandle::new(hwnd))),
-        || {},
-        |_| Ok(()),
-        |_| Ok(()),
-        |_| Err(-1),
-    );
-
-    assert_eq!(cloaked, None);
-}
-
-#[test]
-fn splash_window_setup_logs_one_error_when_disabling_transitions_fails_and_still_cloaks() {
-    use std::cell::Cell;
-    use std::num::NonZeroIsize;
-
-    const E_FAIL: i32 = -2147467259;
-
-    let dir = TempDir::new("splash-transition-failure");
-    let (file, subscriber) = diagnostics_writer(&dir);
-    let hwnd = NonZeroIsize::new(0x1234).expect("non-zero handle");
-    let cloak_called = Cell::new(false);
-
-    let cloaked = tracing::subscriber::with_default(subscriber, || {
-        configure_splash_window(
-            Ok(RawWindowHandle::Win32(Win32WindowHandle::new(hwnd))),
-            || {},
-            |_| Ok(()),
-            |_| Err(E_FAIL),
-            |_| {
-                cloak_called.set(true);
-                Ok(())
-            },
-        )
-    });
-
-    assert!(cloak_called.get());
-    assert_eq!(cloaked, Some(hwnd.get()));
-    let text = fs::read_to_string(&file).unwrap();
-    let errors: Vec<_> = text.lines().filter(|line| line.contains("ERROR")).collect();
-    assert_eq!(errors.len(), 1, "{text}");
-    assert!(
-        errors[0].contains("could not disable window transitions: HRESULT 0x80004005"),
-        "{text}"
-    );
-}
-
-#[test]
-fn splash_window_setup_skips_dwm_without_a_win32_handle() {
-    use std::cell::Cell;
-    use std::ptr::NonNull;
-
-    for handle in [
-        Ok(RawWindowHandle::AppKit(AppKitWindowHandle::new(
-            NonNull::dangling(),
-        ))),
-        Err(HandleError::NotSupported),
-    ] {
-        let shadow_disabled = Cell::new(false);
-        let transparency_called = Cell::new(false);
-        let transitions_disabled = Cell::new(false);
-        let cloak_called = Cell::new(false);
-
-        let cloaked = configure_splash_window(
-            handle,
-            || shadow_disabled.set(true),
-            |_| {
-                transparency_called.set(true);
-                Ok(())
-            },
-            |_| {
-                transitions_disabled.set(true);
-                Ok(())
-            },
-            |_| {
-                cloak_called.set(true);
-                Ok(())
-            },
-        );
-
-        assert!(shadow_disabled.get());
-        assert!(!transparency_called.get());
-        assert!(!transitions_disabled.get());
-        assert!(!cloak_called.get());
-        assert_eq!(cloaked, None);
-    }
-}
-
-#[test]
-fn picker_shadow_restore_is_skipped_when_not_requested() {
-    let mut toggles = 0;
-
-    restore_picker_shadow_once(false, Some(&()), |_| toggles += 1);
-
-    assert_eq!(toggles, 0);
-}
-
-#[test]
-fn picker_shadow_restore_enables_shadow_once_when_requested_with_a_window() {
-    let mut toggles = 0;
-
-    restore_picker_shadow_once(true, Some(&()), |_| toggles += 1);
-
-    assert_eq!(toggles, 1);
-}
-
-#[test]
-fn picker_shadow_restore_without_a_window_logs_one_error_and_continues() {
-    let dir = TempDir::new("shadow-restore-missing-window");
-    let (file, subscriber) = diagnostics_writer(&dir);
-    let mut toggles = 0;
-
-    tracing::subscriber::with_default(subscriber, || {
-        restore_picker_shadow_once::<()>(true, None, |_| toggles += 1);
-    });
-
-    assert_eq!(toggles, 0);
-    let text = fs::read_to_string(&file).unwrap();
-    let errors: Vec<_> = text.lines().filter(|line| line.contains("ERROR")).collect();
-    assert_eq!(errors.len(), 1, "{text}");
-    assert!(
-        errors[0].contains("could not restore picker window shadow: root window unavailable"),
-        "{text}"
-    );
-}
-
-#[test]
-fn cloaked_splash_reveals_on_the_next_pass_without_a_pending_placement() {
-    let mut splash = CloakedRoot::new(0x1234, CloakPurpose::Splash);
-
-    assert_eq!(splash.poll(None, None), None);
-    assert_eq!(splash.poll(None, None), Some(0x1234));
-}
-
-#[test]
-fn cloaked_splash_waits_for_the_requested_placement_to_land() {
-    let mut splash = CloakedRoot::new(0x1234, CloakPurpose::Splash);
-    let target = pos2(300.0, 260.0);
-    let elsewhere = Some(cloak_rect_at(pos2(0.0, 0.0)));
-    let landed = cloak_rect_at(target);
-
-    assert_eq!(splash.poll(Some(target), elsewhere), None);
-    assert_eq!(splash.poll(Some(target), Some(landed)), Some(0x1234));
-}
-
-#[test]
-fn cloaked_splash_reveals_after_the_fallback_when_placement_never_lands() {
-    let mut splash = CloakedRoot::new(0x1234, CloakPurpose::Splash);
-    let target = pos2(300.0, 260.0);
-    let elsewhere = Some(cloak_rect_at(pos2(0.0, 0.0)));
-
-    assert_eq!(splash.poll(Some(target), elsewhere), None);
-    for _ in 2..REVEAL_FALLBACK_PASSES {
-        assert_eq!(splash.poll(Some(target), elsewhere), None);
-    }
-    assert_eq!(splash.poll(Some(target), elsewhere), Some(0x1234));
-}
-
-#[test]
-fn cloaked_picker_waits_through_the_first_logic_pass_then_reveals_without_a_target() {
-    let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
-
-    assert_eq!(picker.poll(None, None), None);
-    assert_eq!(picker.poll(None, None), Some(0x5678));
-}
-
-#[test]
-fn cloaked_picker_waits_for_the_requested_placement_to_land() {
-    let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
-    let target = pos2(300.0, 260.0);
-    let elsewhere = Some(cloak_rect_at(pos2(0.0, 0.0)));
-    let landed = cloak_rect_at(target);
-
-    assert_eq!(picker.poll(Some(target), elsewhere), None);
-    assert_eq!(picker.poll(Some(target), elsewhere), None);
-    assert_eq!(picker.poll(Some(target), Some(landed)), Some(0x5678));
-}
-
-#[test]
-fn cloaked_picker_waits_through_the_first_logic_pass_even_when_already_landed() {
-    let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
-    let target = pos2(300.0, 260.0);
-    let landed = cloak_rect_at(target);
-
-    assert_eq!(picker.poll(Some(target), Some(landed)), None);
-    assert_eq!(picker.poll(Some(target), Some(landed)), Some(0x5678));
-}
-
-#[test]
-fn cloaked_picker_reveals_after_the_fallback_when_placement_never_lands() {
-    let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
-    let target = pos2(300.0, 260.0);
-    let elsewhere = Some(cloak_rect_at(pos2(0.0, 0.0)));
-
-    assert_eq!(picker.poll(Some(target), elsewhere), None);
-    for _ in 2..REVEAL_FALLBACK_PASSES {
-        assert_eq!(picker.poll(Some(target), elsewhere), None);
-    }
-    assert_eq!(picker.poll(Some(target), elsewhere), Some(0x5678));
-}
-
-#[test]
-fn cancel_picker_cloak_clears_a_pending_picker_and_returns_its_handle() {
-    let mut pending = Some(CloakedRoot::new(0x5678, CloakPurpose::Picker));
-
-    assert_eq!(cancel_picker_cloak(&mut pending), Some(0x5678));
-    assert!(pending.is_none());
-}
-
-#[test]
-fn cancel_picker_cloak_leaves_a_pending_splash_untouched() {
-    let mut pending = Some(CloakedRoot::new(0x1234, CloakPurpose::Splash));
-
-    assert_eq!(cancel_picker_cloak(&mut pending), None);
-    assert_eq!(pending.as_ref().map(|cloak| cloak.hwnd), Some(0x1234));
-}
-
-#[test]
-fn cancel_picker_cloak_returns_none_and_leaves_an_empty_slot_empty() {
-    let mut pending = None;
-
-    assert_eq!(cancel_picker_cloak(&mut pending), None);
-    assert!(pending.is_none());
-}
-
-#[test]
-fn rearming_a_picker_cloak_resets_passes_failures_and_uses_the_current_target() {
-    let mut pending = Some(CloakedRoot::new(0x5678, CloakPurpose::Picker));
-    let stale = pending.as_mut().expect("pending picker cloak");
-    assert_eq!(stale.poll(None, None), None);
-    assert!(!stale.record_uncloak_failure());
-    assert!(!stale.record_uncloak_failure());
-    assert_eq!(cancel_picker_cloak(&mut pending), Some(0x5678));
-
-    let target = pos2(300.0, 260.0);
-    let elsewhere = Some(cloak_rect_at(pos2(0.0, 0.0)));
-    let landed = cloak_rect_at(target);
-    pending = Some(CloakedRoot::new(0x9abc, CloakPurpose::Picker));
-    let fresh = pending.as_mut().expect("fresh picker cloak");
-
-    assert_eq!(fresh.poll(Some(target), elsewhere), None);
-    assert_eq!(fresh.poll(Some(target), elsewhere), None);
-    assert_eq!(fresh.poll(Some(target), Some(landed)), Some(0x9abc));
-    assert!(!fresh.record_uncloak_failure());
-    assert!(!fresh.record_uncloak_failure());
-    assert!(fresh.record_uncloak_failure());
-}
-
-#[test]
-fn picker_uncloak_failure_retries_on_the_next_logic_pass_before_the_fallback() {
-    let mut picker = CloakedRoot::new(0x5678, CloakPurpose::Picker);
-    let target = pos2(300.0, 260.0);
-    let elsewhere = Some(cloak_rect_at(pos2(0.0, 0.0)));
-    let landed = cloak_rect_at(target);
-
-    assert_eq!(picker.poll(Some(target), elsewhere), None);
-    assert_eq!(picker.poll(Some(target), Some(landed)), Some(0x5678));
-    assert!(!picker.record_uncloak_failure());
-    assert_eq!(picker.poll(Some(target), elsewhere), Some(0x5678));
-    assert!(!picker.record_uncloak_failure());
-    assert_eq!(picker.poll(Some(target), elsewhere), Some(0x5678));
-    assert!(picker.record_uncloak_failure());
-}
-
-#[test]
-fn splash_uncloak_failure_clears_after_one_attempt() {
-    let mut splash = CloakedRoot::new(0x1234, CloakPurpose::Splash);
-
-    assert!(splash.record_uncloak_failure());
-}
-
-#[test]
-fn pending_picker_cloak_requests_immediate_repaint_over_other_schedules() {
-    let splash = Duration::from_millis(16);
-    for exposure in [WindowExposure::Hidden, WindowExposure::Shown] {
-        for splash_delay in [None, Some(splash)] {
-            assert_eq!(
-                scheduled_repaint_delay(Some(CloakPurpose::Picker), splash_delay, exposure),
-                Some(Duration::ZERO)
-            );
-        }
-    }
-}
-
-#[test]
-fn pending_splash_cloak_keeps_the_normal_splash_and_hidden_delays() {
-    let splash = Duration::from_millis(16);
-
-    assert_eq!(
-        scheduled_repaint_delay(Some(CloakPurpose::Splash), None, WindowExposure::Hidden),
-        Some(Duration::from_millis(100))
-    );
-    assert_eq!(
-        scheduled_repaint_delay(None, Some(splash), WindowExposure::Shown),
-        Some(splash)
-    );
-}
-
-#[test]
-fn pending_focus_arms_on_summon_and_clears_on_hide() {
-    let mut pending = PendingFocus::default();
-    pending.arm();
-    assert!(pending.take_attempt(Some(true)));
-
-    pending.arm();
-    pending.clear();
-    assert!(!pending.take_attempt(Some(true)));
-}
-
-#[test]
-fn pending_focus_waits_for_a_visible_root() {
-    let mut pending = PendingFocus::default();
-    assert!(!pending.take_attempt(Some(true)));
-
-    pending.arm();
-    assert!(!pending.take_attempt(None));
-    assert!(!pending.take_attempt(Some(false)));
-    assert!(pending.take_attempt(Some(true)));
-}
-
-#[test]
-fn pending_focus_clears_after_one_attempt() {
-    let mut pending = PendingFocus::default();
-    pending.arm();
-
-    assert!(pending.take_attempt(Some(true)));
-    assert!(!pending.take_attempt(Some(true)));
-}
-
-#[test]
-fn placement_tolerance_accepts_rounding_but_not_a_different_position() {
-    let target = pos2(300.0, 260.0);
-
-    assert!(placement_landed(pos2(300.5, 259.5), target));
-    assert!(placement_landed(target, target));
-    assert!(!placement_landed(pos2(301.5, 260.0), target));
-    assert!(!placement_landed(pos2(300.0, 258.5), target));
-}
-
-#[test]
-fn opaque_windows_clear_color_uses_panel_fill_with_opaque_alpha() {
-    let visuals = eframe::egui::Visuals {
-        panel_fill: eframe::egui::Color32::from_rgba_premultiplied(10, 20, 30, 128),
-        ..Default::default()
-    };
-
-    assert_eq!(
-        picker_clear_color(&visuals),
-        [10.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0, 1.0]
-    );
-}
-
-#[test]
-fn splash_repaint_delay_wins_over_hidden_poll() {
-    let splash = Duration::from_millis(16);
-
-    assert_eq!(
-        repaint_delay(Some(splash), WindowExposure::Hidden),
-        Some(splash)
-    );
-}
-
-#[test]
-fn hidden_window_repaints_at_the_poll_interval_without_a_splash() {
-    assert_eq!(
-        repaint_delay(None, WindowExposure::Hidden),
-        Some(Duration::from_millis(100))
-    );
-}
-
-#[test]
-fn visible_picker_without_a_splash_delay_requests_no_repaint() {
-    assert_eq!(repaint_delay(None, WindowExposure::Shown), None);
-}
+use super::focus_lost;
 
 #[test]
 fn window_deactivation_is_a_focus_loss() {
@@ -500,6 +52,7 @@ use rappel_core::{
 use rappel_ui_shell::UiShell;
 
 use super::fake_shell::{DrainCounts, FakeShell, ShutdownSettings};
+use super::root_window::{FakeWindowPort, RootWindow, WindowCall, WindowHandle};
 use super::{App, build_app};
 
 #[derive(Clone, Debug)]
@@ -878,6 +431,102 @@ fn focus_loss_hides_and_a_keybind_press_summons() {
             .iter()
             .any(|command| matches!(command, ViewportCommand::Visible(true)))
     );
+}
+
+#[test]
+fn frame_logic_restores_picker_shadow_before_shell_logic_and_schedules_logic_and_ui_repaints() {
+    let (ctx, repaints) = app_test_context();
+    let fake_port = FakeWindowPort::new();
+    let hwnd = WindowHandle::from_raw(0x1234);
+    fake_port.set_visibility(Some(false));
+    fake_port.set_hwnd(Some(hwnd));
+    let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
+    app.root_window = RootWindow::new(fake_port.clone());
+    fake_port.clear_calls();
+
+    app.shell.begin_splash_launch();
+    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+    app.native.set_keybind_pressed(true);
+    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+    assert!(app.shell.splash_repaint_delay().is_none());
+
+    fake_port.clear_calls();
+    repaints.lock().unwrap().clear();
+    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+
+    let calls = fake_port.calls();
+    assert_eq!(
+        calls.first(),
+        Some(&WindowCall::SetUndecoratedShadow(true)),
+        "{calls:?}"
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| **call == WindowCall::SetUndecoratedShadow(true))
+            .count(),
+        1,
+        "{calls:?}"
+    );
+    let delays: Vec<Duration> = repaints
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|info| info.delay)
+        .collect();
+    assert_eq!(
+        delays
+            .iter()
+            .filter(|delay| **delay == Duration::from_millis(100))
+            .count(),
+        2,
+        "{delays:?}"
+    );
+
+    fake_port.clear_calls();
+    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+    assert!(
+        !fake_port
+            .calls()
+            .iter()
+            .any(|call| matches!(call, WindowCall::SetUndecoratedShadow(true)))
+    );
+}
+
+#[test]
+fn logic_and_ui_flushes_preserve_shell_command_order() {
+    let (ctx, _repaints) = app_test_context();
+    let fake_port = FakeWindowPort::new();
+    let hwnd = WindowHandle::from_raw(0x1234);
+    let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
+    app.root_window = RootWindow::new(fake_port.clone());
+    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+    let _ = run_app_frame(&mut app, &ctx, vec![Event::WindowFocused(false)]);
+    assert!(app.shell.is_hidden());
+    assert_eq!(app.native.hide_count(), 1);
+    fake_port.set_visibility(Some(false));
+    fake_port.set_hwnd(Some(hwnd));
+    fake_port.clear_calls();
+
+    let before = app.native.drain_counts();
+    app.native.push_capture(CapturedContent::text("alpha"));
+    app.native.set_keybind_pressed(true);
+    app.native
+        .push_keybind_registration(KeybindRegistration::Registered);
+    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+    let after = app.native.drain_counts();
+
+    assert_eq!(after.captures_taken, before.captures_taken + 1);
+    assert_eq!(after.keybinds_taken, before.keybinds_taken + 1);
+    assert_eq!(
+        after.keybind_registrations_taken,
+        before.keybind_registrations_taken + 1
+    );
+    assert_eq!(after.restore_outcomes_taken, before.restore_outcomes_taken);
+    assert_eq!(app.native.summon_count(), 1);
+    assert_eq!(app.native.hide_count(), 1);
+    assert!(!app.shell.is_hidden());
+    assert_eq!(fake_port.calls(), vec![WindowCall::Cloak(hwnd)]);
 }
 
 #[test]
