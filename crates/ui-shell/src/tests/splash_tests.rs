@@ -10,9 +10,10 @@ use eframe::egui::{
 };
 
 use rappel_core::{
-    CapturedContent, RestoreOutcome, SettingChange, Settings, SettingsKeeper, SettingsStore,
+    CapturedContent, Point, RestoreOutcome, SettingChange, Settings, SettingsKeeper, SettingsStore,
 };
 
+use crate::PlacementTarget;
 use crate::launch::test_support::Phase;
 use crate::logo::{Logo, LogoError};
 
@@ -298,13 +299,41 @@ fn splash_placement_centers_in_cursor_monitor_work_area_at_each_dpi() {
     // center minus half the scaled 350x184 splash, converted to viewport
     // points by the viewport's scale (equal to the monitor scale here).
     let cases = [
-        (1.0_f64, pos2(-1135.0, 248.0)),
-        (1.25, pos2(-943.0, 180.0)),
-        (1.5, pos2(-815.0, 404.0 / 3.0)),
-        (2.0, pos2(-655.0, 78.0)),
+        (
+            1.0_f64,
+            pos2(-1135.0, 248.0),
+            Point {
+                x: -1135.0,
+                y: 248.0,
+            },
+        ),
+        (
+            1.25,
+            pos2(-943.0, 180.0),
+            Point {
+                x: -1178.75,
+                y: 225.0,
+            },
+        ),
+        (
+            1.5,
+            pos2(-815.0, 404.0 / 3.0),
+            Point {
+                x: -1222.5,
+                y: 202.0,
+            },
+        ),
+        (
+            2.0,
+            pos2(-655.0, 78.0),
+            Point {
+                x: -1310.0,
+                y: 156.0,
+            },
+        ),
     ];
 
-    for (scale_factor, expected) in cases {
+    for (scale_factor, expected_viewport, expected_physical) in cases {
         let mut shell = launch_shell();
         let ctx = Context::default();
         seed_viewport_pixels_per_point(&ctx, scale_factor as f32);
@@ -317,15 +346,64 @@ fn splash_placement_centers_in_cursor_monitor_work_area_at_each_dpi() {
             },
         );
 
+        let target = shell
+            .splash_placement_target()
+            .unwrap_or_else(|| panic!("scale {scale_factor}: no splash placement target"));
+        assert_pos2_close(target.viewport_position, expected_viewport);
+        assert_eq!(
+            target.physical_position, expected_physical,
+            "scale {scale_factor}"
+        );
+
         let commands = viewport_commands(&ctx);
         assert_eq!(commands.len(), 1, "scale {scale_factor}: {commands:?}");
         match commands[0] {
             ViewportCommand::OuterPosition(position) => {
-                assert_pos2_close(position, expected);
+                assert_eq!(position, target.viewport_position);
+                assert_pos2_close(position, expected_viewport);
             }
             ref other => panic!("scale {scale_factor}: expected OuterPosition, got {other:?}"),
         }
     }
+}
+
+#[test]
+fn splash_placement_target_retains_viewport_and_physical_positions_and_clears_when_the_splash_ends()
+{
+    let mut shell = launch_shell();
+    let ctx = Context::default();
+    seed_viewport_pixels_per_point(&ctx, 2.0);
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            cursor_monitor: Some(negative_cursor_monitor(1.5)),
+            ..Default::default()
+        },
+    );
+
+    // Physical top-left at 1.5 scale is (-1222.5, 202.0); the 2.0 pixels per
+    // point viewport converts it to (-611.25, 101.0).
+    assert_eq!(
+        shell.splash_placement_target(),
+        Some(PlacementTarget {
+            viewport_position: pos2(-611.25, 101.0),
+            physical_position: Point {
+                x: -1222.5,
+                y: 202.0,
+            },
+        })
+    );
+
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            keybind_pressed: true,
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(shell.splash_placement_target(), None);
 }
 
 #[test]

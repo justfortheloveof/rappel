@@ -29,7 +29,7 @@ use eframe::egui;
 use egui_extras::{Size, StripBuilder};
 use rappel_core::{
     AppAction, Capture, CapturedContent, CursorMonitor, EntryId, Focus, InterfaceScaleStep,
-    KeyContext, Keybind, KeybindChange, KeybindRegistration, Keyboard, Picker, RecencyTime,
+    KeyContext, Keybind, KeybindChange, KeybindRegistration, Keyboard, Picker, Point, RecencyTime,
     RestoreOutcome, SelectionRequest, SettingChange, Settings, SettingsEffects, SettingsKeeper,
     WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, WindowSize, placement,
 };
@@ -188,6 +188,16 @@ pub struct FrameEvents {
     pub cursor_monitor: Option<CursorMonitor>,
 }
 
+/// A requested window placement: the queued viewport top-left and the
+/// physical top-left in the target monitor's pixels before conversion.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacementTarget {
+    /// The `OuterPosition` viewport points queued for the OS adapter.
+    pub viewport_position: egui::Pos2,
+    /// The physical top-left in the target monitor's pixels.
+    pub physical_position: Point,
+}
+
 /// The net visibility the executed steps left for the OS adapter: the last
 /// step that ran wins, so a frame that both summons and hides leaves `Hide`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -233,9 +243,9 @@ pub struct UiShell {
     window_size_watch: WindowSizeWatch,
     pending_selection: Option<PendingSelection>,
     pending_visibility: Option<VisibilityCommand>,
-    /// The viewport top-left queued by the last picker summon, while it has
+    /// The placement target recorded by the last picker summon, while it has
     /// placement.
-    picker_placement_target: Option<egui::Pos2>,
+    picker_placement_target: Option<PlacementTarget>,
     pane_split: PaneSplit,
     /// The left pane's rows as the last frame that drew one measured them:
     /// `logic()` runs before `ui()`, so paging reads the previous frame.
@@ -262,13 +272,13 @@ pub struct UiShell {
 }
 
 /// Centers the outer frame in the cursor monitor's work area before the
-/// window is shown and returns the queued top-left. A minimized window reports
+/// window is shown and returns the placement target. A minimized window reports
 /// no outer rect, so there is nothing to place and the summon shows it where
 /// it last sat.
 fn place_on_cursor_monitor(
     ctx: &egui::Context,
     cursor_monitor: CursorMonitor,
-) -> Option<egui::Pos2> {
+) -> Option<PlacementTarget> {
     let outer_rect = ctx.input(|input| input.viewport().outer_rect)?;
     let units = ViewportUnits::from_context(ctx);
     let size = units.target_physical_size(
@@ -276,9 +286,12 @@ fn place_on_cursor_monitor(
         cursor_monitor.scale_factor,
     );
     let top_left = placement(cursor_monitor.work_area, size);
-    let position = units.outer_position_from_physical(top_left);
-    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(position));
-    Some(position)
+    let viewport_position = units.outer_position_from_physical(top_left);
+    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(viewport_position));
+    Some(PlacementTarget {
+        viewport_position,
+        physical_position: top_left,
+    })
 }
 
 impl UiShell {
@@ -336,15 +349,15 @@ impl UiShell {
         self.launch.repaint_delay()
     }
 
-    /// The viewport points of the requested splash top-left, while the splash
-    /// has queued placement.
-    pub fn splash_placement_target(&self) -> Option<egui::Pos2> {
+    /// The requested splash placement target, while the splash has queued
+    /// placement.
+    pub fn splash_placement_target(&self) -> Option<PlacementTarget> {
         self.launch.placement_target()
     }
 
-    /// The viewport points of the requested picker top-left, while the last
-    /// summon queued placement.
-    pub fn picker_placement_target(&self) -> Option<egui::Pos2> {
+    /// The requested picker placement target, while the last summon queued
+    /// placement.
+    pub fn picker_placement_target(&self) -> Option<PlacementTarget> {
         self.picker_placement_target
     }
 

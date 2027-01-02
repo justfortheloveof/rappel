@@ -8,9 +8,11 @@ use std::sync::Arc;
 use eframe::egui::{Pos2, RawInput, Vec2, ViewportId, vec2};
 
 use rappel_core::{
-    Bundle, CapturedContent, ContentFingerprint, EntryId, FormatRole, Kind, Representation,
+    Bundle, CapturedContent, ContentFingerprint, EntryId, FormatRole, Kind, Point, Representation,
     RestoreOutcome, SettingsStore, SizeBudget,
 };
+
+use crate::PlacementTarget;
 
 const PANES_LEFT: f32 = 16.0;
 const PANES_WIDTH: f32 = 768.0;
@@ -1656,6 +1658,7 @@ struct SummonPlacementCase {
     seed: SummonPlacementSeed,
     monitor: CursorMonitor,
     expected: PositionExpectation,
+    expected_physical: Point,
 }
 
 enum SummonPlacementSeed {
@@ -1676,20 +1679,46 @@ fn a_summon_places_the_hidden_window_before_showing_it() {
     let primary = cursor_monitor(PRIMARY_WORK_AREA, 1.0);
     let secondary = cursor_monitor(SECONDARY_WORK_AREA, 1.5);
     let exact = |x: f32, y: f32| PositionExpectation::Exact(pos2(x, y));
-    let case = |label, seed, monitor, expected| SummonPlacementCase {
+    let physical = |x, y| Point { x, y };
+    let case = |label, seed, monitor, expected, expected_physical| SummonPlacementCase {
         label,
         seed,
         monitor,
         expected,
+        expected_physical,
     };
     let geometry = |scale| ViewportGeometry::native_logical(800.0, 600.0, scale);
     let scaled = (560.0 / 1.5) as f32;
     let approx_150 = PositionExpectation::Approximate(pos2(373.333_34, 144.0));
     let cases = [
-        case("window 1.0", Viewport(1.0), primary, exact(560.0, 216.0)),
-        case("window 1.5", Viewport(1.5), primary, exact(scaled, 144.0)),
-        case("monitor 1.5", Viewport(1.0), secondary, exact(2280.0, 54.0)),
-        case("interface 150%", InterfaceScale(1.5), primary, approx_150),
+        case(
+            "window 1.0",
+            Viewport(1.0),
+            primary,
+            exact(560.0, 216.0),
+            physical(560.0, 216.0),
+        ),
+        case(
+            "window 1.5",
+            Viewport(1.5),
+            primary,
+            exact(scaled, 144.0),
+            physical(560.0, 216.0),
+        ),
+        case(
+            "monitor 1.5",
+            Viewport(1.0),
+            secondary,
+            exact(2280.0, 54.0),
+            physical(2280.0, 54.0),
+        ),
+        case(
+            "interface 150%",
+            InterfaceScale(1.5),
+            primary,
+            approx_150,
+            physical(560.0, 216.0),
+        ),
     ];
     for case in cases {
         let label = case.label;
@@ -1721,8 +1750,71 @@ fn a_summon_places_the_hidden_window_before_showing_it() {
                 position
             }
         };
-        assert_eq!(shell.picker_placement_target(), Some(position), "{label}");
+        assert_eq!(
+            shell.picker_placement_target(),
+            Some(PlacementTarget {
+                viewport_position: position,
+                physical_position: case.expected_physical,
+            }),
+            "{label}"
+        );
     }
+}
+
+#[test]
+fn a_placement_target_keeps_the_physical_position_when_the_viewport_scale_differs() {
+    // Picker: the viewport is at 2.0 pixels per point while the cursor monitor
+    // is at 1.0, so only the viewport position uses the viewport scale.
+    let mut shell = hidden_shell();
+    let ctx = eframe::egui::Context::default();
+    seed_viewport(&ctx, Some(window_rect()), 2.0);
+    shell.logic(
+        &ctx,
+        summon_events(Some(cursor_monitor(PRIMARY_WORK_AREA, 1.0))),
+    );
+
+    assert_eq!(
+        viewport_commands(&ctx),
+        vec![
+            ViewportCommand::OuterPosition(pos2(280.0, 108.0)),
+            ViewportCommand::Visible(true),
+        ]
+    );
+    assert_eq!(
+        shell.picker_placement_target(),
+        Some(PlacementTarget {
+            viewport_position: pos2(280.0, 108.0),
+            physical_position: Point { x: 560.0, y: 216.0 },
+        })
+    );
+
+    // Splash: the viewport is at 2.0 pixels per point while the cursor monitor
+    // is at 1.5, so the physical target uses the monitor scale and only the
+    // viewport position uses the viewport scale.
+    let mut shell = UiShell::new(SettingsKeeper::load(None));
+    shell.begin_splash_launch();
+    let ctx = eframe::egui::Context::default();
+    seed_viewport(&ctx, None, 2.0);
+    shell.logic(
+        &ctx,
+        FrameEvents {
+            cursor_monitor: Some(cursor_monitor(PRIMARY_WORK_AREA, 1.5)),
+            ..Default::default()
+        },
+    );
+
+    // Splash size 525x276 centered in 1920x1032 -> physical (697.5, 378.0).
+    assert_eq!(
+        viewport_commands(&ctx),
+        vec![ViewportCommand::OuterPosition(pos2(348.75, 189.0))]
+    );
+    assert_eq!(
+        shell.splash_placement_target(),
+        Some(PlacementTarget {
+            viewport_position: pos2(348.75, 189.0),
+            physical_position: Point { x: 697.5, y: 378.0 },
+        })
+    );
 }
 
 #[test]

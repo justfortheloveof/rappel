@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use rappel_core::{CursorMonitor, KeybindRegistration};
 
+use crate::PlacementTarget;
 use crate::logo::Logo;
 use crate::viewport_units::ViewportUnits;
 
@@ -87,7 +88,7 @@ struct SplashState {
 
 enum SplashPlacement {
     Pending,
-    Settled(Option<egui::Pos2>),
+    Settled(Option<PlacementTarget>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -108,15 +109,18 @@ impl SplashState {
 fn place_splash_on_cursor_monitor(
     units: ViewportUnits,
     cursor_monitor: CursorMonitor,
-) -> egui::Pos2 {
+) -> PlacementTarget {
     let scale_factor = cursor_monitor.scale_factor;
     let [logical_width, logical_height] = Logo::logical_size();
     let size = rappel_core::Size {
         width: f64::from(logical_width) * scale_factor,
         height: f64::from(logical_height) * scale_factor,
     };
-    let top_left = rappel_core::placement(cursor_monitor.work_area, size);
-    units.outer_position_from_physical(top_left)
+    let physical_position = rappel_core::placement(cursor_monitor.work_area, size);
+    PlacementTarget {
+        viewport_position: units.outer_position_from_physical(physical_position),
+        physical_position,
+    }
 }
 
 pub(crate) struct LaunchInput {
@@ -319,7 +323,9 @@ impl Launch {
                 let target = place_splash_on_cursor_monitor(viewport_units, monitor);
                 (
                     SplashPlacement::Settled(Some(target)),
-                    Some(LaunchEffect::PlaceSplash { position: target }),
+                    Some(LaunchEffect::PlaceSplash {
+                        position: target.viewport_position,
+                    }),
                 )
             }
             None => (SplashPlacement::Settled(None), None),
@@ -393,7 +399,7 @@ impl Launch {
         repaint_delay(started.elapsed())
     }
 
-    pub(crate) fn placement_target(&self) -> Option<egui::Pos2> {
+    pub(crate) fn placement_target(&self) -> Option<PlacementTarget> {
         let LaunchPhase::Splash(state) = &self.phase else {
             return None;
         };
@@ -428,8 +434,9 @@ mod tests {
 
     use eframe::egui;
 
-    use rappel_core::{CursorMonitor, KeybindRegistration, WorkArea};
+    use rappel_core::{CursorMonitor, KeybindRegistration, Point, WorkArea};
 
+    use crate::PlacementTarget;
     use crate::viewport_units::ViewportUnits;
 
     use super::test_support::{self, Phase};
@@ -686,7 +693,13 @@ mod tests {
     fn splash_placement_settles_once_with_monitor_and_falls_back_without_one() {
         let mut launch = begun_splash_launch();
         let target_monitor = monitor(1.25, 1000.0, 600.0);
-        let target = egui::pos2(140.625, 92.5);
+        let target = PlacementTarget {
+            viewport_position: egui::pos2(140.625, 92.5),
+            physical_position: Point {
+                x: 281.25,
+                y: 185.0,
+            },
+        };
 
         let outcome = launch.logic(LaunchInput {
             cursor_monitor: Some(target_monitor),
@@ -697,7 +710,7 @@ mod tests {
         assert_eq!(outcome.effects.len(), 1);
         assert!(matches!(
             outcome.effects[0],
-            LaunchEffect::PlaceSplash { position } if position == target
+            LaunchEffect::PlaceSplash { position } if position == target.viewport_position
         ));
         assert!(matches!(outcome.picker, PickerPass::Skip));
         assert_eq!(test_support::phase(&launch), Phase::Splash);
@@ -1073,7 +1086,13 @@ mod tests {
         ));
         assert!(matches!(outcome.picker, PickerPass::Skip));
         assert_eq!(test_support::phase(&launch), Phase::Splash);
-        assert_eq!(launch.placement_target(), Some(egui::pos2(785.0, 424.0)));
+        assert_eq!(
+            launch.placement_target(),
+            Some(PlacementTarget {
+                viewport_position: egui::pos2(785.0, 424.0),
+                physical_position: Point { x: 785.0, y: 424.0 },
+            })
+        );
         assert!(launch.repaint_delay().is_some());
 
         let outcome = launch.logic(LaunchInput {

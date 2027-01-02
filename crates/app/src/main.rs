@@ -264,11 +264,16 @@ impl<S: NativeShell> App<S> {
         {
             self.flush_visibility(ctx);
             let effects = self.root_window.logic_pass(LogicPassInput {
-                splash_target: self.shell.splash_placement_target(),
-                picker_target: self.shell.picker_placement_target(),
+                splash_target: self
+                    .shell
+                    .splash_placement_target()
+                    .map(|target| target.physical_position),
+                picker_target: self
+                    .shell
+                    .picker_placement_target()
+                    .map(|target| target.physical_position),
                 splash_repaint_delay: self.shell.splash_repaint_delay(),
                 exposure: self.window_exposure(),
-                pixels_per_point: ctx.pixels_per_point(),
             });
             if let Some(delay) = effects.repaint_after {
                 ctx.request_repaint_after(delay);

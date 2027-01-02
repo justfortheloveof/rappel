@@ -52,7 +52,7 @@ use rappel_core::{
 use rappel_ui_shell::UiShell;
 
 use super::fake_shell::{DrainCounts, FakeShell, ShutdownSettings};
-use super::root_window::{FakeWindowPort, RootWindow, WindowCall, WindowHandle};
+use super::root_window::{FakeWindowPort, PhysicalPoint, RootWindow, WindowCall, WindowHandle};
 use super::{App, build_app};
 
 #[derive(Clone, Debug)]
@@ -819,6 +819,79 @@ fn a_size_budget_change_reaches_the_port_once() {
 
     let _ = run_app_frame(&mut app, &ctx, Vec::new());
     assert_eq!(app.native.set_size_budget_calls(), vec![expected]);
+}
+
+#[test]
+fn a_hidden_picker_summon_cloaks_then_focuses_before_uncloaking_when_placement_lands() {
+    let (ctx, repaints) = app_test_context();
+    let (mut app, fake_port) = hidden_app_with_port(&ctx);
+    app.native.set_cursor_monitor(Some(CursorMonitor {
+        work_area: WorkArea {
+            left: 0.0,
+            top: 0.0,
+            right: 1920.0,
+            bottom: 1032.0,
+        },
+        scale_factor: 1.0,
+    }));
+    let hwnd = WindowHandle::from_raw(0x1234);
+    fake_port.set_visibility(Some(false));
+    fake_port.set_hwnd(Some(hwnd));
+    fake_port.clear_calls();
+    repaints.lock().unwrap().clear();
+
+    app.native.set_keybind_pressed(true);
+    let summon = run_app_frame(&mut app, &ctx, Vec::new());
+
+    assert_eq!(fake_port.calls(), vec![WindowCall::Cloak(hwnd)]);
+    assert_eq!(app.native.summon_count(), 1);
+    assert_requests_immediate_repaint(
+        &repaints,
+        "the picker summon did not request a zero-delay repaint",
+    );
+    assert!(
+        summon
+            .commands
+            .iter()
+            .any(|command| matches!(command, ViewportCommand::Visible(true)))
+    );
+    let target = app
+        .shell
+        .picker_placement_target()
+        .expect("the picker placement target")
+        .physical_position;
+
+    fake_port.set_visibility(Some(true));
+    fake_port.set_outer_position(Some(PhysicalPoint {
+        x: target.x.round() as i32,
+        y: target.y.round() as i32,
+    }));
+    let landing = run_app_frame(&mut app, &ctx, Vec::new());
+    assert_eq!(
+        fake_port.calls(),
+        vec![
+            WindowCall::Cloak(hwnd),
+            WindowCall::Focus(hwnd),
+            WindowCall::Uncloak(hwnd),
+        ]
+    );
+    assert!(
+        !landing
+            .commands
+            .iter()
+            .any(|command| matches!(command, ViewportCommand::Visible(_)))
+    );
+
+    fake_port.clear_calls();
+    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+    assert!(
+        !fake_port
+            .calls()
+            .iter()
+            .any(|call| matches!(call, WindowCall::Focus(_))),
+        "{:?}",
+        fake_port.calls()
+    );
 }
 
 #[test]
