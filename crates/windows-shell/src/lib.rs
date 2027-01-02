@@ -13,7 +13,15 @@ mod keybind;
 mod monitor;
 
 #[cfg(target_os = "windows")]
+mod single_instance;
+
+#[cfg(target_os = "windows")]
 mod window;
+
+#[cfg(target_os = "windows")]
+pub use single_instance::{
+    GuardAcquisition, SingleInstanceError, SingleInstanceGuard, acquire, acquire_named,
+};
 
 #[cfg(target_os = "windows")]
 pub use window::{
