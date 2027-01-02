@@ -172,6 +172,12 @@ struct CloakedRoot {
     uncloak_failures: u8,
 }
 
+#[derive(Debug)]
+struct DeferredCancel {
+    hwnd: WindowHandle,
+    purpose: CloakPurpose,
+}
+
 impl CloakedRoot {
     fn new(hwnd: WindowHandle, purpose: CloakPurpose) -> Self {
         Self {
@@ -232,17 +238,6 @@ fn placement_landed(observed: egui::Pos2, target: egui::Pos2) -> bool {
 
 fn log_hresult_failure(message: &str, code: i32) {
     tracing::error!("{message}: HRESULT 0x{:08X}", code as u32);
-}
-
-fn cancel_picker_cloak(pending: &mut Option<CloakedRoot>) -> Option<WindowHandle> {
-    if pending
-        .as_ref()
-        .is_some_and(|cloak| cloak.purpose == CloakPurpose::Picker)
-    {
-        pending.take().map(|cloak| cloak.hwnd)
-    } else {
-        None
-    }
 }
 
 /// The Windows summon focus: waits until the root window reports visible, then
@@ -332,6 +327,7 @@ pub(crate) struct UiPassInput {
 pub(crate) struct RootWindow<P: WindowPort> {
     port: P,
     pending_cloak: Option<CloakedRoot>,
+    deferred_cancel: Option<DeferredCancel>,
     pending_focus: PendingFocus,
 }
 
@@ -340,6 +336,7 @@ impl<P: WindowPort> RootWindow<P> {
         let mut root = Self {
             port,
             pending_cloak: None,
+            deferred_cancel: None,
             pending_focus: PendingFocus::default(),
         };
         root.configure_startup();
@@ -393,6 +390,7 @@ impl<P: WindowPort> RootWindow<P> {
                     Some(false) => {}
                     Some(true) => return RootWindowEffects::default(),
                 }
+                self.resolve_deferred_cancel();
                 self.cancel_pending_cloak();
                 let Some(hwnd) = self.port.hwnd() else {
                     tracing::error!("could not arm picker window cloak: missing Win32 HWND");
@@ -409,10 +407,11 @@ impl<P: WindowPort> RootWindow<P> {
             }
             VisibilityCommand::Hide => {
                 self.pending_focus.clear();
-                if let Some(hwnd) = cancel_picker_cloak(&mut self.pending_cloak)
-                    && let Err(code) = self.port.uncloak_window(hwnd)
-                {
-                    log_hresult_failure("could not cancel picker window cloak", code);
+                if let Some(cloak) = self.pending_cloak.take() {
+                    self.deferred_cancel = Some(DeferredCancel {
+                        hwnd: cloak.hwnd,
+                        purpose: cloak.purpose,
+                    });
                 }
                 RootWindowEffects::default()
             }
@@ -425,6 +424,19 @@ impl<P: WindowPort> RootWindow<P> {
         };
         if let Err(code) = self.port.uncloak_window(cloak.hwnd) {
             log_hresult_failure("could not cancel pending window cloak", code);
+        }
+    }
+
+    fn resolve_deferred_cancel(&mut self) {
+        let Some(deferred) = self.deferred_cancel.take() else {
+            return;
+        };
+        if let Err(code) = self.port.uncloak_window(deferred.hwnd) {
+            let message = match deferred.purpose {
+                CloakPurpose::Picker => "could not cancel picker window cloak",
+                CloakPurpose::Splash => "could not cancel splash window cloak",
+            };
+            log_hresult_failure(message, code);
         }
     }
 
@@ -491,6 +503,9 @@ impl<P: WindowPort> RootWindow<P> {
     }
 
     pub(crate) fn logic_pass(&mut self, input: LogicPassInput) -> RootWindowEffects {
+        if self.port.visibility() == Some(false) {
+            self.resolve_deferred_cancel();
+        }
         self.attempt_pending_focus();
         self.poll_pending_cloak(&input);
         RootWindowEffects {
@@ -1678,7 +1693,7 @@ mod tests {
     }
 
     #[test]
-    fn summon_while_visible_or_unknown_does_not_change_the_pending_picker_cloak() {
+    fn summon_while_visible_or_unknown_does_not_arm_or_resolve() {
         let (fake, mut root) = picker_root();
 
         fake.set_visibility(Some(true));
@@ -1704,50 +1719,92 @@ mod tests {
             None
         );
         assert_eq!(fake.calls(), vec![WindowCall::Uncloak(PICKER_HWND)]);
+
+        let (fake, mut root) = picker_root();
+        fake.set_visibility(Some(true));
+        root.visibility_command(VisibilityCommand::Hide);
+        assert!(fake.calls().is_empty());
+        fake.clear_calls();
+
+        let effects = root.visibility_command(VisibilityCommand::Summon);
+        assert_eq!(effects.repaint_after, None);
+        assert!(fake.calls().is_empty());
+
+        // Focus is still armed by Summon's first step; the visible, unknown,
+        // and hidden checks below confirm the deferred cancel is not resolved
+        // early.
+        fake.set_visibility(Some(true));
+        assert_eq!(
+            root.logic_pass(logic_input(None, None, WindowExposure::Shown))
+                .repaint_after,
+            None
+        );
+        assert_eq!(fake.calls(), vec![WindowCall::Focus(PICKER_HWND)]);
+
+        fake.clear_calls();
+        fake.set_visibility(None);
+        let effects = root.visibility_command(VisibilityCommand::Summon);
+        assert_eq!(effects.repaint_after, None);
+        assert!(fake.calls().is_empty());
+
+        fake.set_visibility(Some(false));
+        assert_eq!(
+            root.logic_pass(logic_input(None, None, WindowExposure::Shown))
+                .repaint_after,
+            None
+        );
+        assert_eq!(fake.calls(), vec![WindowCall::Uncloak(PICKER_HWND)]);
     }
 
     #[test]
-    fn hide_cancels_pending_picker_cloak_synchronously_and_clears_focus() {
+    fn hide_while_visible_defers_picker_uncloak_until_root_reports_hidden_and_suppresses_focus() {
         let (fake, mut root) = picker_root();
         fake.set_visibility(Some(true));
 
         let effects = root.visibility_command(VisibilityCommand::Hide);
 
         assert_eq!(effects.repaint_after, None);
+        assert!(fake.calls().is_empty());
+
+        assert_eq!(
+            root.logic_pass(logic_input(None, None, WindowExposure::Shown))
+                .repaint_after,
+            None
+        );
+        assert!(fake.calls().is_empty());
+
+        fake.set_visibility(Some(false));
+        assert_eq!(
+            root.logic_pass(logic_input(None, None, WindowExposure::Shown))
+                .repaint_after,
+            None
+        );
         assert_eq!(fake.calls(), vec![WindowCall::Uncloak(PICKER_HWND)]);
+
+        assert_eq!(
+            root.logic_pass(logic_input(None, None, WindowExposure::Shown))
+                .repaint_after,
+            None
+        );
+        assert_eq!(fake.calls(), vec![WindowCall::Uncloak(PICKER_HWND)]);
+    }
+
+    #[test]
+    fn hide_clears_an_armed_focus_before_it_can_focus_on_a_visible_pass() {
+        let (fake, mut root) = picker_root();
 
         root.visibility_command(VisibilityCommand::Hide);
-        assert_eq!(fake.calls(), vec![WindowCall::Uncloak(PICKER_HWND)]);
+        assert!(fake.calls().is_empty());
 
-        assert_eq!(
-            root.logic_pass(logic_input(None, None, WindowExposure::Shown))
-                .repaint_after,
-            None
-        );
-        assert_eq!(fake.calls(), vec![WindowCall::Uncloak(PICKER_HWND)]);
-    }
-
-    #[test]
-    fn hide_logs_one_error_when_cancelling_pending_picker_cloak_fails() {
-        let dir = TempDir::new("hide-cancel-failure");
-        let (file, subscriber) = diagnostics_writer(&dir);
-        let (fake, mut root) = picker_root();
         fake.set_visibility(Some(true));
-        fake.fail_next(WindowOp::Uncloak, E_FAIL);
-
-        let effects = tracing::subscriber::with_default(subscriber, || {
-            root.visibility_command(VisibilityCommand::Hide)
-        });
-
-        assert_eq!(effects.repaint_after, None);
-        assert_eq!(fake.calls(), vec![WindowCall::Uncloak(PICKER_HWND)]);
-        let errors = error_lines(&file);
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert!(
-            errors[0].contains("could not cancel picker window cloak: HRESULT 0x80004005"),
-            "{errors:?}"
+        assert_eq!(
+            root.logic_pass(logic_input(None, None, WindowExposure::Shown))
+                .repaint_after,
+            None
         );
+        assert!(fake.calls().is_empty());
 
+        fake.set_visibility(Some(false));
         assert_eq!(
             root.logic_pass(logic_input(None, None, WindowExposure::Shown))
                 .repaint_after,
@@ -1757,7 +1814,7 @@ mod tests {
     }
 
     #[test]
-    fn hide_leaves_a_pending_splash_cloak_untouched() {
+    fn hide_retires_a_pending_splash_cloak_after_root_becomes_hidden() {
         let (fake, mut root) = splash_root();
         fake.set_visibility(Some(true));
 
@@ -1766,18 +1823,115 @@ mod tests {
         assert_eq!(effects.repaint_after, None);
         assert!(fake.calls().is_empty());
 
-        assert_eq!(
-            root.logic_pass(logic_input(None, None, WindowExposure::Shown))
-                .repaint_after,
-            None
-        );
-        assert!(fake.calls().is_empty());
+        fake.set_visibility(Some(false));
         assert_eq!(
             root.logic_pass(logic_input(None, None, WindowExposure::Shown))
                 .repaint_after,
             None
         );
         assert_eq!(fake.calls(), vec![WindowCall::Uncloak(ROOT_HWND)]);
+
+        assert_eq!(
+            root.logic_pass(logic_input(None, None, WindowExposure::Shown))
+                .repaint_after,
+            None
+        );
+        assert_eq!(fake.calls(), vec![WindowCall::Uncloak(ROOT_HWND)]);
+    }
+
+    fn assert_deferred_cancel_failure(
+        name: &str,
+        (fake, mut root): (FakeWindowPort, RootWindow<FakeWindowPort>),
+        message: &str,
+        hwnd: WindowHandle,
+    ) {
+        let dir = TempDir::new(name);
+        let (file, subscriber) = diagnostics_writer(&dir);
+        fake.set_visibility(Some(true));
+        assert_eq!(
+            root.visibility_command(VisibilityCommand::Hide)
+                .repaint_after,
+            None
+        );
+        assert!(fake.calls().is_empty());
+
+        fake.set_visibility(Some(false));
+        fake.fail_next(WindowOp::Uncloak, E_FAIL);
+        tracing::subscriber::with_default(subscriber, || {
+            assert_eq!(
+                root.logic_pass(logic_input(None, None, WindowExposure::Shown))
+                    .repaint_after,
+                None
+            );
+        });
+        assert_eq!(fake.calls(), vec![WindowCall::Uncloak(hwnd)]);
+        let errors = error_lines(&file);
+        assert_eq!(errors.len(), 1, "{name}: {errors:?}");
+        assert!(
+            errors[0].contains(&format!("{message}: HRESULT 0x80004005")),
+            "{name}: {errors:?}"
+        );
+
+        assert_eq!(
+            root.logic_pass(logic_input(None, None, WindowExposure::Shown))
+                .repaint_after,
+            None
+        );
+        assert_eq!(fake.calls(), vec![WindowCall::Uncloak(hwnd)]);
+    }
+
+    #[test]
+    fn hide_deferred_cancel_failure_logs_with_the_purpose_message_and_clears() {
+        assert_deferred_cancel_failure(
+            "picker",
+            picker_root(),
+            "could not cancel picker window cloak",
+            PICKER_HWND,
+        );
+        assert_deferred_cancel_failure(
+            "splash",
+            splash_root(),
+            "could not cancel splash window cloak",
+            ROOT_HWND,
+        );
+    }
+
+    #[test]
+    fn fresh_summon_resolves_a_deferred_cancel_before_recloaking() {
+        let (fake, mut root) = picker_root();
+        fake.set_visibility(Some(true));
+        root.visibility_command(VisibilityCommand::Hide);
+        assert!(fake.calls().is_empty());
+
+        fake.set_visibility(Some(false));
+        fake.set_hwnd(Some(REARMED_HWND));
+        let effects = root.visibility_command(VisibilityCommand::Summon);
+
+        assert_eq!(effects.repaint_after, Some(Duration::ZERO));
+        assert_eq!(
+            fake.calls(),
+            vec![
+                WindowCall::Uncloak(PICKER_HWND),
+                WindowCall::Cloak(REARMED_HWND),
+            ]
+        );
+
+        let target = pos2(300.0, 260.0);
+        fake.set_visibility(Some(true));
+        fake.set_outer_position(Some(physical(0, 0)));
+        assert_eq!(
+            root.logic_pass(logic_input(None, Some(target), WindowExposure::Shown))
+                .repaint_after,
+            Some(Duration::ZERO)
+        );
+        assert_eq!(
+            fake.calls(),
+            vec![
+                WindowCall::Uncloak(PICKER_HWND),
+                WindowCall::Cloak(REARMED_HWND),
+                WindowCall::Focus(REARMED_HWND),
+            ]
+        );
     }
 
     #[test]
@@ -1815,6 +1969,44 @@ mod tests {
                 );
                 assert_eq!(fake.calls(), vec![WindowCall::Cloak(ROOT_HWND)]);
             }
+        }
+    }
+
+    #[test]
+    fn deferred_hide_cancel_does_not_keep_the_picker_repaint_schedule() {
+        let splash = Duration::from_millis(16);
+        let cases = [
+            (
+                WindowExposure::Hidden,
+                None,
+                Some(Duration::from_millis(100)),
+            ),
+            (WindowExposure::Hidden, Some(splash), Some(splash)),
+            (WindowExposure::Shown, Some(splash), Some(splash)),
+            (WindowExposure::Shown, None, None),
+        ];
+        for (exposure, splash_delay, expected) in cases {
+            let (fake, mut root) = picker_root();
+            fake.set_visibility(Some(true));
+            assert_eq!(
+                root.visibility_command(VisibilityCommand::Hide)
+                    .repaint_after,
+                None
+            );
+            assert!(fake.calls().is_empty());
+
+            let mut logic = logic_input(None, Some(pos2(0.0, 0.0)), exposure);
+            logic.splash_repaint_delay = splash_delay;
+            assert_eq!(root.logic_pass(logic).repaint_after, expected);
+            assert_eq!(
+                root.ui_pass(UiPassInput {
+                    splash_repaint_delay: splash_delay,
+                    exposure,
+                })
+                .repaint_after,
+                expected
+            );
+            assert!(fake.calls().is_empty());
         }
     }
 

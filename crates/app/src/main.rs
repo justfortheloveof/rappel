@@ -261,6 +261,8 @@ impl<S: NativeShell> App<S> {
             },
         );
         #[cfg(any(target_os = "windows", test))]
+        self.flush_visibility(ctx);
+        #[cfg(any(target_os = "windows", test))]
         {
             let effects = self.root_window.logic_pass(LogicPassInput {
                 splash_target: self.shell.splash_placement_target(),

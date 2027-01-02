@@ -448,6 +448,7 @@ fn frame_logic_restores_picker_shadow_before_shell_logic_and_schedules_logic_and
     app.native.set_keybind_pressed(true);
     let _ = run_app_frame(&mut app, &ctx, Vec::new());
     assert!(app.shell.splash_repaint_delay().is_none());
+    assert_eq!(fake_port.calls(), vec![WindowCall::Uncloak(hwnd)]);
 
     fake_port.clear_calls();
     repaints.lock().unwrap().clear();
@@ -455,10 +456,7 @@ fn frame_logic_restores_picker_shadow_before_shell_logic_and_schedules_logic_and
 
     assert_eq!(
         fake_port.calls(),
-        vec![
-            WindowCall::SetUndecoratedShadow(true),
-            WindowCall::Uncloak(hwnd),
-        ]
+        vec![WindowCall::SetUndecoratedShadow(true)]
     );
     let delays: Vec<Duration> = repaints
         .lock()
@@ -777,6 +775,113 @@ fn a_size_budget_change_reaches_the_port_once() {
 
     let _ = run_app_frame(&mut app, &ctx, Vec::new());
     assert_eq!(app.native.set_size_budget_calls(), vec![expected]);
+}
+
+#[test]
+fn hiding_a_pending_picker_cloak_through_the_frame_loop_defers_the_uncloak() {
+    let (ctx, _repaints) = app_test_context();
+    let fake_port = FakeWindowPort::new();
+    let hwnd = WindowHandle::from_raw(0x1234);
+    let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
+    app.root_window = RootWindow::new(fake_port.clone());
+    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+    let _ = run_app_frame(&mut app, &ctx, vec![Event::WindowFocused(false)]);
+    assert!(app.shell.is_hidden());
+
+    fake_port.set_visibility(Some(false));
+    fake_port.set_hwnd(Some(hwnd));
+    fake_port.clear_calls();
+    app.native.set_keybind_pressed(true);
+    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+    assert_eq!(fake_port.calls(), vec![WindowCall::Cloak(hwnd)]);
+    assert!(!app.shell.is_hidden());
+
+    fake_port.set_visibility(Some(true));
+    fake_port.clear_calls();
+    let hidden = run_app_frame(&mut app, &ctx, vec![Event::WindowFocused(false)]);
+    assert!(app.shell.is_hidden());
+    assert!(visibility_commands(&hidden).contains(&false));
+    let hide_calls = fake_port.calls();
+    assert!(
+        !hide_calls
+            .iter()
+            .any(|call| matches!(call, WindowCall::Focus(_) | WindowCall::Uncloak(_))),
+        "{hide_calls:?}"
+    );
+    assert!(
+        hide_calls
+            .iter()
+            .all(|call| matches!(call, WindowCall::SetUndecoratedShadow(true))),
+        "{hide_calls:?}"
+    );
+
+    fake_port.set_visibility(Some(false));
+    fake_port.clear_calls();
+    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+    assert_eq!(fake_port.calls(), vec![WindowCall::Uncloak(hwnd)]);
+    fake_port.clear_calls();
+    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+    assert!(fake_port.calls().is_empty(), "{:?}", fake_port.calls());
+}
+
+#[test]
+fn a_fresh_summon_resolves_a_deferred_cancel_before_recloaking_through_the_frame_loop() {
+    let (ctx, repaints) = app_test_context();
+    let fake_port = FakeWindowPort::new();
+    let old_hwnd = WindowHandle::from_raw(0x1234);
+    let new_hwnd = WindowHandle::from_raw(0x5678);
+    let mut app = App::new(UiShell::new(SettingsKeeper::load(None)), FakeShell::new());
+    app.root_window = RootWindow::new(fake_port.clone());
+    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+    let _ = run_app_frame(&mut app, &ctx, vec![Event::WindowFocused(false)]);
+    assert!(app.shell.is_hidden());
+
+    fake_port.set_visibility(Some(false));
+    fake_port.set_hwnd(Some(old_hwnd));
+    fake_port.clear_calls();
+    app.native.set_keybind_pressed(true);
+    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+    assert_eq!(fake_port.calls(), vec![WindowCall::Cloak(old_hwnd)]);
+
+    fake_port.set_visibility(Some(true));
+    fake_port.clear_calls();
+    let _ = run_app_frame(&mut app, &ctx, vec![Event::WindowFocused(false)]);
+    assert!(app.shell.is_hidden());
+    let hide_calls = fake_port.calls();
+    assert!(
+        !hide_calls
+            .iter()
+            .any(|call| matches!(call, WindowCall::Focus(_) | WindowCall::Uncloak(_))),
+        "{hide_calls:?}"
+    );
+
+    fake_port.set_visibility(Some(false));
+    fake_port.set_hwnd(Some(new_hwnd));
+    fake_port.clear_calls();
+    repaints.lock().unwrap().clear();
+    app.native.set_keybind_pressed(true);
+    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+    assert_eq!(
+        fake_port.calls(),
+        vec![WindowCall::Uncloak(old_hwnd), WindowCall::Cloak(new_hwnd)]
+    );
+    assert_requests_immediate_repaint(
+        &repaints,
+        "the fresh summon did not request a zero-delay repaint",
+    );
+    assert!(!app.shell.is_hidden());
+
+    fake_port.clear_calls();
+    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+    assert_eq!(fake_port.calls(), vec![WindowCall::Uncloak(new_hwnd)]);
+    fake_port.clear_calls();
+    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+    assert!(fake_port.calls().is_empty(), "{:?}", fake_port.calls());
+
+    fake_port.set_visibility(Some(true));
+    fake_port.clear_calls();
+    let _ = run_app_frame(&mut app, &ctx, Vec::new());
+    assert_eq!(fake_port.calls(), vec![WindowCall::Focus(new_hwnd)]);
 }
 
 #[test]
