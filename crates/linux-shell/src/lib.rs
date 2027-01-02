@@ -40,6 +40,14 @@ mod keybind_session;
 #[cfg(target_os = "linux")]
 mod platform;
 
+#[cfg(target_os = "linux")]
+mod single_instance;
+
+#[cfg(target_os = "linux")]
+pub use single_instance::{
+    GuardAcquisition, SingleInstanceError, SingleInstanceGuard, acquire, acquire_at,
+};
+
 #[cfg(any(target_os = "linux", test))]
 mod translate;
 

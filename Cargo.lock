@@ -2510,6 +2510,7 @@ dependencies = [
  "libc",
  "rappel-core",
  "serde_json",
+ "tempfile",
  "tracing",
  "wayland-client",
  "wayland-scanner",
