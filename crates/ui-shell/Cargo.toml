@@ -8,7 +8,7 @@ path = "src/lib.rs"
 
 [dependencies]
 rappel-core = { path = "../core" }
-eframe = { version = "0.37.0", default-features = false, features = [
+eframe = { version = "0.38.1", default-features = false, features = [
     "glow",
     "default_fonts",
     "clipboard",
@@ -18,7 +18,7 @@ eframe = { version = "0.37.0", default-features = false, features = [
     "x11",
     "wayland",
 ] }
-egui_extras = { version = "0.37.0", default-features = false, features = ["svg"] }
+egui_extras = { version = "0.38.1", default-features = false, features = ["svg"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "bmp"] }
 tracing = "=0.1.45"
 

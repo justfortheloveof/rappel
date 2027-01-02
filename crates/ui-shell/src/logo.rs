@@ -167,9 +167,10 @@ impl Logo {
         let canvas_width_usize = canvas_width as usize;
         let mut rgba = vec![0u8; canvas_width_usize * canvas_height as usize * 4];
 
+        let width = image.resolution()[0];
         for y in 0..fitted_height {
             for x in 0..fitted_width {
-                let pixel = image.pixels[(y * image.size[0] as u32 + x) as usize];
+                let pixel = image.pixels()[y as usize * width + x as usize];
                 if pixel.a() == 0 {
                     continue;
                 }
@@ -263,7 +264,7 @@ mod tests {
     }
 
     fn pixel_at(image: &egui::ColorImage, x: usize, y: usize) -> egui::Color32 {
-        image.pixels[y * image.size[0] + x]
+        image.pixels()[y * image.resolution()[0] + x]
     }
 
     fn assert_transparent(image: &egui::ColorImage, x: usize, y: usize) {
@@ -328,7 +329,7 @@ mod tests {
     fn embedded_logo_asset_loads() {
         let image = load_image(350, 184).expect("embedded logo should load");
 
-        assert_eq!(image.size, [350, 184]);
+        assert_eq!(image.resolution(), [350, 184]);
     }
 
     #[test]
@@ -553,11 +554,11 @@ mod tests {
     fn rasterized_logo_dimensions_match_requested_physical_size() {
         let [width, height] = texture_physical_size(Logo::logical_size(), 1.0);
         let image = load_image(width, height).expect("logo should load at 1.0");
-        assert_eq!(image.size, [350, 184]);
+        assert_eq!(image.resolution(), [350, 184]);
 
         let [width, height] = texture_physical_size(Logo::logical_size(), 2.0);
         let image = load_image(width, height).expect("logo should load at 2.0");
-        assert_eq!(image.size, [700, 368]);
+        assert_eq!(image.resolution(), [700, 368]);
     }
 
     #[test]

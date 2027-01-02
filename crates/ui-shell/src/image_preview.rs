@@ -761,15 +761,15 @@ mod tests {
         let png = png_fixture(2, 2, &rgba);
         let image = decode_candidate(&candidate(&png, ImageEncoding::Png), limits(16, 1024))
             .expect("valid RGBA PNG decodes");
-        assert_eq!(image.size, [2, 2]);
+        assert_eq!(image.resolution(), [2, 2]);
         assert_eq!(
-            image.pixels,
+            image.pixels(),
             pixels.into_iter().map(color).collect::<Vec<_>>()
         );
-        assert_eq!(image.pixels[0].a(), 0);
-        assert_eq!(image.pixels[1].a(), 64);
-        assert_eq!(image.pixels[2].a(), 128);
-        assert_eq!(image.pixels[3].a(), 255);
+        assert_eq!(image.pixels()[0].a(), 0);
+        assert_eq!(image.pixels()[1].a(), 64);
+        assert_eq!(image.pixels()[2].a(), 128);
+        assert_eq!(image.pixels()[3].a(), 255);
     }
 
     #[test]
@@ -784,9 +784,9 @@ mod tests {
             let bytes = dib_fixture(header_size, 2, 2, 24, &pixels);
             let image = decode_candidate(&candidate(&bytes, ImageEncoding::Dib), limits(8, 1024))
                 .unwrap_or_else(|reason| panic!("header size {header_size} failed: {reason:?}"));
-            assert_eq!(image.size, [2, 2]);
+            assert_eq!(image.resolution(), [2, 2]);
             assert_eq!(
-                image.pixels,
+                image.pixels(),
                 pixels.into_iter().map(color).collect::<Vec<_>>(),
                 "header size {header_size}"
             );
@@ -814,8 +814,8 @@ mod tests {
                         .unwrap_or_else(|reason| {
                             panic!("{bpp} bpp top_down={top_down} failed: {reason:?}")
                         });
-                assert_eq!(image.size, [2, 2]);
-                assert_eq!(image.pixels, expected, "{bpp} bpp top_down={top_down}");
+                assert_eq!(image.resolution(), [2, 2]);
+                assert_eq!(image.pixels(), expected, "{bpp} bpp top_down={top_down}");
             }
         }
     }
@@ -826,13 +826,13 @@ mod tests {
         let bytes = dib_fixture(40, 3, 1, 32, &pixels);
         let image = decode_candidate(&candidate(&bytes, ImageEncoding::Dib), limits(8, 1024))
             .expect("32-bit BI_RGB DIB decodes");
-        assert_eq!(image.size, [3, 1]);
+        assert_eq!(image.resolution(), [3, 1]);
         let expected: Vec<_> = pixels
             .into_iter()
             .map(|[r, g, b, _]| egui::Color32::from_rgb(r, g, b))
             .collect();
-        assert_eq!(image.pixels, expected);
-        assert!(image.pixels.iter().all(|pixel| pixel.a() == 255));
+        assert_eq!(image.pixels(), expected);
+        assert!(image.pixels().iter().all(|pixel| pixel.a() == 255));
     }
 
     #[test]
